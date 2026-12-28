@@ -327,6 +327,8 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
     startClientY: number;
     startPt: ChartPoint;
     originalPoints: ChartPoint[];
+    origAnchorXRatio?: number;
+    origAnchorYRatio?: number;
     moved: boolean;
   } | null>(null);
   const [dragBoxResize, setDragBoxResize] = useState<{
@@ -352,6 +354,9 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
     x: number;
     y: number;
     value: string;
+    tool?: 'text' | 'anchoredText' | 'comment';
+    anchorXRatio?: number;
+    anchorYRatio?: number;
   } | null>(null);
   const [plotBounds, setPlotBounds] = useState<{
     left: number;
@@ -3053,7 +3058,11 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
     setDraftPoints([]);
     setHoverPoint(null);
     setIsBrushing(false);
-    if (activeDrawingTool !== 'text') {
+    if (
+      activeDrawingTool !== 'text' &&
+      activeDrawingTool !== 'anchoredText' &&
+      activeDrawingTool !== 'comment'
+    ) {
       setTextDraftPoint(null);
     }
   }, [activeDrawingTool]);
@@ -3291,10 +3300,13 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       activeDrawingTool === 'vline' ||
       activeDrawingTool === 'hray' ||
       activeDrawingTool === 'arrowMarkUp' ||
-      activeDrawingTool === 'arrowMarkDown'
+      activeDrawingTool === 'arrowMarkDown' ||
+      activeDrawingTool === 'priceLabel' ||
+      activeDrawingTool === 'flagMark'
     ) {
       const newObj = createDrawingForTool(activeDrawingTool, [hit.pt]);
       addDrawing(newObj);
+      setSelectedDrawingId(newObj.id);
       finishActiveDrawing();
       return;
     }
@@ -3408,9 +3420,29 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       return;
     }
 
-    if (activeDrawingTool === 'text') {
-      const initialText = useAppStore.getState().activeSticker || 'Note';
-      setTextDraftPoint({ pt: hit.pt, x: hit.x, y: hit.y, value: initialText });
+    if (
+      activeDrawingTool === 'text' ||
+      activeDrawingTool === 'anchoredText' ||
+      activeDrawingTool === 'comment'
+    ) {
+      const bounds = controllerRef.current?.getPlotAreaBounds() ?? plotBounds;
+      const bw = bounds.width > 0 ? bounds.width : wrapperRef.current?.clientWidth || 800;
+      const bh = bounds.height > 0 ? bounds.height : wrapperRef.current?.clientHeight || 500;
+      const initialText =
+        activeDrawingTool === 'text'
+          ? useAppStore.getState().activeSticker || 'Note'
+          : activeDrawingTool === 'anchoredText'
+            ? 'Anchored Note'
+            : 'Comment';
+      setTextDraftPoint({
+        pt: hit.pt,
+        x: hit.x,
+        y: hit.y,
+        value: initialText,
+        tool: activeDrawingTool,
+        anchorXRatio: Math.max(0.02, Math.min(0.98, hit.x / Math.max(1, bw))),
+        anchorYRatio: Math.max(0.02, Math.min(0.98, hit.y / Math.max(1, bh))),
+      });
       return;
     }
 
@@ -3447,6 +3479,9 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       activeDrawingTool === 'ray' ||
       activeDrawingTool === 'arrow' ||
       activeDrawingTool === 'arrowMarker' ||
+      activeDrawingTool === 'note' ||
+      activeDrawingTool === 'priceNote' ||
+      activeDrawingTool === 'callout' ||
       activeDrawingTool === 'circle' ||
       activeDrawingTool === 'curve' ||
       activeDrawingTool === 'doubleCurve' ||
@@ -3505,7 +3540,13 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
             : activeDrawingTool === 'doubleCurve'
               ? buildDoubleCurvePointsWithControls(draftPoints[0], hit.pt, isLog)
               : [draftPoints[0], hit.pt];
-        const newObj = createDrawingForTool(activeDrawingTool, finalPts);
+        const defaultAnnotText =
+          activeDrawingTool === 'note'
+            ? { text: 'Note' }
+            : activeDrawingTool === 'callout'
+              ? { text: 'Callout' }
+              : undefined;
+        const newObj = createDrawingForTool(activeDrawingTool, finalPts, defaultAnnotText);
         addDrawing(newObj);
         setSelectedDrawingId(newObj.id);
         setDraftPoints([]);
@@ -4098,6 +4139,22 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
         useAppStore.getState().pushDrawingsHistory(targetDrawing.instrumentId);
         dragMove.moved = true;
       }
+      if (targetDrawing.tool === 'anchoredText') {
+        const bounds = controllerRef.current?.getPlotAreaBounds() ?? plotBounds;
+        const bw = Math.max(1, bounds.width > 0 ? bounds.width : wrapperRef.current?.clientWidth || 800);
+        const bh = Math.max(1, bounds.height > 0 ? bounds.height : wrapperRef.current?.clientHeight || 500);
+        const baseX = dragMove.origAnchorXRatio ?? targetDrawing.anchorXRatio ?? 0.5;
+        const baseY = dragMove.origAnchorYRatio ?? targetDrawing.anchorYRatio ?? 0.25;
+        const nextX = Math.max(0.02, Math.min(0.98, baseX + (ev.clientX - dragMove.startClientX) / bw));
+        const nextY = Math.max(0.02, Math.min(0.98, baseY + (ev.clientY - dragMove.startClientY) / bh));
+        const hitOpt = resolveCanvasPoint(ev.clientX, ev.clientY, true, true, true, false);
+        updateDrawingObject(dragMove.drawingId, {
+          anchorXRatio: nextX,
+          anchorYRatio: nextY,
+          ...(hitOpt ? { points: [hitOpt.pt] } : {}),
+        });
+        return;
+      }
       const hit = resolveCanvasPoint(ev.clientX, ev.clientY, true, usePrecise && !ev.ctrlOrMeta, isBrush, ev.ctrlOrMeta);
       if (!hit) return;
       const dt = hit.pt.timeSec - dragMove.startPt.timeSec;
@@ -4166,7 +4223,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       window.removeEventListener('mousemove', onWindowMouseMove);
       window.removeEventListener('mouseup', onWindowMouseUp);
     };
-  }, [dragMove, drawingsLocked, magnetEnabled, resolveCanvasPoint, updateDrawing]);
+  }, [dragMove, drawingsLocked, magnetEnabled, plotBounds, resolveCanvasPoint, updateDrawing, updateDrawingObject]);
 
   useEffect(() => {
     if (!dragAnchor || drawingsLocked) return;
@@ -4210,6 +4267,17 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       }
       const latest = useAppStore.getState().drawings.find((d) => d.id === dragAnchor.drawingId);
       if (!latest || dragAnchor.pointIndex < 0 || dragAnchor.pointIndex >= latest.points.length) {
+        return;
+      }
+      if (latest.tool === 'anchoredText') {
+        const bounds = controllerRef.current?.getPlotAreaBounds() ?? plotBounds;
+        const bw = bounds.width > 0 ? bounds.width : wrapperRef.current?.clientWidth || 800;
+        const bh = bounds.height > 0 ? bounds.height : wrapperRef.current?.clientHeight || 500;
+        updateDrawingObject(dragAnchor.drawingId, {
+          anchorXRatio: Math.max(0.02, Math.min(0.98, hit.x / Math.max(1, bw))),
+          anchorYRatio: Math.max(0.02, Math.min(0.98, hit.y / Math.max(1, bh))),
+          points: [hit.pt],
+        });
         return;
       }
       if ((latest.tool === 'longPosition' || latest.tool === 'shortPosition') && latest.points.length >= 3) {
@@ -4283,7 +4351,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       window.removeEventListener('mousemove', onWindowMouseMove);
       window.removeEventListener('mouseup', onWindowMouseUp);
     };
-  }, [dragAnchor, drawingsLocked, magnetEnabled, resolveCanvasPoint, updateDrawing]);
+  }, [dragAnchor, drawingsLocked, magnetEnabled, plotBounds, resolveCanvasPoint, updateDrawing, updateDrawingObject]);
 
   useEffect(() => {
     if (!dragBoxResize || drawingsLocked) return;
@@ -4534,6 +4602,9 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
         activeDrawingTool === 'ray' ||
         activeDrawingTool === 'arrow' ||
         activeDrawingTool === 'arrowMarker' ||
+        activeDrawingTool === 'note' ||
+        activeDrawingTool === 'priceNote' ||
+        activeDrawingTool === 'callout' ||
         activeDrawingTool === 'circle' ||
         activeDrawingTool === 'curve' ||
         activeDrawingTool === 'doubleCurve' ||
@@ -4594,7 +4665,13 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
               : activeDrawingTool === 'doubleCurve'
                 ? buildDoubleCurvePointsWithControls(draftPoints[0], endPt, isLog)
                 : [draftPoints[0], endPt];
-          const newObj = createDrawingForTool(activeDrawingTool, dragPts);
+          const defaultDragText =
+            activeDrawingTool === 'note'
+              ? { text: 'Note' }
+              : activeDrawingTool === 'callout'
+                ? { text: 'Callout' }
+                : undefined;
+          const newObj = createDrawingForTool(activeDrawingTool, dragPts, defaultDragText);
           addDrawing(newObj);
           setSelectedDrawingId(newObj.id);
           setDraftPoints([]);
@@ -4620,6 +4697,9 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
           activeDrawingTool === 'ray' ||
           activeDrawingTool === 'arrow' ||
           activeDrawingTool === 'arrowMarker' ||
+          activeDrawingTool === 'note' ||
+          activeDrawingTool === 'priceNote' ||
+          activeDrawingTool === 'callout' ||
           activeDrawingTool === 'circle' ||
           activeDrawingTool === 'curve' ||
           activeDrawingTool === 'doubleCurve' ||
@@ -6292,11 +6372,18 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
               }
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && textDraftPoint.value.trim()) {
-                  addDrawing(
-                    createDrawingForTool('text', [textDraftPoint.pt], {
-                      text: textDraftPoint.value.trim().slice(0, 48),
-                    }),
-                  );
+                  const targetTool = textDraftPoint.tool ?? 'text';
+                  const createdText = createDrawingForTool(targetTool, [textDraftPoint.pt], {
+                    text: textDraftPoint.value.trim().slice(0, 120),
+                    ...(targetTool === 'anchoredText'
+                      ? {
+                          anchorXRatio: textDraftPoint.anchorXRatio ?? 0.5,
+                          anchorYRatio: textDraftPoint.anchorYRatio ?? 0.25,
+                        }
+                      : {}),
+                  });
+                  addDrawing(createdText);
+                  setSelectedDrawingId(createdText.id);
                   useAppStore.getState().setActiveSticker(null);
                   setTextDraftPoint(null);
                   finishActiveDrawing();
@@ -6311,11 +6398,18 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
               type="button"
               onClick={() => {
                 if (textDraftPoint.value.trim()) {
-                  addDrawing(
-                    createDrawingForTool('text', [textDraftPoint.pt], {
-                      text: textDraftPoint.value.trim().slice(0, 48),
-                    }),
-                  );
+                  const targetTool = textDraftPoint.tool ?? 'text';
+                  const createdText = createDrawingForTool(targetTool, [textDraftPoint.pt], {
+                    text: textDraftPoint.value.trim().slice(0, 120),
+                    ...(targetTool === 'anchoredText'
+                      ? {
+                          anchorXRatio: textDraftPoint.anchorXRatio ?? 0.5,
+                          anchorYRatio: textDraftPoint.anchorYRatio ?? 0.25,
+                        }
+                      : {}),
+                  });
+                  addDrawing(createdText);
+                  setSelectedDrawingId(createdText.id);
                 }
                 useAppStore.getState().setActiveSticker(null);
                 setTextDraftPoint(null);

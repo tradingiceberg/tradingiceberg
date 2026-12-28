@@ -2310,6 +2310,65 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
                   );
                 }
 
+                if (d.tool === 'anchoredText') {
+                  const ax = Math.max(0.02, Math.min(0.98, d.anchorXRatio ?? 0.5)) * plotW;
+                  const ay = Math.max(0.02, Math.min(0.98, d.anchorYRatio ?? 0.25)) * plotH;
+                  const txt = d.text?.trim() || 'Anchored Note';
+                  const fs = Math.max(10, Math.min(16, d.fontSize || 12));
+                  const bw = Math.max(58, txt.length * fs * 0.62 + 18);
+                  const bh = Math.max(22, fs + 10);
+                  return (
+                    <g key={d.id}>
+                      <rect x={ax - bw * 0.5} y={ay - bh * 0.5} width={bw} height={bh} rx={5} fill={d.fillColor || '#131B2E'} fillOpacity={d.fillOpacity ?? 0.86} stroke={col} strokeWidth={1.1} />
+                      <text x={ax} y={ay + 0.5} fill={d.textColor || '#FFFFFF'} fontSize={fs} fontWeight={700} textAnchor="middle" dominantBaseline="central">{txt}</text>
+                    </g>
+                  );
+                }
+
+                if (d.tool === 'comment' || d.tool === 'priceLabel' || d.tool === 'flagMark') {
+                  const x = resolveX(d.points[0].timeSec);
+                  const y = activeS.priceToCoordinate(d.points[0].price);
+                  if (x === null || y === null) return null;
+                  if (d.tool === 'flagMark') {
+                    return (
+                      <g key={d.id}>
+                        <line x1={x} y1={y} x2={x} y2={y - 24} stroke={col} strokeWidth={1.6} />
+                        <polygon points={`${x},${y - 24} ${x + 17},${y - 18.5} ${x},${y - 13}`} fill={d.fillColor || col} fillOpacity={strokeOp} />
+                      </g>
+                    );
+                  }
+                  const txt = d.tool === 'priceLabel'
+                    ? `${d.points[0].price.toFixed(slotPrecision)}${d.text?.trim() ? ` · ${d.text.trim()}` : ''}`
+                    : d.text?.trim() || 'Comment';
+                  const bw = Math.max(56, txt.length * 6.8 + 14);
+                  return (
+                    <g key={d.id}>
+                      <rect x={d.tool === 'priceLabel' ? x + 8 : x - bw * 0.3} y={y - (d.tool === 'priceLabel' ? 10 : 28)} width={bw} height={20} rx={4} fill={d.fillColor || col} fillOpacity={0.92} />
+                      <text x={(d.tool === 'priceLabel' ? x + 8 : x - bw * 0.3) + bw * 0.5} y={y - (d.tool === 'priceLabel' ? 0 : 18)} fill={d.textColor || '#FFFFFF'} fontSize={10.5} fontWeight={700} textAnchor="middle" dominantBaseline="central">{txt}</text>
+                    </g>
+                  );
+                }
+
+                if ((d.tool === 'note' || d.tool === 'priceNote' || d.tool === 'callout') && d.points.length >= 2) {
+                  const x1 = resolveX(d.points[0].timeSec);
+                  const y1 = activeS.priceToCoordinate(d.points[0].price);
+                  const x2 = resolveX(d.points[1].timeSec);
+                  const y2 = activeS.priceToCoordinate(d.points[1].price);
+                  if (x1 === null || y1 === null || x2 === null || y2 === null) return null;
+                  const txt = d.tool === 'priceNote'
+                    ? `${d.points[0].price.toFixed(slotPrecision)}${d.text?.trim() ? ` · ${d.text.trim()}` : ''}`
+                    : d.text?.trim() || (d.tool === 'callout' ? 'Callout' : 'Note');
+                  const bw = Math.max(60, txt.length * 6.8 + 16);
+                  return (
+                    <g key={d.id}>
+                      <line x1={x1} y1={y1} x2={x2} y2={y2} stroke={col} strokeOpacity={strokeOp} strokeWidth={1.3} strokeDasharray={dash} />
+                      <circle cx={x1} cy={y1} r={3.5} fill={col} />
+                      <rect x={x2 - bw * 0.5} y={y2 - 11} width={bw} height={22} rx={5} fill={d.fillColor || '#131B2E'} fillOpacity={0.92} stroke={col} strokeWidth={1.2} />
+                      <text x={x2} y={y2 + 0.5} fill={d.textColor || '#FFFFFF'} fontSize={10.5} fontWeight={700} textAnchor="middle" dominantBaseline="central">{txt}</text>
+                    </g>
+                  );
+                }
+
                 if (d.tool === 'arrowMarkUp' || d.tool === 'arrowMarkDown') {
                   const x = resolveX(d.points[0].timeSec);
                   const y = activeS.priceToCoordinate(d.points[0].price);

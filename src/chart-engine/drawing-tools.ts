@@ -19,6 +19,13 @@ export type DrawingToolId =
   | 'arrowMarkUp'
   | 'arrowMarkDown'
   | 'text'
+  | 'anchoredText'
+  | 'note'
+  | 'priceNote'
+  | 'callout'
+  | 'comment'
+  | 'priceLabel'
+  | 'flagMark'
   | 'measure'
   | 'rectangle'
   | 'rotatedRectangle'
@@ -549,6 +556,24 @@ export function isShapeArrowBrushTool(tool: DrawingToolId | string): boolean {
   return SHAPE_ARROW_BRUSH_TOOL_SET.has(tool as DrawingToolType);
 }
 
+export const TEXT_ANNOTATION_TOOL_SET = new Set<DrawingToolType>([
+  'anchoredText',
+  'note',
+  'priceNote',
+  'callout',
+  'comment',
+  'priceLabel',
+  'flagMark',
+]);
+
+export function isTextAnnotationTool(tool: DrawingToolId | string): boolean {
+  return TEXT_ANNOTATION_TOOL_SET.has(tool as DrawingToolType);
+}
+
+export function isAnyTextTool(tool: DrawingToolId | string): boolean {
+  return tool === 'text' || TEXT_ANNOTATION_TOOL_SET.has(tool as DrawingToolType);
+}
+
 /**
  * Computes default bend control point(s) for 2-click Curve (1 bend handle) and Double Curve (2 S-curve handles)
  * in `(timeSec, price)` space so the curve immediately renders a clean bow / S-curve upon 2nd click.
@@ -665,6 +690,11 @@ export function getPatternPointLabels(tool: DrawingToolId | string): readonly st
   if (tool === 'curve') return ['Start Point', 'End Point', 'Curve Control'];
   if (tool === 'doubleCurve') return ['Start Point', 'End Point', 'Control 1', 'Control 2'];
   if (tool === 'arrow' || tool === 'arrowMarker') return ['Tail Point', 'Arrow Head'];
+  if (tool === 'note') return ['Pin Anchor', 'Note Box'];
+  if (tool === 'priceNote') return ['Price Anchor', 'Note Box'];
+  if (tool === 'callout') return ['Pointer Tip', 'Callout Box'];
+  if (tool === 'comment' || tool === 'priceLabel' || tool === 'flagMark') return ['Anchor Point'];
+  if (tool === 'anchoredText') return ['Screen Anchor'];
   return [];
 }
 
@@ -793,6 +823,10 @@ export interface ChartDrawingObject extends DrawingStyleSettings {
   instrumentId: string;
   tool: DrawingToolType;
   points: ChartPoint[];
+  /** Relative horizontal viewport ratio (0..1) for screen-pinned Anchored Text */
+  anchorXRatio?: number;
+  /** Relative vertical viewport ratio (0..1) for screen-pinned Anchored Text */
+  anchorYRatio?: number;
   createdAtMs: number;
   updatedAtMs?: number;
 }
@@ -935,7 +969,7 @@ export function getDefaultDrawingStyleForTool(tool: DrawingToolType): Required<
                       ? '#2962FF'
                       : tool === 'frvdt' || tool === 'cyclicLines'
                         ? '#22D3EE'
-                        : tool === 'headAndShoulders' || tool === 'abcdPattern'
+                        : tool === 'headAndShoulders' || tool === 'abcdPattern' || tool === 'flagMark'
                           ? '#089981'
                           : tool === 'elliottImpulse'
                             ? '#F59E0B'
@@ -963,15 +997,26 @@ export function getDefaultDrawingStyleForTool(tool: DrawingToolType): Required<
           ? '#38BDF8'
           : tool === 'arrowMarker'
             ? '#22C55E'
-            : tool === 'headAndShoulders' || tool === 'abcdPattern'
+            : tool === 'headAndShoulders' || tool === 'abcdPattern' || tool === 'flagMark'
               ? '#089981'
-              : tool === 'cyclicLines'
-                ? '#22D3EE'
-                : '#2962FF',
+              : tool === 'note' || tool === 'priceNote' || tool === 'callout' || tool === 'anchoredText'
+                ? '#131B2E'
+                : tool === 'cyclicLines'
+                  ? '#22D3EE'
+                  : '#2962FF',
     fillOpacity:
       tool === 'measure' || tool === 'dateRange'
         ? 0.16
-        : tool === 'rectangle' ||
+        : tool === 'note' ||
+            tool === 'priceNote' ||
+            tool === 'callout' ||
+            tool === 'comment' ||
+            tool === 'priceLabel' ||
+            tool === 'flagMark'
+          ? 0.94
+          : tool === 'anchoredText'
+            ? 0.86
+            : tool === 'rectangle' ||
             tool === 'rotatedRectangle' ||
             tool === 'circle' ||
             tool === 'ellipse' ||
@@ -996,6 +1041,7 @@ export function getDefaultDrawingStyleForTool(tool: DrawingToolType): Required<
       tool === 'measure' ||
       tool === 'dateRange' ||
       tool === 'text' ||
+      isTextAnnotationTool(tool) ||
       tool === 'rectangle' ||
       tool === 'rotatedRectangle' ||
       tool === 'circle' ||
@@ -1028,6 +1074,8 @@ export function getDefaultDrawingStyleForTool(tool: DrawingToolType): Required<
       tool === 'hline' ||
       tool === 'hray' ||
       tool === 'vline' ||
+      tool === 'priceNote' ||
+      tool === 'priceLabel' ||
       tool === 'longPosition' ||
       tool === 'shortPosition',
     showStats:
@@ -1060,12 +1108,32 @@ export function getDefaultDrawingStyleForTool(tool: DrawingToolType): Required<
     avwapBand2Enabled: true,
     avwapBand3Enabled: false,
     elliottDegree: 'primary' as ElliottWaveDegree,
-    showText: tool === 'text' || tool === 'rectangle',
+    showText:
+      tool === 'text' ||
+      tool === 'anchoredText' ||
+      tool === 'note' ||
+      tool === 'priceNote' ||
+      tool === 'callout' ||
+      tool === 'comment' ||
+      tool === 'priceLabel' ||
+      tool === 'rectangle',
     showInterval: false,
-    textColor: tool === 'text' ? '#E2E8F0' : tool === 'rectangle' ? '#CE93D8' : '#FFFFFF',
-    fontSize: tool === 'text' || tool === 'rectangle' ? 12 : 11,
+    textColor:
+      tool === 'text' || tool === 'note'
+        ? '#E2E8F0'
+        : tool === 'rectangle'
+          ? '#CE93D8'
+          : '#FFFFFF',
+    fontSize: tool === 'anchoredText' ? 13 : isAnyTextTool(tool) || tool === 'rectangle' ? 12 : 11,
     fontFamily: 'Segoe UI' as DrawingFontFamily,
-    fontBold: tool === 'text' || tool === 'measure',
+    fontBold:
+      tool === 'text' ||
+      tool === 'anchoredText' ||
+      tool === 'callout' ||
+      tool === 'comment' ||
+      tool === 'priceLabel' ||
+      tool === 'flagMark' ||
+      tool === 'measure',
     fontItalic: false,
     fontUnderline: false,
     textAlignV: 'top' as DrawingTextAlignV,
@@ -1138,7 +1206,14 @@ export const DRAWING_TOOLS_META: ReadonlyArray<{
   { id: 'arrow', label: 'Arrow', group: 'annotate', pointsRequired: 2, description: 'Directional trend arrow with customizable arrowheads and extensions' },
   { id: 'arrowMarkUp', label: 'Arrow Mark Up', group: 'annotate', pointsRequired: 1, description: 'Single-click bullish upward arrow marker with optional note' },
   { id: 'arrowMarkDown', label: 'Arrow Mark Down', group: 'annotate', pointsRequired: 1, description: 'Single-click bearish downward arrow marker with optional note' },
-  { id: 'text', label: 'Text Note', group: 'annotate', pointsRequired: 1, description: 'Click chart to place text annotation' },
+  { id: 'text', label: 'Text', group: 'annotate', pointsRequired: 1, description: 'Click chart to place anchored time/price text annotation' },
+  { id: 'anchoredText', label: 'Anchored Text', group: 'annotate', pointsRequired: 1, description: 'Screen-pinned note that stays fixed in viewport while panning or zooming' },
+  { id: 'note', label: 'Note', group: 'annotate', pointsRequired: 2, description: '2-point pin marker linked to a styled TradingView note card' },
+  { id: 'priceNote', label: 'Price Note', group: 'annotate', pointsRequired: 2, description: '2-point live price badge linked to an anchor point with optional note' },
+  { id: 'callout', label: 'Callout', group: 'annotate', pointsRequired: 2, description: '2-point pointer tip connected to a speech callout box' },
+  { id: 'comment', label: 'Comment', group: 'annotate', pointsRequired: 1, description: 'Single-click rounded speech bubble comment anchored to a bar/price' },
+  { id: 'priceLabel', label: 'Price Label', group: 'annotate', pointsRequired: 1, description: 'Single-click directional price tag displaying live formatted anchor price' },
+  { id: 'flagMark', label: 'Flag Mark', group: 'annotate', pointsRequired: 1, description: 'Single-click pennant flag marker for highlighting key setups or pivots' },
   { id: 'measure', label: 'Price Range', group: 'annotate', pointsRequired: 2, description: 'Measure price range, percentage, bars, duration, and angle' },
   { id: 'rectangle', label: 'Rectangle', group: 'annotate', pointsRequired: 2, description: 'Draw resizable zone rectangle with optional label & middle line' },
   { id: 'rotatedRectangle', label: 'Rotated Rectangle', group: 'annotate', pointsRequired: 3, description: '3-point tilted rectangular zone anchored along any trend angle' },
@@ -1291,6 +1366,9 @@ export function isDrawingVisibleAtReplayCutoff(
   drawing: Pick<ChartDrawingObject, 'tool' | 'points'>,
   replayCutoffMs: number | null,
 ): boolean {
+  if (drawing.tool === 'anchoredText') {
+    return true;
+  }
   if (replayCutoffMs === null || !Number.isFinite(replayCutoffMs)) {
     return true;
   }

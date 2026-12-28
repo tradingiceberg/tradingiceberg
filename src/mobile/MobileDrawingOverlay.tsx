@@ -79,7 +79,21 @@ type ActiveDragState =
     };
 
 const FIB_RATIOS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
-const SINGLE_TAP_TOOLS = new Set<DrawingToolId>(['hline', 'vline', 'hray', 'text', 'avwap', 'avp', 'adp', 'arrowMarkUp', 'arrowMarkDown']);
+const SINGLE_TAP_TOOLS = new Set<DrawingToolId>([
+  'hline',
+  'vline',
+  'hray',
+  'text',
+  'anchoredText',
+  'comment',
+  'priceLabel',
+  'flagMark',
+  'avwap',
+  'avp',
+  'adp',
+  'arrowMarkUp',
+  'arrowMarkDown',
+]);
 const CANDLE_SNAP_TOOLS = new Set<string>(['vline', 'avwap', 'avp', 'adp', 'frvp', 'frdp', 'frvdt']);
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -134,6 +148,8 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
   const [draggingDrawing, setDraggingDrawing] = useState<ChartDrawingObject | null>(null);
   const [isDragActive, setIsDragActive] = useState(false);
   const [pendingTextPoint, setPendingTextPoint] = useState<ChartPoint | null>(null);
+  const [pendingTextTool, setPendingTextTool] = useState<'text' | 'anchoredText' | 'comment'>('text');
+  const [pendingAnchorRatio, setPendingAnchorRatio] = useState<{ x: number; y: number } | null>(null);
   const [pendingTextValue, setPendingTextValue] = useState('Key Level');
 
   const isBrushDrawingRef = useRef(false);
@@ -481,7 +497,8 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
       return;
     }
 
-    const startPt = toChartPoint(e.clientX, e.clientY, true, !CANDLE_SNAP_TOOLS.has(d.tool));
+    const rawStartPt = toChartPoint(e.clientX, e.clientY, true, !CANDLE_SNAP_TOOLS.has(d.tool));
+    const startPt = rawStartPt ?? (d.tool === 'anchoredText' ? d.points[0] : null);
     if (!startPt) return;
     controller?.setScrollEnabled(false);
     if (svgRef.current) {
@@ -521,6 +538,27 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
 
     let nextPoints: ChartPoint[];
     const usePreciseForDrag = !CANDLE_SNAP_TOOLS.has(drag.origDrawing.tool);
+
+    if (drag.origDrawing.tool === 'anchoredText') {
+      const bounds = controller?.getPlotAreaBounds();
+      const hostRect = svgRef.current?.getBoundingClientRect();
+      const bw = bounds && bounds.width > 0 ? bounds.width : hostRect?.width || 360;
+      const bh = bounds && bounds.height > 0 ? bounds.height : hostRect?.height || 260;
+      const origX = drag.origDrawing.anchorXRatio ?? 0.5;
+      const origY = drag.origDrawing.anchorYRatio ?? 0.25;
+      const nextRatioX = Math.max(0.02, Math.min(0.98, origX + dx / Math.max(1, bw)));
+      const nextRatioY = Math.max(0.02, Math.min(0.98, origY + dy / Math.max(1, bh)));
+      const updatedAnchored: ChartDrawingObject = {
+        ...drag.origDrawing,
+        anchorXRatio: nextRatioX,
+        anchorYRatio: nextRatioY,
+        updatedAtMs: Date.now(),
+      };
+      drag.currentDrawing = updatedAnchored;
+      drag.moved = drag.moved || Math.hypot(dx, dy) >= 2;
+      setDraggingDrawing(updatedAnchored);
+      return;
+    }
 
     if (drag.mode === 'handle') {
       let pt: ChartPoint | null = null;
@@ -688,11 +726,27 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
       return;
     }
 
-    // Single-tap tools (hline, vline, hray, text, avwap, avp, adp, arrowMarkUp, arrowMarkDown)
+    // Single-tap tools (hline, vline, hray, text, anchoredText, comment, priceLabel, flagMark, avwap, avp, adp, arrowMarkUp, arrowMarkDown)
     if (SINGLE_TAP_TOOLS.has(activeTool)) {
-      if (toolType === 'text') {
+      if (toolType === 'text' || toolType === 'anchoredText' || toolType === 'comment') {
+        setPendingTextTool(toolType);
         setPendingTextPoint(pt);
-        setPendingTextValue('Key Level');
+        if (toolType === 'anchoredText') {
+          const bounds = controller?.getPlotAreaBounds();
+          const rect = svgRef.current?.getBoundingClientRect();
+          const localX = rect ? e.clientX - rect.left - (bounds?.left ?? 0) : 0;
+          const localY = rect ? e.clientY - rect.top - (bounds?.top ?? 0) : 0;
+          const bw = bounds && bounds.width > 0 ? bounds.width : rect?.width || 360;
+          const bh = bounds && bounds.height > 0 ? bounds.height : rect?.height || 260;
+          setPendingAnchorRatio({
+            x: Math.max(0.02, Math.min(0.98, localX / Math.max(1, bw))),
+            y: Math.max(0.02, Math.min(0.98, localY / Math.max(1, bh))),
+          });
+          setPendingTextValue('Anchored Note');
+        } else {
+          setPendingAnchorRatio(null);
+          setPendingTextValue(toolType === 'comment' ? 'Comment' : 'Key Level');
+        }
         return;
       }
       commitDrawing(toolType, [pt]);
@@ -781,7 +835,9 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
       return;
     }
 
-    commitDrawing(toolType, [draftPoints[0], pt]);
+    const annotExtra =
+      toolType === 'note' ? { text: 'Note' } : toolType === 'callout' ? { text: 'Callout' } : undefined;
+    commitDrawing(toolType, [draftPoints[0], pt], annotExtra);
   };
 
   const applyDraftMove = (clientX: number, clientY: number) => {
@@ -878,7 +934,9 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
             const isLog = controller?.getPriceScaleState?.().scaleMode === 'logarithmic';
             commitDrawing(toolType, buildDoubleCurvePointsWithControls(draftPoints[0], endPt, isLog));
           } else {
-            commitDrawing(toolType, [draftPoints[0], endPt]);
+            const annotExtra =
+              toolType === 'note' ? { text: 'Note' } : toolType === 'callout' ? { text: 'Callout' } : undefined;
+            commitDrawing(toolType, [draftPoints[0], endPt], annotExtra);
           }
         }
       }
@@ -1298,6 +1356,195 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
               </text>
             </g>
             {isSelected && renderHandle(d, 0, p1.x - 4, p1.y - 5, '#FBBF24')}
+          </g>
+        ),
+      };
+    }
+
+    // 4b. TEXT & ANNOTATIONS SUITE (Anchored Text, Comment, Price Label, Flag Mark, Note, Price Note, Callout)
+    if (d.tool === 'anchoredText') {
+      const rx = Math.max(0.02, Math.min(0.98, d.anchorXRatio ?? 0.5));
+      const ry = Math.max(0.02, Math.min(0.98, d.anchorYRatio ?? 0.25));
+      const ax = bounds.left + rx * bounds.width;
+      const ay = bounds.top + ry * bounds.height;
+      const label = d.text?.trim() || 'Anchored Note';
+      const fSize = d.fontSize ?? 12;
+      const boxW = Math.max(66, label.length * (fSize * 0.62) + 26);
+      const boxH = Math.max(24, fSize + 12);
+      const bx = Math.max(bounds.left + 4, Math.min(bounds.left + bounds.width - boxW - 4, ax - boxW * 0.5));
+      const by = Math.max(bounds.top + 4, Math.min(bounds.top + bounds.height - boxH - 4, ay - boxH * 0.5));
+      return {
+        geom: (
+          <g key={d.id} opacity={opacity} data-testid={`mobile-anchored-text-${d.id}`}>
+            <g
+              onPointerDown={(e) => startBodyDrag(e, d)}
+              style={{ pointerEvents: boxPointerStyle, touchAction: 'none', cursor: 'move' }}
+            >
+              <rect
+                x={bx}
+                y={by}
+                width={boxW}
+                height={boxH}
+                rx={6}
+                fill={d.showFill === false ? 'rgba(0,0,0,0.001)' : d.fillColor || '#131B2E'}
+                fillOpacity={d.showFill === false ? 1 : d.fillOpacity ?? 0.88}
+                stroke={isSelected ? '#FBBF24' : color}
+                strokeWidth={isSelected ? 1.6 : 1.2}
+              />
+              <circle cx={bx + 9} cy={by + boxH * 0.5} r={2.6} fill={color} />
+              <text x={bx + 17} y={by + boxH * 0.5 + 1} fill={d.textColor || '#F8FAFC'} fontSize={fSize} fontWeight={700} dominantBaseline="central">
+                {label}
+              </text>
+            </g>
+            {isSelected && renderHandle(d, 0, bx + boxW * 0.5, by + boxH * 0.5, '#FBBF24')}
+          </g>
+        ),
+      };
+    }
+
+    if (d.tool === 'comment') {
+      const p1 = toSvgPoint(d.points[0].timeSec, d.points[0].price);
+      if (!p1) return null;
+      const labelLines = (d.text?.trim() || 'Comment').split(/\r?\n/).slice(0, 5);
+      const fSize = d.fontSize ?? 12;
+      const lineH = Math.round(fSize * 1.35);
+      const maxChars = Math.max(...labelLines.map((l) => l.length), 6);
+      const boxW = Math.max(60, maxChars * (fSize * 0.62) + 20);
+      const boxH = Math.max(24, labelLines.length * lineH + 10);
+      const flipDown = p1.y - 10 - boxH < bounds.top + 4;
+      const bx = Math.max(bounds.left + 4, Math.min(bounds.left + bounds.width - boxW - 4, p1.x - Math.min(20, boxW * 0.28)));
+      const by = flipDown ? Math.min(bounds.top + bounds.height - boxH - 4, p1.y + 10) : p1.y - 10 - boxH;
+      const clampedX = Math.max(bx + 8, Math.min(bx + boxW - 8, p1.x));
+      const tailL = Math.max(bx + 6, clampedX - 5);
+      const tailR = Math.min(bx + boxW - 6, clampedX + 8);
+      const pathD = flipDown
+        ? `M ${bx + 6} ${by} H ${tailL} L ${p1.x} ${p1.y} L ${tailR} ${by} H ${bx + boxW - 6} Q ${bx + boxW} ${by} ${bx + boxW} ${by + 6} V ${by + boxH - 6} Q ${bx + boxW} ${by + boxH} ${bx + boxW - 6} ${by + boxH} H ${bx + 6} Q ${bx} ${by + boxH} ${bx} ${by + boxH - 6} V ${by + 6} Q ${bx} ${by} ${bx + 6} ${by} Z`
+        : `M ${bx + 6} ${by} H ${bx + boxW - 6} Q ${bx + boxW} ${by} ${bx + boxW} ${by + 6} V ${by + boxH - 6} Q ${bx + boxW} ${by + boxH} ${bx + boxW - 6} ${by + boxH} H ${tailR} L ${p1.x} ${p1.y} L ${tailL} ${by + boxH} H ${bx + 6} Q ${bx} ${by + boxH} ${bx} ${by + boxH - 6} V ${by + 6} Q ${bx} ${by} ${bx + 6} ${by} Z`;
+      return {
+        geom: (
+          <g key={d.id} opacity={opacity} data-testid={`mobile-comment-${d.id}`}>
+            <g onPointerDown={(e) => startBodyDrag(e, d)} style={{ pointerEvents: boxPointerStyle, touchAction: 'none', cursor: 'move' }}>
+              <path d={pathD} fill={d.fillColor || color} fillOpacity={d.fillOpacity ?? 0.92} stroke={isSelected ? '#FBBF24' : color} strokeWidth={isSelected ? 1.6 : 1.1} />
+              <text x={bx + boxW * 0.5} y={by + 5 + lineH * 0.55} fill={d.textColor || '#FFFFFF'} fontSize={fSize} fontWeight={700} textAnchor="middle">
+                {labelLines.map((ln, idx) => (
+                  <tspan key={idx} x={bx + boxW * 0.5} dy={idx === 0 ? 0 : lineH}>
+                    {ln}
+                  </tspan>
+                ))}
+              </text>
+            </g>
+            {isSelected && renderHandle(d, 0, p1.x, p1.y, '#FBBF24')}
+          </g>
+        ),
+      };
+    }
+
+    if (d.tool === 'priceLabel') {
+      const p1 = toSvgPoint(d.points[0].timeSec, d.points[0].price);
+      if (!p1) return null;
+      const pStr = d.points[0].price.toFixed(pricePrecision);
+      const label = d.text?.trim() ? `${pStr} · ${d.text.trim()}` : pStr;
+      const fSize = d.fontSize ?? 11;
+      const tagH = Math.max(22, Math.round(fSize * 1.75));
+      const halfH = tagH * 0.5;
+      const tagW = Math.max(62, label.length * (fSize * 0.62) + 16);
+      const flipLeft = p1.x + 10 + tagW > bounds.left + bounds.width - 6;
+      const poly = flipLeft
+        ? `${p1.x},${p1.y} ${p1.x - 10},${p1.y - halfH} ${p1.x - 10 - tagW},${p1.y - halfH} ${p1.x - 10 - tagW},${p1.y + halfH} ${p1.x - 10},${p1.y + halfH}`
+        : `${p1.x},${p1.y} ${p1.x + 10},${p1.y - halfH} ${p1.x + 10 + tagW},${p1.y - halfH} ${p1.x + 10 + tagW},${p1.y + halfH} ${p1.x + 10},${p1.y + halfH}`;
+      const tx = flipLeft ? p1.x - 10 - tagW * 0.5 : p1.x + 10 + tagW * 0.5;
+      return {
+        geom: (
+          <g key={d.id} opacity={opacity} data-testid={`mobile-price-label-${d.id}`}>
+            <g onPointerDown={(e) => startBodyDrag(e, d)} style={{ pointerEvents: boxPointerStyle, touchAction: 'none', cursor: 'move' }}>
+              <polygon points={poly} fill={d.fillColor || color} fillOpacity={d.fillOpacity ?? 0.96} stroke={isSelected ? '#FBBF24' : color} strokeWidth={isSelected ? 1.6 : 1} />
+              <text x={tx} y={p1.y + 0.5} fill={d.textColor || '#FFFFFF'} fontSize={fSize} fontWeight={700} textAnchor="middle" dominantBaseline="central">
+                {label}
+              </text>
+            </g>
+            {isSelected && renderHandle(d, 0, p1.x, p1.y, '#FBBF24')}
+          </g>
+        ),
+      };
+    }
+
+    if (d.tool === 'flagMark') {
+      const p1 = toSvgPoint(d.points[0].timeSec, d.points[0].price);
+      if (!p1) return null;
+      const topY = p1.y - 28;
+      const poly = `${p1.x},${topY} ${p1.x + 20},${topY + 6.5} ${p1.x},${topY + 13}`;
+      return {
+        geom: (
+          <g key={d.id} opacity={opacity} data-testid={`mobile-flag-mark-${d.id}`}>
+            <g onPointerDown={(e) => startBodyDrag(e, d)} style={{ pointerEvents: boxPointerStyle, touchAction: 'none', cursor: 'move' }}>
+              <rect x={p1.x - 12} y={topY - 6} width={44} height={40} fill="transparent" />
+              <line x1={p1.x} y1={p1.y} x2={p1.x} y2={topY} stroke={color} strokeWidth={Math.max(1.8, strokeWidth)} strokeLinecap="round" />
+              <polygon points={poly} fill={d.fillColor || color} fillOpacity={d.fillOpacity ?? 0.95} stroke={isSelected ? '#FBBF24' : color} strokeWidth={1.2} />
+              {d.text?.trim() && (
+                <text x={p1.x + 24} y={topY + 7} fill={d.textColor || '#FFFFFF'} fontSize={d.fontSize ?? 11} fontWeight={700} dominantBaseline="central">
+                  {d.text.trim()}
+                </text>
+              )}
+            </g>
+            {isSelected && renderHandle(d, 0, p1.x, p1.y, '#FBBF24')}
+          </g>
+        ),
+      };
+    }
+
+    if ((d.tool === 'note' || d.tool === 'priceNote' || d.tool === 'callout') && d.points.length >= 2) {
+      const p1 = toSvgPoint(d.points[0].timeSec, d.points[0].price);
+      const p2 = toSvgPoint(d.points[1].timeSec, d.points[1].price);
+      if (!p1 || !p2) return null;
+      const fSize = d.fontSize ?? 11;
+      const priceHeader = d.tool === 'priceNote' ? d.points[0].price.toFixed(pricePrecision) : '';
+      const bodyTxt = d.text?.trim() || (d.tool === 'callout' ? 'Callout' : d.tool === 'note' ? 'Note' : '');
+      const longest = Math.max(priceHeader.length, bodyTxt.length);
+      const boxW = Math.max(66, longest * (fSize * 0.64) + 20);
+      const boxH = d.tool === 'priceNote' && bodyTxt ? fSize * 2 + 22 : Math.max(24, fSize + 14);
+      const bx = p2.x - boxW * 0.5;
+      const by = p2.y - boxH * 0.5;
+      const dx = p1.x - p2.x;
+      const dy = p1.y - p2.y;
+      const dist = Math.hypot(dx, dy);
+      const tailPoly =
+        d.tool === 'callout' && dist > 12
+          ? `${p1.x},${p1.y} ${p2.x - (dy / dist) * 6},${p2.y + (dx / dist) * 6} ${p2.x + (dy / dist) * 6},${p2.y - (dx / dist) * 6}`
+          : null;
+      return {
+        geom: (
+          <g key={d.id} opacity={opacity} data-testid={`mobile-${d.tool}-${d.id}`}>
+            <g onPointerDown={(e) => startBodyDrag(e, d)} style={{ pointerEvents: boxPointerStyle, touchAction: 'none', cursor: 'move' }}>
+              <line x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke="transparent" strokeWidth={24} />
+              {tailPoly ? (
+                <polygon points={tailPoly} fill={d.fillColor || '#131B2E'} fillOpacity={d.fillOpacity ?? 0.92} stroke={isSelected ? '#FBBF24' : color} strokeWidth={1.3} />
+              ) : (
+                <>
+                  <line x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke={color} strokeWidth={1.5} strokeDasharray={dashArray} />
+                  <circle cx={p1.x} cy={p1.y} r={4} fill={color} />
+                </>
+              )}
+              <rect x={bx} y={by} width={boxW} height={boxH} rx={6} fill={d.fillColor || '#131B2E'} fillOpacity={d.fillOpacity ?? 0.94} stroke={isSelected ? '#FBBF24' : color} strokeWidth={isSelected ? 1.6 : 1.3} />
+              {d.tool === 'priceNote' ? (
+                <>
+                  <rect x={bx + 1} y={by + 1} width={boxW - 2} height={20} rx={5} fill={color} fillOpacity={0.92} />
+                  <text x={bx + boxW * 0.5} y={by + 11.5} fill="#FFFFFF" fontSize={fSize} fontWeight={700} textAnchor="middle" dominantBaseline="central">
+                    {priceHeader}
+                  </text>
+                  {bodyTxt && (
+                    <text x={bx + boxW * 0.5} y={by + 20 + (boxH - 20) * 0.5} fill={d.textColor || '#F8FAFC'} fontSize={fSize} fontWeight={600} textAnchor="middle" dominantBaseline="central">
+                      {bodyTxt}
+                    </text>
+                  )}
+                </>
+              ) : (
+                <text x={bx + boxW * 0.5} y={by + boxH * 0.5 + 0.5} fill={d.textColor || '#FFFFFF'} fontSize={fSize} fontWeight={700} textAnchor="middle" dominantBaseline="central">
+                  {bodyTxt}
+                </text>
+              )}
+            </g>
+            {isSelected && renderHandle(d, 0, p1.x, p1.y, '#FBBF24')}
+            {isSelected && renderHandle(d, 1, p2.x, p2.y, '#FBBF24')}
           </g>
         ),
       };
@@ -2997,9 +3244,15 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
               ev.preventDefault();
               const trimmed = pendingTextValue.trim();
               if (trimmed) {
-                commitDrawing('text', [pendingTextPoint], { text: trimmed });
+                commitDrawing(pendingTextTool, [pendingTextPoint], {
+                  text: trimmed,
+                  ...(pendingTextTool === 'anchoredText' && pendingAnchorRatio
+                    ? { anchorXRatio: pendingAnchorRatio.x, anchorYRatio: pendingAnchorRatio.y }
+                    : {}),
+                });
               }
               setPendingTextPoint(null);
+              setPendingAnchorRatio(null);
             }}
             style={{
               width: '100%',

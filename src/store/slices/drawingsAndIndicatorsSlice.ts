@@ -294,11 +294,21 @@ export const createDrawingsAndIndicatorsSlice = (set: StoreSet): DrawingsAndIndi
           if (d.id !== drawingId) return d;
           const nextTool =
             partial.tool && ALLOWED_DRAWING_TOOLS.has(partial.tool) ? partial.tool : d.tool;
+          const nextAnchorX =
+            typeof partial.anchorXRatio === 'number' && Number.isFinite(partial.anchorXRatio)
+              ? Math.max(0.02, Math.min(0.98, partial.anchorXRatio))
+              : undefined;
+          const nextAnchorY =
+            typeof partial.anchorYRatio === 'number' && Number.isFinite(partial.anchorYRatio)
+              ? Math.max(0.02, Math.min(0.98, partial.anchorYRatio))
+              : undefined;
           return {
             ...d,
             ...sanitizeDrawingStyleSettings({ ...d, ...partial }, nextTool),
             tool: nextTool,
             ...(Array.isArray(partial.points) ? { points: partial.points } : {}),
+            ...(nextAnchorX !== undefined ? { anchorXRatio: nextAnchorX } : {}),
+            ...(nextAnchorY !== undefined ? { anchorYRatio: nextAnchorY } : {}),
             updatedAtMs: nextTs,
           };
         }),

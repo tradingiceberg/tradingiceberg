@@ -629,6 +629,64 @@ export const DoubleCurveToolIcon: React.FC<ToolIconProps> = ({ size = 20, stroke
   </svg>
 );
 
+/* TEXT & ANNOTATIONS SUITE (7 NEW TRADINGVIEW TOOLS) */
+export const AnchoredTextToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <path d="M6.5 7.5 H19.5 M13 7.5 V20.5 M10 20.5 H16" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
+    <circle cx="20.5" cy="19.5" r="2.2" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <path d="M20.5 14.5 V17.3 M18 21.5 Q20.5 23.5 23 21.5" stroke="currentColor" strokeWidth={strokeWidth * 0.85} strokeLinecap="round" />
+  </svg>
+);
+
+export const NoteToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <rect x="6" y="5.5" width="16" height="12.5" rx="2" stroke="currentColor" strokeWidth={strokeWidth} />
+    <path d="M9.5 10 H18.5 M9.5 13.5 H15.5" stroke="currentColor" strokeWidth={strokeWidth * 0.9} strokeLinecap="round" />
+    <path d="M11 18 L8 22.5" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
+    <circle cx="7.5" cy="23" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+  </svg>
+);
+
+export const PriceNoteToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <rect x="7" y="5.5" width="15.5" height="9.5" rx="2" stroke="currentColor" strokeWidth={strokeWidth} />
+    <path d="M10.5 10.2 H19" stroke="currentColor" strokeWidth={strokeWidth * 0.9} strokeLinecap="round" />
+    <path d="M11.5 15 L7.5 21.5" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
+    <circle cx="7" cy="22" r="1.7" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.95} />
+  </svg>
+);
+
+export const CalloutToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <path d="M8 6.5 H21.5 A1.5 1.5 0 0 1 23 8 V15.5 A1.5 1.5 0 0 1 21.5 17 H14 L7 22.5 L9.5 17 H8 A1.5 1.5 0 0 1 6.5 15.5 V8 A1.5 1.5 0 0 1 8 6.5 Z" stroke="currentColor" strokeWidth={strokeWidth} strokeLinejoin="round" />
+    <path d="M10.5 11.5 H19" stroke="currentColor" strokeWidth={strokeWidth * 0.85} strokeLinecap="round" />
+  </svg>
+);
+
+export const CommentToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <path d="M6.5 7.5 A2 2 0 0 1 8.5 5.5 H19.5 A2 2 0 0 1 21.5 7.5 V15.5 A2 2 0 0 1 19.5 17.5 H12.5 L8.5 22 V17.5 H8.5 A2 2 0 0 1 6.5 15.5 Z" stroke="currentColor" strokeWidth={strokeWidth} strokeLinejoin="round" />
+    <circle cx="11" cy="11.5" r="1" fill="currentColor" />
+    <circle cx="14" cy="11.5" r="1" fill="currentColor" />
+    <circle cx="17" cy="11.5" r="1" fill="currentColor" />
+  </svg>
+);
+
+export const PriceLabelToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <path d="M5.5 14 L10.5 9 H21.5 A1.5 1.5 0 0 1 23 10.5 V17.5 A1.5 1.5 0 0 1 21.5 19 H10.5 Z" stroke="currentColor" strokeWidth={strokeWidth} strokeLinejoin="round" />
+    <circle cx="11.5" cy="14" r="1.2" fill="currentColor" />
+    <path d="M15 14 H19.5" stroke="currentColor" strokeWidth={strokeWidth * 0.9} strokeLinecap="round" />
+  </svg>
+);
+
+export const FlagMarkToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <line x1="8.5" y1="5.5" x2="8.5" y2="23" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
+    <path d="M8.5 6.5 L21.5 10.5 L8.5 15 Z" fill="currentColor" fillOpacity="0.22" stroke="currentColor" strokeWidth={strokeWidth} strokeLinejoin="round" />
+  </svg>
+);
+
 /* TOOL COLLECTIONS */
 export const PRIMARY_DRAWING_TOOLS: readonly DrawingToolItemMeta[] = [
   { id: 'crosshair', label: 'Crosshair', Icon: CrosshairToolIcon },
@@ -702,11 +760,23 @@ export const PATTERN_WAVE_CYCLE_DRAWING_TOOLS: readonly DrawingToolItemMeta[] = 
   { id: 'cyclicLines', label: 'Cyclic Lines', Icon: CyclicLinesToolIcon },
 ];
 
+export const TEXT_ANNOTATION_DRAWING_TOOLS: readonly DrawingToolItemMeta[] = [
+  { id: 'text', label: 'Text', Icon: TextToolIcon },
+  { id: 'anchoredText', label: 'Anchored Text', Icon: AnchoredTextToolIcon },
+  { id: 'note', label: 'Note', Icon: NoteToolIcon },
+  { id: 'priceNote', label: 'Price Note', Icon: PriceNoteToolIcon },
+  { id: 'callout', label: 'Callout', Icon: CalloutToolIcon },
+  { id: 'comment', label: 'Comment', Icon: CommentToolIcon },
+  { id: 'priceLabel', label: 'Price Label', Icon: PriceLabelToolIcon },
+  { id: 'flagMark', label: 'Flag Mark', Icon: FlagMarkToolIcon },
+];
+
 export const ANNOTATION_DRAWING_TOOLS: readonly DrawingToolItemMeta[] = [
   ...FIB_GANN_DRAWING_TOOLS,
   ...PATTERN_WAVE_CYCLE_DRAWING_TOOLS,
   ...ARROW_DRAWING_TOOLS,
   ...GEOMETRIC_SHAPE_DRAWING_TOOLS,
+  ...TEXT_ANNOTATION_DRAWING_TOOLS,
 ];
 
 export const ALL_DRAWING_TOOLS_META_MAP = new Map<string, DrawingToolItemMeta>(

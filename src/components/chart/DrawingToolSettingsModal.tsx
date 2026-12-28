@@ -25,6 +25,7 @@ import {
   getPatternPointLabels,
   isFibOrGannTool,
   isPatternWaveCycleTool,
+  isAnyTextTool,
   resolveDrawingFontStack,
   sanitizeDrawingVisibility,
   type ChartDrawingObject,
@@ -283,7 +284,15 @@ export const DrawingToolSettingsModal: React.FC = () => {
   const fibUnicolor = drawing.fibUnicolor ?? defaults.fibUnicolor ?? false;
   const fibUnicolorColor = drawing.fibUnicolorColor ?? defaults.fibUnicolorColor ?? '#2962FF';
   const elliottDegree: ElliottWaveDegree = drawing.elliottDegree ?? defaults.elliottDegree ?? 'primary';
-  const showText = drawing.tool === 'text' ? true : (drawing.showText ?? defaults.showText);
+  const isTextLikeTool = isAnyTextTool(drawing.tool);
+  const showText =
+    drawing.tool === 'text' ||
+    drawing.tool === 'anchoredText' ||
+    drawing.tool === 'note' ||
+    drawing.tool === 'callout' ||
+    drawing.tool === 'comment'
+      ? true
+      : (drawing.showText ?? defaults.showText);
   const showInterval = drawing.showInterval ?? defaults.showInterval;
   const textColor = drawing.textColor ?? defaults.textColor;
   const fontSize = drawing.fontSize ?? defaults.fontSize;
@@ -321,9 +330,21 @@ export const DrawingToolSettingsModal: React.FC = () => {
 
   const handleResetDefaults = () => {
     resetDrawingToolDefault(drawing.tool);
+    const fallbackText =
+      drawing.tool === 'text' || drawing.tool === 'note'
+        ? drawing.text || 'Note'
+        : drawing.tool === 'anchoredText'
+          ? drawing.text || 'Anchored Note'
+          : drawing.tool === 'callout'
+            ? drawing.text || 'Callout'
+            : drawing.tool === 'comment'
+              ? drawing.text || 'Comment'
+              : drawing.tool === 'priceNote'
+                ? drawing.text || ''
+                : '';
     patch({
       ...defaults,
-      text: drawing.tool === 'text' ? drawing.text || 'Note' : '',
+      text: fallbackText,
       visibility: createDefaultDrawingVisibility(),
     });
   };
@@ -419,11 +440,11 @@ export const DrawingToolSettingsModal: React.FC = () => {
     drawing.tool === 'fibChannel' ||
     drawing.tool === 'gannBox';
   const isExtendableFibTool = isPriceLevelFibTool;
-  const hasLineSection = drawing.tool !== 'text' && !isFibTool;
+  const hasLineSection = drawing.tool !== 'text' && drawing.tool !== 'anchoredText' && !isFibTool;
   const hasFillSection =
     drawing.tool === 'measure' ||
     drawing.tool === 'dateRange' ||
-    drawing.tool === 'text' ||
+    isTextLikeTool ||
     drawing.tool === 'rectangle' ||
     drawing.tool === 'rotatedRectangle' ||
     drawing.tool === 'circle' ||
@@ -951,7 +972,13 @@ export const DrawingToolSettingsModal: React.FC = () => {
               {/* TEXT & LABEL */}
               <div className="dts-group">
                 <div className="dts-group-title">TEXT</div>
-                {drawing.tool !== 'text' && !isFibTool && !isPatternTool && (
+                {drawing.tool !== 'text' &&
+                  drawing.tool !== 'anchoredText' &&
+                  drawing.tool !== 'note' &&
+                  drawing.tool !== 'callout' &&
+                  drawing.tool !== 'comment' &&
+                  !isFibTool &&
+                  !isPatternTool && (
                   <div className="tv-setting-row">
                     <label className="tv-setting-check-label">
                       <input
@@ -1596,7 +1623,52 @@ export const DrawingToolSettingsModal: React.FC = () => {
                 </div>
               )}
 
+              {drawing.tool === 'anchoredText' && (
+                <div className="dts-group">
+                  <div className="dts-group-title">SCREEN ANCHOR (FIXED VIEWPORT)</div>
+                  <div className="tv-setting-row">
+                    <span>Horizontal X (%)</span>
+                    <input
+                      type="number"
+                      min={2}
+                      max={98}
+                      step={1}
+                      className="tv-setting-input"
+                      data-testid="drawing-anchored-x-pct"
+                      value={Math.round((drawing.anchorXRatio ?? 0.5) * 100)}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (Number.isFinite(v)) {
+                          patch({ anchorXRatio: Math.max(0.02, Math.min(0.98, v / 100)) });
+                        }
+                      }}
+                    />
+                  </div>
+                  <div className="tv-setting-row">
+                    <span>Vertical Y (%)</span>
+                    <input
+                      type="number"
+                      min={2}
+                      max={98}
+                      step={1}
+                      className="tv-setting-input"
+                      data-testid="drawing-anchored-y-pct"
+                      value={Math.round((drawing.anchorYRatio ?? 0.25) * 100)}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (Number.isFinite(v)) {
+                          patch({ anchorYRatio: Math.max(0.02, Math.min(0.98, v / 100)) });
+                        }
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
               {(drawing.tool === 'text' ||
+                drawing.tool === 'comment' ||
+                drawing.tool === 'priceLabel' ||
+                drawing.tool === 'flagMark' ||
                 drawing.tool === 'hray' ||
                 drawing.tool === 'arrowMarkUp' ||
                 drawing.tool === 'arrowMarkDown') &&
@@ -1636,6 +1708,9 @@ export const DrawingToolSettingsModal: React.FC = () => {
                 drawing.tool === 'ray' ||
                 drawing.tool === 'arrow' ||
                 drawing.tool === 'arrowMarker' ||
+                drawing.tool === 'note' ||
+                drawing.tool === 'priceNote' ||
+                drawing.tool === 'callout' ||
                 drawing.tool === 'measure' ||
                 drawing.tool === 'dateRange' ||
                 drawing.tool === 'fibRetracement' ||

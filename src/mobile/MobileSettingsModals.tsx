@@ -180,6 +180,13 @@ export const MobileDrawingSettingsModal: React.FC<{
     drawing.tool === 'triangle' ||
     drawing.tool === 'arc' ||
     drawing.tool === 'curve' ||
+    drawing.tool === 'anchoredText' ||
+    drawing.tool === 'note' ||
+    drawing.tool === 'priceNote' ||
+    drawing.tool === 'callout' ||
+    drawing.tool === 'comment' ||
+    drawing.tool === 'priceLabel' ||
+    drawing.tool === 'flagMark' ||
     drawing.tool === 'measure' ||
     drawing.tool === 'dateRange' ||
     drawing.tool === 'longPosition' ||
@@ -202,6 +209,13 @@ export const MobileDrawingSettingsModal: React.FC<{
     drawing.tool === 'gannBox';
   const isTextCapable =
     drawing.tool === 'text' ||
+    drawing.tool === 'anchoredText' ||
+    drawing.tool === 'note' ||
+    drawing.tool === 'priceNote' ||
+    drawing.tool === 'callout' ||
+    drawing.tool === 'comment' ||
+    drawing.tool === 'priceLabel' ||
+    drawing.tool === 'flagMark' ||
     drawing.tool === 'rectangle' ||
     drawing.tool === 'rotatedRectangle' ||
     drawing.tool === 'circle' ||

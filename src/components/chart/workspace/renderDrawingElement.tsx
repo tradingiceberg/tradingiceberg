@@ -5,6 +5,7 @@ import {
   hexToRgba,
   isPatternWaveCycleTool,
   isShapeArrowBrushTool,
+  isTextAnnotationTool,
   resolveDrawingFontStack,
 } from '../../../chart-engine';
 import type { DrawingRenderInput, DrawingRenderContext, DrawingRenderFrame } from './drawingRenderTypes';
@@ -12,6 +13,7 @@ import { renderBasicDrawing } from './renderBasicDrawings';
 import { renderFibGannDrawing } from './renderFibGannDrawings';
 import { renderPatternWaveDrawing } from './renderPatternWaveDrawings';
 import { renderShapeArrowDrawing } from './renderShapeArrowDrawings';
+import { renderTextAnnotationDrawing } from './renderTextAnnotationDrawings';
 import { renderVolumeProfileDrawing } from './renderVolumeProfileDrawings';
 import { renderDeltaProfileDrawing } from './renderDeltaProfileDrawings';
 import { computeRangePriceBounds } from './chartWorkspaceHelpers';
@@ -208,7 +210,19 @@ export function renderDrawingElement(
     // Reference svgTick so React projects freshly on chart zoom/pan
     void svgTick;
 
-    let p0 = controller.pointToCoordinate(drawing.points[0].timeSec, drawing.points[0].price);
+    let p0 =
+      drawing.tool === 'anchoredText'
+        ? {
+            x:
+              typeof drawing.anchorXRatio === 'number' && Number.isFinite(drawing.anchorXRatio)
+                ? Math.max(0.02, Math.min(0.98, drawing.anchorXRatio)) * w
+                : w * 0.5,
+            y:
+              typeof drawing.anchorYRatio === 'number' && Number.isFinite(drawing.anchorYRatio)
+                ? Math.max(0.02, Math.min(0.98, drawing.anchorYRatio)) * h
+                : h * 0.25,
+          }
+        : controller.pointToCoordinate(drawing.points[0].timeSec, drawing.points[0].price);
     if (!p0) {
       const x0 = controller.timeToCoordinate(drawing.points[0].timeSec);
       const y0 = controller.priceToCoordinate(drawing.points[0].price);
@@ -318,13 +332,15 @@ export function renderDrawingElement(
                   drawing.tool !== 'avwap' &&
                   drawing.tool !== 'vline');
               const hit = resolveCanvasPoint(ev.clientX, ev.clientY, true, usePreciseStart, isBrushDraw);
-              if (hit) {
+              if (hit || drawing.tool === 'anchoredText') {
                 setDragMove({
                   drawingId: drawing.id,
                   startClientX: ev.clientX,
                   startClientY: ev.clientY,
-                  startPt: hit.pt,
+                  startPt: hit?.pt ?? drawing.points[0],
                   originalPoints: drawing.points.map((p) => ({ ...p })),
+                  origAnchorXRatio: drawing.anchorXRatio ?? 0.5,
+                  origAnchorYRatio: drawing.anchorYRatio ?? 0.25,
                   moved: false,
                 });
               }
@@ -437,6 +453,9 @@ export function renderDrawingElement(
   }
   if (isShapeArrowBrushTool(drawing.tool)) {
     return renderShapeArrowDrawing(drawing, isDraft, ctx, frame);
+  }
+  if (isTextAnnotationTool(drawing.tool)) {
+    return renderTextAnnotationDrawing(drawing, isDraft, ctx, frame);
   }
   return renderBasicDrawing(drawing, isDraft, ctx, frame);
 }

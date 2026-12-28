@@ -1902,6 +1902,13 @@ export const ALLOWED_DRAWING_TOOLS = new Set<ChartDrawingObject['tool']>([
   'arrowMarkUp',
   'arrowMarkDown',
   'text',
+  'anchoredText',
+  'note',
+  'priceNote',
+  'callout',
+  'comment',
+  'priceLabel',
+  'flagMark',
   'measure',
   'dateRange',
   'rectangle',
@@ -2210,12 +2217,22 @@ export function sanitizeUserDrawings(raw: unknown): ChartDrawingObject[] {
       typeof item.updatedAtMs === 'number' && Number.isFinite(item.updatedAtMs) && item.updatedAtMs > 0
         ? item.updatedAtMs
         : undefined;
+    const anchorXRatio =
+      typeof item.anchorXRatio === 'number' && Number.isFinite(item.anchorXRatio)
+        ? Math.max(0.02, Math.min(0.98, item.anchorXRatio))
+        : undefined;
+    const anchorYRatio =
+      typeof item.anchorYRatio === 'number' && Number.isFinite(item.anchorYRatio)
+        ? Math.max(0.02, Math.min(0.98, item.anchorYRatio))
+        : undefined;
     out.push({
       ...styled,
       id: item.id.trim().slice(0, 80),
       instrumentId: item.instrumentId.trim().toUpperCase(),
       tool,
       points,
+      ...(anchorXRatio !== undefined ? { anchorXRatio } : {}),
+      ...(anchorYRatio !== undefined ? { anchorYRatio } : {}),
       createdAtMs,
       ...(updatedAtMs !== undefined ? { updatedAtMs } : {}),
     });

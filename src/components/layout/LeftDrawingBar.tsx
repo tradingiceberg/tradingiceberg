@@ -1,12 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AnchoredTextToolIcon,
   ArcToolIcon,
   ArrowLineToolIcon,
   ArrowMarkDownToolIcon,
   ArrowMarkerToolIcon,
   ArrowMarkUpToolIcon,
   BrushToolIcon,
+  CalloutToolIcon,
   CircleToolIcon,
+  CommentToolIcon,
   CrosshairToolIcon,
   CursorToolIcon,
   CurveToolIcon,
@@ -18,9 +21,13 @@ import {
   TrendFibExtToolIcon,
   FibChannelToolIcon,
   FibTimeZoneToolIcon,
+  FlagMarkToolIcon,
   GannBoxToolIcon,
   GannFanToolIcon,
   HighlighterToolIcon,
+  NoteToolIcon,
+  PriceLabelToolIcon,
+  PriceNoteToolIcon,
   XabcdPatternToolIcon,
   HeadAndShouldersToolIcon,
   AbcdPatternToolIcon,
@@ -142,6 +149,7 @@ export const LeftDrawingBar: React.FC = () => {
   const [shapesMenuOpen, setShapesMenuOpen] = useState(false);
   const [posMenuOpen, setPosMenuOpen] = useState(false);
   const [brushTextMenuOpen, setBrushTextMenuOpen] = useState(false);
+  const [textMenuOpen, setTextMenuOpen] = useState(false);
   const [iconsMenuOpen, setIconsMenuOpen] = useState(false);
   const [deleteMenuOpen, setDeleteMenuOpen] = useState(false);
 
@@ -153,6 +161,7 @@ export const LeftDrawingBar: React.FC = () => {
   const [lastPosTool, setLastPosTool] = useState<DrawingToolId>('longPosition');
   const [lastShapeTool, setLastShapeTool] = useState<DrawingToolId>('rectangle');
   const [lastBrushTool, setLastBrushTool] = useState<DrawingToolId>('brush');
+  const [lastTextTool, setLastTextTool] = useState<DrawingToolId>('text');
 
   const activeDrawingTool = useAppStore((s) => s.activeDrawingTool);
   const drawModeLocked = useAppStore((s) => s.drawModeLocked);
@@ -281,6 +290,7 @@ export const LeftDrawingBar: React.FC = () => {
     setShapesMenuOpen(false);
     setPosMenuOpen(false);
     setBrushTextMenuOpen(false);
+    setTextMenuOpen(false);
     setIconsMenuOpen(false);
     setDeleteMenuOpen(false);
   };
@@ -436,6 +446,23 @@ export const LeftDrawingBar: React.FC = () => {
   const brushTextAnnotationItems: DrawingToolItemMeta[] = [
     { id: 'text', label: 'Text', Icon: TextToolIcon },
   ];
+
+  // 7. Text & Annotations (Full TradingView Text Suite)
+  const textAnnotationTools: DrawingToolItemMeta[] = [
+    { id: 'text', label: 'Text', Icon: TextToolIcon },
+    { id: 'anchoredText', label: 'Anchored Text', Icon: AnchoredTextToolIcon },
+    { id: 'note', label: 'Note', Icon: NoteToolIcon },
+    { id: 'priceNote', label: 'Price Note', Icon: PriceNoteToolIcon },
+    { id: 'callout', label: 'Callout', Icon: CalloutToolIcon },
+    { id: 'comment', label: 'Comment', Icon: CommentToolIcon },
+    { id: 'priceLabel', label: 'Price Label', Icon: PriceLabelToolIcon },
+    { id: 'flagMark', label: 'Flag Mark', Icon: FlagMarkToolIcon },
+  ];
+  const isTextAnnotationActive = textAnnotationTools.some((t) => t.id === activeDrawingTool);
+  const currentTextTool =
+    textAnnotationTools.find((t) => t.id === (isTextAnnotationActive ? activeDrawingTool : lastTextTool)) ??
+    textAnnotationTools[0];
+  const ActiveTextIcon = currentTextTool.Icon;
 
   // Flyout item renderer with favorite star
   const renderFlyoutList = (
@@ -944,21 +971,59 @@ export const LeftDrawingBar: React.FC = () => {
         )}
       </div>
 
-      {/* 7. Text Annotation */}
-      <div className="tool-btn-wrap">
+      {/* 7. Text & Annotations (Split Flyout: Text, Anchored Text, Note, Price Note, Callout, Comment, Price Label, Flag Mark) */}
+      <div className={`tool-btn-wrap has-submenu ${textMenuOpen ? 'menu-open' : ''}`}>
         <button
           type="button"
-          className={`tool-icon-btn ${activeDrawingTool === 'text' ? 'active' : ''}`}
+          className={`tool-icon-btn ${isTextAnnotationActive ? 'active' : ''}`}
           data-testid="drawing-tool-text"
-          title="Text Annotation"
-          aria-label="Text Annotation"
+          title={currentTextTool.label}
+          aria-label={currentTextTool.label}
           onClick={() => {
             setActiveSticker(null);
-            setActiveDrawingTool('text');
+            setLastTextTool(currentTextTool.id);
+            setActiveDrawingTool(currentTextTool.id);
           }}
         >
-          <TextToolIcon size={ICON_SIZE} strokeWidth={STROKE_WIDTH} />
+          <ActiveTextIcon size={ICON_SIZE} strokeWidth={STROKE_WIDTH} />
         </button>
+        <button
+          type="button"
+          className={`tool-corner-arrow tool-sub-caret ${textMenuOpen ? 'open' : ''}`}
+          data-testid="drawing-tool-text-trigger"
+          title="Text & Annotation tools"
+          aria-label="Text & Annotation Tools Menu"
+          aria-expanded={textMenuOpen}
+          onClick={(e) => {
+            e.stopPropagation();
+            const next = !textMenuOpen;
+            closeAllMenus();
+            setTextMenuOpen(next);
+          }}
+        >
+          <svg width="8" height="8" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+            <path d="M3.2 2 L6.8 5 L3.2 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+
+        {textMenuOpen && (
+          <div
+            className="drawing-flyout-menu"
+            data-testid="drawing-text-menu"
+            style={{ minWidth: 224, maxHeight: 'min(70vh, 420px)', overflowY: 'auto' }}
+          >
+            <div className="popover-section-title">TEXT &amp; ANNOTATIONS</div>
+            {renderFlyoutList(
+              textAnnotationTools,
+              (id) => {
+                setActiveSticker(null);
+                setLastTextTool(id);
+              },
+              'drawing-text-option',
+              'drawing-text-fav',
+            )}
+          </div>
+        )}
       </div>
 
       {/* 8. Icons / Emojis */}

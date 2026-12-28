@@ -43,6 +43,8 @@ export interface DragMoveState {
   startClientY: number;
   startPt: ChartPoint;
   originalPoints: ChartPoint[];
+  origAnchorXRatio?: number;
+  origAnchorYRatio?: number;
   moved: boolean;
 }
 

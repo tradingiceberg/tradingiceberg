@@ -610,6 +610,200 @@ function renderDrawingsOnSnapshotCanvas(
       continue;
     }
 
+    // 3b. TEXT & ANNOTATIONS SUITE (Anchored Text, Comment, Price Label, Flag Mark, Note, Price Note, Callout)
+    if (d.tool === 'anchoredText') {
+      const rx = Math.max(0.02, Math.min(0.98, d.anchorXRatio ?? 0.5));
+      const ry = Math.max(0.02, Math.min(0.98, d.anchorYRatio ?? 0.25));
+      const pW = Math.max(1, plotRight - plotLeft);
+      const pH = Math.max(1, plotBottom - plotTop);
+      const ax = plotLeft + rx * pW;
+      const ay = plotTop + ry * pH;
+      const txt = d.text?.trim() || 'Anchored Note';
+      const fSize = Math.max(10, Math.min(20, d.fontSize || 12));
+      ctx.save();
+      ctx.globalAlpha = opacity;
+      ctx.font = `700 ${fSize}px "Inter", "Segoe UI", sans-serif`;
+      const bw = Math.max(66, Math.ceil(ctx.measureText(txt).width) + 24);
+      const bh = Math.max(24, fSize + 12);
+      const bx = Math.max(plotLeft + 4, Math.min(plotRight - bw - 4, ax - bw * 0.5));
+      const by = Math.max(plotTop + 4, Math.min(plotBottom - bh - 4, ay - bh * 0.5));
+      if (d.showFill !== false) {
+        ctx.fillStyle = d.fillColor || '#131B2E';
+        ctx.globalAlpha = opacity * (d.fillOpacity ?? 0.88);
+        drawRoundedRect(ctx, bx, by, bw, bh, 6);
+        ctx.fill();
+        ctx.globalAlpha = opacity;
+      }
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.2;
+      drawRoundedRect(ctx, bx, by, bw, bh, 6);
+      ctx.stroke();
+      ctx.fillStyle = d.textColor || '#FFFFFF';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(txt, bx + bw * 0.5, by + bh * 0.5);
+      ctx.restore();
+      rendered += 1;
+      continue;
+    }
+
+    if (d.tool === 'comment' || d.tool === 'priceLabel' || d.tool === 'flagMark') {
+      const p0 = pts[0];
+      if (!p0 || p0.x === null || p0.y === null) continue;
+      const fSize = Math.max(10, Math.min(18, d.fontSize || 11));
+      ctx.save();
+      ctx.globalAlpha = opacity;
+      if (d.tool === 'flagMark') {
+        const topY = p0.y - 26;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = Math.max(1.8, lw);
+        ctx.beginPath();
+        ctx.moveTo(p0.x, p0.y);
+        ctx.lineTo(p0.x, topY);
+        ctx.stroke();
+        ctx.fillStyle = d.fillColor || color;
+        ctx.beginPath();
+        ctx.moveTo(p0.x, topY);
+        ctx.lineTo(p0.x + 19, topY + 6.5);
+        ctx.lineTo(p0.x, topY + 13);
+        ctx.closePath();
+        ctx.fill();
+        if (d.text?.trim()) {
+          ctx.font = `700 ${fSize}px "Inter", "Segoe UI", sans-serif`;
+          ctx.fillStyle = d.textColor || '#FFFFFF';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(d.text.trim(), p0.x + 23, topY + 6.5);
+        }
+      } else if (d.tool === 'priceLabel') {
+        const pStr = d.points[0].price.toFixed(pricePrecision);
+        const txt = d.text?.trim() ? `${pStr} · ${d.text.trim()}` : pStr;
+        ctx.font = `700 ${fSize}px "Inter", "Segoe UI", sans-serif`;
+        const tagW = Math.max(60, Math.ceil(ctx.measureText(txt).width) + 16);
+        const halfH = Math.max(11, Math.round(fSize * 0.88));
+        const flip = p0.x + 10 + tagW > plotRight - 6;
+        ctx.fillStyle = d.fillColor || color;
+        ctx.beginPath();
+        ctx.moveTo(p0.x, p0.y);
+        if (flip) {
+          ctx.lineTo(p0.x - 10, p0.y - halfH);
+          ctx.lineTo(p0.x - 10 - tagW, p0.y - halfH);
+          ctx.lineTo(p0.x - 10 - tagW, p0.y + halfH);
+          ctx.lineTo(p0.x - 10, p0.y + halfH);
+        } else {
+          ctx.lineTo(p0.x + 10, p0.y - halfH);
+          ctx.lineTo(p0.x + 10 + tagW, p0.y - halfH);
+          ctx.lineTo(p0.x + 10 + tagW, p0.y + halfH);
+          ctx.lineTo(p0.x + 10, p0.y + halfH);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = d.textColor || '#FFFFFF';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(txt, flip ? p0.x - 10 - tagW * 0.5 : p0.x + 10 + tagW * 0.5, p0.y);
+      } else {
+        const txt = d.text?.trim() || 'Comment';
+        ctx.font = `700 ${fSize}px "Inter", "Segoe UI", sans-serif`;
+        const bw = Math.max(60, Math.ceil(ctx.measureText(txt).width) + 20);
+        const bh = Math.max(22, fSize + 12);
+        const bx = p0.x - Math.min(20, bw * 0.28);
+        const by = p0.y - 10 - bh;
+        ctx.fillStyle = d.fillColor || color;
+        drawRoundedRect(ctx, bx, by, bw, bh, 6);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(p0.x, p0.y);
+        ctx.lineTo(Math.max(bx + 6, p0.x - 5), by + bh);
+        ctx.lineTo(Math.min(bx + bw - 6, p0.x + 8), by + bh);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = d.textColor || '#FFFFFF';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(txt, bx + bw * 0.5, by + bh * 0.5);
+      }
+      ctx.restore();
+      rendered += 1;
+      continue;
+    }
+
+    if ((d.tool === 'note' || d.tool === 'priceNote' || d.tool === 'callout') && pts.length >= 2) {
+      const p0 = pts[0];
+      const p1 = pts[1];
+      if (!p0 || !p1 || p0.x === null || p0.y === null || p1.x === null || p1.y === null) continue;
+      const fSize = Math.max(10, Math.min(18, d.fontSize || 11));
+      const lineH = Math.round(fSize * 1.35);
+      const pHeader = d.tool === 'priceNote' ? d.points[0].price.toFixed(pricePrecision) : '';
+      const rawBody = d.text?.trim() || (d.tool === 'callout' ? 'Callout' : d.tool === 'note' ? 'Note' : '');
+      const bodyLines = rawBody ? rawBody.split(/\r?\n/).slice(0, 6) : [];
+      ctx.save();
+      ctx.globalAlpha = opacity;
+      ctx.font = `700 ${fSize}px "Inter", "Segoe UI", sans-serif`;
+      const maxLineW = Math.max(
+        pHeader ? Math.ceil(ctx.measureText(pHeader).width) : 0,
+        ...bodyLines.map((ln) => Math.ceil(ctx.measureText(ln).width)),
+      );
+      const bw = Math.max(68, maxLineW + 22);
+      const pillH = d.tool === 'priceNote' ? Math.max(20, fSize + 10) : 0;
+      const bodyH = bodyLines.length > 0 ? bodyLines.length * lineH + 10 : 0;
+      const bh = Math.max(24, pillH + bodyH);
+      const bx = p1.x - bw * 0.5;
+      const by = p1.y - bh * 0.5;
+      const dx = p0.x - p1.x;
+      const dy = p0.y - p1.y;
+      const dist = Math.hypot(dx, dy);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.4;
+      if (d.tool === 'callout' && dist > 12) {
+        const nx = -dy / dist;
+        const ny = dx / dist;
+        ctx.fillStyle = d.fillColor || '#131B2E';
+        ctx.beginPath();
+        ctx.moveTo(p0.x, p0.y);
+        ctx.lineTo(p1.x + nx * 7, p1.y + ny * 7);
+        ctx.lineTo(p1.x - nx * 7, p1.y - ny * 7);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(p0.x, p0.y);
+        ctx.lineTo(p1.x, p1.y);
+        ctx.stroke();
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(p0.x, p0.y, 3.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = d.fillColor || '#131B2E';
+      drawRoundedRect(ctx, bx, by, bw, bh, 6);
+      ctx.fill();
+      ctx.stroke();
+      if (d.tool === 'priceNote') {
+        ctx.fillStyle = color;
+        drawRoundedRect(ctx, bx + 1, by + 1, bw - 2, pillH - (bodyLines.length > 0 ? 1 : 2), 5);
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(pHeader, p1.x, by + pillH * 0.5);
+      }
+      if (bodyLines.length > 0) {
+        const textCenterX = p1.x;
+        ctx.fillStyle = d.textColor || '#FFFFFF';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const startY = by + pillH + 5 + lineH * 0.5;
+        for (let idx = 0; idx < bodyLines.length; idx += 1) {
+          ctx.fillText(bodyLines[idx], textCenterX, startY + idx * lineH);
+        }
+      }
+      ctx.restore();
+      rendered += 1;
+      continue;
+    }
+
     // 4. ANCHORED VWAP
     if (d.tool === 'avwap') {
       const avwapColor = d.color || '#F472B6';

@@ -20,6 +20,7 @@ import {
   getDefaultDrawingStyleForTool,
   isFibOrGannTool,
   isPatternWaveCycleTool,
+  isAnyTextTool,
   type ChartDrawingObject,
   type DrawingLineStyle,
 } from '../../chart-engine';
@@ -215,10 +216,11 @@ export const DrawingQuickToolbar: React.FC<DrawingQuickToolbarProps> = ({
         })
       : null;
   const isPatternTool = isPatternWaveCycleTool(drawing.tool);
+  const isTextLikeTool = isAnyTextTool(drawing.tool);
   const hasFillControl =
     drawing.tool === 'measure' ||
     drawing.tool === 'dateRange' ||
-    drawing.tool === 'text' ||
+    isTextLikeTool ||
     drawing.tool === 'rectangle' ||
     drawing.tool === 'rotatedRectangle' ||
     drawing.tool === 'circle' ||
@@ -236,9 +238,9 @@ export const DrawingQuickToolbar: React.FC<DrawingQuickToolbarProps> = ({
     isFibTool;
   const hasTextBgControl = drawing.tool === 'measure' || drawing.tool === 'dateRange';
   const hasStrokeColorControl = !isProfileTool;
-  const hasLineControls = drawing.tool !== 'text' && !isProfileTool;
+  const hasLineControls = drawing.tool !== 'text' && drawing.tool !== 'anchoredText' && !isProfileTool;
   const hasTextColorControl =
-    drawing.tool === 'text' ||
+    isTextLikeTool ||
     drawing.tool === 'measure' ||
     drawing.tool === 'dateRange' ||
     drawing.tool === 'rectangle' ||
