@@ -19,6 +19,14 @@ import {
 import { buildChartSeriesForType, usesLogicalOrderflowTimeMap } from '../../chart-engine/chart-type-switcher';
 import {
   DEFAULT_FIB_LEVELS,
+  clipLineSegmentToRect,
+  clipRayToRect,
+  cloneDefaultGannTimeLevels,
+  cloneDefaultLevelsForTool,
+  computeFibChannelPrices,
+  computeFibLevelPrice,
+  computeTrendFibExtPrice,
+  formatGannFanRatioLabel,
   isDrawingVisibleAtReplayCutoff,
   isDrawingVisibleOnTimeframe,
 } from '../../chart-engine/drawing-tools';
@@ -2382,7 +2390,7 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
                   if (d.tool === 'fibRetracement') {
                     const pStart = d.points[0].price;
                     const pEnd = d.points[1].price;
-                    const diff = pStart - pEnd;
+                    const isLogS = activeS.priceScale().options().mode === PriceScaleMode.Logarithmic;
                     const levels = (d.fibLevels && d.fibLevels.length > 0 ? d.fibLevels : DEFAULT_FIB_LEVELS).filter(
                       (lvl) => lvl.enabled,
                     );
@@ -2401,8 +2409,10 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
                           strokeDasharray="3 3"
                         />
                         {levels.map((lvl) => {
-                          const ratio = d.fibReverse ? 1 - lvl.ratio : lvl.ratio;
-                          const lvlPrice = pEnd + diff * ratio;
+                          const lvlPrice = d.fibReverse
+                            ? computeFibLevelPrice(pStart, pEnd, lvl.ratio, isLogS)
+                            : computeFibLevelPrice(pEnd, pStart, lvl.ratio, isLogS);
+                          if (lvlPrice === null) return null;
                           const ly = activeS.priceToCoordinate(lvlPrice);
                           if (ly === null || !Number.isFinite(ly)) return null;
                           const lvlColor = d.fibUnicolor ? d.fibUnicolorColor || col : lvl.color;
@@ -2440,6 +2450,178 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
                         })}
                       </g>
                     );
+                  }
+
+                  if (
+                    d.tool === 'trendFibExtension' ||
+                    d.tool === 'fibChannel' ||
+                    d.tool === 'gannBox' ||
+                    d.tool === 'fibTimeZone' ||
+                    d.tool === 'gannFan'
+                  ) {
+                    const isLogS = activeS.priceScale().options().mode === PriceScaleMode.Logarithmic;
+                    const levels = (
+                      d.fibLevels && d.fibLevels.length > 0 ? d.fibLevels : cloneDefaultLevelsForTool(d.tool)
+                    ).filter((lvl) => lvl.enabled);
+                    const isRev = Boolean(d.fibReverse);
+
+                    if (d.tool === 'trendFibExtension' && d.points.length >= 3) {
+                      const x3 = resolveX(d.points[2].timeSec);
+                      const y3 = activeS.priceToCoordinate(d.points[2].price);
+                      if (x3 === null || y3 === null) return null;
+                      const lx = d.extendLeft ? 0 : x3;
+                      const rx = d.extendRight !== false ? plotW : Math.max(x3 + 80, x2);
+                      return (
+                        <g key={d.id}>
+                          <polyline
+                            points={`${x1},${y1} ${x2},${y2} ${x3},${y3}`}
+                            fill="none"
+                            stroke={col}
+                            strokeOpacity={0.5}
+                            strokeWidth={1}
+                            strokeDasharray="3 3"
+                          />
+                          {levels.map((lvl) => {
+                            const pr = computeTrendFibExtPrice(
+                              d.points[0].price,
+                              d.points[1].price,
+                              d.points[2].price,
+                              lvl.ratio,
+                              isRev,
+                              isLogS,
+                            );
+                            if (pr === null) return null;
+                            const ly = activeS.priceToCoordinate(pr);
+                            if (ly === null || !Number.isFinite(ly)) return null;
+                            const c = d.fibUnicolor ? d.fibUnicolorColor || col : lvl.color;
+                            return (
+                              <g key={lvl.id}>
+                                <line x1={lx} x2={rx} y1={ly} y2={ly} stroke={c} strokeOpacity={strokeOp * 0.9} strokeWidth={lvl.lineWidth || 1} />
+                                {d.fibShowLevels !== false && (
+                                  <text x={Math.max(4, lx + 4)} y={ly - 2} fill={c} fontSize={9} fontWeight={600}>
+                                    {lvl.ratio}
+                                  </text>
+                                )}
+                              </g>
+                            );
+                          })}
+                        </g>
+                      );
+                    }
+
+                    if (d.tool === 'fibChannel' && d.points.length >= 3) {
+                      return (
+                        <g key={d.id}>
+                          {levels.map((lvl) => {
+                            const prices = computeFibChannelPrices(d.points[0], d.points[1], d.points[2], lvl.ratio, isRev, isLogS);
+                            if (!prices) return null;
+                            const cy0 = activeS.priceToCoordinate(prices.pr0);
+                            const cy1 = activeS.priceToCoordinate(prices.pr1);
+                            if (cy0 === null || cy1 === null) return null;
+                            const seg = clipLineSegmentToRect(x1, cy0, x2, cy1, Boolean(d.extendLeft), Boolean(d.extendRight), -6, -6, plotW + 6, plotH + 6);
+                            if (!seg) return null;
+                            const c = d.fibUnicolor ? d.fibUnicolorColor || col : lvl.color;
+                            return (
+                              <line
+                                key={lvl.id}
+                                x1={seg.sx}
+                                y1={seg.sy}
+                                x2={seg.ex}
+                                y2={seg.ey}
+                                stroke={c}
+                                strokeOpacity={strokeOp * 0.9}
+                                strokeWidth={lvl.lineWidth || 1}
+                              />
+                            );
+                          })}
+                        </g>
+                      );
+                    }
+
+                    if (d.tool === 'gannBox') {
+                      const bxL = Math.min(x1, x2);
+                      const bxR = Math.max(x1, x2);
+                      const byT = Math.min(y1, y2);
+                      const byB = Math.max(y1, y2);
+                      const timeLvls = (
+                        d.gannTimeLevels && d.gannTimeLevels.length > 0 ? d.gannTimeLevels : cloneDefaultGannTimeLevels()
+                      ).filter((lvl) => lvl.enabled);
+                      return (
+                        <g key={d.id}>
+                          {d.showMiddleLine !== false && (
+                            <>
+                              <line x1={bxL} y1={byT} x2={bxR} y2={byB} stroke={col} strokeOpacity={0.45} strokeWidth={1} strokeDasharray="3 3" />
+                              <line x1={bxL} y1={byB} x2={bxR} y2={byT} stroke={col} strokeOpacity={0.45} strokeWidth={1} strokeDasharray="3 3" />
+                            </>
+                          )}
+                          {levels.map((lvl) => {
+                            const pr = isRev
+                              ? computeFibLevelPrice(d.points[0].price, d.points[1].price, lvl.ratio, isLogS)
+                              : computeFibLevelPrice(d.points[1].price, d.points[0].price, lvl.ratio, isLogS);
+                            if (pr === null) return null;
+                            const ly = activeS.priceToCoordinate(pr);
+                            if (ly === null) return null;
+                            const c = d.fibUnicolor ? d.fibUnicolorColor || col : lvl.color;
+                            return <line key={lvl.id} x1={d.extendLeft ? 0 : bxL} x2={d.extendRight ? plotW : bxR} y1={ly} y2={ly} stroke={c} strokeOpacity={strokeOp * 0.9} strokeWidth={lvl.lineWidth || 1} />;
+                          })}
+                          {timeLvls.map((lvl) => {
+                            const tx = bxL + (bxR - bxL) * lvl.ratio;
+                            const c = d.fibUnicolor ? d.fibUnicolorColor || col : lvl.color;
+                            return <line key={lvl.id} x1={tx} x2={tx} y1={byT} y2={byB} stroke={c} strokeOpacity={strokeOp * 0.9} strokeWidth={lvl.lineWidth || 1} />;
+                          })}
+                        </g>
+                      );
+                    }
+
+                    if (d.tool === 'fibTimeZone') {
+                      const rawDx = x2 - x1;
+                      const dx = Math.abs(rawDx) < 0.5 ? (rawDx < 0 ? -1 : 1) : rawDx;
+                      const dir = isRev ? -1 : 1;
+                      return (
+                        <g key={d.id}>
+                          {levels.map((lvl) => {
+                            const tx = x1 + dx * lvl.ratio * dir;
+                            if (tx < -10 || tx > plotW + 10) return null;
+                            const c = d.fibUnicolor ? d.fibUnicolorColor || col : lvl.color;
+                            return (
+                              <g key={lvl.id}>
+                                <line x1={tx} x2={tx} y1={0} y2={plotH} stroke={c} strokeOpacity={strokeOp * 0.9} strokeWidth={lvl.lineWidth || 1} />
+                                {d.fibShowLevels !== false && (
+                                  <text x={tx + 3} y={plotH - 6} fill={c} fontSize={9}>
+                                    {lvl.ratio}
+                                  </text>
+                                )}
+                              </g>
+                            );
+                          })}
+                        </g>
+                      );
+                    }
+
+                    if (d.tool === 'gannFan') {
+                      const dx = x2 - x1;
+                      const dy = (y2 - y1) * (isRev ? -1 : 1);
+                      return (
+                        <g key={d.id}>
+                          {levels.map((lvl) => {
+                            if (lvl.ratio <= 0) return null;
+                            const seg = clipRayToRect(x1, y1, dx, dy * lvl.ratio, -4, -4, plotW + 4, plotH + 4);
+                            if (!seg) return null;
+                            const c = d.fibUnicolor ? d.fibUnicolorColor || col : lvl.color;
+                            return (
+                              <g key={lvl.id}>
+                                <line x1={seg.sx} y1={seg.sy} x2={seg.ex} y2={seg.ey} stroke={c} strokeOpacity={strokeOp * 0.9} strokeWidth={lvl.lineWidth || 1} />
+                                {d.fibShowLevels !== false && (
+                                  <text x={seg.sx + (seg.ex - seg.sx) * 0.78} y={seg.sy + (seg.ey - seg.sy) * 0.78 - 3} fill={c} fontSize={8.5}>
+                                    {formatGannFanRatioLabel(lvl.ratio)}
+                                  </text>
+                                )}
+                              </g>
+                            );
+                          })}
+                        </g>
+                      );
+                    }
                   }
 
                   if (d.tool === 'longPosition' || d.tool === 'shortPosition') {

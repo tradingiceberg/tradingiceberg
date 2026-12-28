@@ -18,7 +18,11 @@ import {
   X,
 } from 'lucide-react';
 import { DEFAULT_CHART_SETTINGS } from '../chart-engine/chart-settings';
-import type { ChartDrawingObject, DrawingLineStyle } from '../chart-engine/drawing-tools';
+import {
+  isFibOrGannTool,
+  type ChartDrawingObject,
+  type DrawingLineStyle,
+} from '../chart-engine/drawing-tools';
 import { ALERT_SOUND_OPTIONS, alertAudioManager, normalizeAlertSoundType } from '../utils/alert-audio';
 import type {
   AlertSoundType,
@@ -161,14 +165,22 @@ export const MobileDrawingSettingsModal: React.FC<{
   const lineStyle: DrawingLineStyle = drawing.lineStyle || 'solid';
   const opacity = drawing.opacity ?? 1;
 
+  const isFibTool = isFibOrGannTool(drawing.tool);
   const isZoneTool =
     drawing.tool === 'rectangle' ||
     drawing.tool === 'measure' ||
     drawing.tool === 'dateRange' ||
     drawing.tool === 'longPosition' ||
-    drawing.tool === 'shortPosition';
+    drawing.tool === 'shortPosition' ||
+    isFibTool;
   const isExtendTool =
-    drawing.tool === 'trendline' || drawing.tool === 'ray' || drawing.tool === 'hray';
+    drawing.tool === 'trendline' ||
+    drawing.tool === 'ray' ||
+    drawing.tool === 'hray' ||
+    drawing.tool === 'fibRetracement' ||
+    drawing.tool === 'trendFibExtension' ||
+    drawing.tool === 'fibChannel' ||
+    drawing.tool === 'gannBox';
   const isTextCapable = drawing.tool === 'text' || drawing.tool === 'rectangle';
 
   const patch = (partial: Partial<ChartDrawingObject>) => {
@@ -634,6 +646,134 @@ export const MobileDrawingSettingsModal: React.FC<{
                 />
               </>
             )}
+          </div>
+        )}
+
+        {/* Fib & Gann Quick Customization (Reverse, Unicolor, Labels, Diagonals) */}
+        {isFibTool && (
+          <div
+            data-testid="mobile-fib-gann-controls"
+            style={{
+              padding: '8px 10px',
+              borderRadius: 9,
+              backgroundColor: P.inputBg,
+              border: `1px solid ${P.border}`,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}
+          >
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              <button
+                type="button"
+                data-testid="mobile-fib-reverse-btn"
+                onClick={() => patch({ fibReverse: !drawing.fibReverse })}
+                style={{
+                  padding: '5px 9px',
+                  borderRadius: 7,
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  border: `1px solid ${drawing.fibReverse ? P.accent : P.borderStrong}`,
+                  backgroundColor: drawing.fibReverse ? P.accentSoft : P.surfaceAlt,
+                  color: drawing.fibReverse ? P.accentText : P.text,
+                  cursor: 'pointer',
+                }}
+              >
+                Reverse
+              </button>
+              <button
+                type="button"
+                data-testid="mobile-fib-levels-btn"
+                onClick={() => patch({ fibShowLevels: drawing.fibShowLevels === false })}
+                style={{
+                  padding: '5px 9px',
+                  borderRadius: 7,
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  border: `1px solid ${drawing.fibShowLevels !== false ? P.accent : P.borderStrong}`,
+                  backgroundColor: drawing.fibShowLevels !== false ? P.accentSoft : P.surfaceAlt,
+                  color: drawing.fibShowLevels !== false ? P.accentText : P.text,
+                  cursor: 'pointer',
+                }}
+              >
+                Levels
+              </button>
+              {drawing.tool !== 'fibTimeZone' && drawing.tool !== 'gannFan' && (
+                <>
+                  <button
+                    type="button"
+                    data-testid="mobile-fib-price-btn"
+                    onClick={() => patch({ fibShowPrice: drawing.fibShowPrice === false })}
+                    style={{
+                      padding: '5px 9px',
+                      borderRadius: 7,
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                      border: `1px solid ${drawing.fibShowPrice !== false ? P.accent : P.borderStrong}`,
+                      backgroundColor: drawing.fibShowPrice !== false ? P.accentSoft : P.surfaceAlt,
+                      color: drawing.fibShowPrice !== false ? P.accentText : P.text,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Prices
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="mobile-fib-pct-btn"
+                    onClick={() => patch({ fibShowPercent: !drawing.fibShowPercent })}
+                    style={{
+                      padding: '5px 9px',
+                      borderRadius: 7,
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                      border: `1px solid ${drawing.fibShowPercent ? P.accent : P.borderStrong}`,
+                      backgroundColor: drawing.fibShowPercent ? P.accentSoft : P.surfaceAlt,
+                      color: drawing.fibShowPercent ? P.accentText : P.text,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    %
+                  </button>
+                </>
+              )}
+              {drawing.tool === 'gannBox' && (
+                <button
+                  type="button"
+                  data-testid="mobile-gann-diagonals-btn"
+                  onClick={() => patch({ showMiddleLine: drawing.showMiddleLine === false })}
+                  style={{
+                    padding: '5px 9px',
+                    borderRadius: 7,
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    border: `1px solid ${drawing.showMiddleLine !== false ? P.accent : P.borderStrong}`,
+                    backgroundColor: drawing.showMiddleLine !== false ? P.accentSoft : P.surfaceAlt,
+                    color: drawing.showMiddleLine !== false ? P.accentText : P.text,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Diagonals
+                </button>
+              )}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: P.text }}>
+                <input
+                  type="checkbox"
+                  data-testid="mobile-fib-unicolor-toggle"
+                  checked={Boolean(drawing.fibUnicolor)}
+                  onChange={(e) => patch({ fibUnicolor: e.target.checked })}
+                />
+                <span>Single Color (Unicolor)</span>
+              </label>
+              <input
+                type="color"
+                aria-label="Fib Unicolor"
+                value={safeHexColor(drawing.fibUnicolorColor || color, '#2962FF')}
+                onChange={(e) => patchThrottled({ fibUnicolorColor: e.target.value, fibUnicolor: true })}
+                style={{ width: 26, height: 22, padding: 0, border: 'none', background: 'transparent', cursor: 'pointer' }}
+              />
+            </div>
           </div>
         )}
 

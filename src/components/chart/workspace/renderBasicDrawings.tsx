@@ -2,6 +2,7 @@ import React from 'react';
 import {
   calculateAnchoredVwapSeries,
   cloneDefaultFibLevels,
+  computeFibLevelPrice,
   computeStrokeDashArray,
   hexToRgba,
 } from '../../../chart-engine';
@@ -1814,18 +1815,21 @@ export function renderBasicDrawing(
       const unicolorOn = Boolean(drawing.fibUnicolor ?? defaults.fibUnicolor);
       const unicolorHex = drawing.fibUnicolorColor ?? defaults.fibUnicolorColor ?? '#2962FF';
 
+      const isLogScale = controller.getPriceScaleState?.().scaleMode === 'logarithmic';
       const xLeft = Math.min(p0.x, p1.x);
       const xRight = Math.max(p0.x, p1.x);
-      const lineStartX = extL ? 0 : xLeft;
-      const lineEndX = extR ? w : xRight;
-      const bandWidth = Math.max(8, lineEndX - lineStartX);
+      const rawStartX = extL ? 0 : xLeft;
+      const rawEndX = extR ? w : xRight;
+      const lineStartX = Math.max(-40, Math.min(rawStartX, rawEndX));
+      const lineEndX = Math.min(w + 40, Math.max(rawStartX, rawEndX));
+      const bandWidth = Math.max(0, lineEndX - lineStartX);
 
       const levelItems = activeLevels
         .map((lvl) => {
           const price = isRev
-            ? pt0.price + (pt1.price - pt0.price) * lvl.ratio
-            : pt1.price + (pt0.price - pt1.price) * lvl.ratio;
-          if (!Number.isFinite(price)) return null;
+            ? computeFibLevelPrice(pt0.price, pt1.price, lvl.ratio, isLogScale)
+            : computeFibLevelPrice(pt1.price, pt0.price, lvl.ratio, isLogScale);
+          if (price === null) return null;
           const y = controller.priceToCoordinate(price);
           if (y === null || !Number.isFinite(y)) return null;
           const lvlColor = unicolorOn ? unicolorHex : lvl.color;
@@ -1855,13 +1859,15 @@ export function renderBasicDrawing(
           {...selectHandlers}
           style={{ pointerEvents: drawingsLocked ? 'none' : 'all', cursor: groupCursor }}
         >
-          {/* Shaded bands between adjacent enabled Fibonacci levels */}
+          {/* Shaded bands between adjacent enabled Fibonacci levels (clamped to viewport) */}
           {showBg &&
+            bandWidth > 0 &&
             levelItems.map((curr, idx) => {
               if (idx === 0) return null;
               const prev = levelItems[idx - 1];
-              const bandTop = Math.min(prev.y, curr.y);
-              const bandH = Math.abs(curr.y - prev.y);
+              const bandTop = Math.max(0, Math.min(prev.y, curr.y));
+              const bandBot = Math.min(h, Math.max(prev.y, curr.y));
+              const bandH = bandBot - bandTop;
               if (bandH <= 0.2) return null;
               return (
                 <rect
@@ -1888,8 +1894,9 @@ export function renderBasicDrawing(
             strokeDasharray="4 4"
           />
 
-          {/* Horizontal Fibonacci lines & labels */}
+          {/* Horizontal Fibonacci lines & labels (viewport culled) */}
           {levelItems.map(({ lvl, price, y, color }) => {
+            if (y < -28 || y > h + 28 || bandWidth <= 0) return null;
             const lvlDash = isDraft
               ? '4 4'
               : computeStrokeDashArray(lvl.lineStyle, lvl.lineWidth);

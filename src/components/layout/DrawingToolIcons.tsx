@@ -84,7 +84,7 @@ export const RayToolIcon: React.FC<ToolIconProps> = ({ size = 24, strokeWidth = 
   </svg>
 );
 
-/* 7. Gann & Fibonacci (3-4 parallel lines with alternating dots) */
+/* 7. Gann & Fibonacci Icons (TradingView crisp geometry) */
 export const FibBarsToolIcon: React.FC<ToolIconProps> = ({ size = 24, strokeWidth = 1.25, className }) => (
   <svg {...baseSvgProps(size, strokeWidth, className)}>
     <line x1="3" y1="6" x2="18.5" y2="6" />
@@ -93,6 +93,62 @@ export const FibBarsToolIcon: React.FC<ToolIconProps> = ({ size = 24, strokeWidt
     <line x1="5.5" y1="14" x2="21" y2="14" />
     <circle cx="4.5" cy="14" r="1.8" />
     <line x1="3" y1="18" x2="21" y2="18" />
+  </svg>
+);
+
+export const TrendFibExtToolIcon: React.FC<ToolIconProps> = ({ size = 24, strokeWidth = 1.25, className }) => (
+  <svg {...baseSvgProps(size, strokeWidth, className)}>
+    <polyline points="3.5,17 9.5,6.5 13.5,13" strokeDasharray="2 1.5" />
+    <circle cx="3.5" cy="17" r="1.5" />
+    <circle cx="9.5" cy="6.5" r="1.5" />
+    <circle cx="13.5" cy="13" r="1.5" />
+    <line x1="15" y1="8" x2="21" y2="8" />
+    <line x1="15" y1="13" x2="21" y2="13" />
+    <line x1="15" y1="18" x2="21" y2="18" />
+  </svg>
+);
+
+export const FibChannelToolIcon: React.FC<ToolIconProps> = ({ size = 24, strokeWidth = 1.25, className }) => (
+  <svg {...baseSvgProps(size, strokeWidth, className)}>
+    <line x1="3.5" y1="14.5" x2="15.5" y2="5.5" />
+    <line x1="5.5" y1="17.5" x2="18.5" y2="7.8" />
+    <line x1="8" y1="20" x2="20.5" y2="10.5" />
+    <circle cx="5.5" cy="13" r="1.5" />
+    <circle cx="15.5" cy="5.5" r="1.5" />
+    <circle cx="13.5" cy="15.8" r="1.5" />
+  </svg>
+);
+
+export const FibTimeZoneToolIcon: React.FC<ToolIconProps> = ({ size = 24, strokeWidth = 1.25, className }) => (
+  <svg {...baseSvgProps(size, strokeWidth, className)}>
+    <line x1="4.5" y1="4" x2="4.5" y2="20" />
+    <line x1="8" y1="4" x2="8" y2="20" />
+    <line x1="12.5" y1="4" x2="12.5" y2="20" />
+    <line x1="19" y1="4" x2="19" y2="20" />
+    <circle cx="4.5" cy="15.5" r="1.5" />
+    <circle cx="8" cy="9.5" r="1.5" />
+  </svg>
+);
+
+export const GannBoxToolIcon: React.FC<ToolIconProps> = ({ size = 24, strokeWidth = 1.25, className }) => (
+  <svg {...baseSvgProps(size, strokeWidth, className)}>
+    <rect x="4" y="4" width="16" height="16" rx="0.6" />
+    <line x1="4" y1="12" x2="20" y2="12" />
+    <line x1="12" y1="4" x2="12" y2="20" />
+    <line x1="4" y1="8" x2="20" y2="8" strokeOpacity="0.6" />
+    <line x1="4" y1="16" x2="20" y2="16" strokeOpacity="0.6" />
+    <line x1="4" y1="20" x2="20" y2="4" strokeOpacity="0.65" />
+  </svg>
+);
+
+export const GannFanToolIcon: React.FC<ToolIconProps> = ({ size = 24, strokeWidth = 1.25, className }) => (
+  <svg {...baseSvgProps(size, strokeWidth, className)}>
+    <circle cx="4.5" cy="19.5" r="1.6" />
+    <line x1="5.6" y1="18.4" x2="10" y2="4" />
+    <line x1="5.8" y1="18.2" x2="16" y2="4.5" />
+    <line x1="6" y1="18" x2="20.5" y2="8.5" />
+    <line x1="6" y1="18.8" x2="21" y2="14.5" />
+    <line x1="6.1" y1="19.5" x2="21" y2="19.5" />
   </svg>
 );
 
@@ -424,8 +480,17 @@ export const BRUSH_TEXT_DRAWING_TOOLS: readonly DrawingToolItemMeta[] = [
   { id: 'text', label: 'Text Annotation', Icon: TextToolIcon },
 ];
 
+export const FIB_GANN_DRAWING_TOOLS: readonly DrawingToolItemMeta[] = [
+  { id: 'fibRetracement', label: 'Fib Retracement', Icon: FibBarsToolIcon },
+  { id: 'trendFibExtension', label: 'Trend-Based Fib Extension', Icon: TrendFibExtToolIcon },
+  { id: 'fibChannel', label: 'Fib Channel', Icon: FibChannelToolIcon },
+  { id: 'fibTimeZone', label: 'Fib Time Zone', Icon: FibTimeZoneToolIcon },
+  { id: 'gannBox', label: 'Gann Box', Icon: GannBoxToolIcon },
+  { id: 'gannFan', label: 'Gann Fan', Icon: GannFanToolIcon },
+];
+
 export const ANNOTATION_DRAWING_TOOLS: readonly DrawingToolItemMeta[] = [
-  { id: 'fibRetracement', label: 'Fibonacci Retracement', Icon: FibBarsToolIcon },
+  ...FIB_GANN_DRAWING_TOOLS,
   { id: 'rectangle', label: 'Rectangle', Icon: RectangleToolIcon },
 ];
 

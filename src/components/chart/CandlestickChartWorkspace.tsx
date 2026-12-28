@@ -3414,11 +3414,37 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
     }
 
     if (
+      activeDrawingTool === 'trendFibExtension' ||
+      activeDrawingTool === 'fibChannel'
+    ) {
+      if (draftPoints.length < 2) {
+        setDraftPoints([...draftPoints, hit.pt]);
+        setHoverPoint(hit.pt);
+      } else {
+        const newObj = createDrawingForTool(activeDrawingTool, [
+          draftPoints[0],
+          draftPoints[1],
+          hit.pt,
+        ]);
+        addDrawing(newObj);
+        setSelectedDrawingId(newObj.id);
+        setDraftPoints([]);
+        setHoverPoint(null);
+        draftDragStartRef.current = null;
+        finishActiveDrawing();
+      }
+      return;
+    }
+
+    if (
       activeDrawingTool === 'trendline' ||
       activeDrawingTool === 'ray' ||
       activeDrawingTool === 'measure' ||
       activeDrawingTool === 'dateRange' ||
       activeDrawingTool === 'fibRetracement' ||
+      activeDrawingTool === 'gannBox' ||
+      activeDrawingTool === 'fibTimeZone' ||
+      activeDrawingTool === 'gannFan' ||
       activeDrawingTool === 'rectangle' ||
       activeDrawingTool === 'frvp' ||
       activeDrawingTool === 'frdp' ||
@@ -4463,6 +4489,9 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
         activeDrawingTool === 'measure' ||
         activeDrawingTool === 'dateRange' ||
         activeDrawingTool === 'fibRetracement' ||
+        activeDrawingTool === 'gannBox' ||
+        activeDrawingTool === 'fibTimeZone' ||
+        activeDrawingTool === 'gannFan' ||
         activeDrawingTool === 'rectangle') &&
       draftPoints.length === 1 &&
       draftDragStartRef.current
@@ -4533,6 +4562,9 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
           activeDrawingTool === 'measure' ||
           activeDrawingTool === 'dateRange' ||
           activeDrawingTool === 'fibRetracement' ||
+          activeDrawingTool === 'gannBox' ||
+          activeDrawingTool === 'fibTimeZone' ||
+          activeDrawingTool === 'gannFan' ||
           activeDrawingTool === 'rectangle') &&
         draftPoints.length === 1 &&
         draftDragStartRef.current
@@ -6113,12 +6145,15 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
               INTERACTIVE_DRAWING_TOOLS.has(activeDrawingTool) &&
               renderDrawingElement(
                 {
+                  ...(useAppStore.getState().drawingToolDefaults[activeDrawingTool as DrawingToolType] ?? {}),
                   id: 'draft-preview',
                   tool: activeDrawingTool as ChartDrawingObject['tool'],
                   points:
                     activeDrawingTool === 'brush'
                       ? draftPoints
-                      : activeDrawingTool === 'path'
+                      : activeDrawingTool === 'path' ||
+                          activeDrawingTool === 'trendFibExtension' ||
+                          activeDrawingTool === 'fibChannel'
                         ? hoverPoint
                           ? [...draftPoints, hoverPoint]
                           : draftPoints

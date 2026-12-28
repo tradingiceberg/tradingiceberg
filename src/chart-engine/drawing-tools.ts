@@ -22,6 +22,11 @@ export type DrawingToolId =
   | 'longPosition'
   | 'shortPosition'
   | 'fibRetracement'
+  | 'trendFibExtension'
+  | 'fibChannel'
+  | 'gannBox'
+  | 'fibTimeZone'
+  | 'gannFan'
   | 'frvp'
   | 'avp'
   | 'avwap'
@@ -154,6 +159,322 @@ export function cloneDefaultFibLevels(): FibLevelConfig[] {
   return DEFAULT_FIB_LEVELS.map((lvl) => ({ ...lvl }));
 }
 
+export const DEFAULT_TREND_FIB_EXT_LEVELS: ReadonlyArray<FibLevelConfig> = [
+  { id: 'ext-0', ratio: 0, color: '#94A3B8', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'ext-0.236', ratio: 0.236, color: '#F43F5E', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'ext-0.382', ratio: 0.382, color: '#F59E0B', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'ext-0.5', ratio: 0.5, color: '#22C55E', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'ext-0.618', ratio: 0.618, color: '#10B981', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'ext-0.786', ratio: 0.786, color: '#06B6D4', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'ext-1', ratio: 1, color: '#94A3B8', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'ext-1.272', ratio: 1.272, color: '#84CC16', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'ext-1.414', ratio: 1.414, color: '#F43F5E', lineWidth: 1, lineStyle: 'solid', enabled: false },
+  { id: 'ext-1.618', ratio: 1.618, color: '#2962FF', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'ext-2', ratio: 2, color: '#14B8A6', lineWidth: 1, lineStyle: 'solid', enabled: false },
+  { id: 'ext-2.618', ratio: 2.618, color: '#EF4444', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'ext-3.618', ratio: 3.618, color: '#A855F7', lineWidth: 1, lineStyle: 'solid', enabled: false },
+  { id: 'ext-4.236', ratio: 4.236, color: '#EC4899', lineWidth: 1, lineStyle: 'solid', enabled: false },
+];
+
+export const DEFAULT_FIB_CHANNEL_LEVELS: ReadonlyArray<FibLevelConfig> = [
+  { id: 'fch--0.618', ratio: -0.618, color: '#06B6D4', lineWidth: 1, lineStyle: 'dashed', enabled: false },
+  { id: 'fch--0.236', ratio: -0.236, color: '#F43F5E', lineWidth: 1, lineStyle: 'dashed', enabled: false },
+  { id: 'fch-0', ratio: 0, color: '#94A3B8', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'fch-0.236', ratio: 0.236, color: '#F43F5E', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'fch-0.382', ratio: 0.382, color: '#F59E0B', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'fch-0.5', ratio: 0.5, color: '#22C55E', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'fch-0.618', ratio: 0.618, color: '#10B981', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'fch-0.786', ratio: 0.786, color: '#06B6D4', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'fch-1', ratio: 1, color: '#94A3B8', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'fch-1.618', ratio: 1.618, color: '#2962FF', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'fch-2', ratio: 2, color: '#14B8A6', lineWidth: 1, lineStyle: 'solid', enabled: false },
+  { id: 'fch-2.618', ratio: 2.618, color: '#EF4444', lineWidth: 1, lineStyle: 'solid', enabled: false },
+];
+
+export const DEFAULT_GANN_BOX_PRICE_LEVELS: ReadonlyArray<FibLevelConfig> = [
+  { id: 'gbp-0', ratio: 0, color: '#94A3B8', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'gbp-0.25', ratio: 0.25, color: '#F43F5E', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'gbp-0.382', ratio: 0.382, color: '#F59E0B', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'gbp-0.5', ratio: 0.5, color: '#22C55E', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'gbp-0.618', ratio: 0.618, color: '#10B981', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'gbp-0.75', ratio: 0.75, color: '#06B6D4', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'gbp-1', ratio: 1, color: '#94A3B8', lineWidth: 1, lineStyle: 'solid', enabled: true },
+];
+
+export const DEFAULT_GANN_BOX_TIME_LEVELS: ReadonlyArray<FibLevelConfig> = [
+  { id: 'gbt-0', ratio: 0, color: '#94A3B8', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'gbt-0.25', ratio: 0.25, color: '#F43F5E', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'gbt-0.382', ratio: 0.382, color: '#F59E0B', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'gbt-0.5', ratio: 0.5, color: '#22C55E', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'gbt-0.618', ratio: 0.618, color: '#10B981', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'gbt-0.75', ratio: 0.75, color: '#06B6D4', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'gbt-1', ratio: 1, color: '#94A3B8', lineWidth: 1, lineStyle: 'solid', enabled: true },
+];
+
+export const DEFAULT_FIB_TIME_ZONE_LEVELS: ReadonlyArray<FibLevelConfig> = [
+  { id: 'ftz-0', ratio: 0, color: '#94A3B8', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'ftz-1', ratio: 1, color: '#94A3B8', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'ftz-2', ratio: 2, color: '#F43F5E', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'ftz-3', ratio: 3, color: '#F59E0B', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'ftz-5', ratio: 5, color: '#22C55E', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'ftz-8', ratio: 8, color: '#10B981', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'ftz-13', ratio: 13, color: '#06B6D4', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'ftz-21', ratio: 21, color: '#2962FF', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'ftz-34', ratio: 34, color: '#A855F7', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'ftz-55', ratio: 55, color: '#EC4899', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'ftz-89', ratio: 89, color: '#EF4444', lineWidth: 1, lineStyle: 'solid', enabled: false },
+  { id: 'ftz-144', ratio: 144, color: '#14B8A6', lineWidth: 1, lineStyle: 'solid', enabled: false },
+];
+
+export const DEFAULT_GANN_FAN_LEVELS: ReadonlyArray<FibLevelConfig> = [
+  { id: 'gf-1-8', ratio: 0.125, color: '#F43F5E', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'gf-1-4', ratio: 0.25, color: '#F59E0B', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'gf-1-3', ratio: 0.3333, color: '#84CC16', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'gf-1-2', ratio: 0.5, color: '#22C55E', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'gf-1-1', ratio: 1, color: '#2962FF', lineWidth: 2, lineStyle: 'solid', enabled: true },
+  { id: 'gf-2-1', ratio: 2, color: '#06B6D4', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'gf-3-1', ratio: 3, color: '#38BDF8', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'gf-4-1', ratio: 4, color: '#A855F7', lineWidth: 1, lineStyle: 'solid', enabled: true },
+  { id: 'gf-8-1', ratio: 8, color: '#EC4899', lineWidth: 1, lineStyle: 'solid', enabled: true },
+];
+
+export const FIB_GANN_TOOL_SET = new Set<DrawingToolType>([
+  'fibRetracement',
+  'trendFibExtension',
+  'fibChannel',
+  'gannBox',
+  'fibTimeZone',
+  'gannFan',
+]);
+
+export function isFibOrGannTool(tool: DrawingToolId | string): boolean {
+  return FIB_GANN_TOOL_SET.has(tool as DrawingToolType);
+}
+
+export function formatGannFanRatioLabel(ratio: number): string {
+  if (!Number.isFinite(ratio) || ratio <= 0) return String(ratio);
+  if (Math.abs(ratio - 1) < 1e-3) return '1/1';
+  if (ratio > 1) {
+    const rounded = Math.round(ratio * 10) / 10;
+    return Number.isInteger(rounded) ? `${rounded}/1` : `${rounded}/1`;
+  }
+  const inv = 1 / ratio;
+  const roundedInv = Math.round(inv * 10) / 10;
+  return Number.isInteger(roundedInv) ? `1/${roundedInv}` : `1/${roundedInv}`;
+}
+
+export function cloneDefaultGannTimeLevels(): FibLevelConfig[] {
+  return DEFAULT_GANN_BOX_TIME_LEVELS.map((lvl) => ({ ...lvl }));
+}
+
+export function cloneDefaultLevelsForTool(tool: DrawingToolType): FibLevelConfig[] {
+  if (tool === 'trendFibExtension') return DEFAULT_TREND_FIB_EXT_LEVELS.map((l) => ({ ...l }));
+  if (tool === 'fibChannel') return DEFAULT_FIB_CHANNEL_LEVELS.map((l) => ({ ...l }));
+  if (tool === 'gannBox') return DEFAULT_GANN_BOX_PRICE_LEVELS.map((l) => ({ ...l }));
+  if (tool === 'fibTimeZone') return DEFAULT_FIB_TIME_ZONE_LEVELS.map((l) => ({ ...l }));
+  if (tool === 'gannFan') return DEFAULT_GANN_FAN_LEVELS.map((l) => ({ ...l }));
+  return cloneDefaultFibLevels();
+}
+
+/**
+ * Computes a Fibonacci / Gann price level between `pStart` (ratio 0) and `pEnd` (ratio 1),
+ * automatically using geometric log-space interpolation on Logarithmic charts (TradingView parity).
+ */
+export function computeFibLevelPrice(
+  pStart: number,
+  pEnd: number,
+  ratio: number,
+  isLogScale = false,
+): number | null {
+  if (!Number.isFinite(pStart) || !Number.isFinite(pEnd) || !Number.isFinite(ratio)) return null;
+  if (isLogScale && pStart > 0 && pEnd > 0) {
+    const exp = Math.log(pStart) + (Math.log(pEnd) - Math.log(pStart)) * ratio;
+    if (!Number.isFinite(exp) || Math.abs(exp) > 300) return null;
+    const price = Math.exp(exp);
+    return Number.isFinite(price) && price > 0 ? price : null;
+  }
+  const price = pStart + (pEnd - pStart) * ratio;
+  if (!Number.isFinite(price)) return null;
+  if (isLogScale && price <= 0) return null;
+  return price;
+}
+
+/**
+ * Computes a 3-point Trend-Based Fib Extension level projected from pivot `pC` using swing `pA -> pB`.
+ * Uses exact log-ratio scaling on Logarithmic charts.
+ */
+export function computeTrendFibExtPrice(
+  pA: number,
+  pB: number,
+  pC: number,
+  ratio: number,
+  isReverse = false,
+  isLogScale = false,
+): number | null {
+  if (
+    !Number.isFinite(pA) ||
+    !Number.isFinite(pB) ||
+    !Number.isFinite(pC) ||
+    !Number.isFinite(ratio)
+  ) {
+    return null;
+  }
+  const dir = isReverse ? -1 : 1;
+  if (isLogScale && pA > 0 && pB > 0 && pC > 0) {
+    const exp = Math.log(pC) + dir * (Math.log(pB) - Math.log(pA)) * ratio;
+    if (!Number.isFinite(exp) || Math.abs(exp) > 300) return null;
+    const price = Math.exp(exp);
+    return Number.isFinite(price) && price > 0 ? price : null;
+  }
+  const price = pC + dir * (pB - pA) * ratio;
+  if (!Number.isFinite(price)) return null;
+  if (isLogScale && price <= 0) return null;
+  return price;
+}
+
+/**
+ * Computes the parallel Fib Channel baseline-shifted prices `(pr0, pr1)` at anchor times `pt0.timeSec` and `pt1.timeSec`.
+ * On Logarithmic charts, baseline interpolation and vertical channel offset happen in `ln(price)` space so
+ * all channel lines remain strictly parallel visually across zoom, pan, and timeframe changes.
+ */
+export function computeFibChannelPrices(
+  pt0: ChartPoint,
+  pt1: ChartPoint,
+  pt2: ChartPoint,
+  ratio: number,
+  isReverse = false,
+  isLogScale = false,
+): { pr0: number; pr1: number } | null {
+  if (!Number.isFinite(ratio)) return null;
+  const dt = pt1.timeSec - pt0.timeSec;
+  const dir = isReverse ? -1 : 1;
+
+  if (isLogScale && pt0.price > 0 && pt1.price > 0 && pt2.price > 0) {
+    const ln0 = Math.log(pt0.price);
+    const ln1 = Math.log(pt1.price);
+    const ln2 = Math.log(pt2.price);
+    const lnBaseAtC = Math.abs(dt) > 1e-6 ? ln0 + ((ln1 - ln0) * (pt2.timeSec - pt0.timeSec)) / dt : ln0;
+    const lnOffset = (ln2 - lnBaseAtC) * dir;
+    const e0 = ln0 + lnOffset * ratio;
+    const e1 = ln1 + lnOffset * ratio;
+    if (!Number.isFinite(e0) || !Number.isFinite(e1) || Math.abs(e0) > 300 || Math.abs(e1) > 300) {
+      return null;
+    }
+    const pr0 = Math.exp(e0);
+    const pr1 = Math.exp(e1);
+    return Number.isFinite(pr0) && Number.isFinite(pr1) && pr0 > 0 && pr1 > 0 ? { pr0, pr1 } : null;
+  }
+
+  const basePriceAtC =
+    Math.abs(dt) > 1e-6
+      ? pt0.price + ((pt1.price - pt0.price) * (pt2.timeSec - pt0.timeSec)) / dt
+      : pt0.price;
+  const offsetPrice = (pt2.price - basePriceAtC) * dir;
+  const pr0 = pt0.price + offsetPrice * ratio;
+  const pr1 = pt1.price + offsetPrice * ratio;
+  if (!Number.isFinite(pr0) || !Number.isFinite(pr1)) return null;
+  if (isLogScale && (pr0 <= 0 || pr1 <= 0)) return null;
+  return { pr0, pr1 };
+}
+
+/**
+ * Exact Liang-Barsky parametric clipping of a ray `(x0, y0) + t*(vx, vy)` (`t >= 0`) against `[minX..maxX, minY..maxY]`.
+ * Works cleanly even when the ray apex `(x0, y0)` is scrolled thousands of pixels off-screen!
+ */
+export function clipRayToRect(
+  x0: number,
+  y0: number,
+  vx: number,
+  vy: number,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+): { sx: number; sy: number; ex: number; ey: number } | null {
+  if (!Number.isFinite(x0) || !Number.isFinite(y0) || Math.hypot(vx, vy) < 1e-6) return null;
+  let tMin = 0;
+  let tMax = Number.POSITIVE_INFINITY;
+
+  const clipAxis = (p0: number, d: number, lo: number, hi: number): boolean => {
+    if (Math.abs(d) < 1e-9) {
+      return p0 >= lo && p0 <= hi;
+    }
+    let t1 = (lo - p0) / d;
+    let t2 = (hi - p0) / d;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    if (t1 > tMin) tMin = t1;
+    if (t2 < tMax) tMax = t2;
+    return tMin <= tMax;
+  };
+
+  if (!clipAxis(x0, vx, minX, maxX) || !clipAxis(y0, vy, minY, maxY)) {
+    return null;
+  }
+  if (!Number.isFinite(tMax) || tMax < tMin) return null;
+  return {
+    sx: x0 + vx * tMin,
+    sy: y0 + vy * tMin,
+    ex: x0 + vx * tMax,
+    ey: y0 + vy * tMax,
+  };
+}
+
+/**
+ * Exact Liang-Barsky parametric clipping of a segment `(x0, y0) -> (x1, y1)` with optional
+ * left (`extLeft`) and right (`extRight`) infinite extensions against `[minX..maxX, minY..maxY]`.
+ */
+export function clipLineSegmentToRect(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  extLeft: boolean,
+  extRight: boolean,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+): { sx: number; sy: number; ex: number; ey: number } | null {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  if (!Number.isFinite(dx) || !Number.isFinite(dy) || Math.hypot(dx, dy) < 1e-6) return null;
+
+  const p0IsLeft = x0 <= x1;
+  let tMin = (p0IsLeft ? extLeft : extRight) ? Number.NEGATIVE_INFINITY : 0;
+  let tMax = (p0IsLeft ? extRight : extLeft) ? Number.POSITIVE_INFINITY : 1;
+
+  const clipAxis = (p0: number, d: number, lo: number, hi: number): boolean => {
+    if (Math.abs(d) < 1e-9) {
+      return p0 >= lo && p0 <= hi;
+    }
+    let t1 = (lo - p0) / d;
+    let t2 = (hi - p0) / d;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    if (t1 > tMin) tMin = t1;
+    if (t2 < tMax) tMax = t2;
+    return tMin <= tMax;
+  };
+
+  if (!clipAxis(x0, dx, minX, maxX) || !clipAxis(y0, dy, minY, maxY)) {
+    return null;
+  }
+  if (!Number.isFinite(tMin) || !Number.isFinite(tMax) || tMax < tMin) return null;
+  return {
+    sx: x0 + dx * tMin,
+    sy: y0 + dy * tMin,
+    ex: x0 + dx * tMax,
+    ey: y0 + dy * tMax,
+  };
+}
+
 export interface DrawingStyleSettings {
   color: string;
   opacity?: number;
@@ -186,6 +507,8 @@ export interface DrawingStyleSettings {
   stopFillOpacity?: number;
   infoOpacity?: number;
   fibLevels?: FibLevelConfig[];
+  /** Vertical time quadrant ratios for Gann Box (0, 0.25, 0.382, 0.5, 0.618, 0.75, 1) */
+  gannTimeLevels?: FibLevelConfig[];
   fibShowLevels?: boolean;
   fibShowPrice?: boolean;
   fibShowPercent?: boolean;
@@ -310,6 +633,7 @@ export function getDefaultDrawingStyleForTool(tool: DrawingToolType): Required<
     | 'stopFillOpacity'
     | 'infoOpacity'
     | 'fibLevels'
+    | 'gannTimeLevels'
     | 'fibShowLevels'
     | 'fibShowPrice'
     | 'fibShowPercent'
@@ -350,24 +674,35 @@ export function getDefaultDrawingStyleForTool(tool: DrawingToolType): Required<
     lineWidth: (tool === 'longPosition' || tool === 'shortPosition' ? 1 : 2) as 1 | 2 | 3 | 4,
     lineStyle: 'solid' as DrawingLineStyle,
     fillColor: tool === 'rectangle' ? '#9C27B0' : '#2962FF',
-    fillOpacity: tool === 'measure' || tool === 'dateRange' ? 0.16 : tool === 'rectangle' ? 0.2 : tool === 'fibRetracement' ? 0.16 : tool === 'path' ? 0.14 : 0.22,
+    fillOpacity:
+      tool === 'measure' || tool === 'dateRange'
+        ? 0.16
+        : tool === 'rectangle'
+          ? 0.2
+          : isFibOrGannTool(tool)
+            ? tool === 'gannFan' || tool === 'fibTimeZone'
+              ? 0.1
+              : 0.14
+            : tool === 'path'
+              ? 0.14
+              : 0.22,
     showFill:
       tool === 'measure' ||
       tool === 'dateRange' ||
       tool === 'text' ||
       tool === 'rectangle' ||
-      tool === 'fibRetracement' ||
+      isFibOrGannTool(tool) ||
       tool === 'longPosition' ||
       tool === 'shortPosition',
     textBgColor: '#2962FF',
     textBgOpacity: 1,
     showTextBg: tool === 'measure' || tool === 'dateRange',
     extendLeft: false,
-    extendRight: tool === 'ray' || tool === 'hray',
+    extendRight: tool === 'ray' || tool === 'hray' || tool === 'trendFibExtension',
     extendAll: false,
     extendTop: false,
     extendBottom: false,
-    showMiddleLine: false,
+    showMiddleLine: tool === 'gannBox',
     arrowStart: false,
     arrowEnd: tool === 'path',
     showPriceLabel:
@@ -391,10 +726,11 @@ export function getDefaultDrawingStyleForTool(tool: DrawingToolType): Required<
     stopFillColor: '#F23645',
     stopFillOpacity: 0.2,
     infoOpacity: 0.92,
-    fibLevels: cloneDefaultFibLevels(),
+    fibLevels: cloneDefaultLevelsForTool(tool),
+    gannTimeLevels: cloneDefaultGannTimeLevels(),
     fibShowLevels: true,
-    fibShowPrice: true,
-    fibShowPercent: true,
+    fibShowPrice: tool !== 'fibTimeZone' && tool !== 'gannFan',
+    fibShowPercent: tool === 'fibRetracement' || tool === 'trendFibExtension' || tool === 'fibChannel',
     fibTextPosition: 'right' as DrawingTextAlignH,
     fibReverse: false,
     fibUnicolor: false,
@@ -466,7 +802,7 @@ export const DRAWING_TOOLS_META: ReadonlyArray<{
   id: DrawingToolId;
   label: string;
   group: 'pointer' | 'lines' | 'annotate';
-  pointsRequired: 0 | 1 | 2;
+  pointsRequired: 0 | 1 | 2 | 3;
   description: string;
 }> = [
   { id: 'cursor', label: 'Cursor', group: 'pointer', pointsRequired: 0, description: 'Pan & pointer navigation (crosshair hidden)' },
@@ -485,6 +821,11 @@ export const DRAWING_TOOLS_META: ReadonlyArray<{
   { id: 'longPosition', label: 'Long Position', group: 'annotate', pointsRequired: 1, description: 'Plan long trade entry, target, stop-loss, quantity, and risk/reward' },
   { id: 'shortPosition', label: 'Short Position', group: 'annotate', pointsRequired: 1, description: 'Plan short trade entry, target, stop-loss, quantity, and risk/reward' },
   { id: 'fibRetracement', label: 'Fibonacci Retracement', group: 'annotate', pointsRequired: 2, description: 'Measure key Fibonacci retracement and extension levels with customizable ratios' },
+  { id: 'trendFibExtension', label: 'Trend-Based Fib Extension', group: 'annotate', pointsRequired: 3, description: '3-point Fibonacci trend extension projecting price targets from a retracement pivot' },
+  { id: 'fibChannel', label: 'Fib Channel', group: 'annotate', pointsRequired: 3, description: '3-point parallel Fibonacci channel with customizable ratio bands and extensions' },
+  { id: 'gannBox', label: 'Gann Box', group: 'annotate', pointsRequired: 2, description: 'Price and time quadrant box with customizable Gann ratios, diagonals, and shading' },
+  { id: 'fibTimeZone', label: 'Fib Time Zone', group: 'annotate', pointsRequired: 2, description: 'Vertical Fibonacci time sequence intervals (1, 2, 3, 5, 8, 13, 21, 34, 55...)' },
+  { id: 'gannFan', label: 'Gann Fan', group: 'annotate', pointsRequired: 2, description: 'Classic Gann angular rays (1/8 to 8/1) anchored to a 1x1 trendline vector' },
   { id: 'frvp', label: 'Fixed Range Volume Profile', group: 'annotate', pointsRequired: 2, description: 'Analyze traded order flow volume profile over fixed bar range' },
   { id: 'avp', label: 'Anchored Volume Profile', group: 'annotate', pointsRequired: 1, description: 'Analyze traded volume profile anchored from a specific bar to the latest bar' },
   { id: 'avwap', label: 'Anchored VWAP', group: 'annotate', pointsRequired: 1, description: 'Volume-weighted average price anchored to a bar with optional ±σ bands' },
@@ -680,6 +1021,7 @@ export function extractDrawingStylePayload(d: ChartDrawingObject): Partial<Drawi
     avwapBand2Enabled: d.avwapBand2Enabled,
     avwapBand3Enabled: d.avwapBand3Enabled,
     fibLevels: d.fibLevels ? d.fibLevels.map((lvl) => ({ ...lvl })) : undefined,
+    gannTimeLevels: d.gannTimeLevels ? d.gannTimeLevels.map((lvl) => ({ ...lvl })) : undefined,
     fibShowLevels: d.fibShowLevels,
     fibShowPrice: d.fibShowPrice,
     fibShowPercent: d.fibShowPercent,

@@ -6,6 +6,11 @@ import {
   DateRangeToolIcon,
   DrawLockToolIcon,
   FibBarsToolIcon,
+  TrendFibExtToolIcon,
+  FibChannelToolIcon,
+  FibTimeZoneToolIcon,
+  GannBoxToolIcon,
+  GannFanToolIcon,
   FRVPToolIcon,
   FRVDTToolIcon,
   AVPToolIcon,
@@ -84,13 +89,19 @@ export const LeftDrawingBar: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-      if (e.key.toLowerCase() !== 'l') return;
+      const keyLower = e.key.toLowerCase();
+      if (keyLower !== 'l' && keyLower !== 'f') return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
         return;
       }
       e.preventDefault();
-      toggleLeftBarCollapsed();
+      if (keyLower === 'l') {
+        toggleLeftBarCollapsed();
+      } else if (keyLower === 'f') {
+        setLastFibTool('fibRetracement');
+        useAppStore.getState().setActiveDrawingTool('fibRetracement');
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -99,6 +110,7 @@ export const LeftDrawingBar: React.FC = () => {
   // Active flyout states
   const [crosshairMenuOpen, setCrosshairMenuOpen] = useState(false);
   const [linesMenuOpen, setLinesMenuOpen] = useState(false);
+  const [fibMenuOpen, setFibMenuOpen] = useState(false);
   const [shapesMenuOpen, setShapesMenuOpen] = useState(false);
   const [posMenuOpen, setPosMenuOpen] = useState(false);
   const [brushTextMenuOpen, setBrushTextMenuOpen] = useState(false);
@@ -108,6 +120,7 @@ export const LeftDrawingBar: React.FC = () => {
   // Active tool selections per group
   const [lastCursorTool, setLastCursorTool] = useState<DrawingToolId>('crosshair');
   const [lastLineTool, setLastLineTool] = useState<DrawingToolId>('trendline');
+  const [lastFibTool, setLastFibTool] = useState<DrawingToolId>('fibRetracement');
   const [lastPosTool, setLastPosTool] = useState<DrawingToolId>('longPosition');
   const [lastShapeTool, setLastShapeTool] = useState<DrawingToolId>('rectangle');
 
@@ -233,6 +246,7 @@ export const LeftDrawingBar: React.FC = () => {
   const closeAllMenus = () => {
     setCrosshairMenuOpen(false);
     setLinesMenuOpen(false);
+    setFibMenuOpen(false);
     setShapesMenuOpen(false);
     setPosMenuOpen(false);
     setBrushTextMenuOpen(false);
@@ -288,8 +302,23 @@ export const LeftDrawingBar: React.FC = () => {
   const currentLineTool = lineTools.find((t) => t.id === (isLineActive ? activeDrawingTool : lastLineTool)) ?? lineTools[0];
   const ActiveLineIcon = currentLineTool.Icon;
 
-  // 3. Gann & Fib
-  const isFibActive = activeDrawingTool === 'fibRetracement';
+  // 3. Gann & Fibonacci (Top 6 Pro Suite — TradingView Flyout)
+  const fibTools: DrawingToolItemMeta[] = [
+    { id: 'fibRetracement', label: 'Fib Retracement', Icon: FibBarsToolIcon },
+    { id: 'trendFibExtension', label: 'Trend-Based Fib Extension', Icon: TrendFibExtToolIcon },
+    { id: 'fibChannel', label: 'Fib Channel', Icon: FibChannelToolIcon },
+    { id: 'fibTimeZone', label: 'Fib Time Zone', Icon: FibTimeZoneToolIcon },
+  ];
+  const gannTools: DrawingToolItemMeta[] = [
+    { id: 'gannBox', label: 'Gann Box', Icon: GannBoxToolIcon },
+    { id: 'gannFan', label: 'Gann Fan', Icon: GannFanToolIcon },
+  ];
+  const allFibGannTools: DrawingToolItemMeta[] = [...fibTools, ...gannTools];
+  const isFibActive = allFibGannTools.some((t) => t.id === activeDrawingTool);
+  const currentFibTool =
+    allFibGannTools.find((t) => t.id === (isFibActive ? activeDrawingTool : lastFibTool)) ??
+    fibTools[0];
+  const ActiveFibIcon = currentFibTool.Icon;
 
   // 4. Geometric Shapes
   const shapeTools: DrawingToolItemMeta[] = [
@@ -500,17 +529,35 @@ export const LeftDrawingBar: React.FC = () => {
         )}
       </div>
 
-      {/* 3. Gann & Fibonacci */}
-      <div className="tool-btn-wrap" style={{ position: 'relative' }}>
+      {/* 3. Gann & Fibonacci (Top 6 TradingView-Style Flyout) */}
+      <div className={`tool-btn-wrap has-submenu ${fibMenuOpen ? 'menu-open' : ''}`}>
         <button
           type="button"
           className={`tool-icon-btn ${isFibActive ? 'active' : ''}`}
-          data-testid="drawing-tool-fibRetracement"
-          title="Fibonacci Retracement"
-          aria-label="Fibonacci Retracement"
-          onClick={() => setActiveDrawingTool('fibRetracement')}
+          data-testid={`drawing-tool-${currentFibTool.id}`}
+          title={currentFibTool.id === 'fibRetracement' ? 'Fib Retracement (Alt + F)' : currentFibTool.label}
+          aria-label={currentFibTool.label}
+          onClick={() => setActiveDrawingTool(currentFibTool.id)}
         >
-          <FibBarsToolIcon size={ICON_SIZE} strokeWidth={STROKE_WIDTH} />
+          <ActiveFibIcon size={ICON_SIZE} strokeWidth={STROKE_WIDTH} />
+        </button>
+        <button
+          type="button"
+          className={`tool-corner-arrow tool-sub-caret ${fibMenuOpen ? 'open' : ''}`}
+          data-testid="drawing-tool-fib-trigger"
+          title="More Fibonacci & Gann tools"
+          aria-label="More Fibonacci & Gann tools"
+          aria-expanded={fibMenuOpen}
+          onClick={(e) => {
+            e.stopPropagation();
+            const next = !fibMenuOpen;
+            closeAllMenus();
+            setFibMenuOpen(next);
+          }}
+        >
+          <svg width="8" height="8" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+            <path d="M3.2 2 L6.8 5 L3.2 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
         </button>
         <button
           type="button"
@@ -520,6 +567,51 @@ export const LeftDrawingBar: React.FC = () => {
           onClick={() => toggleFavoriteDrawingTool('fibRetracement')}
           aria-label="Favorite Fibonacci Retracement"
         />
+
+        {fibMenuOpen && (
+          <div className="drawing-flyout-menu" data-testid="drawing-fib-menu" style={{ minWidth: 236 }}>
+            <div className="popover-section-title">FIBONACCI</div>
+            {fibTools.map(({ id, label, Icon }) => {
+              const isFav = favoriteDrawingTools.includes(id);
+              const isSelected = activeDrawingTool === id;
+              return (
+                <div key={id} className={`flyout-item-row ${isSelected ? 'active' : ''}`}>
+                  <button
+                    type="button"
+                    className="flyout-item-main"
+                    data-testid={`drawing-fib-option-${id}`}
+                    onClick={() => {
+                      setLastFibTool(id);
+                      setActiveDrawingTool(id);
+                      closeAllMenus();
+                    }}
+                  >
+                    <Icon size={17} strokeWidth={STROKE_WIDTH} />
+                    <span style={{ flex: 1, textAlign: 'left' }}>{label}</span>
+                    {id === 'fibRetracement' && (
+                      <span style={{ fontSize: 10.5, opacity: 0.55, marginLeft: 8, fontWeight: 500 }}>
+                        Alt + F
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className={`menu-star-btn ${isFav ? 'fav' : ''}`}
+                    data-testid={`drawing-fib-fav-${id}`}
+                    onClick={() => toggleFavoriteDrawingTool(id)}
+                    aria-label={`Favorite ${label}`}
+                  >
+                    <Star size={12} fill={isFav ? 'currentColor' : 'none'} />
+                  </button>
+                </div>
+              );
+            })}
+            <div className="popover-section-title" style={{ marginTop: 6, paddingTop: 6, borderTop: '1px solid var(--border-color, #2a2e39)' }}>
+              GANN
+            </div>
+            {renderFlyoutList(gannTools, (id) => setLastFibTool(id), 'drawing-fib-option', 'drawing-fib-fav')}
+          </div>
+        )}
       </div>
 
       {/* 4. Geometric Shapes (Rectangle / Path) */}

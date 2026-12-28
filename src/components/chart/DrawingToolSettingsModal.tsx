@@ -12,12 +12,15 @@ import {
   X,
 } from 'lucide-react';
 import {
-  cloneDefaultFibLevels,
+  cloneDefaultGannTimeLevels,
+  cloneDefaultLevelsForTool,
   DRAWING_FONT_OPTIONS,
   DRAWING_TOOLS_META,
   DRAWING_VISIBILITY_LIMITS,
   createDefaultDrawingVisibility,
+  formatGannFanRatioLabel,
   getDefaultDrawingStyleForTool,
+  isFibOrGannTool,
   resolveDrawingFontStack,
   sanitizeDrawingVisibility,
   type ChartDrawingObject,
@@ -73,6 +76,7 @@ function extractStylePayload(d: ChartDrawingObject): Partial<DrawingStyleSetting
     avwapBand2Enabled: d.avwapBand2Enabled,
     avwapBand3Enabled: d.avwapBand3Enabled,
     fibLevels: d.fibLevels ? d.fibLevels.map((lvl) => ({ ...lvl })) : undefined,
+    gannTimeLevels: d.gannTimeLevels ? d.gannTimeLevels.map((lvl) => ({ ...lvl })) : undefined,
     fibShowLevels: d.fibShowLevels,
     fibShowPrice: d.fibShowPrice,
     fibShowPercent: d.fibShowPercent,
@@ -94,6 +98,55 @@ function extractStylePayload(d: ChartDrawingObject): Partial<DrawingStyleSetting
     visibility: d.visibility ? sanitizeDrawingVisibility(d.visibility) : undefined,
   };
 }
+
+const RatioNumberInput: React.FC<{
+  value: number;
+  testId: string;
+  onCommit: (nextVal: number) => void;
+}> = ({ value, testId, onCommit }) => {
+  const [draft, setDraft] = useState<string>(String(value));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setDraft(String(value));
+    }
+  }, [value, focused]);
+
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      className="tv-setting-input narrow"
+      style={{ width: 70, minWidth: 70, textAlign: 'center', fontFamily: 'var(--font-ui)' }}
+      data-testid={testId}
+      value={focused ? draft : String(value)}
+      onFocus={() => {
+        setFocused(true);
+        setDraft(String(value));
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        if (raw.trim() === '' || raw === '-' || raw === '.' || raw === '-.') return;
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed)) {
+          onCommit(parsed);
+        }
+      }}
+      onBlur={() => {
+        setFocused(false);
+        const parsed = Number(draft);
+        if (draft.trim() !== '' && Number.isFinite(parsed)) {
+          onCommit(parsed);
+          setDraft(String(parsed));
+        } else {
+          setDraft(String(value));
+        }
+      }}
+    />
+  );
+};
 
 export const DrawingToolSettingsModal: React.FC = () => {
   const editingDrawingId = useAppStore((s) => s.editingDrawingId);
@@ -131,6 +184,10 @@ export const DrawingToolSettingsModal: React.FC = () => {
       snapshotRef.current = {
         ...drawing,
         points: drawing.points.map((p) => ({ ...p })),
+        fibLevels: drawing.fibLevels ? drawing.fibLevels.map((lvl) => ({ ...lvl })) : undefined,
+        gannTimeLevels: drawing.gannTimeLevels
+          ? drawing.gannTimeLevels.map((lvl) => ({ ...lvl }))
+          : undefined,
         visibility: drawing.visibility ? sanitizeDrawingVisibility(drawing.visibility) : undefined,
       };
       setActiveTab('appearance');
@@ -207,7 +264,11 @@ export const DrawingToolSettingsModal: React.FC = () => {
   const infoOpacity = drawing.infoOpacity ?? defaults.infoOpacity ?? 0.92;
   const fibLevels: FibLevelConfig[] = drawing.fibLevels && drawing.fibLevels.length > 0
     ? drawing.fibLevels
-    : cloneDefaultFibLevels();
+    : cloneDefaultLevelsForTool(drawing.tool);
+  const gannTimeLevels: FibLevelConfig[] =
+    drawing.gannTimeLevels && drawing.gannTimeLevels.length > 0
+      ? drawing.gannTimeLevels
+      : cloneDefaultGannTimeLevels();
   const fibShowLevels = drawing.fibShowLevels ?? defaults.fibShowLevels ?? true;
   const fibShowPrice = drawing.fibShowPrice ?? defaults.fibShowPrice ?? true;
   const fibShowPercent = drawing.fibShowPercent ?? defaults.fibShowPercent ?? true;
@@ -342,7 +403,13 @@ export const DrawingToolSettingsModal: React.FC = () => {
   };
 
   const isPositionTool = drawing.tool === 'longPosition' || drawing.tool === 'shortPosition';
-  const isFibTool = drawing.tool === 'fibRetracement';
+  const isFibTool = isFibOrGannTool(drawing.tool);
+  const isPriceLevelFibTool =
+    drawing.tool === 'fibRetracement' ||
+    drawing.tool === 'trendFibExtension' ||
+    drawing.tool === 'fibChannel' ||
+    drawing.tool === 'gannBox';
+  const isExtendableFibTool = isPriceLevelFibTool;
   const hasLineSection = drawing.tool !== 'text' && !isFibTool;
   const hasFillSection =
     drawing.tool === 'measure' ||
@@ -438,7 +505,15 @@ export const DrawingToolSettingsModal: React.FC = () => {
               {isFibTool && (
                 <>
                   <div className="dts-group">
-                    <div className="dts-group-title">ROWS</div>
+                    <div className="dts-group-title">
+                      {drawing.tool === 'gannBox'
+                        ? 'PRICE LEVELS'
+                        : drawing.tool === 'fibTimeZone'
+                          ? 'FIBONACCI TIME ZONES'
+                          : drawing.tool === 'gannFan'
+                            ? 'GANN ANGLES (1/8 – 8/1)'
+                            : 'ROWS'}
+                    </div>
                     <div
                       data-testid="fib-rows-list"
                       style={{
@@ -461,22 +536,30 @@ export const DrawingToolSettingsModal: React.FC = () => {
                             justifyContent: 'space-between',
                           }}
                         >
-                          <input
-                            type="text"
-                            inputMode="decimal"
-                            className="tv-setting-input narrow"
-                            style={{ width: 76, minWidth: 76, textAlign: 'center', fontFamily: 'var(--font-ui)' }}
-                            data-testid={`fib-row-ratio-${lvl.id}`}
-                            value={String(lvl.ratio)}
-                            onChange={(e) => {
-                              const nextRatio = Number(e.target.value);
-                              if (!Number.isFinite(nextRatio)) return;
-                              const next = fibLevels.map((item, i) =>
-                                i === idx ? { ...item, ratio: nextRatio } : item,
-                              );
-                              patch({ fibLevels: next });
-                            }}
-                          />
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                            {drawing.tool === 'gannFan' && (
+                              <span
+                                style={{
+                                  minWidth: 28,
+                                  fontSize: 11,
+                                  fontWeight: 700,
+                                  color: lvl.color,
+                                }}
+                              >
+                                {formatGannFanRatioLabel(lvl.ratio)}
+                              </span>
+                            )}
+                            <RatioNumberInput
+                              testId={`fib-row-ratio-${lvl.id}`}
+                              value={lvl.ratio}
+                              onCommit={(nextRatio) => {
+                                const next = fibLevels.map((item, i) =>
+                                  i === idx ? { ...item, ratio: nextRatio } : item,
+                                );
+                                patch({ fibLevels: next });
+                              }}
+                            />
+                          </div>
                           <select
                             className="tv-setting-select"
                             style={{ minWidth: 68 }}
@@ -518,7 +601,7 @@ export const DrawingToolSettingsModal: React.FC = () => {
                             color={lvl.color}
                             showOpacity={false}
                             testId={`fib-row-color-${lvl.id}`}
-                            ariaLabel={`Fib level ${lvl.ratio} color`}
+                            ariaLabel={`Level ${lvl.ratio} color`}
                             onApply={(hex) => {
                               const next = fibLevels.map((item, i) =>
                                 i === idx ? { ...item, color: hex } : item,
@@ -541,6 +624,105 @@ export const DrawingToolSettingsModal: React.FC = () => {
                       ))}
                     </div>
                   </div>
+
+                  {drawing.tool === 'gannBox' && (
+                    <div className="dts-group">
+                      <div className="dts-group-title">TIME LEVELS</div>
+                      <div
+                        data-testid="gann-time-rows-list"
+                        style={{
+                          maxHeight: 200,
+                          overflowY: 'auto',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 6,
+                          paddingRight: 4,
+                        }}
+                      >
+                        {gannTimeLevels.map((lvl, idx) => (
+                          <div
+                            key={lvl.id}
+                            data-testid={`gann-time-row-${lvl.id}`}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 8,
+                              justifyContent: 'space-between',
+                            }}
+                          >
+                            <RatioNumberInput
+                              testId={`gann-time-ratio-${lvl.id}`}
+                              value={lvl.ratio}
+                              onCommit={(nextRatio) => {
+                                const next = gannTimeLevels.map((item, i) =>
+                                  i === idx ? { ...item, ratio: nextRatio } : item,
+                                );
+                                patch({ gannTimeLevels: next });
+                              }}
+                            />
+                            <select
+                              className="tv-setting-select"
+                              style={{ minWidth: 68 }}
+                              value={String(lvl.lineWidth)}
+                              onChange={(e) => {
+                                const next = gannTimeLevels.map((item, i) =>
+                                  i === idx
+                                    ? { ...item, lineWidth: Number(e.target.value) as 1 | 2 | 3 | 4 }
+                                    : item,
+                                );
+                                patch({ gannTimeLevels: next });
+                              }}
+                            >
+                              <option value="1">1 px</option>
+                              <option value="2">2 px</option>
+                              <option value="3">3 px</option>
+                              <option value="4">4 px</option>
+                            </select>
+                            <select
+                              className="tv-setting-select"
+                              style={{ minWidth: 78 }}
+                              value={lvl.lineStyle}
+                              onChange={(e) => {
+                                const next = gannTimeLevels.map((item, i) =>
+                                  i === idx
+                                    ? { ...item, lineStyle: e.target.value as DrawingLineStyle }
+                                    : item,
+                                );
+                                patch({ gannTimeLevels: next });
+                              }}
+                            >
+                              <option value="solid">Solid</option>
+                              <option value="dashed">Dashed</option>
+                              <option value="dotted">Dotted</option>
+                            </select>
+                            <TradingViewColorPicker
+                              color={lvl.color}
+                              showOpacity={false}
+                              testId={`gann-time-color-${lvl.id}`}
+                              ariaLabel={`Gann time level ${lvl.ratio} color`}
+                              onApply={(hex) => {
+                                const next = gannTimeLevels.map((item, i) =>
+                                  i === idx ? { ...item, color: hex } : item,
+                                );
+                                patch({ gannTimeLevels: next });
+                              }}
+                            />
+                            <input
+                              type="checkbox"
+                              data-testid={`gann-time-toggle-${lvl.id}`}
+                              checked={lvl.enabled}
+                              onChange={(e) => {
+                                const next = gannTimeLevels.map((item, i) =>
+                                  i === idx ? { ...item, enabled: e.target.checked } : item,
+                                );
+                                patch({ gannTimeLevels: next });
+                              }}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   <div className="dts-group">
                     <div className="dts-group-title">OPTIONS</div>
@@ -566,6 +748,17 @@ export const DrawingToolSettingsModal: React.FC = () => {
                         />
                       </div>
                     </div>
+                    {drawing.tool === 'gannBox' && (
+                      <div className="tv-setting-row">
+                        <span>Show Diagonals</span>
+                        <input
+                          type="checkbox"
+                          data-testid="drawing-gann-box-diagonals"
+                          checked={showMiddleLine}
+                          onChange={(e) => patch({ showMiddleLine: e.target.checked })}
+                        />
+                      </div>
+                    )}
                   </div>
                 </>
               )}
@@ -902,58 +1095,66 @@ export const DrawingToolSettingsModal: React.FC = () => {
                       onChange={(e) => patch({ fibShowLevels: e.target.checked })}
                     />
                   </div>
-                  <div className="tv-setting-row">
-                    <span>Price</span>
-                    <input
-                      type="checkbox"
-                      data-testid="drawing-fib-show-price"
-                      checked={fibShowPrice}
-                      onChange={(e) => patch({ fibShowPrice: e.target.checked })}
-                    />
-                  </div>
-                  <div className="tv-setting-row">
-                    <span>Percent</span>
-                    <input
-                      type="checkbox"
-                      data-testid="drawing-fib-show-percent"
-                      checked={fibShowPercent}
-                      onChange={(e) => patch({ fibShowPercent: e.target.checked })}
-                    />
-                  </div>
-                  <div className="tv-setting-row">
-                    <span>Text Position</span>
-                    <select
-                      className="tv-setting-select"
-                      style={{ minWidth: 100 }}
-                      data-testid="drawing-fib-text-pos"
-                      value={fibTextPosition}
-                      onChange={(e) =>
-                        patch({ fibTextPosition: e.target.value as DrawingTextAlignH })
-                      }
-                    >
-                      <option value="left">Left</option>
-                      <option value="center">Center</option>
-                      <option value="right">Right</option>
-                    </select>
-                  </div>
-                  <div className="tv-setting-row">
-                    <span>Extend Right</span>
-                    <input
-                      type="checkbox"
-                      data-testid="drawing-option-extend-right"
-                      checked={extendRight}
-                      onChange={(e) => patch({ extendRight: e.target.checked })}
-                    />
-                  </div>
-                  <div className="tv-setting-row">
-                    <span>Extend Left</span>
-                    <input
-                      type="checkbox"
-                      data-testid="drawing-option-extend-left"
-                      checked={extendLeft}
-                      onChange={(e) => patch({ extendLeft: e.target.checked })}
-                    />
-                  </div>
+                  {isPriceLevelFibTool && (
+                    <>
+                      <div className="tv-setting-row">
+                        <span>Price</span>
+                        <input
+                          type="checkbox"
+                          data-testid="drawing-fib-show-price"
+                          checked={fibShowPrice}
+                          onChange={(e) => patch({ fibShowPrice: e.target.checked })}
+                        />
+                      </div>
+                      <div className="tv-setting-row">
+                        <span>Percent</span>
+                        <input
+                          type="checkbox"
+                          data-testid="drawing-fib-show-percent"
+                          checked={fibShowPercent}
+                          onChange={(e) => patch({ fibShowPercent: e.target.checked })}
+                        />
+                      </div>
+                      <div className="tv-setting-row">
+                        <span>Text Position</span>
+                        <select
+                          className="tv-setting-select"
+                          style={{ minWidth: 100 }}
+                          data-testid="drawing-fib-text-pos"
+                          value={fibTextPosition}
+                          onChange={(e) =>
+                            patch({ fibTextPosition: e.target.value as DrawingTextAlignH })
+                          }
+                        >
+                          <option value="left">Left</option>
+                          <option value="center">Center</option>
+                          <option value="right">Right</option>
+                        </select>
+                      </div>
+                    </>
+                  )}
+                  {isExtendableFibTool && (
+                    <>
+                      <div className="tv-setting-row">
+                        <span>Extend Right</span>
+                        <input
+                          type="checkbox"
+                          data-testid="drawing-option-extend-right"
+                          checked={extendRight}
+                          onChange={(e) => patch({ extendRight: e.target.checked })}
+                        />
+                      </div>
+                      <div className="tv-setting-row">
+                        <span>Extend Left</span>
+                        <input
+                          type="checkbox"
+                          data-testid="drawing-option-extend-left"
+                          checked={extendLeft}
+                          onChange={(e) => patch({ extendLeft: e.target.checked })}
+                        />
+                      </div>
+                    </>
+                  )}
                   <div className="tv-setting-row">
                     <span>Reverse</span>
                     <input
@@ -1368,9 +1569,19 @@ export const DrawingToolSettingsModal: React.FC = () => {
                 drawing.tool === 'measure' ||
                 drawing.tool === 'dateRange' ||
                 drawing.tool === 'fibRetracement' ||
+                drawing.tool === 'trendFibExtension' ||
+                drawing.tool === 'fibChannel' ||
+                drawing.tool === 'gannBox' ||
+                drawing.tool === 'fibTimeZone' ||
+                drawing.tool === 'gannFan' ||
                 drawing.tool === 'rectangle' ||
                 drawing.tool === 'path') &&
-                (drawing.tool === 'path' ? drawing.points : drawing.points.slice(0, 2)).map((pt, idx) => (
+                (drawing.tool === 'path'
+                  ? drawing.points
+                  : drawing.tool === 'trendFibExtension' || drawing.tool === 'fibChannel'
+                    ? drawing.points.slice(0, 3)
+                    : drawing.points.slice(0, 2)
+                ).map((pt, idx) => (
                   <div key={`shape-pt-${idx}`} className="dts-group">
                     <div className="dts-group-title">POINT {idx + 1}</div>
                     <div className="tv-setting-row">

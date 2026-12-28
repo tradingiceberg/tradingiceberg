@@ -7,6 +7,7 @@ import {
 } from '../../../chart-engine';
 import type { DrawingRenderInput, DrawingRenderContext, DrawingRenderFrame } from './drawingRenderTypes';
 import { renderBasicDrawing } from './renderBasicDrawings';
+import { renderFibGannDrawing } from './renderFibGannDrawings';
 import { renderVolumeProfileDrawing } from './renderVolumeProfileDrawings';
 import { renderDeltaProfileDrawing } from './renderDeltaProfileDrawings';
 import { computeRangePriceBounds } from './chartWorkspaceHelpers';
@@ -210,7 +211,7 @@ export function renderDrawingElement(
       if (x0 !== null && Number.isFinite(x0)) {
         if (y0 !== null && Number.isFinite(y0)) {
           p0 = { x: x0, y: y0 };
-        } else if (drawing.tool === 'vline') {
+        } else if (drawing.tool === 'vline' || drawing.tool === 'fibTimeZone') {
           p0 = { x: x0, y: 0 };
         }
       }
@@ -413,6 +414,15 @@ export function renderDrawingElement(
   }
   if (drawing.tool === 'frvdt') {
     return renderFixedRangeVdtDrawing(drawing, isDraft, ctx, frame);
+  }
+  if (
+    drawing.tool === 'trendFibExtension' ||
+    drawing.tool === 'fibChannel' ||
+    drawing.tool === 'gannBox' ||
+    drawing.tool === 'fibTimeZone' ||
+    drawing.tool === 'gannFan'
+  ) {
+    return renderFibGannDrawing(drawing, isDraft, ctx, frame);
   }
   return renderBasicDrawing(drawing, isDraft, ctx, frame);
 }

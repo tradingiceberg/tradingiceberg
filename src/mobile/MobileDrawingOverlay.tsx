@@ -1,13 +1,22 @@
 import React, { memo, useEffect, useRef, useState } from 'react';
 import type { CandlestickChartController } from '../chart-engine/CandlestickChartController';
 import {
+  clipLineSegmentToRect,
+  clipRayToRect,
+  cloneDefaultGannTimeLevels,
+  cloneDefaultLevelsForTool,
+  computeFibChannelPrices,
+  computeFibLevelPrice,
   computeStrokeDashArray,
+  computeTrendFibExtPrice,
+  formatGannFanRatioLabel,
   getDefaultDrawingStyleForTool,
   type ChartDrawingObject,
   type ChartPoint,
   type DrawingToolId,
   type DrawingToolType,
 } from '../chart-engine/drawing-tools';
+import { hexToRgba } from '../chart-engine';
 import {
   matchesInstrumentDrawing,
   normalizeInstrumentIdForSync,
@@ -703,6 +712,17 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
       return;
     }
 
+    // 3-Point Fibonacci tools (Trend-Based Fib Extension, Fib Channel): tap A -> B -> C
+    if (toolType === 'trendFibExtension' || toolType === 'fibChannel') {
+      if (draftPoints.length < 2) {
+        setDraftPoints([...draftPoints, pt]);
+        setHoverPoint(pt);
+      } else {
+        commitDrawing(toolType, [draftPoints[0], draftPoints[1], pt]);
+      }
+      return;
+    }
+
     // Two-tap OR Press-Drag-Release tools
     if (draftPoints.length === 0) {
       setDraftPoints([pt]);
@@ -794,11 +814,13 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
       return;
     }
 
-    // Smooth Press-Drag-Release support for 2-point tools
+    // Smooth Press-Drag-Release support for 2-point tools (skip 3-point Fib tools)
     if (
       !isSelectMode &&
       !SINGLE_TAP_TOOLS.has(activeTool) &&
       activeTool !== 'path' &&
+      activeTool !== 'trendFibExtension' &&
+      activeTool !== 'fibChannel' &&
       draftPoints.length === 1 &&
       pressDraftStartPxRef.current
     ) {
@@ -1600,15 +1622,44 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
       };
     }
 
-    // 10. FIB RETRACEMENT (Movable + 2 Anchor Resize Handles + Synced Levels)
+    // 10. FIB RETRACEMENT (Movable + 2 Anchor Resize Handles + Synced Levels + Log Scale)
+    const isLogScale = controller?.getPriceScaleState?.().scaleMode === 'logarithmic';
     if (d.tool === 'fibRetracement') {
-      const xStart = Math.min(p1.x, p2.x);
-      const xEnd = Math.max(p1.x, p2.x, xStart + 80);
-      const priceDiff = d.points[1].price - d.points[0].price;
-      const fibRatios =
+      const rawStart = d.extendLeft ? bounds.left : Math.min(p1.x, p2.x);
+      const rawEnd = d.extendRight ? rightAxisX : Math.max(p1.x, p2.x, rawStart + 80);
+      const xStart = Math.max(bounds.left, Math.min(rawStart, rawEnd));
+      const xEnd = Math.min(rightAxisX, Math.max(rawStart, rawEnd));
+      const isRev = Boolean(d.fibReverse);
+      const unicolorOn = Boolean(d.fibUnicolor && d.fibUnicolorColor);
+      const unicolorHex = d.fibUnicolorColor || color;
+      const showBg = d.showFill !== false;
+      const bgOp = typeof d.fillOpacity === 'number' ? d.fillOpacity : 0.14;
+      const fibRatios = (
         Array.isArray(d.fibLevels) && d.fibLevels.length > 0
           ? d.fibLevels.filter((lv) => lv.enabled !== false)
-          : FIB_RATIOS.map((ratio) => ({ ratio, color: ratio === 0.5 || ratio === 0.618 ? '#F59E0B' : color, enabled: true }));
+          : FIB_RATIOS.map((ratio) => ({
+              id: `m-fib-${ratio}`,
+              ratio,
+              color: ratio === 0.5 || ratio === 0.618 ? '#F59E0B' : color,
+              lineWidth: 1,
+              lineStyle: 'solid' as const,
+              enabled: true,
+            }))
+      )
+        .slice()
+        .sort((a, b) => a.ratio - b.ratio);
+      const fibItems = fibRatios
+        .map((lv) => {
+          const levelPrice = isRev
+            ? computeFibLevelPrice(d.points[0].price, d.points[1].price, lv.ratio, isLogScale)
+            : computeFibLevelPrice(d.points[1].price, d.points[0].price, lv.ratio, isLogScale);
+          if (levelPrice === null) return null;
+          const ly = toSvgY(levelPrice);
+          if (ly === null) return null;
+          const lvCol = unicolorOn ? unicolorHex : lv.color || (lv.ratio === 0.5 || lv.ratio === 0.618 ? '#F59E0B' : color);
+          return { lv, levelPrice, ly, lvCol };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null);
       return {
         geom: (
           <g key={d.id} opacity={opacity}>
@@ -1620,43 +1671,59 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
                 cursor: 'move',
               }}
             >
-              {isSelected && (
-                <rect
-                  x={xStart}
-                  y={Math.min(p1.y, p2.y)}
-                  width={Math.max(4, xEnd - xStart)}
-                  height={Math.max(8, Math.abs(p2.y - p1.y))}
-                  fill="transparent"
-                />
-              )}
-              {fibRatios.map((lv) => {
-                const ratio = lv.ratio;
-                const levelPrice = d.points[1].price - priceDiff * ratio;
-                const ly = toSvgY(levelPrice);
-                if (ly === null) return null;
-                const lvCol = lv.color || (ratio === 0.5 || ratio === 0.618 ? '#F59E0B' : color);
-                return (
-                  <g key={ratio}>
-                    <line
-                      x1={xStart}
-                      y1={ly}
-                      x2={xEnd}
-                      y2={ly}
-                      stroke="transparent"
-                      strokeWidth={22}
+              {showBg &&
+                xEnd > xStart &&
+                fibItems.map((curr, idx) => {
+                  if (idx === 0) return null;
+                  const prev = fibItems[idx - 1];
+                  const top = Math.max(bounds.top, Math.min(prev.ly, curr.ly));
+                  const bot = Math.min(bottomAxisY, Math.max(prev.ly, curr.ly));
+                  if (bot <= top + 0.3) return null;
+                  return (
+                    <rect
+                      key={`mf-band-${curr.lv.id}`}
+                      x={xStart}
+                      y={top}
+                      width={xEnd - xStart}
+                      height={bot - top}
+                      fill={hexToRgba(curr.lvCol, bgOp)}
+                      stroke="none"
                     />
+                  );
+                })}
+              <line
+                x1={p1.x}
+                y1={p1.y}
+                x2={p2.x}
+                y2={p2.y}
+                stroke={hexToRgba(unicolorOn ? unicolorHex : color, 0.7)}
+                strokeWidth={1.1}
+                strokeDasharray="3 3"
+              />
+              {fibItems.map(({ lv, levelPrice, ly, lvCol }) => {
+                if (ly < bounds.top - 24 || ly > bottomAxisY + 24) return null;
+                const lvlDash = computeStrokeDashArray(lv.lineStyle, lv.lineWidth) || dashArray;
+                const ratioStr =
+                  d.fibShowPercent === false ? String(lv.ratio) : `${(lv.ratio * 100).toFixed(1)}%`;
+                const priceStr = d.fibShowPrice === false ? '' : ` (${levelPrice.toFixed(pricePrecision)})`;
+                const txt = d.fibShowLevels === false ? priceStr.trim() : `${ratioStr}${priceStr}`;
+                return (
+                  <g key={lv.id}>
+                    <line x1={xStart} y1={ly} x2={xEnd} y2={ly} stroke="transparent" strokeWidth={22} />
                     <line
                       x1={xStart}
                       y1={ly}
                       x2={xEnd}
                       y2={ly}
                       stroke={lvCol}
-                      strokeWidth={ratio === 0.618 ? Math.max(1.6, strokeWidth) : strokeWidth * 0.75}
-                      strokeDasharray={dashArray || (ratio === 0 || ratio === 1 ? undefined : '3 3')}
+                      strokeWidth={lv.lineWidth || (lv.ratio === 0.618 ? Math.max(1.6, strokeWidth) : strokeWidth * 0.75)}
+                      strokeDasharray={lvlDash}
                     />
-                    <text x={xStart + 4} y={ly - 3} fill="#CBD5E1" fontSize={9.5}>
-                      {(ratio * 100).toFixed(1)}% ({levelPrice.toFixed(pricePrecision)})
-                    </text>
+                    {txt && (
+                      <text x={xStart + 4} y={ly - 3} fill={lvCol} fontSize={9.5}>
+                        {txt}
+                      </text>
+                    )}
                   </g>
                 );
               })}
@@ -1670,6 +1737,461 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
           </g>
         ),
       };
+    }
+
+    // 10b. SYNCED FIB & GANN SUITE (Trend Fib Extension, Fib Channel, Gann Box, Fib Time Zone, Gann Fan)
+    if (
+      d.tool === 'trendFibExtension' ||
+      d.tool === 'fibChannel' ||
+      d.tool === 'gannBox' ||
+      d.tool === 'fibTimeZone' ||
+      d.tool === 'gannFan'
+    ) {
+      const levels = (
+        Array.isArray(d.fibLevels) && d.fibLevels.length > 0
+          ? d.fibLevels
+          : cloneDefaultLevelsForTool(d.tool)
+      )
+        .filter((lv) => lv.enabled !== false)
+        .slice()
+        .sort((a, b) => a.ratio - b.ratio);
+      const isRev = Boolean(d.fibReverse);
+      const unicolorOn = Boolean(d.fibUnicolor && d.fibUnicolorColor);
+      const unicolorHex = d.fibUnicolorColor || color;
+      const showBg = d.showFill !== false;
+      const bgOp = typeof d.fillOpacity === 'number' ? d.fillOpacity : d.tool === 'gannFan' || d.tool === 'fibTimeZone' ? 0.1 : 0.14;
+      const showLvls = d.fibShowLevels !== false;
+      const showPrice = d.fibShowPrice !== false;
+      const showPct = Boolean(d.fibShowPercent);
+
+      if (d.tool === 'trendFibExtension') {
+        const p3 = d.points.length >= 3 ? toSvgPoint(d.points[2].timeSec, d.points[2].price) : null;
+        if (!p3) {
+          return {
+            geom: (
+              <g key={d.id} opacity={opacity}>
+                <line
+                  x1={p1.x}
+                  y1={p1.y}
+                  x2={p2.x}
+                  y2={p2.y}
+                  stroke={unicolorOn ? unicolorHex : color}
+                  strokeWidth={1.4}
+                  strokeDasharray="4 4"
+                />
+              </g>
+            ),
+          };
+        }
+        const rawS = d.extendLeft ? bounds.left : p3.x;
+        const rawE = d.extendRight !== false ? Math.max(rightAxisX, p3.x) : Math.max(p3.x + 90, p2.x);
+        const xS = Math.max(bounds.left, Math.min(rawS, rawE));
+        const xE = Math.min(rightAxisX, Math.max(rawS, rawE));
+        const extItems = levels
+          .map((lv) => {
+            const pr = computeTrendFibExtPrice(
+              d.points[0].price,
+              d.points[1].price,
+              d.points[2].price,
+              lv.ratio,
+              isRev,
+              isLogScale,
+            );
+            if (pr === null) return null;
+            const ly = toSvgY(pr);
+            if (ly === null) return null;
+            return { lv, pr, ly, col: unicolorOn ? unicolorHex : lv.color || color };
+          })
+          .filter((x): x is NonNullable<typeof x> => x !== null);
+        return {
+          geom: (
+            <g key={d.id} opacity={opacity}>
+              <g onPointerDown={(e) => startBodyDrag(e, d)} style={{ pointerEvents: isSelectMode ? 'stroke' : 'none', touchAction: 'none' }}>
+                {showBg &&
+                  xE > xS &&
+                  extItems.map((curr, idx) => {
+                    if (idx === 0) return null;
+                    const prev = extItems[idx - 1];
+                    const top = Math.max(bounds.top, Math.min(prev.ly, curr.ly));
+                    const bot = Math.min(bottomAxisY, Math.max(prev.ly, curr.ly));
+                    if (bot <= top + 0.3) return null;
+                    return (
+                      <rect
+                        key={`mext-b-${curr.lv.id}`}
+                        x={xS}
+                        y={top}
+                        width={xE - xS}
+                        height={bot - top}
+                        fill={hexToRgba(curr.col, bgOp)}
+                        stroke="none"
+                      />
+                    );
+                  })}
+                <polyline
+                  points={`${p1.x},${p1.y} ${p2.x},${p2.y} ${p3.x},${p3.y}`}
+                  fill="none"
+                  stroke="transparent"
+                  strokeWidth={22}
+                />
+                <polyline
+                  points={`${p1.x},${p1.y} ${p2.x},${p2.y} ${p3.x},${p3.y}`}
+                  fill="none"
+                  stroke={unicolorOn ? unicolorHex : color}
+                  strokeWidth={1.1}
+                  strokeDasharray="3 3"
+                />
+                {extItems.map(({ lv, pr, ly, col }) => {
+                  if (ly < bounds.top - 24 || ly > bottomAxisY + 24) return null;
+                  const lvlDash = computeStrokeDashArray(lv.lineStyle, lv.lineWidth);
+                  const rTxt = showPct ? `${(lv.ratio * 100).toFixed(1)}%` : String(lv.ratio);
+                  const pTxt = showPrice ? ` (${pr.toFixed(pricePrecision)})` : '';
+                  const txt = showLvls ? `${rTxt}${pTxt}` : pTxt.trim();
+                  return (
+                    <g key={lv.id}>
+                      <line x1={xS} y1={ly} x2={xE} y2={ly} stroke="transparent" strokeWidth={22} />
+                      <line x1={xS} y1={ly} x2={xE} y2={ly} stroke={col} strokeWidth={lv.lineWidth || 1} strokeDasharray={lvlDash} />
+                      {txt && (
+                        <text x={xS + 4} y={ly - 3} fill={col} fontSize={9}>
+                          {txt}
+                        </text>
+                      )}
+                    </g>
+                  );
+                })}
+              </g>
+              {isSelected && (
+                <>
+                  {renderHandle(d, 0, p1.x, p1.y, '#2962FF')}
+                  {renderHandle(d, 1, p2.x, p2.y, '#2962FF')}
+                  {renderHandle(d, 2, p3.x, p3.y, '#2962FF')}
+                </>
+              )}
+            </g>
+          ),
+        };
+      }
+
+      if (d.tool === 'fibChannel') {
+        const p3 = d.points.length >= 3 ? toSvgPoint(d.points[2].timeSec, d.points[2].price) : null;
+        if (!p3) {
+          return {
+            geom: (
+              <g key={d.id} opacity={opacity}>
+                <line
+                  x1={p1.x}
+                  y1={p1.y}
+                  x2={p2.x}
+                  y2={p2.y}
+                  stroke={unicolorOn ? unicolorHex : color}
+                  strokeWidth={1.4}
+                  strokeDasharray="4 4"
+                />
+              </g>
+            ),
+          };
+        }
+        const chItems = levels
+          .map((lv) => {
+            const prices = computeFibChannelPrices(d.points[0], d.points[1], d.points[2], lv.ratio, isRev, isLogScale);
+            if (!prices) return null;
+            const y0 = toSvgY(prices.pr0);
+            const y1 = toSvgY(prices.pr1);
+            if (y0 === null || y1 === null) return null;
+            const seg = clipLineSegmentToRect(
+              p1.x,
+              y0,
+              p2.x,
+              y1,
+              Boolean(d.extendLeft),
+              Boolean(d.extendRight),
+              bounds.left - 8,
+              bounds.top - 8,
+              rightAxisX + 8,
+              bottomAxisY + 8,
+            );
+            if (!seg) return null;
+            return { lv, ...seg, pr1: prices.pr1, col: unicolorOn ? unicolorHex : lv.color || color };
+          })
+          .filter((x): x is NonNullable<typeof x> => x !== null);
+        return {
+          geom: (
+            <g key={d.id} opacity={opacity}>
+              <g onPointerDown={(e) => startBodyDrag(e, d)} style={{ pointerEvents: isSelectMode ? 'stroke' : 'none', touchAction: 'none' }}>
+                {showBg &&
+                  chItems.map((curr, idx) => {
+                    if (idx === 0) return null;
+                    const prev = chItems[idx - 1];
+                    return (
+                      <polygon
+                        key={`mch-b-${curr.lv.id}`}
+                        points={`${prev.sx},${prev.sy} ${prev.ex},${prev.ey} ${curr.ex},${curr.ey} ${curr.sx},${curr.sy}`}
+                        fill={hexToRgba(curr.col, bgOp)}
+                        stroke="none"
+                      />
+                    );
+                  })}
+                {chItems.map((it) => {
+                  const lvlDash = computeStrokeDashArray(it.lv.lineStyle, it.lv.lineWidth);
+                  return (
+                    <g key={it.lv.id}>
+                      <line x1={it.sx} y1={it.sy} x2={it.ex} y2={it.ey} stroke="transparent" strokeWidth={22} />
+                      <line x1={it.sx} y1={it.sy} x2={it.ex} y2={it.ey} stroke={it.col} strokeWidth={it.lv.lineWidth || 1} strokeDasharray={lvlDash} />
+                    </g>
+                  );
+                })}
+              </g>
+              {isSelected && (
+                <>
+                  {renderHandle(d, 0, p1.x, p1.y, '#2962FF')}
+                  {renderHandle(d, 1, p2.x, p2.y, '#2962FF')}
+                  {renderHandle(d, 2, p3.x, p3.y, '#2962FF')}
+                </>
+              )}
+            </g>
+          ),
+        };
+      }
+
+      if (d.tool === 'gannBox') {
+        const xL = Math.min(p1.x, p2.x);
+        const xR = Math.max(p1.x, p2.x);
+        const yT = Math.min(p1.y, p2.y);
+        const yB = Math.max(p1.y, p2.y);
+        const lineS = d.extendLeft ? bounds.left : xL;
+        const lineE = d.extendRight ? rightAxisX : xR;
+        const showDiag = d.showMiddleLine !== false;
+        const timeLvls = (
+          Array.isArray(d.gannTimeLevels) && d.gannTimeLevels.length > 0
+            ? d.gannTimeLevels
+            : cloneDefaultGannTimeLevels()
+        )
+          .filter((lv) => lv.enabled !== false)
+          .slice()
+          .sort((a, b) => a.ratio - b.ratio);
+        const pItems = levels
+          .map((lv) => {
+            const pr = isRev
+              ? computeFibLevelPrice(d.points[0].price, d.points[1].price, lv.ratio, isLogScale)
+              : computeFibLevelPrice(d.points[1].price, d.points[0].price, lv.ratio, isLogScale);
+            if (pr === null) return null;
+            const ly = toSvgY(pr);
+            if (ly === null) return null;
+            return { lv, pr, ly, col: unicolorOn ? unicolorHex : lv.color || color };
+          })
+          .filter((x): x is NonNullable<typeof x> => x !== null);
+        return {
+          geom: (
+            <g key={d.id} opacity={opacity}>
+              <g onPointerDown={(e) => startBodyDrag(e, d)} style={{ pointerEvents: isSelectMode ? 'all' : 'none', touchAction: 'none' }}>
+                <rect x={xL} y={yT} width={Math.max(4, xR - xL)} height={Math.max(4, yB - yT)} fill="rgba(0,0,0,0.001)" />
+                {showBg &&
+                  pItems.map((curr, idx) => {
+                    if (idx === 0) return null;
+                    const prev = pItems[idx - 1];
+                    const top = Math.max(bounds.top, Math.min(prev.ly, curr.ly));
+                    const bot = Math.min(bottomAxisY, Math.max(prev.ly, curr.ly));
+                    if (bot <= top + 0.3) return null;
+                    return (
+                      <rect
+                        key={`mgb-pb-${curr.lv.id}`}
+                        x={lineS}
+                        y={top}
+                        width={Math.max(0, lineE - lineS)}
+                        height={bot - top}
+                        fill={hexToRgba(curr.col, bgOp)}
+                        stroke="none"
+                      />
+                    );
+                  })}
+                {showDiag && (
+                  <>
+                    <line x1={xL} y1={yT} x2={xR} y2={yB} stroke={hexToRgba(unicolorOn ? unicolorHex : '#94A3B8', 0.55)} strokeWidth={1} strokeDasharray="3 3" />
+                    <line x1={xL} y1={yB} x2={xR} y2={yT} stroke={hexToRgba(unicolorOn ? unicolorHex : '#94A3B8', 0.55)} strokeWidth={1} strokeDasharray="3 3" />
+                  </>
+                )}
+                {pItems.map(({ lv, ly, col }) => (
+                  <line
+                    key={lv.id}
+                    x1={lineS}
+                    y1={ly}
+                    x2={lineE}
+                    y2={ly}
+                    stroke={col}
+                    strokeWidth={lv.lineWidth || 1}
+                    strokeDasharray={computeStrokeDashArray(lv.lineStyle, lv.lineWidth)}
+                  />
+                ))}
+                {timeLvls.map((lv) => {
+                  const lx = xL + (xR - xL) * lv.ratio;
+                  const tCol = unicolorOn ? unicolorHex : lv.color || color;
+                  return (
+                    <line
+                      key={lv.id}
+                      x1={lx}
+                      y1={yT}
+                      x2={lx}
+                      y2={yB}
+                      stroke={tCol}
+                      strokeWidth={lv.lineWidth || 1}
+                      strokeDasharray={computeStrokeDashArray(lv.lineStyle, lv.lineWidth)}
+                    />
+                  );
+                })}
+              </g>
+              {isSelected && (
+                <>
+                  {renderHandle(d, 0, p1.x, p1.y, '#2962FF')}
+                  {renderHandle(d, 1, p2.x, p2.y, '#2962FF')}
+                </>
+              )}
+            </g>
+          ),
+        };
+      }
+
+      if (d.tool === 'fibTimeZone') {
+        const rawDx = p2.x - p1.x;
+        const dx = Math.abs(rawDx) < 0.5 ? (rawDx < 0 ? -1 : 1) : rawDx;
+        const dir = isRev ? -1 : 1;
+        const allTz = levels.map((lv) => ({
+          lv,
+          lx: p1.x + dx * lv.ratio * dir,
+          col: unicolorOn ? unicolorHex : lv.color || color,
+        }));
+        return {
+          geom: (
+            <g key={d.id} opacity={opacity}>
+              <g onPointerDown={(e) => startBodyDrag(e, d)} style={{ pointerEvents: isSelectMode ? 'stroke' : 'none', touchAction: 'none' }}>
+                {showBg &&
+                  allTz.map((curr, idx) => {
+                    if (idx === 0) return null;
+                    const prev = allTz[idx - 1];
+                    const left = Math.max(bounds.left, Math.min(prev.lx, curr.lx));
+                    const right = Math.min(rightAxisX, Math.max(prev.lx, curr.lx));
+                    if (right <= left + 0.4) return null;
+                    return (
+                      <rect
+                        key={`mtz-b-${curr.lv.id}`}
+                        x={left}
+                        y={bounds.top}
+                        width={right - left}
+                        height={bounds.height}
+                        fill={hexToRgba(curr.col, bgOp)}
+                        stroke="none"
+                      />
+                    );
+                  })}
+                {allTz.map(({ lv, lx, col }) => {
+                  if (lx < bounds.left - 20 || lx > rightAxisX + 20) return null;
+                  return (
+                    <g key={lv.id}>
+                      <line x1={lx} y1={bounds.top} x2={lx} y2={bottomAxisY} stroke="transparent" strokeWidth={22} />
+                      <line
+                        x1={lx}
+                        y1={bounds.top}
+                        x2={lx}
+                        y2={bottomAxisY}
+                        stroke={col}
+                        strokeWidth={lv.lineWidth || 1}
+                        strokeDasharray={computeStrokeDashArray(lv.lineStyle, lv.lineWidth)}
+                      />
+                      {showLvls && (
+                        <text x={lx + 3} y={bottomAxisY - 6} fill={col} fontSize={9}>
+                          {lv.ratio}
+                        </text>
+                      )}
+                    </g>
+                  );
+                })}
+              </g>
+              {isSelected && (
+                <>
+                  {renderHandle(d, 0, p1.x, p1.y, '#2962FF')}
+                  {renderHandle(d, 1, p2.x, p2.y, '#2962FF')}
+                </>
+              )}
+            </g>
+          ),
+        };
+      }
+
+      if (d.tool === 'gannFan') {
+        const dx = p2.x - p1.x;
+        const dy = (p2.y - p1.y) * (isRev ? -1 : 1);
+        const rays = levels
+          .map((lv) => {
+            if (lv.ratio <= 0) return null;
+            const seg = clipRayToRect(
+              p1.x,
+              p1.y,
+              dx,
+              dy * lv.ratio,
+              bounds.left - 4,
+              bounds.top - 4,
+              rightAxisX + 4,
+              bottomAxisY + 4,
+            );
+            if (!seg) return null;
+            return { lv, ...seg, col: unicolorOn ? unicolorHex : lv.color || color };
+          })
+          .filter((x): x is NonNullable<typeof x> => x !== null);
+        return {
+          geom: (
+            <g key={d.id} opacity={opacity}>
+              <g onPointerDown={(e) => startBodyDrag(e, d)} style={{ pointerEvents: isSelectMode ? 'stroke' : 'none', touchAction: 'none' }}>
+                {showBg &&
+                  rays.map((curr, idx) => {
+                    if (idx === 0) return null;
+                    const prev = rays[idx - 1];
+                    return (
+                      <polygon
+                        key={`mgf-s-${curr.lv.id}`}
+                        points={`${prev.sx},${prev.sy} ${prev.ex},${prev.ey} ${curr.ex},${curr.ey} ${curr.sx},${curr.sy}`}
+                        fill={hexToRgba(curr.col, bgOp)}
+                        stroke="none"
+                      />
+                    );
+                  })}
+                {rays.map(({ lv, sx, sy, ex, ey, col }) => {
+                  const lx = sx + (ex - sx) * 0.72;
+                  const ly = sy + (ey - sy) * 0.72;
+                  return (
+                    <g key={lv.id}>
+                      <line x1={sx} y1={sy} x2={ex} y2={ey} stroke="transparent" strokeWidth={22} />
+                      <line
+                        x1={sx}
+                        y1={sy}
+                        x2={ex}
+                        y2={ey}
+                        stroke={col}
+                        strokeWidth={lv.lineWidth || 1}
+                        strokeDasharray={computeStrokeDashArray(lv.lineStyle, lv.lineWidth)}
+                      />
+                      {showLvls && (
+                        <text
+                          x={Math.max(bounds.left + 16, Math.min(rightAxisX - 20, lx))}
+                          y={Math.max(bounds.top + 12, Math.min(bottomAxisY - 6, ly - 3))}
+                          fill={col}
+                          fontSize={8.5}
+                          textAnchor="middle"
+                        >
+                          {formatGannFanRatioLabel(lv.ratio)}
+                        </text>
+                      )}
+                    </g>
+                  );
+                })}
+              </g>
+              {isSelected && (
+                <>
+                  {renderHandle(d, 0, p1.x, p1.y, '#2962FF')}
+                  {renderHandle(d, 1, p2.x, p2.y, '#2962FF')}
+                </>
+              )}
+            </g>
+          ),
+        };
+      }
     }
 
     // 11. TRENDLINE & RAY (Movable body + 2 Endpoint Resize Handles + Extend Left/Right + Dash Styles)

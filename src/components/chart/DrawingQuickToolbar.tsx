@@ -18,6 +18,7 @@ import {
   DRAWING_TOOLS_META,
   extractDrawingStylePayload,
   getDefaultDrawingStyleForTool,
+  isFibOrGannTool,
   type ChartDrawingObject,
   type DrawingLineStyle,
 } from '../../chart-engine';
@@ -147,7 +148,7 @@ export const DrawingQuickToolbar: React.FC<DrawingQuickToolbarProps> = ({
     drawing.tool === 'adp' ||
     drawing.tool === 'frdp' ||
     drawing.tool === 'frvdt';
-  const isFibTool = drawing.tool === 'fibRetracement';
+  const isFibTool = isFibOrGannTool(drawing.tool);
   const isHorizontalLineTool = drawing.tool === 'hline' || drawing.tool === 'hray';
   const isSlopedLineTool = drawing.tool === 'trendline' || drawing.tool === 'ray';
   const isAlertableLineTool = isHorizontalLineTool || isSlopedLineTool;

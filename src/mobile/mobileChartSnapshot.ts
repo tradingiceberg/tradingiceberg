@@ -13,7 +13,17 @@
  */
 
 import type { CandlestickChartController } from '../chart-engine/CandlestickChartController';
-import type { ChartDrawingObject } from '../chart-engine/drawing-tools';
+import {
+  clipLineSegmentToRect,
+  clipRayToRect,
+  cloneDefaultGannTimeLevels,
+  cloneDefaultLevelsForTool,
+  computeFibChannelPrices,
+  computeFibLevelPrice,
+  computeTrendFibExtPrice,
+  formatGannFanRatioLabel,
+  type ChartDrawingObject,
+} from '../chart-engine/drawing-tools';
 import { isSameInstrumentId, matchesInstrumentDrawing } from '../services/cloudSyncClient';
 import { formatPaperCurrency } from '../services/trading/DualPaperAccounts';
 import {
@@ -852,19 +862,22 @@ function renderDrawingsOnSnapshotCanvas(
     }
 
     // 9. FIBONACCI RETRACEMENT
+    const isSnapLogScale = controller?.getPriceScaleState?.().scaleMode === 'logarithmic';
     if (d.tool === 'fibRetracement') {
       const fibRatios =
         Array.isArray(d.fibLevels) && d.fibLevels.length > 0
           ? d.fibLevels.filter((f) => f.enabled !== false)
           : DEFAULT_SNAPSHOT_FIB_RATIOS;
-      const leftX = Math.min(p0.x!, p1.x!);
+      const leftX = d.extendLeft ? plotLeft : Math.min(p0.x!, p1.x!);
       const rightX = d.extendRight ? plotRight : Math.max(p0.x!, p1.x!, leftX + 80);
-      const priceSpan = p1.price - p0.price;
 
       ctx.save();
       ctx.globalAlpha = opacity;
       for (const lvl of fibRatios) {
-        const lvlPrice = p1.price - priceSpan * lvl.ratio;
+        const lvlPrice = d.fibReverse
+          ? computeFibLevelPrice(p0.price, p1.price, lvl.ratio, isSnapLogScale)
+          : computeFibLevelPrice(p1.price, p0.price, lvl.ratio, isSnapLogScale);
+        if (lvlPrice === null) continue;
         const ly = toY(lvlPrice);
         if (ly === null) continue;
         const lvlColor = d.fibUnicolor && d.fibUnicolorColor ? d.fibUnicolorColor : lvl.color || color;
@@ -886,6 +899,164 @@ function renderDrawingsOnSnapshotCanvas(
       }
       ctx.restore();
       rendered += 1;
+      continue;
+    }
+
+    // 9b. TOP FIB & GANN SUITE (Trend Fib Extension, Fib Channel, Gann Box, Fib Time Zone, Gann Fan)
+    if (
+      d.tool === 'trendFibExtension' ||
+      d.tool === 'fibChannel' ||
+      d.tool === 'gannBox' ||
+      d.tool === 'fibTimeZone' ||
+      d.tool === 'gannFan'
+    ) {
+      const lvls = (
+        Array.isArray(d.fibLevels) && d.fibLevels.length > 0 ? d.fibLevels : cloneDefaultLevelsForTool(d.tool)
+      ).filter((lv) => lv.enabled !== false);
+      const isRev = Boolean(d.fibReverse);
+      const uniCol = d.fibUnicolor && d.fibUnicolorColor ? d.fibUnicolorColor : null;
+      ctx.save();
+      ctx.globalAlpha = opacity;
+      ctx.font = '700 9px "Inter", "Segoe UI", sans-serif';
+
+      if (d.tool === 'trendFibExtension' && d.points.length >= 3) {
+        const p2x = toX(d.points[2].timeSec);
+        const p2y = toY(d.points[2].price);
+        if (p2x !== null && p2y !== null) {
+          ctx.strokeStyle = uniCol || color;
+          ctx.lineWidth = 1.1;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(p0.x!, p0.y!);
+          ctx.lineTo(p1.x!, p1.y!);
+          ctx.lineTo(p2x, p2y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          const lx = d.extendLeft ? plotLeft : p2x;
+          const rx = d.extendRight !== false ? plotRight : Math.max(p2x + 80, p1.x!);
+          for (const lv of lvls) {
+            const pr = computeTrendFibExtPrice(d.points[0].price, d.points[1].price, d.points[2].price, lv.ratio, isRev, isSnapLogScale);
+            if (pr === null) continue;
+            const ly = toY(pr);
+            if (ly === null) continue;
+            const c = uniCol || lv.color || color;
+            ctx.strokeStyle = c;
+            ctx.lineWidth = lv.lineWidth || 1;
+            ctx.beginPath();
+            ctx.moveTo(lx, ly);
+            ctx.lineTo(rx, ly);
+            ctx.stroke();
+            if (d.fibShowLevels !== false) {
+              ctx.fillStyle = c;
+              ctx.fillText(`${lv.ratio} (${pr.toFixed(pricePrecision)})`, lx + 4, ly - 2);
+            }
+          }
+          rendered += 1;
+        }
+      } else if (d.tool === 'fibChannel' && d.points.length >= 3) {
+        for (const lv of lvls) {
+          const prices = computeFibChannelPrices(d.points[0], d.points[1], d.points[2], lv.ratio, isRev, isSnapLogScale);
+          if (!prices) continue;
+          const cy0 = toY(prices.pr0);
+          const cy1 = toY(prices.pr1);
+          if (cy0 === null || cy1 === null) continue;
+          const seg = clipLineSegmentToRect(p0.x!, cy0, p1.x!, cy1, Boolean(d.extendLeft), Boolean(d.extendRight), plotLeft, plotTop, plotRight, plotBottom);
+          if (!seg) continue;
+          ctx.strokeStyle = uniCol || lv.color || color;
+          ctx.lineWidth = lv.lineWidth || 1;
+          ctx.beginPath();
+          ctx.moveTo(seg.sx, seg.sy);
+          ctx.lineTo(seg.ex, seg.ey);
+          ctx.stroke();
+        }
+        rendered += 1;
+      } else if (d.tool === 'gannBox') {
+        const bxL = Math.min(p0.x!, p1.x!);
+        const bxR = Math.max(p0.x!, p1.x!);
+        const byT = Math.min(p0.y!, p1.y!);
+        const byB = Math.max(p0.y!, p1.y!);
+        const tLvls = (
+          Array.isArray(d.gannTimeLevels) && d.gannTimeLevels.length > 0 ? d.gannTimeLevels : cloneDefaultGannTimeLevels()
+        ).filter((lv) => lv.enabled !== false);
+        if (d.showMiddleLine !== false) {
+          ctx.strokeStyle = uniCol || '#94A3B8';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(bxL, byT);
+          ctx.lineTo(bxR, byB);
+          ctx.moveTo(bxL, byB);
+          ctx.lineTo(bxR, byT);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        for (const lv of lvls) {
+          const pr = isRev
+            ? computeFibLevelPrice(p0.price, p1.price, lv.ratio, isSnapLogScale)
+            : computeFibLevelPrice(p1.price, p0.price, lv.ratio, isSnapLogScale);
+          if (pr === null) continue;
+          const ly = toY(pr);
+          if (ly === null) continue;
+          ctx.strokeStyle = uniCol || lv.color || color;
+          ctx.lineWidth = lv.lineWidth || 1;
+          ctx.beginPath();
+          ctx.moveTo(d.extendLeft ? plotLeft : bxL, ly);
+          ctx.lineTo(d.extendRight ? plotRight : bxR, ly);
+          ctx.stroke();
+        }
+        for (const lv of tLvls) {
+          const tx = bxL + (bxR - bxL) * lv.ratio;
+          ctx.strokeStyle = uniCol || lv.color || color;
+          ctx.lineWidth = lv.lineWidth || 1;
+          ctx.beginPath();
+          ctx.moveTo(tx, byT);
+          ctx.lineTo(tx, byB);
+          ctx.stroke();
+        }
+        rendered += 1;
+      } else if (d.tool === 'fibTimeZone') {
+        const rawDx = p1.x! - p0.x!;
+        const dx = Math.abs(rawDx) < 0.5 ? (rawDx < 0 ? -1 : 1) : rawDx;
+        const dir = isRev ? -1 : 1;
+        for (const lv of lvls) {
+          const tx = p0.x! + dx * lv.ratio * dir;
+          if (tx < plotLeft - 4 || tx > plotRight + 4) continue;
+          const c = uniCol || lv.color || color;
+          ctx.strokeStyle = c;
+          ctx.lineWidth = lv.lineWidth || 1;
+          ctx.beginPath();
+          ctx.moveTo(tx, plotTop);
+          ctx.lineTo(tx, plotBottom);
+          ctx.stroke();
+          if (d.fibShowLevels !== false) {
+            ctx.fillStyle = c;
+            ctx.fillText(String(lv.ratio), tx + 3, plotBottom - 4);
+          }
+        }
+        rendered += 1;
+      } else if (d.tool === 'gannFan') {
+        const dx = p1.x! - p0.x!;
+        const dy = (p1.y! - p0.y!) * (isRev ? -1 : 1);
+        for (const lv of lvls) {
+          if (lv.ratio <= 0) continue;
+          const seg = clipRayToRect(p0.x!, p0.y!, dx, dy * lv.ratio, plotLeft, plotTop, plotRight, plotBottom);
+          if (!seg) continue;
+          const c = uniCol || lv.color || color;
+          ctx.strokeStyle = c;
+          ctx.lineWidth = lv.lineWidth || 1;
+          ctx.beginPath();
+          ctx.moveTo(seg.sx, seg.sy);
+          ctx.lineTo(seg.ex, seg.ey);
+          ctx.stroke();
+          if (d.fibShowLevels !== false) {
+            ctx.fillStyle = c;
+            ctx.fillText(formatGannFanRatioLabel(lv.ratio), seg.sx + (seg.ex - seg.sx) * 0.78, seg.sy + (seg.ey - seg.sy) * 0.78 - 3);
+          }
+        }
+        rendered += 1;
+      }
+
+      ctx.restore();
       continue;
     }
 

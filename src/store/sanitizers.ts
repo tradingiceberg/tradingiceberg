@@ -107,8 +107,10 @@ import {
 } from '../types/market';
 import { sanitizeFiftyTwoWeekVisibility } from '../chart-engine/fifty-two-week-hl';
 import {
-  cloneDefaultFibLevels,
+  cloneDefaultGannTimeLevels,
+  cloneDefaultLevelsForTool,
   getDefaultDrawingStyleForTool,
+  isFibOrGannTool,
   sanitizeDrawingVisibility,
   type ChartDrawingObject,
   type ChartPoint,
@@ -1902,6 +1904,11 @@ export const ALLOWED_DRAWING_TOOLS = new Set<ChartDrawingObject['tool']>([
   'longPosition',
   'shortPosition',
   'fibRetracement',
+  'trendFibExtension',
+  'fibChannel',
+  'gannBox',
+  'fibTimeZone',
+  'gannFan',
   'frvp',
   'avp',
   'avwap',
@@ -2012,7 +2019,7 @@ export function sanitizeDrawingStyleSettings(
               id: typeof lvl.id === 'string' && lvl.id.trim() ? lvl.id.trim().slice(0, 32) : `fib-${idx}`,
               ratio:
                 typeof lvl.ratio === 'number' && Number.isFinite(lvl.ratio)
-                  ? Math.max(-20, Math.min(20, Number(lvl.ratio)))
+                  ? Math.max(-500, Math.min(500, Number(lvl.ratio)))
                   : 0,
               color: hexOk(lvl.color) ? lvl.color : '#2962FF',
               lineWidth: ([1, 2, 3, 4].includes(Number(lvl.lineWidth))
@@ -2024,8 +2031,32 @@ export function sanitizeDrawingStyleSettings(
               enabled: typeof lvl.enabled === 'boolean' ? lvl.enabled : true,
             })),
         }
-      : tool === 'fibRetracement'
-        ? { fibLevels: cloneDefaultFibLevels() }
+      : isFibOrGannTool(tool)
+        ? { fibLevels: cloneDefaultLevelsForTool(tool) }
+        : {}),
+    ...(Array.isArray(item.gannTimeLevels)
+      ? {
+          gannTimeLevels: item.gannTimeLevels
+            .slice(0, 24)
+            .filter((lvl): lvl is Record<string, unknown> => Boolean(lvl && typeof lvl === 'object'))
+            .map((lvl, idx): FibLevelConfig => ({
+              id: typeof lvl.id === 'string' && lvl.id.trim() ? lvl.id.trim().slice(0, 32) : `gbt-${idx}`,
+              ratio:
+                typeof lvl.ratio === 'number' && Number.isFinite(lvl.ratio)
+                  ? Math.max(-10, Math.min(10, Number(lvl.ratio)))
+                  : 0,
+              color: hexOk(lvl.color) ? lvl.color : '#2962FF',
+              lineWidth: ([1, 2, 3, 4].includes(Number(lvl.lineWidth))
+                ? (Number(lvl.lineWidth) as 1 | 2 | 3 | 4)
+                : 1),
+              lineStyle: ALLOWED_LINE_STYLES.has(lvl.lineStyle as DrawingLineStyle)
+                ? (lvl.lineStyle as DrawingLineStyle)
+                : 'solid',
+              enabled: typeof lvl.enabled === 'boolean' ? lvl.enabled : true,
+            })),
+        }
+      : tool === 'gannBox'
+        ? { gannTimeLevels: cloneDefaultGannTimeLevels() }
         : {}),
     fibShowLevels: typeof item.fibShowLevels === 'boolean' ? item.fibShowLevels : defaults.fibShowLevels,
     fibShowPrice: typeof item.fibShowPrice === 'boolean' ? item.fibShowPrice : defaults.fibShowPrice,
