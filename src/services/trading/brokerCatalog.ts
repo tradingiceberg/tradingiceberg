@@ -491,18 +491,18 @@ export const UNIFIED_BROKER_CATALOG: readonly UnifiedBrokerCatalogItem[] = [
     monogram: 'M5',
     accentColor: '#3B82F6',
     category: 'forex',
-    apiLabel: 'MT5 · Exness Bridge',
-    subtitle: 'Forex · Gold (XAUUSD) · Crude Oil · Global CFDs',
-    actionHint: 'Connect MT5 account',
+    apiLabel: 'MT5 EA · Local & Cloud Bridge',
+    subtitle: 'Forex · Gold (XAUUSD) · Crude Oil · Indices (Exness, IC Markets, Octa, XM)',
+    actionHint: 'Connect MT5 EA Bridge',
     desktopLiveBrokerId: 'EXNESS',
     portalUrl: 'https://www.metatrader5.com/',
     portalLabel: 'Open MetaTrader 5 / Broker Docs',
     permissionNote:
-      'Connect your MT5 / Exness trading account ID and local or HTTPS Execution Bridge. Credentials are encrypted with Windows DPAPI and isolated from Chart Data feeds.',
+      'Zero-DLL native MQL5 Expert Advisor (Insiderview_MT5_Bridge.mq5). Use built-in Local Bridge (127.0.0.1) on Desktop or encrypted Cloud Relay to stream MT5 quotes, OHLC candles, and execute orders across Desktop, Web & Mobile.',
     whereToFindKeySteps: [
-      'Open your MT5 terminal (e.g. Exness MT5) and note your Account Login ID and Trade Server (e.g. Exness-MT5Real7).',
-      'Optional for live order execution: run your local MT5 EA Bridge on http://127.0.0.1:<port> or an HTTPS bridge endpoint.',
-      'Enter Account ID & Server below (open Advanced for Bridge URL / API Key) and click Connect.',
+      'Click "Start Local MT5 Bridge" (Desktop) or "Enable MT5 Cloud Relay" (Web/Mobile) to generate your private Bridge Token.',
+      'Click "Auto-Install to MT5" or "Download Insiderview_MT5_Bridge.mq5", compile in MetaEditor (F7), and drag it onto any chart in MT5.',
+      'In MetaTrader 5 -> Tools -> Options -> Expert Advisors, enable "Allow WebRequest" for the Bridge URL shown below.',
     ],
     termsAndFees: {
       brokerageSummary: 'Raw Spread / Standard / Zero account spreads & commissions per your MT5 broker (e.g. Exness).',
@@ -595,7 +595,8 @@ export function getBrokerStatusBadge(
     return 'LIVE';
   }
   if (broker.id === 'mt5') {
-    return platform === 'desktop' ? 'LIVE' : 'SOON';
+    if (platform === 'mobile' && !allowCoinDcxLive) return 'DATA';
+    return 'LIVE';
   }
   return 'SOON';
 }

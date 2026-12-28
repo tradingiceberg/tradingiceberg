@@ -137,17 +137,12 @@ describe('Option 1 + Option 2: Dual-Role Broker & Data Hub + All-13 Live Order E
     }
 
     for (const broker of UNIFIED_BROKER_CATALOG) {
-      // Desktop: all 13 brokers are LIVE
+      // Desktop & Web: all 14 brokers (including cTrader Open API & MT5 Local/Cloud Bridge) are LIVE
       expect(getBrokerStatusBadge(broker, 'desktop')).toBe('LIVE');
-      if (broker.id === 'mt5') {
-        expect(getBrokerStatusBadge(broker, 'web')).toBe('SOON');
-      } else {
-        // Web: all 12 non-MT5 brokers (10 Indian + CoinDCX + Delta) are LIVE
-        expect(getBrokerStatusBadge(broker, 'web')).toBe('LIVE');
-      }
-      if (broker.cloudIndianBrokerId) {
+      expect(getBrokerStatusBadge(broker, 'web')).toBe('LIVE');
+      if (broker.cloudIndianBrokerId || broker.id === 'ctrader' || broker.id === 'mt5') {
         expect(getBrokerStatusBadge(broker, 'mobile', { allowCoinDcxRealTrading: true })).toBe('LIVE');
-        // Google Play compliance: Indian brokers remain honest DATA-only on Play builds
+        // Google Play compliance: Indian brokers, cTrader & MT5 remain honest DATA-only on Play builds
         expect(getBrokerStatusBadge(broker, 'mobile', { allowCoinDcxRealTrading: false })).toBe('DATA');
       }
     }

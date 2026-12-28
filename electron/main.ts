@@ -6,6 +6,7 @@ import { ShutdownOrchestrator } from './shutdown-orchestrator';
 import { RuntimeHealthWatchdog } from './watchdog';
 import { registerIpcHandlers } from './ipc-handlers';
 import { getTradingBrokerManager } from './brokers/broker-execution-manager';
+import { getMt5LocalBridge } from './brokers/mt5-local-bridge';
 import { applySecurityPolicy } from './security';
 import { logDesktopEvent } from './logger';
 import {
@@ -216,6 +217,7 @@ if (!gotTheLock) {
             // Non-fatal
           }
           await healthWatchdog?.stop().catch(() => {});
+          await getMt5LocalBridge().stop().catch(() => {});
         },
       },
     );

@@ -43,7 +43,11 @@ export type SecurityAuditEventType =
   | 'CTRADER_CONNECTED'
   | 'CTRADER_DISCONNECTED'
   | 'CTRADER_ORDER_PLACED'
-  | 'CTRADER_POSITION_CLOSED';
+  | 'CTRADER_POSITION_CLOSED'
+  | 'MT5_BRIDGE_CONNECTED'
+  | 'MT5_BRIDGE_DISCONNECTED'
+  | 'MT5_ORDER_PLACED'
+  | 'MT5_POSITION_CLOSED';
 
 export interface SecurityAuditLogRecord {
   id: string;

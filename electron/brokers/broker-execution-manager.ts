@@ -379,6 +379,29 @@ export class TradingBrokerExecutionManager {
     return this.vault.listSafeSummaries();
   }
 
+  /**
+   * Returns a previously persisted local loopback MT5 bridge token (`ivmt5_...`) from the DPAPI vault
+   * so restarting Insiderview Desktop preserves EA authentication without re-configuring MetaTrader 5.
+   * Never returns external/remote broker API keys.
+   */
+  getPersistedLocalMt5BridgeToken(): string | null {
+    try {
+      const rec = this.vault.getRecord('EXNESS');
+      const base = (rec.executionBaseUrl || '').trim().toLowerCase();
+      const tok = (rec.apiKey || '').trim();
+      if (
+        (base.startsWith('http://127.0.0.1:') || base.startsWith('http://localhost:')) &&
+        tok.startsWith('ivmt5_') &&
+        tok.length >= 24
+      ) {
+        return tok;
+      }
+    } catch {
+      // Vault locked or uninitialized
+    }
+    return null;
+  }
+
   getAccountSummary(broker: TradingBrokerId): TradingBrokerSafeSummary {
     return this.vault.getSafeSummary(broker);
   }

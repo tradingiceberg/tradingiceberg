@@ -184,6 +184,20 @@ import {
   updateCTraderConnectionPurpose,
 } from './ctraderTrading';
 import {
+  disconnectMt5CloudBridge,
+  dispatchMt5CloudCommand,
+  fetchMt5CloudCandles,
+  fetchMt5CloudQuote,
+  fetchMt5CloudSnapshot,
+  fetchPersonalMt5CandlesIfEnabled,
+  fetchPersonalMt5QuoteIfEnabled,
+  getMt5CloudStatus,
+  handleMt5EaAck,
+  handleMt5EaHeartbeat,
+  setupMt5CloudBridge,
+  updateMt5CloudPurpose,
+} from './mt5Bridge';
+import {
   cancelCoinDcxLiveOrder,
   connectCoinDcxLiveAccount,
   disconnectCoinDcxLiveAccount,
@@ -1108,15 +1122,48 @@ export async function handleWorkerRequest(
     try {
       const cacheSec = getEdgeCacheTtlSec(timeframe);
 
-      // Personal cTrader Open API Forex/Metals/Indices Chart Feed (when user connected in Data or Both mode)
+      // Personal cTrader Open API / MT5 Cloud Bridge Forex/Metals/Indices Chart Feed (when user connected in Data or Both mode)
       if (
         upperProv === 'EXNESS_API' ||
         upperProv === 'EXNESS' ||
         upperProv === 'FOREX' ||
-        upperProv === 'CTRADER'
+        upperProv === 'CTRADER' ||
+        upperProv === 'MT5' ||
+        upperProv === 'MT5_BRIDGE'
       ) {
         const claims = await authenticateRequest(request, env);
         if (claims?.sub) {
+          if (upperProv !== 'CTRADER') {
+            const personalMt5 = await fetchPersonalMt5CandlesIfEnabled(env, claims.sub, {
+              symbol,
+              timeframe,
+              limit,
+              ...(endTimeMs ? { endTimeMs } : {}),
+            });
+            if (personalMt5 && personalMt5.candles.length > 0) {
+              return jsonResponse(
+                {
+                  ok: true,
+                  provider: 'MT5',
+                  symbol: personalMt5.symbol.toUpperCase(),
+                  timeframe,
+                  align: alignMode,
+                  window: endTimeMs ? 'history' : 'personal_mt5',
+                  endTimeMs: endTimeMs ?? null,
+                  source: personalMt5.source,
+                  digits: personalMt5.digits,
+                  count: personalMt5.candles.length,
+                  candles: personalMt5.candles,
+                },
+                200,
+                cors,
+                {
+                  'Cache-Control': 'private, no-store, max-age=0',
+                  'X-OHLC-Cache': 'PERSONAL_MT5',
+                },
+              );
+            }
+          }
           const personalCt = await fetchPersonalCTraderCandlesIfEnabled(
             env,
             claims.sub,
@@ -1339,10 +1386,20 @@ export async function handleWorkerRequest(
         upperProv === 'EXNESS_API' ||
         upperProv === 'EXNESS' ||
         upperProv === 'FOREX' ||
-        upperProv === 'CTRADER'
+        upperProv === 'CTRADER' ||
+        upperProv === 'MT5' ||
+        upperProv === 'MT5_BRIDGE'
       ) {
         const claims = await authenticateRequest(request, env);
         if (claims?.sub) {
+          if (upperProv !== 'CTRADER') {
+            const personalMt5Quote = await fetchPersonalMt5QuoteIfEnabled(env, claims.sub, symbol);
+            if (personalMt5Quote) {
+              return jsonResponse(personalMt5Quote, 200, cors, {
+                'Cache-Control': 'private, no-store, max-age=0',
+              });
+            }
+          }
           const personalCtQuote = await fetchPersonalCTraderQuoteIfEnabled(env, claims.sub, symbol, fetchFn);
           if (personalCtQuote) {
             return jsonResponse(personalCtQuote, 200, cors, {
@@ -3064,6 +3121,350 @@ export async function handleWorkerRequest(
         eventType: 'CTRADER_POSITION_CLOSED',
         severity: 'info',
         summary: `Closed cTrader position #${String(body?.positionId || '')}`,
+        ipHash: await getHashedClientIp(request),
+        deviceId: (request.headers.get('X-Device-Id') || '').trim() || null,
+      });
+    }
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+
+  // 9c-v. MetaTrader 5 (MT5) Cloud Bridge Relay (EA Heartbeat + Web/Mobile Order & Data Sync)
+  if (pathname === '/api/mt5/ea/heartbeat' && request.method === 'POST') {
+    const contentLen = Number(request.headers.get('Content-Length') || 0);
+    if (contentLen > 256 * 1024) {
+      return jsonResponse({ ok: false, error: 'EA heartbeat payload exceeds 256 KB cap.' }, 413, cors, {
+        'Cache-Control': 'no-store',
+      });
+    }
+    const ipHash = (await getHashedClientIp(request)) || 'unknown';
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `mt5:ea:hb:${ipHash}`,
+      maxAttempts: 180,
+      windowMs: 60 * 1000,
+      blockMs: 30 * 1000,
+    });
+    if (!rl.allowed) {
+      return jsonResponse({ ok: false, error: 'MT5 EA heartbeat rate limit reached.' }, 429, cors, {
+        'Cache-Control': 'no-store',
+        'Retry-After': String(rl.retryAfterSec),
+      });
+    }
+    const body = (await readJsonBody<Record<string, unknown>>(request)) || {};
+    const res = await handleMt5EaHeartbeat(env, request, body);
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/mt5/ea/ack' && request.method === 'POST') {
+    const contentLen = Number(request.headers.get('Content-Length') || 0);
+    if (contentLen > 1536 * 1024) {
+      return jsonResponse({ ok: false, error: 'EA ack payload exceeds 1.5 MB cap.' }, 413, cors, {
+        'Cache-Control': 'no-store',
+      });
+    }
+    const ipHash = (await getHashedClientIp(request)) || 'unknown';
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `mt5:ea:ack:${ipHash}`,
+      maxAttempts: 120,
+      windowMs: 60 * 1000,
+      blockMs: 30 * 1000,
+    });
+    if (!rl.allowed) {
+      return jsonResponse({ ok: false, error: 'MT5 EA ack rate limit reached.' }, 429, cors, {
+        'Cache-Control': 'no-store',
+        'Retry-After': String(rl.retryAfterSec),
+      });
+    }
+    const body = (await readJsonBody<Record<string, unknown>>(request)) || {};
+    const res = await handleMt5EaAck(env, request, body);
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/mt5/status' && request.method === 'GET') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const status = await getMt5CloudStatus(env, session.sub, url.origin);
+    return jsonResponse({ ok: true, status }, 200, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/mt5/setup' && request.method === 'POST') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `mt5:setup:${session.sub}`,
+      maxAttempts: 10,
+      windowMs: 10 * 60 * 1000,
+      blockMs: 10 * 60 * 1000,
+    });
+    if (!rl.allowed) {
+      return jsonResponse({ ok: false, error: 'Too many MT5 setup requests. Please wait.' }, 429, cors, {
+        'Cache-Control': 'no-store',
+        'Retry-After': String(rl.retryAfterSec),
+      });
+    }
+    const body = await readJsonBody<{
+      connectionPurpose?: 'data' | 'trading' | 'both';
+      rotateToken?: boolean;
+    }>(request);
+    const res = await setupMt5CloudBridge(env, session.sub, url.origin, {
+      connectionPurpose: body?.connectionPurpose,
+      rotateToken: Boolean(body?.rotateToken),
+    });
+    if (res.body.ok) {
+      await appendSecurityAuditEvent(env, {
+        userId: session.sub,
+        eventType: 'MT5_BRIDGE_CONNECTED',
+        severity: 'info',
+        summary: body?.rotateToken
+          ? 'Rotated MT5 Cloud Bridge token'
+          : `Configured MT5 Cloud Bridge (${res.body.status?.connectionPurpose || 'both'})`,
+        ipHash: await getHashedClientIp(request),
+        deviceId: (request.headers.get('X-Device-Id') || '').trim() || null,
+      });
+    }
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/mt5/purpose' && request.method === 'POST') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const body = await readJsonBody<{ connectionPurpose?: 'data' | 'trading' | 'both' }>(request);
+    const res = await updateMt5CloudPurpose(env, session.sub, url.origin, body?.connectionPurpose);
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/mt5/disconnect' && request.method === 'DELETE') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const res = await disconnectMt5CloudBridge(env, session.sub);
+    if (res.body.ok) {
+      await appendSecurityAuditEvent(env, {
+        userId: session.sub,
+        eventType: 'MT5_BRIDGE_DISCONNECTED',
+        severity: 'info',
+        summary: 'Disconnected MT5 Cloud Bridge and revoked EA token',
+        ipHash: await getHashedClientIp(request),
+        deviceId: (request.headers.get('X-Device-Id') || '').trim() || null,
+      });
+    }
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/mt5/snapshot' && request.method === 'GET') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, positions: [], orders: [], quotes: [], error: 'Unauthorized' }, 401, cors, {
+        'Cache-Control': 'no-store',
+      });
+    }
+    const res = await fetchMt5CloudSnapshot(env, session.sub);
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/mt5/quote' && request.method === 'GET') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const symbol = url.searchParams.get('symbol') || 'XAUUSD';
+    const res = await fetchMt5CloudQuote(env, session.sub, symbol);
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/mt5/candles' && request.method === 'GET') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, candles: [], error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const symbol = url.searchParams.get('symbol') || 'XAUUSD';
+    const timeframe = url.searchParams.get('timeframe') || '15m';
+    const limit = Number(url.searchParams.get('limit') || 300);
+    const endTimeMs = Number(url.searchParams.get('endTimeMs') || 0) || undefined;
+    const res = await fetchMt5CloudCandles(env, session.sub, { symbol, timeframe, limit, endTimeMs });
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/mt5/order' && request.method === 'POST') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `mt5:order:${session.sub}`,
+      maxAttempts: 15,
+      windowMs: 60 * 1000,
+      blockMs: 60 * 1000,
+    });
+    if (!rl.allowed) {
+      return jsonResponse({ ok: false, code: 'RATE_LIMITED', error: 'MT5 order rate limit reached.' }, 429, cors, {
+        'Cache-Control': 'no-store',
+        'Retry-After': String(rl.retryAfterSec),
+      });
+    }
+    const integrity = await verifyPlayIntegrityRequest(
+      request,
+      env,
+      session.sub,
+      getJwtSecret(env),
+      fetchFn,
+      Date.now(),
+      '/api/mt5/order',
+    );
+    if (!integrity.ok) {
+      return jsonResponse(
+        { ok: false, error: integrity.error || 'Device integrity check failed.' },
+        integrity.status || 403,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+    const body = await readJsonBody<{
+      symbol?: string;
+      side?: 'BUY' | 'SELL';
+      orderType?: 'MARKET' | 'LIMIT' | 'STOP';
+      lots?: number;
+      qty?: number;
+      price?: number;
+      stopLoss?: number | null;
+      takeProfit?: number | null;
+      clientOrderId?: string;
+    }>(request);
+    const symbol = String(body?.symbol || '').trim().toUpperCase();
+    const qty = Number(body?.lots ?? body?.qty ?? 0);
+    const orderType = body?.orderType === 'LIMIT' ? 'LIMIT' : body?.orderType === 'STOP' ? 'STOP' : 'MARKET';
+    if (!symbol || !Number.isFinite(qty) || qty <= 0) {
+      return jsonResponse({ ok: false, error: 'Symbol and positive lot size are required.' }, 400, cors, {
+        'Cache-Control': 'no-store',
+      });
+    }
+    if (orderType !== 'MARKET' && (!Number.isFinite(Number(body?.price)) || Number(body?.price) <= 0)) {
+      return jsonResponse({ ok: false, error: `${orderType} order requires a positive price.` }, 400, cors, {
+        'Cache-Control': 'no-store',
+      });
+    }
+    const res = await dispatchMt5CloudCommand(env, session.sub, 'PLACE_ORDER', {
+      symbol,
+      side: body?.side === 'SELL' ? 'SELL' : 'BUY',
+      orderType,
+      qty,
+      price: body?.price && Number(body.price) > 0 ? Number(body.price) : 0,
+      stopLoss: body?.stopLoss && Number(body.stopLoss) > 0 ? Number(body.stopLoss) : 0,
+      takeProfit: body?.takeProfit && Number(body.takeProfit) > 0 ? Number(body.takeProfit) : 0,
+      clientOrderId: String(body?.clientOrderId || '').slice(0, 32),
+    });
+    if (res.body.ok) {
+      await appendSecurityAuditEvent(env, {
+        userId: session.sub,
+        eventType: 'MT5_ORDER_PLACED',
+        severity: 'info',
+        summary: `Placed MT5 order (${body?.side === 'SELL' ? 'SELL' : 'BUY'} ${qty} lot ${symbol})`,
+        metadata: { ticket: String(res.body.ticket || '') },
+        ipHash: await getHashedClientIp(request),
+        deviceId: (request.headers.get('X-Device-Id') || '').trim() || null,
+      });
+    }
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/mt5/order' && request.method === 'PUT') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const body = (await readJsonBody<{
+      ticket?: string;
+      price?: number;
+      stopLoss?: number | null;
+      takeProfit?: number | null;
+    }>(request)) || {};
+    const ticket = String(body.ticket || '').trim();
+    if (!ticket) {
+      return jsonResponse({ ok: false, error: 'Order ticket is required.' }, 400, cors, { 'Cache-Control': 'no-store' });
+    }
+    const modPayload: Record<string, unknown> = { ticket };
+    if ('price' in body) modPayload.price = body.price && Number(body.price) > 0 ? Number(body.price) : 0;
+    if ('stopLoss' in body) modPayload.stopLoss = body.stopLoss && Number(body.stopLoss) > 0 ? Number(body.stopLoss) : 0;
+    if ('takeProfit' in body) modPayload.takeProfit = body.takeProfit && Number(body.takeProfit) > 0 ? Number(body.takeProfit) : 0;
+    const res = await dispatchMt5CloudCommand(env, session.sub, 'MODIFY_ORDER', modPayload);
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/mt5/order' && request.method === 'DELETE') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const ticket = (url.searchParams.get('ticket') || '').trim();
+    if (!ticket) {
+      return jsonResponse({ ok: false, error: 'Order ticket is required.' }, 400, cors, { 'Cache-Control': 'no-store' });
+    }
+    const res = await dispatchMt5CloudCommand(env, session.sub, 'CANCEL_ORDER', { ticket });
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/mt5/position/sltp' && request.method === 'PUT') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const body = (await readJsonBody<{
+      ticket?: string;
+      stopLoss?: number | null;
+      takeProfit?: number | null;
+    }>(request)) || {};
+    const ticket = String(body.ticket || '').trim();
+    if (!ticket) {
+      return jsonResponse({ ok: false, error: 'Position ticket is required.' }, 400, cors, { 'Cache-Control': 'no-store' });
+    }
+    const sltpPayload: Record<string, unknown> = { ticket };
+    if ('stopLoss' in body) sltpPayload.stopLoss = body.stopLoss && Number(body.stopLoss) > 0 ? Number(body.stopLoss) : 0;
+    if ('takeProfit' in body) sltpPayload.takeProfit = body.takeProfit && Number(body.takeProfit) > 0 ? Number(body.takeProfit) : 0;
+    const res = await dispatchMt5CloudCommand(env, session.sub, 'MODIFY_POSITION_SLTP', sltpPayload);
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/mt5/position/close' && request.method === 'POST') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `mt5:order:${session.sub}`,
+      maxAttempts: 20,
+      windowMs: 60 * 1000,
+      blockMs: 60 * 1000,
+    });
+    if (!rl.allowed) {
+      return jsonResponse({ ok: false, code: 'RATE_LIMITED', error: 'MT5 rate limit reached.' }, 429, cors, {
+        'Cache-Control': 'no-store',
+      });
+    }
+    const integrity = await verifyPlayIntegrityRequest(
+      request,
+      env,
+      session.sub,
+      getJwtSecret(env),
+      fetchFn,
+      Date.now(),
+      '/api/mt5/position/close',
+    );
+    if (!integrity.ok) {
+      return jsonResponse(
+        { ok: false, error: integrity.error || 'Device integrity check failed.' },
+        integrity.status || 403,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+    const body = await readJsonBody<{ ticket?: string; volume?: number }>(request);
+    const ticket = String(body?.ticket || '').trim();
+    if (!ticket) {
+      return jsonResponse({ ok: false, error: 'Position ticket is required.' }, 400, cors, { 'Cache-Control': 'no-store' });
+    }
+    const res = await dispatchMt5CloudCommand(env, session.sub, 'CLOSE_POSITION', {
+      ticket,
+      ...(body?.volume && Number(body.volume) > 0 ? { volume: Number(body.volume) } : {}),
+    });
+    if (res.body.ok) {
+      await appendSecurityAuditEvent(env, {
+        userId: session.sub,
+        eventType: 'MT5_POSITION_CLOSED',
+        severity: 'info',
+        summary: `Closed MT5 position #${ticket}`,
         ipHash: await getHashedClientIp(request),
         deviceId: (request.headers.get('X-Device-Id') || '').trim() || null,
       });

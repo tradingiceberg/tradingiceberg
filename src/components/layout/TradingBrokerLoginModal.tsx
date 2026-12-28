@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { Mt5BridgePanel } from './Mt5BridgePanel';
 import { sharedCloudSyncClient, DEFAULT_CLOUD_SYNC_URL } from '../../services/cloudSyncClient';
 import { connectCoinDcxLiveApi } from '../../services/coindcxLiveClient';
 import {
@@ -222,6 +223,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
   );
   const useDeltaFlow = Boolean(broker?.id === 'delta' && badge === 'LIVE');
   const useCTraderFlow = Boolean(broker?.id === 'ctrader' && (badge === 'LIVE' || badge === 'DATA'));
+  const useMt5CloudFlow = Boolean(!useDesktopLiveFlow && broker?.id === 'mt5' && (badge === 'LIVE' || badge === 'DATA'));
   const liveIndianExecId: LiveIndianExecutionBrokerId | null = indianMeta ? indianMeta.id : null;
   const effectiveCTraderPurpose: BrokerConnectionPurpose = ctraderStatus?.connected
     ? ctraderStatus.connectionPurpose || connectionPurpose
@@ -236,7 +238,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
     useCTraderFlow && badge === 'LIVE' && ctraderStatus?.connected && brokerPurposeAllowsTrading(effectiveCTraderPurpose),
   );
   const canShowTradeTab = canTradeCloudIndian || canTradeDelta || canTradeCTrader;
-  const isSoonFlow = !useDesktopLiveFlow && !useCloudIndianFlow && !useDeltaFlow && !useCTraderFlow;
+  const isSoonFlow = !useDesktopLiveFlow && !useCloudIndianFlow && !useDeltaFlow && !useCTraderFlow && !useMt5CloudFlow;
 
   // Escape key dismissal (a11y)
   useEffect(() => {
@@ -2665,8 +2667,27 @@ export const TradingBrokerLoginModal: React.FC = () => {
 
                   {liveBrokerId === 'EXNESS' && (
                     <>
+                      <Mt5BridgePanel
+                        theme={{
+                          bg: palette.bg,
+                          surface: palette.surface,
+                          border: palette.border,
+                          text: palette.text,
+                          subText: palette.subText,
+                          inputBg: palette.inputBg,
+                          inputBorder: palette.border,
+                          accent: broker.accentColor,
+                          green: isLight ? '#059669' : '#34D399',
+                          red: isLight ? '#DC2626' : '#F87171',
+                        }}
+                        connectionPurpose={connectionPurpose}
+                        allowLiveExecution={badge === 'LIVE'}
+                        defaultSymbol={selectedSymbol || 'XAUUSD'}
+                        onPurposeChange={(next) => setConnectionPurpose(next)}
+                        onStatusChange={() => bumpTradingBrokerVaultVersion()}
+                      />
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                        <label style={{ fontSize: 12, fontWeight: 600 }}>MT5 / Exness Account ID</label>
+                        <label style={{ fontSize: 12, fontWeight: 600 }}>MT5 / Exness Account ID (Optional Manual Link)</label>
                         <input
                           type="text"
                           value={accountId}
@@ -3790,6 +3811,31 @@ export const TradingBrokerLoginModal: React.FC = () => {
                     <span>{busy ? 'Verifying cTrader Session...' : 'Connect cTrader Open API'}</span>
                   </button>
                 </form>
+              )}
+
+              {/* ---------------- BRANCH B4: METATRADER 5 (CLOUD RELAY ON WEB) ---------------- */}
+              {useMt5CloudFlow && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
+                  <Mt5BridgePanel
+                    theme={{
+                      bg: palette.bg,
+                      surface: palette.surface,
+                      border: palette.border,
+                      text: palette.text,
+                      subText: palette.subText,
+                      inputBg: palette.inputBg,
+                      inputBorder: palette.border,
+                      accent: broker.accentColor,
+                      green: isLight ? '#059669' : '#34D399',
+                      red: isLight ? '#DC2626' : '#F87171',
+                    }}
+                    connectionPurpose={connectionPurpose}
+                    allowLiveExecution={badge === 'LIVE'}
+                    defaultSymbol={selectedSymbol || 'XAUUSD'}
+                    onPurposeChange={(next) => setConnectionPurpose(next)}
+                    onStatusChange={() => bumpTradingBrokerVaultVersion()}
+                  />
+                </div>
               )}
 
               {/* ---------------- BRANCH C: SOON ROADMAP PREVIEW (ZERO FAKE CONNECT) ---------------- */}

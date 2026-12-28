@@ -7,6 +7,7 @@ import { ShutdownOrchestrator } from './shutdown-orchestrator';
 import type { RuntimeHealthWatchdog } from './watchdog';
 import { OfflineUpdaterService } from './updater';
 import { getTradingBrokerManager } from './brokers/broker-execution-manager';
+import { detectMt5TerminalFolders, getMt5LocalBridge } from './brokers/mt5-local-bridge';
 import type { TradingBrokerId } from './brokers/trading-vault';
 import { logDesktopEvent } from './logger';
 import {
@@ -2798,6 +2799,204 @@ export function registerIpcHandlers(
     async (_event, params: { broker: string; brokerOrderId: string }) => {
       const broker = parseTradingBroker(params?.broker);
       return getTradingBrokerManager().cancelOrder(broker, String(params?.brokerOrderId || ''));
+    },
+  );
+
+  // =========================================================================
+  // Built-In Local MetaTrader 5 (MT5) EA Bridge (Loopback 127.0.0.1 Only)
+  // =========================================================================
+  handleSecure('mt5-bridge:get-status', async () => {
+    const bridge = getMt5LocalBridge();
+    const status = bridge.getStatus();
+    return {
+      ...status,
+      token: status.running ? bridge.getToken() : null,
+      detectedTerminals: detectMt5TerminalFolders(),
+    };
+  });
+
+  handleSecure(
+    'mt5-bridge:start',
+    async (
+      _event,
+      params?: { port?: number; allowLiveOrders?: boolean; rotateToken?: boolean },
+    ) => {
+      const bridge = getMt5LocalBridge();
+      const brokerMgr = getTradingBrokerManager();
+      if (typeof params?.allowLiveOrders === 'boolean') {
+        bridge.setAllowLiveOrders(params.allowLiveOrders);
+      }
+      if (params?.rotateToken) {
+        bridge.rotateToken();
+      } else {
+        const persistedTok = brokerMgr.getPersistedLocalMt5BridgeToken();
+        if (persistedTok) {
+          bridge.setToken(persistedTok);
+        }
+      }
+      const safePort =
+        typeof params?.port === 'number' &&
+        Number.isInteger(params.port) &&
+        params.port >= 1024 &&
+        params.port <= 65535
+          ? params.port
+          : 41939;
+      const status = await bridge.start(safePort);
+      const token = bridge.getToken();
+
+      // Auto-sync the running loopback bridge URL & token into the DPAPI EXNESS vault
+      if (status.baseUrl) {
+        brokerMgr.saveCredentials('EXNESS', {
+          executionBaseUrl: status.baseUrl,
+          apiKey: token,
+          displayName: status.account?.server
+            ? `MT5 · ${status.account.server}`
+            : 'MetaTrader 5 Local Bridge',
+        });
+      }
+
+      logDesktopEvent(
+        'mt5_local_bridge_started',
+        `Built-in MT5 Local Bridge listening on ${status.baseUrl}`,
+        'INFO',
+      );
+      return {
+        ok: true,
+        ...status,
+        token,
+        detectedTerminals: detectMt5TerminalFolders(),
+      };
+    },
+  );
+
+  handleSecure('mt5-bridge:stop', async () => {
+    await getMt5LocalBridge().stop();
+    logDesktopEvent('mt5_local_bridge_stopped', 'Built-in MT5 Local Bridge stopped', 'INFO');
+    return {
+      ok: true,
+      ...getMt5LocalBridge().getStatus(),
+      token: null,
+    };
+  });
+
+  handleSecure(
+    'mt5-bridge:set-mode',
+    async (_event, params: { allowLiveOrders: boolean }) => {
+      const bridge = getMt5LocalBridge();
+      bridge.setAllowLiveOrders(Boolean(params?.allowLiveOrders));
+      return {
+        ok: true,
+        ...bridge.getStatus(),
+      };
+    },
+  );
+
+  handleSecure('mt5-bridge:snapshot', async () => {
+    return getMt5LocalBridge().getSnapshot();
+  });
+
+  handleSecure(
+    'mt5-bridge:quote',
+    async (_event, params: { symbol: string }) => {
+      const sym = typeof params?.symbol === 'string' ? params.symbol.trim().slice(0, 32) : '';
+      if (!sym) return { ok: false, error: 'Symbol is required.' };
+      const bridge = getMt5LocalBridge();
+      const cached = bridge.getCachedQuote(sym);
+      if (cached && Date.now() - cached.timeMs <= 15_000) {
+        return { ok: true, provider: 'MT5_LOCAL', quote: cached };
+      }
+      if (!bridge.isEaOnline()) {
+        return { ok: false, error: 'MT5 EA is offline.' };
+      }
+      try {
+        await bridge.enqueueCommand({ action: 'GET_QUOTE', symbol: sym }, 4500);
+        const fresh = bridge.getCachedQuote(sym);
+        return fresh
+          ? { ok: true, provider: 'MT5_LOCAL', quote: fresh }
+          : { ok: false, error: `No quote available for ${sym}` };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'MT5 quote failed.' };
+      }
+    },
+  );
+
+  handleSecure(
+    'mt5-bridge:candles',
+    async (_event, params: { symbol: string; timeframe?: string; limit?: number; endTimeMs?: number }) => {
+      const sym = typeof params?.symbol === 'string' ? params.symbol.trim().slice(0, 32) : '';
+      const tf = sanitizeTimeframeParam(params?.timeframe, '15m');
+      const limit =
+        typeof params?.limit === 'number' && Number.isFinite(params.limit)
+          ? Math.max(10, Math.min(1000, Math.floor(params.limit)))
+          : 300;
+      const endTimeMs =
+        typeof params?.endTimeMs === 'number' && Number.isFinite(params.endTimeMs) && params.endTimeMs > 0
+          ? Math.floor(params.endTimeMs)
+          : undefined;
+      return getMt5LocalBridge().requestCandles(sym, tf, limit, endTimeMs);
+    },
+  );
+
+  handleSecure(
+    'mt5-bridge:amend-position-sltp',
+    async (_event, params: { ticket: string; stopLoss?: number | null; takeProfit?: number | null }) => {
+      return getMt5LocalBridge().amendPositionSlTp({
+        ticket: String(params?.ticket || '').trim().slice(0, 64),
+        ...('stopLoss' in (params || {}) ? { stopLoss: params?.stopLoss ?? null } : {}),
+        ...('takeProfit' in (params || {}) ? { takeProfit: params?.takeProfit ?? null } : {}),
+      });
+    },
+  );
+
+  handleSecure(
+    'mt5-bridge:close-position',
+    async (_event, params: { ticket: string; volume?: number }) => {
+      return getMt5LocalBridge().closePosition({
+        ticket: String(params?.ticket || '').trim().slice(0, 64),
+        volume: typeof params?.volume === 'number' && params.volume > 0 ? params.volume : undefined,
+      });
+    },
+  );
+
+  handleSecure(
+    'mt5-bridge:install-ea',
+    async (_event, params: { eaSource: string; terminalHash?: string; saveDialog?: boolean }) => {
+      const eaSource = typeof params?.eaSource === 'string' ? params.eaSource : '';
+      if (!eaSource || eaSource.length > 250_000 || !eaSource.includes('Insiderview_MT5_Bridge.mq5')) {
+        return { ok: false, error: 'Invalid Insiderview MT5 EA source content.' };
+      }
+
+      if (params?.saveDialog) {
+        const res = await dialog.showSaveDialog(mainWindow, {
+          title: 'Save Insiderview MT5 Bridge Expert Advisor',
+          defaultPath: path.join(os.homedir(), 'Downloads', 'Insiderview_MT5_Bridge.mq5'),
+          filters: [{ name: 'MQL5 Expert Advisor', extensions: ['mq5'] }],
+        });
+        if (res.canceled || !res.filePath) {
+          return { ok: false, canceled: true, error: 'Save canceled.' };
+        }
+        fs.writeFileSync(res.filePath, eaSource, 'utf8');
+        return { ok: true, savedPath: res.filePath };
+      }
+
+      const detected = detectMt5TerminalFolders();
+      if (detected.length === 0) {
+        return {
+          ok: false,
+          error: 'No MetaTrader 5 data folder found automatically. Use Download .mq5 instead.',
+        };
+      }
+      const target =
+        (params?.terminalHash
+          ? detected.find((d) => d.terminalHash === params.terminalHash)
+          : detected[0]) ?? detected[0];
+
+      fs.writeFileSync(target.installedEaPath, eaSource, 'utf8');
+      return {
+        ok: true,
+        savedPath: target.installedEaPath,
+        terminalOrigin: target.originPath,
+      };
     },
   );
 }

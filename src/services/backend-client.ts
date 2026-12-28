@@ -36,6 +36,11 @@ import {
   tryFetchCTraderCandlesForChart,
 } from './ctrader/ctraderChartStream';
 import {
+  isMt5EligibleInstrument,
+  sharedMt5ChartStream,
+  tryFetchMt5CandlesForChart,
+} from './mt5/mt5ChartStream';
+import {
   fetchCloudFootprintArchive,
   fetchCloudWhaleArchive,
   mirrorFootprintToCloudArchive,
@@ -763,6 +768,42 @@ export class BackendCommunicationClient {
       return optResp;
     }
 
+    // Personal MetaTrader 5 (MT5) EA Historical Candles (Local Bridge or Cloud Relay, when in Data/Both mode)
+    if (isMt5EligibleInstrument(identityKey, params.symbol)) {
+      try {
+        const mt5History = await tryFetchMt5CandlesForChart({
+          instrumentId: identityKey,
+          symbol: params.symbol,
+          timeframe: params.timeframe,
+          limit: params.limit ?? 350,
+          endTimeMs: params.endTimeMs,
+        });
+        if (mt5History && mt5History.candles.length > 0) {
+          const mt5Resp = {
+            instrumentId: identityKey,
+            symbol: params.symbol.toUpperCase(),
+            timeframe: params.timeframe,
+            count: mt5History.candles.length,
+            candles: mt5History.candles,
+            gaps: [] as DataGap[],
+            hasMoreBefore: mt5History.candles.length >= Math.min(20, params.limit ?? 350),
+          };
+          if (!isRangeQuery && !params.bypassCache) {
+            this.seriesCache.set(key, {
+              candles: mt5Resp.candles,
+              gaps: mt5Resp.gaps,
+              hasMoreBefore: mt5Resp.hasMoreBefore,
+              requestedLimit: params.limit ?? 350,
+              cachedAtMs: Date.now(),
+            });
+          }
+          return mt5Resp;
+        }
+      } catch {
+        // Silent zero-downtime fallback to cTrader or default Exness/Dukascopy chart feed
+      }
+    }
+
     // Personal cTrader Open API Historical Candles (when connected in Data Feed or Both mode)
     if (isCTraderEligibleInstrument(identityKey, params.symbol)) {
       try {
@@ -1355,6 +1396,32 @@ export class BackendCommunicationClient {
     reason?: string;
   }): Promise<Record<string, unknown>> {
     const identityKey = (params.instrumentId || params.symbol).trim().toUpperCase();
+    if (isMt5EligibleInstrument(identityKey, params.symbol)) {
+      const cached = this.seriesCache.get(this.getCacheKey(identityKey, params.timeframe));
+      const seedCandle =
+        cached && cached.candles.length > 0 ? cached.candles[cached.candles.length - 1] : null;
+      const mt5Started = await sharedMt5ChartStream.startStream({
+        instrumentId: identityKey,
+        symbol: params.symbol,
+        timeframe: params.timeframe,
+        ownerId: params.ownerId,
+        seedCandle,
+        onLiveCandle: (liveBar, completed) => {
+          if (completed) {
+            this.upsertCachedCandle(identityKey, params.timeframe, completed);
+          }
+          this.upsertCachedCandle(identityKey, params.timeframe, liveBar);
+        },
+      });
+      if (mt5Started) {
+        return {
+          status: 'SUBSCRIBED',
+          streamState: 'CONNECTED',
+          channel: 'mt5_bridge_live',
+          source: 'mt5',
+        };
+      }
+    }
     if (isCTraderEligibleInstrument(identityKey, params.symbol)) {
       const cached = this.seriesCache.get(this.getCacheKey(identityKey, params.timeframe));
       const seedCandle =
@@ -1393,6 +1460,7 @@ export class BackendCommunicationClient {
     timeframe?: Timeframe;
     ownerId?: string;
   }): Promise<Record<string, unknown>> {
+    sharedMt5ChartStream.stopStream(params.instrumentId, params.timeframe, params.ownerId);
     sharedCTraderChartStream.stopStream(params.instrumentId, params.timeframe, params.ownerId);
     if (!window.insiderview?.stream) {
       return { status: 'UNAVAILABLE' };
@@ -1405,22 +1473,28 @@ export class BackendCommunicationClient {
     instrumentId?: string;
     timeframe?: Timeframe;
   }): Promise<Record<string, unknown>> {
+    const mt5Released = sharedMt5ChartStream.releaseOwner(
+      params.ownerId,
+      params.instrumentId,
+      params.timeframe,
+    );
     const ctReleased = sharedCTraderChartStream.releaseOwner(
       params.ownerId,
       params.instrumentId,
       params.timeframe,
     );
+    const localReleased = Array.from(new Set([...mt5Released, ...ctReleased]));
     if (!window.insiderview?.stream?.releaseOwner) {
-      return { status: ctReleased.length > 0 ? 'RELEASED' : 'UNAVAILABLE', releasedKeys: ctReleased };
+      return { status: localReleased.length > 0 ? 'RELEASED' : 'UNAVAILABLE', releasedKeys: localReleased };
     }
     const bridgeRes = await window.insiderview.stream.releaseOwner(params);
-    return ctReleased.length > 0
+    return localReleased.length > 0
       ? {
           ...bridgeRes,
           releasedKeys: Array.from(
             new Set([
               ...((Array.isArray(bridgeRes.releasedKeys) ? bridgeRes.releasedKeys : []) as string[]),
-              ...ctReleased,
+              ...localReleased,
             ]),
           ),
         }
@@ -1437,14 +1511,16 @@ export class BackendCommunicationClient {
   public async notifyNetworkOnline(
     reason = 'renderer_online',
   ): Promise<{ ok: boolean; polledLeases: number }> {
+    const wokenMt5 = sharedMt5ChartStream.notifyOnline();
     const wokenCt = sharedCTraderChartStream.notifyOnline();
+    const localWoken = wokenMt5 + wokenCt;
     if (!window.insiderview?.stream?.notifyNetworkOnline) {
-      return { ok: wokenCt > 0, polledLeases: wokenCt };
+      return { ok: localWoken > 0, polledLeases: localWoken };
     }
     const res = await window.insiderview.stream.notifyNetworkOnline({ reason });
     return {
-      ok: Boolean(res.ok || wokenCt > 0),
-      polledLeases: (res.polledLeases ?? 0) + wokenCt,
+      ok: Boolean(res.ok || localWoken > 0),
+      polledLeases: (res.polledLeases ?? 0) + localWoken,
     };
   }
 

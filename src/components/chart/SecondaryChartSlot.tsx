@@ -28,6 +28,7 @@ import { resolveChartCandlePrecision } from './workspace/chartWorkspaceHelpers';
 import { resolveExchangeIanaTimezone } from '../../utils/timezones';
 import { backendClient } from '../../services/backend-client';
 import { sharedCTraderChartStream } from '../../services/ctrader/ctraderChartStream';
+import { sharedMt5ChartStream } from '../../services/mt5/mt5ChartStream';
 import { isSameInstrumentId, matchesInstrumentDrawing } from '../../services/cloudSyncClient';
 import { historicalDataManager } from '../../services/historical-data-manager';
 import { persistChartTabs } from '../../store/storageHelpers';
@@ -1606,11 +1607,13 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
       ? window.insiderview.stream.onEvent(handleSecondaryStreamEvent)
       : () => {};
     const unsubscribeCTrader = sharedCTraderChartStream.onStreamEvent(handleSecondaryStreamEvent);
+    const unsubscribeMt5 = sharedMt5ChartStream.onStreamEvent(handleSecondaryStreamEvent);
 
     return () => {
       cancelled = true;
       unsubscribeBridge();
       unsubscribeCTrader();
+      unsubscribeMt5();
     };
   }, [tab.instrumentId, tab.symbol, tab.timeframe, tab.id]);
 

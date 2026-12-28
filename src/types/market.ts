@@ -4278,6 +4278,38 @@ export interface InsiderviewBridge {
     }>;
     onAuthUpdated?: (callback: (result: TradingBrokerVerifyResponse) => void) => () => void;
   };
+  mt5Bridge?: {
+    getStatus: () => Promise<Record<string, unknown>>;
+    start: (params?: {
+      port?: number;
+      allowLiveOrders?: boolean;
+      rotateToken?: boolean;
+    }) => Promise<Record<string, unknown>>;
+    stop: () => Promise<Record<string, unknown>>;
+    setMode: (allowLiveOrders: boolean) => Promise<Record<string, unknown>>;
+    getSnapshot: () => Promise<Record<string, unknown>>;
+    getQuote: (symbol: string) => Promise<Record<string, unknown>>;
+    getCandles: (params: {
+      symbol: string;
+      timeframe?: string;
+      limit?: number;
+      endTimeMs?: number;
+    }) => Promise<Record<string, unknown>>;
+    amendPositionSlTp: (params: {
+      ticket: string;
+      stopLoss?: number | null;
+      takeProfit?: number | null;
+    }) => Promise<Record<string, unknown>>;
+    closePosition: (params: {
+      ticket: string;
+      volume?: number;
+    }) => Promise<Record<string, unknown>>;
+    installEa: (params: {
+      eaSource: string;
+      terminalHash?: string;
+      saveDialog?: boolean;
+    }) => Promise<Record<string, unknown>>;
+  };
   candles: {
     get: (params: {
       instrumentId?: string;

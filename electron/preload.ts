@@ -278,6 +278,41 @@ const insiderviewBridge = Object.freeze({
       };
     },
   }),
+  mt5Bridge: Object.freeze({
+    getStatus: (): Promise<Record<string, unknown>> => ipcRenderer.invoke('mt5-bridge:get-status'),
+    start: (params?: {
+      port?: number;
+      allowLiveOrders?: boolean;
+      rotateToken?: boolean;
+    }): Promise<Record<string, unknown>> => ipcRenderer.invoke('mt5-bridge:start', params),
+    stop: (): Promise<Record<string, unknown>> => ipcRenderer.invoke('mt5-bridge:stop'),
+    setMode: (allowLiveOrders: boolean): Promise<Record<string, unknown>> =>
+      ipcRenderer.invoke('mt5-bridge:set-mode', { allowLiveOrders }),
+    getSnapshot: (): Promise<Record<string, unknown>> => ipcRenderer.invoke('mt5-bridge:snapshot'),
+    getQuote: (symbol: string): Promise<Record<string, unknown>> =>
+      ipcRenderer.invoke('mt5-bridge:quote', { symbol }),
+    getCandles: (params: {
+      symbol: string;
+      timeframe?: string;
+      limit?: number;
+      endTimeMs?: number;
+    }): Promise<Record<string, unknown>> => ipcRenderer.invoke('mt5-bridge:candles', params),
+    amendPositionSlTp: (params: {
+      ticket: string;
+      stopLoss?: number | null;
+      takeProfit?: number | null;
+    }): Promise<Record<string, unknown>> =>
+      ipcRenderer.invoke('mt5-bridge:amend-position-sltp', params),
+    closePosition: (params: {
+      ticket: string;
+      volume?: number;
+    }): Promise<Record<string, unknown>> => ipcRenderer.invoke('mt5-bridge:close-position', params),
+    installEa: (params: {
+      eaSource: string;
+      terminalHash?: string;
+      saveDialog?: boolean;
+    }): Promise<Record<string, unknown>> => ipcRenderer.invoke('mt5-bridge:install-ea', params),
+  }),
   candles: Object.freeze({
     get: (params: {
       instrumentId?: string;

@@ -60,6 +60,11 @@ import {
   sharedCTraderChartStream,
 } from '../services/ctrader/ctraderChartStream';
 import {
+  fetchMt5CloudStatus,
+  type Mt5CloudStatus,
+} from '../services/mt5BridgeClient';
+import { Mt5BridgePanel } from '../components/layout/Mt5BridgePanel';
+import {
   BROKER_PURPOSE_OPTIONS,
   brokerPurposeAllowsTrading,
   getSavedBrokerPurpose,
@@ -196,6 +201,11 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
   const [ctraderDirectToken, setCtraderDirectToken] = useState('');
   const [ctraderBusy, setCtraderBusy] = useState(false);
   const [ctraderFeedback, setCtraderFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [mt5ConnectOpen, setMt5ConnectOpen] = useState(false);
+  const [mt5Status, setMt5Status] = useState<Mt5CloudStatus | null>(null);
+  const [mt5Purpose, setMt5Purpose] = useState<BrokerConnectionPurpose>(() =>
+    getSavedBrokerPurpose('mt5', allowCoinDcxRealTrading ? 'both' : 'data'),
+  );
 
   const resolveFreshWorkerContext = async (): Promise<{ baseUrl: string; token: string | null }> => {
     const cs = sharedCloudSyncClient.getState();
@@ -237,6 +247,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
     setCtraderDirectToken('');
     setCtraderByokOpen(false);
     setCtraderFeedback(null);
+    setMt5ConnectOpen(false);
     setCompareOpen(false);
     setRequestOpen(false);
     setRequestAck(null);
@@ -247,9 +258,10 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
     let active = true;
     void resolveFreshWorkerContext().then(async ({ baseUrl, token }) => {
       if (!active || !baseUrl || !token) return;
-      const [deltaSt, ctraderSt] = await Promise.all([
+      const [deltaSt, ctraderSt, mt5St] = await Promise.all([
         allowCoinDcxRealTrading ? fetchDeltaLiveStatus(baseUrl, token) : Promise.resolve(null),
         fetchCTraderLiveStatus(baseUrl, token),
+        fetchMt5CloudStatus(baseUrl, token),
       ]);
       if (!active) return;
       if (deltaSt) {
@@ -264,6 +276,12 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
           setCtraderPurpose(allowCoinDcxRealTrading ? ctraderSt.connectionPurpose : 'data');
         }
       }
+      if (mt5St) {
+        setMt5Status(mt5St);
+        if (mt5St.connected && mt5St.connectionPurpose) {
+          setMt5Purpose(allowCoinDcxRealTrading ? mt5St.connectionPurpose : 'data');
+        }
+      }
     });
     return () => {
       active = false;
@@ -275,7 +293,8 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (ctraderConnectOpen) setCtraderConnectOpen(false);
+        if (mt5ConnectOpen) setMt5ConnectOpen(false);
+        else if (ctraderConnectOpen) setCtraderConnectOpen(false);
         else if (deltaConnectOpen) setDeltaConnectOpen(false);
         else if (previewBrokerId) setPreviewBrokerId(null);
         else onClose();
@@ -283,7 +302,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, ctraderConnectOpen, deltaConnectOpen, previewBrokerId, onClose]);
+  }, [open, mt5ConnectOpen, ctraderConnectOpen, deltaConnectOpen, previewBrokerId, onClose]);
 
   const filteredBrokers = useMemo(
     () =>
@@ -313,6 +332,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
   const previewBroker = getUnifiedBrokerById(previewBrokerId);
   const deltaMeta = getUnifiedBrokerById('delta');
   const ctraderMeta = getUnifiedBrokerById('ctrader');
+  const mt5Meta = getUnifiedBrokerById('mt5');
 
   const isBrokerConnected = (broker: UnifiedBrokerCatalogItem): boolean => {
     if (broker.id === 'coindcx') {
@@ -323,6 +343,9 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
     }
     if (broker.id === 'ctrader') {
       return Boolean(ctraderStatus?.connected);
+    }
+    if (broker.id === 'mt5') {
+      return Boolean(mt5Status?.connected);
     }
     if (broker.cloudIndianBrokerId) {
       return Boolean(brokerConnections.find((c) => c.brokerId === broker.cloudIndianBrokerId)?.connected);
@@ -350,6 +373,10 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
       setCtraderConnectOpen(true);
       setCtraderTab('connect');
       setCtraderFeedback(null);
+      return;
+    }
+    if (broker.id === 'mt5' && (badge === 'LIVE' || badge === 'DATA')) {
+      setMt5ConnectOpen(true);
       return;
     }
     if (broker.cloudIndianBrokerId && (badge === 'DATA' || badge === 'LIVE')) {
@@ -1519,6 +1546,177 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
               </form>
             )}
           </div>
+        ) : mt5ConnectOpen && mt5Meta ? (
+          <div
+            data-testid="mobile-mt5-connect-sheet"
+            style={{ display: 'flex', flexDirection: 'column', gap: 11, overflowY: 'auto', flex: 1 }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <button
+                  type="button"
+                  data-testid="mobile-mt5-back-btn"
+                  aria-label="Back to brokers"
+                  onClick={() => setMt5ConnectOpen(false)}
+                  style={{
+                    width: 30,
+                    height: 30,
+                    borderRadius: 8,
+                    border: `1px solid ${P.border}`,
+                    backgroundColor: P.inputBg,
+                    color: P.textStrong,
+                    display: 'grid',
+                    placeItems: 'center',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <ArrowLeft size={15} />
+                </button>
+                <span
+                  style={{
+                    width: 32,
+                    height: 32,
+                    borderRadius: 9,
+                    backgroundColor: `${mt5Meta.accentColor}22`,
+                    border: `1px solid ${mt5Meta.accentColor}66`,
+                    color: mt5Meta.accentColor,
+                    display: 'grid',
+                    placeItems: 'center',
+                    fontSize: 12,
+                    fontWeight: 900,
+                  }}
+                >
+                  {mt5Meta.monogram}
+                </span>
+                <div>
+                  <div style={{ fontSize: 14.5, fontWeight: 800, color: P.textStrong }}>
+                    {mt5Meta.name}
+                  </div>
+                  <div style={{ fontSize: 10.5, color: mt5Status?.eaOnline ? P.green : P.muted, fontWeight: 600 }}>
+                    {mt5Status?.eaOnline
+                      ? `EA Online · #${mt5Status.account?.login || 'MT5'}`
+                      : mt5Meta.apiLabel}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Close Broker Hub"
+                onClick={onClose}
+                style={{
+                  width: 32,
+                  height: 32,
+                  borderRadius: 8,
+                  border: `1px solid ${P.border}`,
+                  backgroundColor: P.inputBg,
+                  color: P.muted,
+                  display: 'grid',
+                  placeItems: 'center',
+                  cursor: 'pointer',
+                }}
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            {/* Unified Data Feed / Live Trading / Both Selector */}
+            <div
+              data-testid="mobile-mt5-purpose-selector"
+              style={{
+                padding: 8,
+                borderRadius: 10,
+                backgroundColor: P.inputBg,
+                border: `1px solid ${P.border}`,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}
+            >
+              <div style={{ fontSize: 10, fontWeight: 800, color: P.muted, textTransform: 'uppercase' }}>
+                Use MetaTrader 5 for
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 5 }}>
+                {(['data', 'trading', 'both'] as const).map((pMode) => {
+                  const locked = !allowCoinDcxRealTrading && pMode !== 'data';
+                  const active = (allowCoinDcxRealTrading ? mt5Purpose : 'data') === pMode;
+                  return (
+                    <button
+                      key={pMode}
+                      type="button"
+                      disabled={locked}
+                      onClick={() => {
+                        setMt5Purpose(pMode);
+                        saveBrokerPurpose('mt5', pMode);
+                      }}
+                      style={{
+                        padding: '6px 4px',
+                        borderRadius: 7,
+                        border: `1px solid ${active ? mt5Meta.accentColor : P.border}`,
+                        backgroundColor: active ? `${mt5Meta.accentColor}22` : 'transparent',
+                        color: active ? mt5Meta.accentColor : P.muted,
+                        fontSize: 11,
+                        fontWeight: 700,
+                        opacity: locked ? 0.45 : 1,
+                        cursor: locked ? 'not-allowed' : 'pointer',
+                      }}
+                    >
+                      {pMode === 'data' ? 'Data Feed' : pMode === 'trading' ? 'Live Trading' : 'Both'}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <Mt5BridgePanel
+              theme={{
+                bg: P.bg,
+                surface: P.surfaceAlt,
+                border: P.border,
+                text: P.textStrong,
+                subText: P.muted,
+                inputBg: P.inputBg,
+                inputBorder: P.borderStrong,
+                accent: mt5Meta.accentColor,
+                green: P.green,
+                red: P.red,
+              }}
+              connectionPurpose={allowCoinDcxRealTrading ? mt5Purpose : 'data'}
+              allowLiveExecution={allowCoinDcxRealTrading}
+              defaultSymbol={activeSymbol || 'XAUUSD'}
+              workerUrl={workerUrl}
+              authToken={authToken}
+              onPurposeChange={(next) => setMt5Purpose(next)}
+              onBeforeLiveTrade={async (actionLabel) => {
+                const integrity = await getNativeDeviceIntegrityStatus();
+                if (integrity && (!integrity.ok || integrity.liveTradingBlocked)) {
+                  const why =
+                    (integrity.reasons || []).map(formatIntegrityReasonLabel).join(', ') ||
+                    'device integrity check failed';
+                  return `Live MT5 trading blocked on this device (${why}).`;
+                }
+                const bioStatus = await getNativeBiometricStatus();
+                if (bioStatus?.available) {
+                  const bioRes = await authenticateNativeBiometric({
+                    title: 'Confirm Live MT5 Trade',
+                    subtitle: actionLabel,
+                  });
+                  if (!bioRes.authenticated) {
+                    return bioRes.errorMessage || 'Biometric verification cancelled.';
+                  }
+                }
+                return null;
+              }}
+              onStatusChange={() => {
+                void resolveFreshWorkerContext().then(({ baseUrl, token }) => {
+                  if (baseUrl && token) {
+                    void fetchMt5CloudStatus(baseUrl, token).then((st) => {
+                      if (st) setMt5Status(st);
+                    });
+                  }
+                });
+              }}
+            />
+          </div>
         ) : previewBroker ? (
           <div
             data-testid="mobile-broker-hub-preview"
@@ -1836,7 +2034,9 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                       ? 'Delta Live'
                       : allowCoinDcxRealTrading && ctraderStatus?.connected && ctraderStatus.connectionPurpose !== 'data'
                         ? `cTrader ${ctraderStatus.environment.toUpperCase()}`
-                        : 'Paper / BYO'}
+                        : allowCoinDcxRealTrading && mt5Status?.connected && mt5Status.connectionPurpose !== 'data'
+                          ? `MT5 Cloud ${mt5Status.eaOnline ? 'EA' : 'Bridge'}`
+                          : 'Paper / BYO'}
                 </strong>
               </span>
               <button

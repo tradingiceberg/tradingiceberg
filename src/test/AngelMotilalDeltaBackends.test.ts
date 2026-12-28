@@ -57,7 +57,8 @@ function createBucket3MockDb() {
                   r.status === 'connected' &&
                   r.broker_id !== 'coindcx_live' &&
                   r.broker_id !== 'delta_live' &&
-                  r.broker_id !== 'ctrader_live',
+                  r.broker_id !== 'ctrader_live' &&
+                  r.broker_id !== 'mt5_bridge',
               )
               .sort(
                 (a, b) =>

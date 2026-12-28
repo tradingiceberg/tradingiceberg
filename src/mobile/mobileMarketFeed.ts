@@ -574,10 +574,11 @@ export async function fetchMobileOhlcCandles(
       const workerTimeoutMs =
         entry.provider === 'BINANCE_SPOT' || entry.provider === 'BINANCE_FUTURES' ? 5_500 : 10_000;
       const ctraderDataEnabled = brokerPurposeAllowsData(getSavedBrokerPurpose('ctrader', 'both'));
+      const mt5DataEnabled = brokerPurposeAllowsData(getSavedBrokerPurpose('mt5', 'both'));
       const isPersonalEligible =
         entry.provider === 'FYERS' ||
         entry.provider === 'NSE' ||
-        (entry.provider === 'EXNESS_API' && ctraderDataEnabled);
+        (entry.provider === 'EXNESS_API' && (ctraderDataEnabled || mt5DataEnabled));
       const cloudTok = isPersonalEligible ? String(sharedCloudSyncClient.getState().token || '').trim() : '';
       const candleFetchFn = cloudTok
         ? (input: string, init?: RequestInit) =>
@@ -1053,10 +1054,11 @@ export async function fetchWatchlistLiveQuotes(
               : '';
           const qHeaders: Record<string, string> = { Accept: 'application/json' };
           const ctraderDataEnabled = brokerPurposeAllowsData(getSavedBrokerPurpose('ctrader', 'both'));
+          const mt5DataEnabled = brokerPurposeAllowsData(getSavedBrokerPurpose('mt5', 'both'));
           const isPersonalQuoteProvider =
             e.provider === 'FYERS' ||
             e.provider === 'NSE' ||
-            (e.provider === 'EXNESS_API' && ctraderDataEnabled);
+            (e.provider === 'EXNESS_API' && (ctraderDataEnabled || mt5DataEnabled));
           const cleanTok =
             typeof options?.authToken === 'string' && options.authToken.trim()
               ? options.authToken.trim()
@@ -1681,7 +1683,9 @@ export function subscribeMobileLiveCandle(
           callbacks?.getAuthToken?.() ?? callbacks?.authToken ?? sharedCloudSyncClient.getState().token;
         const cleanLiveTok = typeof rawLiveTok === 'string' ? rawLiveTok.trim() : '';
         const ctraderDataEnabled = brokerPurposeAllowsData(getSavedBrokerPurpose('ctrader', 'both'));
-        const isPersonalLiveProvider = isNse || (entry.provider === 'EXNESS_API' && ctraderDataEnabled);
+        const mt5DataEnabled = brokerPurposeAllowsData(getSavedBrokerPurpose('mt5', 'both'));
+        const isPersonalLiveProvider =
+          isNse || (entry.provider === 'EXNESS_API' && (ctraderDataEnabled || mt5DataEnabled));
         if (isPersonalLiveProvider && cleanLiveTok) qHeaders.Authorization = `Bearer ${cleanLiveTok}`;
         const pollAc = typeof AbortController !== 'undefined' ? new AbortController() : null;
         quotePollAbort = pollAc;
@@ -1709,7 +1713,7 @@ export function subscribeMobileLiveCandle(
           q.updatedAtMs ?? Date.now(),
           q.bid ?? null,
           q.ask ?? null,
-          q.source && q.source.includes('ctrader') ? q.source : 'cloudflare_edge',
+          q.source && (q.source.includes('ctrader') || q.source.includes('mt5')) ? q.source : 'cloudflare_edge',
         );
       } catch {
         if (!closed) {

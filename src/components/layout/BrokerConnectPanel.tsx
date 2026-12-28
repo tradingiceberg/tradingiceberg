@@ -22,6 +22,13 @@ import {
 } from '../../services/userBrokerClient';
 import { fetchDeltaLiveStatus, type DeltaLiveStatus } from '../../services/deltaExchangeClient';
 import { fetchCTraderLiveStatus, type CTraderLiveStatus } from '../../services/ctraderClient';
+import {
+  fetchLocalMt5BridgeStatus,
+  fetchMt5CloudStatus,
+  hasDesktopLocalMt5Bridge,
+  type Mt5CloudStatus,
+  type Mt5LocalBridgeStatus,
+} from '../../services/mt5BridgeClient';
 import { getAllSavedBrokerPurposes, type BrokerConnectionPurpose } from '../../services/trading/brokerConnectionPurpose';
 import {
   BROKER_CATEGORY_META,
@@ -120,6 +127,8 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
   const [cloudConnections, setCloudConnections] = useState<UserBrokerConnectionItem[]>([]);
   const [deltaStatus, setDeltaStatus] = useState<DeltaLiveStatus | null>(null);
   const [ctraderStatus, setCtraderStatus] = useState<CTraderLiveStatus | null>(null);
+  const [mt5LocalStatus, setMt5LocalStatus] = useState<Mt5LocalBridgeStatus | null>(null);
+  const [mt5CloudStatus, setMt5CloudStatus] = useState<Mt5CloudStatus | null>(null);
   const [brokerPurposes, setBrokerPurposes] = useState<Record<string, BrokerConnectionPurpose>>(() =>
     getAllSavedBrokerPurposes(),
   );
@@ -165,19 +174,30 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
       }
 
       try {
+        if (hasDesktopLocalMt5Bridge()) {
+          const localMt5 = await fetchLocalMt5BridgeStatus();
+          if (active && localMt5) setMt5LocalStatus(localMt5);
+        }
+      } catch {
+        // Ignore local MT5 bridge check error
+      }
+
+      try {
         const cs = sharedCloudSyncClient.getState();
         const token = cs.token;
         if (token) {
           const base = cs.serverUrl || DEFAULT_CLOUD_SYNC_URL;
-          const [list, deltaSt, ctraderSt] = await Promise.all([
+          const [list, deltaSt, ctraderSt, mt5CloudSt] = await Promise.all([
             fetchUserBrokerConnections(base, token),
             fetchDeltaLiveStatus(base, token),
             fetchCTraderLiveStatus(base, token),
+            fetchMt5CloudStatus(base, token),
           ]);
           if (active) {
             setCloudConnections(list);
             setDeltaStatus(deltaSt);
             setCtraderStatus(ctraderSt);
+            setMt5CloudStatus(mt5CloudSt);
           }
         }
       } catch {
@@ -216,11 +236,15 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
   const primaryCloudDataFeed = cloudConnections.find((c) => c.connected && c.isPrimary) ?? null;
   const activeDataFeedLabel = primaryCloudDataFeed
     ? `${primaryCloudDataFeed.shortName} (Personal NSE)`
-    : ctraderStatus?.connected && ctraderStatus.connectionPurpose !== 'trading'
-      ? `cTrader (${ctraderStatus.environment.toUpperCase()})`
-      : vaultSummaries.FYERS?.connected
-        ? 'FYERS Data + Cloud'
-        : 'Insiderview Cloud (Default)';
+    : mt5LocalStatus?.running && mt5LocalStatus.eaOnline && brokerPurposes.mt5 !== 'trading'
+      ? `MT5 Local EA (${mt5LocalStatus.account?.server || 'Online'})`
+      : mt5CloudStatus?.connected && mt5CloudStatus.eaOnline && mt5CloudStatus.connectionPurpose !== 'trading'
+        ? `MT5 Cloud EA (${mt5CloudStatus.account?.server || 'Online'})`
+        : ctraderStatus?.connected && ctraderStatus.connectionPurpose !== 'trading'
+          ? `cTrader (${ctraderStatus.environment.toUpperCase()})`
+          : vaultSummaries.FYERS?.connected
+            ? 'FYERS Data + Cloud'
+            : 'Insiderview Cloud (Default)';
 
   const handleSetPrimaryDataFeed = async (brokerId: IndianBrokerId, brokerName: string) => {
     const cs = sharedCloudSyncClient.getState();
@@ -275,6 +299,9 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
       return true;
     }
     if (broker.id === 'ctrader' && ctraderStatus?.connected) {
+      return true;
+    }
+    if (broker.id === 'mt5' && ((mt5LocalStatus?.running && mt5LocalStatus.eaOnline) || mt5CloudStatus?.connected)) {
       return true;
     }
     if (broker.cloudIndianBrokerId) {
