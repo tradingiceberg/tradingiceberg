@@ -4,7 +4,6 @@ import {
   BookOpen,
   Camera,
   Check,
-  ChevronDown,
   ChevronRight,
   Copy,
   Download,
@@ -161,11 +160,10 @@ export const UserProfileMenu: React.FC = () => {
       >
         <span className="titlebar-user-name-pill">
           <span className="titlebar-user-initial" aria-hidden="true">
-            {currentUser?.fullName ? currentUser.fullName.trim().charAt(0).toUpperCase() : <UserIcon size={11} />}
+            {currentUser?.fullName ? currentUser.fullName.trim().charAt(0).toUpperCase() : <UserIcon size={14} />}
           </span>
           <span className="titlebar-user-text">{currentUser?.fullName || 'Account'}</span>
         </span>
-        <ChevronDown size={11} className="titlebar-logo-chevron" />
       </button>
 
       {isOpen && (

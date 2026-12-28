@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react'
 import {
   CandlestickSeries,
   LineSeries,
+  LineStyle,
   PriceScaleMode,
   TickMarkType,
   createChart,
@@ -26,6 +27,7 @@ import { isValidCanonicalCandle } from '../../chart-engine';
 import { resolveChartCandlePrecision } from './workspace/chartWorkspaceHelpers';
 import { resolveExchangeIanaTimezone } from '../../utils/timezones';
 import { backendClient } from '../../services/backend-client';
+import { sharedCTraderChartStream } from '../../services/ctrader/ctraderChartStream';
 import { isSameInstrumentId, matchesInstrumentDrawing } from '../../services/cloudSyncClient';
 import { historicalDataManager } from '../../services/historical-data-manager';
 import { persistChartTabs } from '../../store/storageHelpers';
@@ -450,12 +452,18 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
           : '#141924';
   const slotGridColor =
     appTheme === 'light'
-      ? 'rgba(235, 238, 244, 0.7)'
+      ? 'rgba(211, 211, 211, 0.92)'
       : appTheme === 'midnight'
-        ? 'rgba(20, 26, 38, 0.45)'
+        ? 'rgba(30, 39, 56, 0.65)'
         : appTheme === 'nebula'
-          ? 'rgba(21, 28, 54, 0.52)'
-          : 'rgba(29, 35, 50, 0.42)';
+          ? 'rgba(42, 54, 96, 0.65)'
+          : 'rgba(46, 54, 72, 0.58)';
+  const slotGridStyle =
+    chartSettings.gridLineStyle === 'solid'
+      ? LineStyle.Solid
+      : chartSettings.gridLineStyle === 'dashed'
+        ? LineStyle.Dashed
+        : LineStyle.Dotted;
   const slotBorderColor =
     appTheme === 'light'
       ? 'rgba(224, 227, 235, 0.8)'
@@ -730,8 +738,8 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
         fontSize: 11,
       },
       grid: {
-        vertLines: { color: slotGridColor },
-        horzLines: { color: slotGridColor },
+        vertLines: { color: slotGridColor, style: slotGridStyle },
+        horzLines: { color: slotGridColor, style: slotGridStyle },
       },
       localization: {
         timeFormatter: (time: Time): string => {
@@ -1293,8 +1301,8 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
         textColor: isDark ? '#989CA6' : '#131722',
       },
       grid: {
-        vertLines: { color: slotGridColor },
-        horzLines: { color: slotGridColor },
+        vertLines: { color: slotGridColor, style: slotGridStyle },
+        horzLines: { color: slotGridColor, style: slotGridStyle },
       },
       timeScale: {
         borderColor: slotBorderColor,
@@ -1323,6 +1331,7 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
     isDark,
     slotBgColor,
     slotGridColor,
+    slotGridStyle,
     slotBorderColor,
     chartReadyVersion,
     chartSettings.priceScaleMode,
@@ -1338,9 +1347,9 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
     tab.timeframe,
   ]);
 
-  // Live WebSocket streaming listener (throttled state header updates on secondary panels)
+  // Live WebSocket + personal cTrader streaming listener (throttled state header updates on secondary panels)
   useEffect(() => {
-    if (typeof window === 'undefined' || !window.insiderview?.stream?.onEvent) return;
+    if (typeof window === 'undefined') return;
     const panelKey = `secondary-slot-${tab.id}`;
     let cancelled = false;
     let pendingCandle: CanonicalCandle | null = null;
@@ -1468,7 +1477,10 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
       );
     };
 
-    const unsubscribe = window.insiderview.stream.onEvent((event) => {
+    const handleSecondaryStreamEvent = (event: {
+      type: string;
+      payload?: Record<string, unknown>;
+    }) => {
       // Never inject live future ticks into secondary panes during Bar Replay
       if (cancelled || useAppStore.getState().isReplayActive) return;
 
@@ -1497,6 +1509,7 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
       if (event.type === 'live_quote_update' && event.payload && isTickTimeframe(tab.timeframe)) {
         const p = event.payload as Record<string, unknown>;
         if (
+          p.skipTickFallback !== true &&
           Date.now() - lastDirectTradeMs > 2_000 &&
           matchesSecondaryInstrument(p.instrumentId, p.symbol)
         ) {
@@ -1587,11 +1600,17 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
           renderSlotData(mergedList, shouldFit);
         }
       }
-    });
+    };
+
+    const unsubscribeBridge = window.insiderview?.stream?.onEvent
+      ? window.insiderview.stream.onEvent(handleSecondaryStreamEvent)
+      : () => {};
+    const unsubscribeCTrader = sharedCTraderChartStream.onStreamEvent(handleSecondaryStreamEvent);
 
     return () => {
       cancelled = true;
-      unsubscribe();
+      unsubscribeBridge();
+      unsubscribeCTrader();
     };
   }, [tab.instrumentId, tab.symbol, tab.timeframe, tab.id]);
 

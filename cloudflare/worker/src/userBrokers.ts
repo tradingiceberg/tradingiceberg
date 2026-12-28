@@ -1516,7 +1516,7 @@ async function getPrimaryConnectedBrokerSession(
   const row = await env.DB.prepare(
     `SELECT broker_id, encrypted_payload
      FROM user_broker_connections
-     WHERE user_id = ? AND status = 'connected' AND broker_id NOT IN ('coindcx_live', 'delta_live')
+     WHERE user_id = ? AND status = 'connected' AND broker_id NOT IN ('coindcx_live', 'delta_live', 'ctrader_live')
      ORDER BY is_primary DESC, updated_at_ms DESC
      LIMIT 1`,
   )

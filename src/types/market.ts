@@ -2484,6 +2484,8 @@ export interface ChartSettings {
   newYorkEndHourUtc?: number;
   gridColor: string;
   gridLineStyle: ChartLineStyleId;
+  /** Internal migration tag so legacy workspaces upgrade cleanly from solid to dotted grid defaults */
+  gridStyleSchemaVersion?: number;
   showCurrentPriceLine: boolean;
   showPreviousCloseLine: boolean;
   crosshairLabelsVisible: boolean;

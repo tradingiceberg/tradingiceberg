@@ -144,8 +144,8 @@ export const TRADINGVIEW_DARK_THEME = Object.freeze({
 export const TRADINGVIEW_LIGHT_THEME = Object.freeze({
   backgroundColor: '#FFFFFF',
   panelColor: '#FFFFFF',
-  gridBaseHex: '#E0E3EB',
-  gridColor: 'rgba(224, 227, 235, 0.72)',
+  gridBaseHex: '#D3D3D3',
+  gridColor: 'rgba(211, 211, 211, 0.92)',
   borderColor: '#E0E3EB',
   textColor: '#131722',
   accentBlue: '#2962FF',
@@ -830,10 +830,15 @@ export class CandlestickChartController {
     const height = Math.max(options.container.clientHeight || 500, 150);
 
     const palette = this.resolveThemePalette();
+    const isDottedGrid = this.currentSettings.gridLineStyle === 'dotted';
     const effectiveGridOpacity =
       this.appTheme === 'light'
-        ? Math.min(0.82, Math.max(0.55, this.currentSettings.gridOpacity * 1.45))
-        : this.currentSettings.gridOpacity;
+        ? isDottedGrid
+          ? Math.min(1, Math.max(0.88, this.currentSettings.gridOpacity * 2))
+          : Math.min(0.82, Math.max(0.55, this.currentSettings.gridOpacity * 1.45))
+        : isDottedGrid
+          ? Math.min(0.85, Math.max(0.52, this.currentSettings.gridOpacity * 1.4))
+          : this.currentSettings.gridOpacity;
     const gridColor = hexToRgba(palette.gridBaseHex, effectiveGridOpacity);
     const effectiveScaleTextColor = palette.textColor;
     const effectiveScaleLineColor = palette.borderColor;
@@ -2384,10 +2389,15 @@ export class CandlestickChartController {
       return;
     }
     const palette = this.resolveThemePalette();
+    const isDottedGrid = this.currentSettings.gridLineStyle === 'dotted';
     const effectiveGridOpacity =
       this.appTheme === 'light'
-        ? Math.min(0.82, Math.max(0.55, this.currentSettings.gridOpacity * 1.45))
-        : this.currentSettings.gridOpacity;
+        ? isDottedGrid
+          ? Math.min(1, Math.max(0.88, this.currentSettings.gridOpacity * 2))
+          : Math.min(0.82, Math.max(0.55, this.currentSettings.gridOpacity * 1.45))
+        : isDottedGrid
+          ? Math.min(0.85, Math.max(0.52, this.currentSettings.gridOpacity * 1.4))
+          : this.currentSettings.gridOpacity;
     const gridColor = hexToRgba(palette.gridBaseHex, effectiveGridOpacity);
     const isDefaultCrosshair =
       this.currentSettings.crosshairColor.toUpperCase() === DEFAULT_CHART_SETTINGS.crosshairColor.toUpperCase();
@@ -2447,10 +2457,12 @@ export class CandlestickChartController {
       grid: {
         vertLines: {
           color: gridColor,
+          style: toLwcLineStyle(this.currentSettings.gridLineStyle),
           visible: this.currentSettings.showGrid && this.currentSettings.showVerticalGrid,
         },
         horzLines: {
           color: gridColor,
+          style: toLwcLineStyle(this.currentSettings.gridLineStyle),
           visible: this.currentSettings.showGrid && this.currentSettings.showHorizontalGrid,
         },
       },
@@ -7154,10 +7166,15 @@ export class CandlestickChartController {
     this.currentSettings = sanitizeChartSettings(settings, this.currentSettings);
 
     const palette = this.resolveThemePalette();
+    const isDottedGrid = this.currentSettings.gridLineStyle === 'dotted';
     const effectiveGridOpacity =
       this.appTheme === 'light'
-        ? Math.min(0.82, Math.max(0.55, this.currentSettings.gridOpacity * 1.45))
-        : this.currentSettings.gridOpacity;
+        ? isDottedGrid
+          ? Math.min(1, Math.max(0.88, this.currentSettings.gridOpacity * 2))
+          : Math.min(0.82, Math.max(0.55, this.currentSettings.gridOpacity * 1.45))
+        : isDottedGrid
+          ? Math.min(0.85, Math.max(0.52, this.currentSettings.gridOpacity * 1.4))
+          : this.currentSettings.gridOpacity;
     const gridColor = hexToRgba(palette.gridBaseHex, effectiveGridOpacity);
     const effectiveScaleTextColor = palette.textColor;
     const effectiveScaleLineColor = palette.borderColor;

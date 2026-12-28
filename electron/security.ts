@@ -87,6 +87,9 @@ const ALLOWED_EXTERNAL_POPUP_HOSTS = new Set<string>([
   'india.delta.exchange',
   'www.metatrader5.com',
   'www.exness.com',
+  'id.ctrader.com',
+  'openapi.ctrader.com',
+  'ctrader.com',
 ]);
 
 export function isAllowedExternalBrowserPopup(rawUrl: string): URL | null {
@@ -116,7 +119,7 @@ export function buildCspDirectives(
 ): string {
   const pinnedWorkerCsp = pinnedWorkerOrigins.join(' ');
   const binanceMarketWsCsp =
-    'wss://fstream.binance.com wss://data-stream.binance.vision wss://stream.binance.com:9443';
+    'wss://fstream.binance.com wss://data-stream.binance.vision wss://stream.binance.com:9443 wss://demo.ctraderapi.com:5036 wss://live.ctraderapi.com:5036';
 
   return isDev
     ? [

@@ -1,6 +1,5 @@
 import React, { memo, useEffect, useMemo, useState } from 'react';
 import {
-  Activity,
   ArrowLeft,
   CheckCircle2,
   ChevronDown,
@@ -46,6 +45,27 @@ import {
   type DeltaEnvironment,
   type DeltaLiveStatus,
 } from '../services/deltaExchangeClient';
+import {
+  connectCTraderOpenApi,
+  disconnectCTraderOpenApi,
+  fetchCTraderLiveStatus,
+  requestCTraderOAuthUrl,
+  selectCTraderActiveAccount,
+  updateCTraderConnectionPurpose,
+  type CTraderLiveStatus,
+} from '../services/ctraderClient';
+import type { CTraderEnvironment } from '../services/ctrader/ctraderProtocol';
+import {
+  invalidateCTraderChartFeedCache,
+  sharedCTraderChartStream,
+} from '../services/ctrader/ctraderChartStream';
+import {
+  BROKER_PURPOSE_OPTIONS,
+  brokerPurposeAllowsTrading,
+  getSavedBrokerPurpose,
+  saveBrokerPurpose,
+  type BrokerConnectionPurpose,
+} from '../services/trading/brokerConnectionPurpose';
 import { DEFAULT_CLOUD_SYNC_URL, sharedCloudSyncClient } from '../services/cloudSyncClient';
 import type { CoinDcxLiveStatus } from '../services/coindcxLiveClient';
 import {
@@ -132,7 +152,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
   onClose,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
-  const [hubMode, setHubMode] = useState<'trading' | 'data'>('trading');
+  const [showDataFeedsPeek, setShowDataFeedsPeek] = useState(false);
   const [activeFilter, setActiveFilter] = useState<UnifiedBrokerFilter>('all');
   const [mobilePrimaryOverride, setMobilePrimaryOverride] = useState<IndianBrokerId | null>(null);
   const [mobileDataFeedBusy, setMobileDataFeedBusy] = useState<IndianBrokerId | null>(null);
@@ -152,11 +172,30 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
   const [deltaWhereOpen, setDeltaWhereOpen] = useState(false);
   const [deltaStatus, setDeltaStatus] = useState<DeltaLiveStatus | null>(null);
   const [deltaEnv, setDeltaEnv] = useState<DeltaEnvironment>('india');
+  const [deltaPurpose, setDeltaPurpose] = useState<BrokerConnectionPurpose>(() =>
+    getSavedBrokerPurpose('delta', 'both'),
+  );
   const [deltaApiKey, setDeltaApiKey] = useState('');
   const [deltaApiSecret, setDeltaApiSecret] = useState('');
   const [deltaLeverage, setDeltaLeverage] = useState('5');
   const [deltaBusy, setDeltaBusy] = useState(false);
   const [deltaFeedback, setDeltaFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Mobile cTrader Open API v2 Connect state (24/7 Cloud Forex/Gold/Indices — works even when laptop is off)
+  const [ctraderConnectOpen, setCtraderConnectOpen] = useState(false);
+  const [ctraderTab, setCtraderTab] = useState<'connect' | 'terms'>('connect');
+  const [ctraderStatus, setCtraderStatus] = useState<CTraderLiveStatus | null>(null);
+  const [ctraderEnv, setCtraderEnv] = useState<CTraderEnvironment>('demo');
+  const [ctraderPurpose, setCtraderPurpose] = useState<BrokerConnectionPurpose>(() =>
+    getSavedBrokerPurpose('ctrader', allowCoinDcxRealTrading ? 'both' : 'data'),
+  );
+  const [ctraderAuthCode, setCtraderAuthCode] = useState('');
+  const [ctraderByokOpen, setCtraderByokOpen] = useState(false);
+  const [ctraderClientId, setCtraderClientId] = useState('');
+  const [ctraderClientSecret, setCtraderClientSecret] = useState('');
+  const [ctraderDirectToken, setCtraderDirectToken] = useState('');
+  const [ctraderBusy, setCtraderBusy] = useState(false);
+  const [ctraderFeedback, setCtraderFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   const resolveFreshWorkerContext = async (): Promise<{ baseUrl: string; token: string | null }> => {
     const cs = sharedCloudSyncClient.getState();
@@ -190,22 +229,41 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
     setDeltaApiKey('');
     setDeltaApiSecret('');
     setDeltaFeedback(null);
+    setCtraderConnectOpen(false);
+    setCtraderTab('connect');
+    setCtraderAuthCode('');
+    setCtraderClientId('');
+    setCtraderClientSecret('');
+    setCtraderDirectToken('');
+    setCtraderByokOpen(false);
+    setCtraderFeedback(null);
     setCompareOpen(false);
     setRequestOpen(false);
     setRequestAck(null);
-    setHubMode('trading');
+    setShowDataFeedsPeek(false);
     setMobilePrimaryOverride(null);
     setMobileDataFeedMsg(null);
 
-    if (!allowCoinDcxRealTrading) return;
     let active = true;
     void resolveFreshWorkerContext().then(async ({ baseUrl, token }) => {
       if (!active || !baseUrl || !token) return;
-      const st = await fetchDeltaLiveStatus(baseUrl, token);
-      if (!active || !st) return;
-      setDeltaStatus(st);
-      if (st.environment) setDeltaEnv(st.environment);
-      if (st.defaultLeverage) setDeltaLeverage(String(st.defaultLeverage));
+      const [deltaSt, ctraderSt] = await Promise.all([
+        allowCoinDcxRealTrading ? fetchDeltaLiveStatus(baseUrl, token) : Promise.resolve(null),
+        fetchCTraderLiveStatus(baseUrl, token),
+      ]);
+      if (!active) return;
+      if (deltaSt) {
+        setDeltaStatus(deltaSt);
+        if (deltaSt.environment) setDeltaEnv(deltaSt.environment);
+        if (deltaSt.defaultLeverage) setDeltaLeverage(String(deltaSt.defaultLeverage));
+      }
+      if (ctraderSt) {
+        setCtraderStatus(ctraderSt);
+        if (ctraderSt.environment) setCtraderEnv(ctraderSt.environment);
+        if (ctraderSt.connected && ctraderSt.connectionPurpose) {
+          setCtraderPurpose(allowCoinDcxRealTrading ? ctraderSt.connectionPurpose : 'data');
+        }
+      }
     });
     return () => {
       active = false;
@@ -217,14 +275,15 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (deltaConnectOpen) setDeltaConnectOpen(false);
+        if (ctraderConnectOpen) setCtraderConnectOpen(false);
+        else if (deltaConnectOpen) setDeltaConnectOpen(false);
         else if (previewBrokerId) setPreviewBrokerId(null);
         else onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, deltaConnectOpen, previewBrokerId, onClose]);
+  }, [open, ctraderConnectOpen, deltaConnectOpen, previewBrokerId, onClose]);
 
   const filteredBrokers = useMemo(
     () =>
@@ -253,6 +312,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
 
   const previewBroker = getUnifiedBrokerById(previewBrokerId);
   const deltaMeta = getUnifiedBrokerById('delta');
+  const ctraderMeta = getUnifiedBrokerById('ctrader');
 
   const isBrokerConnected = (broker: UnifiedBrokerCatalogItem): boolean => {
     if (broker.id === 'coindcx') {
@@ -260,6 +320,9 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
     }
     if (broker.id === 'delta') {
       return Boolean(allowCoinDcxRealTrading && deltaStatus?.connected);
+    }
+    if (broker.id === 'ctrader') {
+      return Boolean(ctraderStatus?.connected);
     }
     if (broker.cloudIndianBrokerId) {
       return Boolean(brokerConnections.find((c) => c.brokerId === broker.cloudIndianBrokerId)?.connected);
@@ -281,6 +344,12 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
       setDeltaTab('connect');
       setDeltaWhereOpen(false);
       setDeltaFeedback(null);
+      return;
+    }
+    if (broker.id === 'ctrader' && (badge === 'LIVE' || badge === 'DATA')) {
+      setCtraderConnectOpen(true);
+      setCtraderTab('connect');
+      setCtraderFeedback(null);
       return;
     }
     if (broker.cloudIndianBrokerId && (badge === 'DATA' || badge === 'LIVE')) {
@@ -478,8 +547,530 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
           />
         </div>
 
-        {/* Inline Mobile Delta Exchange Connect View (Direct APK / Non-Play Build Only) */}
-        {deltaConnectOpen && allowCoinDcxRealTrading && deltaMeta ? (
+        {/* Inline Mobile cTrader Open API Connect View (24/7 Cloud Forex/Gold/CFDs) */}
+        {ctraderConnectOpen && ctraderMeta ? (
+          <div
+            data-testid="mobile-ctrader-connect-view"
+            style={{ display: 'flex', flexDirection: 'column', gap: 11, overflowY: 'auto', flex: 1 }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <button
+                  type="button"
+                  data-testid="mobile-ctrader-back-btn"
+                  aria-label="Back to brokers"
+                  onClick={() => setCtraderConnectOpen(false)}
+                  style={{
+                    width: 30,
+                    height: 30,
+                    borderRadius: 8,
+                    border: `1px solid ${P.border}`,
+                    backgroundColor: P.inputBg,
+                    color: P.textStrong,
+                    display: 'grid',
+                    placeItems: 'center',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <ArrowLeft size={15} />
+                </button>
+                <span
+                  style={{
+                    width: 32,
+                    height: 32,
+                    borderRadius: 9,
+                    backgroundColor: `${ctraderMeta.accentColor}22`,
+                    border: `1px solid ${ctraderMeta.accentColor}66`,
+                    color: ctraderMeta.accentColor,
+                    display: 'grid',
+                    placeItems: 'center',
+                    fontSize: 12,
+                    fontWeight: 900,
+                  }}
+                >
+                  {ctraderMeta.monogram}
+                </span>
+                <div>
+                  <div style={{ fontSize: 14.5, fontWeight: 800, color: P.textStrong }}>{ctraderMeta.name}</div>
+                  <div style={{ fontSize: 10.5, color: P.muted }}>{ctraderMeta.apiLabel} · 24/7 Cloud</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={onClose}
+                style={{
+                  width: 30,
+                  height: 30,
+                  borderRadius: 8,
+                  border: `1px solid ${P.border}`,
+                  backgroundColor: P.inputBg,
+                  color: P.muted,
+                  display: 'grid',
+                  placeItems: 'center',
+                  cursor: 'pointer',
+                }}
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: '1fr 1fr',
+                gap: 4,
+                padding: 3,
+                borderRadius: 10,
+                backgroundColor: P.inputBg,
+                border: `1px solid ${P.border}`,
+              }}
+            >
+              {(['connect', 'terms'] as const).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => setCtraderTab(t)}
+                  style={{
+                    padding: '7px 8px',
+                    borderRadius: 8,
+                    border: 'none',
+                    backgroundColor: ctraderTab === t ? P.surfaceAlt : 'transparent',
+                    color: ctraderTab === t ? P.textStrong : P.muted,
+                    fontSize: 12,
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {t === 'connect' ? 'Connect' : 'Terms & Fees'}
+                </button>
+              ))}
+            </div>
+
+            {ctraderTab === 'terms' ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 9, fontSize: 12, color: P.text }}>
+                <div style={{ padding: 11, borderRadius: 10, backgroundColor: P.inputBg, border: `1px solid ${P.border}` }}>
+                  <div style={{ fontSize: 10, fontWeight: 800, color: P.muted, textTransform: 'uppercase', marginBottom: 3 }}>
+                    Spreads &amp; Execution
+                  </div>
+                  <div>{ctraderMeta.termsAndFees.brokerageSummary}</div>
+                </div>
+                <div style={{ padding: 11, borderRadius: 10, backgroundColor: P.inputBg, border: `1px solid ${P.border}` }}>
+                  <div style={{ fontSize: 10, fontWeight: 800, color: P.muted, textTransform: 'uppercase', marginBottom: 3 }}>
+                    24/7 Cloud Session
+                  </div>
+                  <div>{ctraderMeta.termsAndFees.sessionPolicy}</div>
+                </div>
+                <div
+                  style={{
+                    padding: 11,
+                    borderRadius: 10,
+                    backgroundColor: 'rgba(245,158,11,0.12)',
+                    border: '1px solid rgba(245,158,11,0.35)',
+                    color: '#FCD34D',
+                    fontSize: 11,
+                    lineHeight: 1.45,
+                  }}
+                >
+                  {ctraderMeta.termsAndFees.riskNotice}
+                </div>
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {ctraderStatus?.connected && (
+                  <div
+                    style={{
+                      padding: '9px 10px',
+                      borderRadius: 10,
+                      backgroundColor: 'rgba(16,185,129,0.12)',
+                      border: '1px solid rgba(16,185,129,0.4)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, fontWeight: 800, color: P.green }}>
+                        <CheckCircle2 size={14} />
+                        <span>{ctraderStatus.maskedLabel || 'cTrader Connected'}</span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={ctraderBusy}
+                        onClick={async () => {
+                          setCtraderBusy(true);
+                          try {
+                            const { baseUrl, token } = await resolveFreshWorkerContext();
+                            if (!token) return;
+                            const res = await disconnectCTraderOpenApi(baseUrl, token);
+                            if (res.ok) {
+                              setCtraderStatus(null);
+                              invalidateCTraderChartFeedCache();
+                              sharedCTraderChartStream.stopAll();
+                            }
+                            setCtraderFeedback({ ok: res.ok, text: res.ok ? 'cTrader session wiped.' : res.error || 'Disconnect failed.' });
+                          } finally {
+                            setCtraderBusy(false);
+                          }
+                        }}
+                        style={{
+                          padding: '4px 8px',
+                          borderRadius: 6,
+                          border: '1px solid rgba(239,68,68,0.4)',
+                          backgroundColor: 'rgba(239,68,68,0.12)',
+                          color: P.red,
+                          fontSize: 10.5,
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Wipe
+                      </button>
+                    </div>
+                    {ctraderStatus.accounts.length > 0 && (
+                      <select
+                        disabled={ctraderBusy}
+                        value={String(ctraderStatus.selectedAccountId ?? '')}
+                        onChange={async (e) => {
+                          const accId = Number(e.target.value);
+                          if (!accId) return;
+                          setCtraderBusy(true);
+                          try {
+                            const { baseUrl, token } = await resolveFreshWorkerContext();
+                            if (!token) return;
+                            const res = await selectCTraderActiveAccount(baseUrl, token, accId);
+                            if (res.status) setCtraderStatus(res.status);
+                            setCtraderFeedback({ ok: res.ok, text: res.ok ? res.message || 'Account switched.' : res.error || 'Switch failed.' });
+                          } finally {
+                            setCtraderBusy(false);
+                          }
+                        }}
+                        style={{
+                          padding: '8px 9px',
+                          borderRadius: 8,
+                          border: `1px solid ${P.borderStrong}`,
+                          backgroundColor: P.inputBg,
+                          color: P.textStrong,
+                          fontSize: 12,
+                        }}
+                      >
+                        {ctraderStatus.accounts.map((acc) => (
+                          <option key={acc.ctidTraderAccountId} value={String(acc.ctidTraderAccountId)}>
+                            [{acc.isLive ? 'LIVE' : 'DEMO'}] {acc.brokerTitleShort} #{acc.traderLogin ?? acc.ctidTraderAccountId}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                )}
+
+                {/* Connection Purpose Selector (Data Feed / Live Trading / Both) */}
+                <div
+                  data-testid="mobile-ctrader-purpose-selector"
+                  style={{
+                    padding: '8px 9px',
+                    borderRadius: 9,
+                    border: `1px solid ${P.border}`,
+                    backgroundColor: P.inputBg,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontSize: 10.5, fontWeight: 800, color: P.textStrong }}>Use cTrader for</span>
+                    <span style={{ fontSize: 10, fontWeight: 700, color: ctraderMeta.accentColor }}>
+                      {BROKER_PURPOSE_OPTIONS.find((o) => o.id === (allowCoinDcxRealTrading ? ctraderPurpose : 'data'))?.shortLabel}
+                    </span>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
+                    {BROKER_PURPOSE_OPTIONS.map((opt) => {
+                      const lockedByPlay = !allowCoinDcxRealTrading && opt.id !== 'data';
+                      const effective = allowCoinDcxRealTrading ? ctraderPurpose : 'data';
+                      const active = effective === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-testid={`mobile-ctrader-purpose-${opt.id}`}
+                          disabled={ctraderBusy || lockedByPlay}
+                          onClick={async () => {
+                            setCtraderPurpose(opt.id);
+                            saveBrokerPurpose('ctrader', opt.id);
+                            if (ctraderStatus?.connected) {
+                              setCtraderBusy(true);
+                              try {
+                                const { baseUrl, token } = await resolveFreshWorkerContext();
+                                if (!token) return;
+                                const res = await updateCTraderConnectionPurpose(baseUrl, token, opt.id);
+                                if (res.status) setCtraderStatus(res.status);
+                                setCtraderFeedback({
+                                  ok: res.ok,
+                                  text: res.ok ? res.message || 'Mode updated.' : res.error || 'Mode update failed.',
+                                });
+                              } finally {
+                                setCtraderBusy(false);
+                              }
+                            }
+                          }}
+                          style={{
+                            padding: '6px 5px',
+                            borderRadius: 7,
+                            border: `1px solid ${active ? ctraderMeta.accentColor : P.borderStrong}`,
+                            backgroundColor: active ? `${ctraderMeta.accentColor}22` : 'transparent',
+                            color: active ? P.textStrong : P.muted,
+                            fontSize: 10.5,
+                            fontWeight: active ? 800 : 600,
+                            opacity: lockedByPlay ? 0.4 : 1,
+                            cursor: lockedByPlay ? 'not-allowed' : 'pointer',
+                          }}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                  {(['demo', 'live'] as const).map((envOpt) => (
+                    <button
+                      key={envOpt}
+                      type="button"
+                      onClick={() => setCtraderEnv(envOpt)}
+                      style={{
+                        padding: '7px 8px',
+                        borderRadius: 8,
+                        border: `1px solid ${ctraderEnv === envOpt ? ctraderMeta.accentColor : P.borderStrong}`,
+                        backgroundColor: ctraderEnv === envOpt ? `${ctraderMeta.accentColor}22` : P.inputBg,
+                        color: P.textStrong,
+                        fontSize: 11.5,
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {envOpt === 'demo' ? 'Demo Account' : 'Live Account'}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="mobile-ctrader-oauth-btn"
+                  disabled={ctraderBusy}
+                  onClick={async () => {
+                    setCtraderBusy(true);
+                    setCtraderFeedback(null);
+                    try {
+                      const { baseUrl, token } = await resolveFreshWorkerContext();
+                      if (!token) {
+                        setCtraderFeedback({ ok: false, text: 'Sign in to Cloud Sync first.' });
+                        return;
+                      }
+                      const effectivePurpose: BrokerConnectionPurpose = allowCoinDcxRealTrading ? ctraderPurpose : 'data';
+                      const res = await requestCTraderOAuthUrl(baseUrl, token, {
+                        ...(ctraderClientId.trim() ? { clientId: ctraderClientId.trim() } : {}),
+                        scope: effectivePurpose === 'data' ? 'accounts' : 'trading',
+                      });
+                      if (!res.ok || !res.loginUrl) {
+                        setCtraderByokOpen(true);
+                        setCtraderFeedback({ ok: false, text: res.error || 'Could not start cTrader OAuth.' });
+                        return;
+                      }
+                      await openNativeExternalBrowser(res.loginUrl);
+                      setCtraderFeedback({ ok: true, text: 'Approve cTrader ID in browser, then paste the code below.' });
+                    } finally {
+                      setCtraderBusy(false);
+                    }
+                  }}
+                  style={{
+                    width: '100%',
+                    padding: '10px 12px',
+                    borderRadius: 9,
+                    border: `1px solid ${ctraderMeta.accentColor}`,
+                    backgroundColor: `${ctraderMeta.accentColor}22`,
+                    color: P.green,
+                    fontSize: 12.5,
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                  }}
+                >
+                  <ExternalLink size={14} />
+                  <span>Sign in with cTrader ID (OAuth)</span>
+                </button>
+
+                <input
+                  type="text"
+                  autoComplete="off"
+                  data-testid="mobile-ctrader-code-input"
+                  placeholder="Paste authorization code or redirect URL"
+                  value={ctraderAuthCode}
+                  onChange={(e) => setCtraderAuthCode(e.target.value)}
+                  style={{
+                    padding: '9px 10px',
+                    borderRadius: 9,
+                    border: `1px solid ${P.borderStrong}`,
+                    backgroundColor: P.inputBg,
+                    color: P.textStrong,
+                    fontSize: 12.5,
+                  }}
+                />
+
+                <button
+                  type="button"
+                  onClick={() => setCtraderByokOpen((v) => !v)}
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    border: `1px solid ${P.border}`,
+                    backgroundColor: P.inputBg,
+                    color: P.textStrong,
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <span>Use own cTrader App / Direct Token</span>
+                  {ctraderByokOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                </button>
+
+                {ctraderByokOpen && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+                    <input
+                      type="text"
+                      placeholder="cTrader Client ID"
+                      value={ctraderClientId}
+                      onChange={(e) => setCtraderClientId(e.target.value)}
+                      style={{
+                        padding: '8px 10px',
+                        borderRadius: 8,
+                        border: `1px solid ${P.borderStrong}`,
+                        backgroundColor: P.inputBg,
+                        color: P.textStrong,
+                        fontSize: 12,
+                      }}
+                    />
+                    <input
+                      type="password"
+                      placeholder="cTrader Client Secret"
+                      value={ctraderClientSecret}
+                      onChange={(e) => setCtraderClientSecret(e.target.value)}
+                      style={{
+                        padding: '8px 10px',
+                        borderRadius: 8,
+                        border: `1px solid ${P.borderStrong}`,
+                        backgroundColor: P.inputBg,
+                        color: P.textStrong,
+                        fontSize: 12,
+                      }}
+                    />
+                    <input
+                      type="password"
+                      placeholder="Direct Access Token (optional)"
+                      value={ctraderDirectToken}
+                      onChange={(e) => setCtraderDirectToken(e.target.value)}
+                      style={{
+                        padding: '8px 10px',
+                        borderRadius: 8,
+                        border: `1px solid ${P.borderStrong}`,
+                        backgroundColor: P.inputBg,
+                        color: P.textStrong,
+                        fontSize: 12,
+                      }}
+                    />
+                  </div>
+                )}
+
+                {ctraderFeedback && (
+                  <div
+                    data-testid="mobile-ctrader-feedback"
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: 9,
+                      backgroundColor: ctraderFeedback.ok ? 'rgba(16,185,129,0.14)' : 'rgba(239,68,68,0.14)',
+                      border: `1px solid ${ctraderFeedback.ok ? 'rgba(16,185,129,0.4)' : 'rgba(239,68,68,0.4)'}`,
+                      color: ctraderFeedback.ok ? P.green : P.red,
+                      fontSize: 11.5,
+                      fontWeight: 700,
+                    }}
+                  >
+                    {ctraderFeedback.text}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  data-testid="mobile-ctrader-connect-btn"
+                  disabled={ctraderBusy}
+                  onClick={async () => {
+                    setCtraderBusy(true);
+                    setCtraderFeedback(null);
+                    try {
+                      const { baseUrl, token } = await resolveFreshWorkerContext();
+                      if (!token) {
+                        setCtraderFeedback({ ok: false, text: 'Sign in to Cloud Sync first.' });
+                        return;
+                      }
+                      const effectivePurpose: BrokerConnectionPurpose = allowCoinDcxRealTrading ? ctraderPurpose : 'data';
+                      if (brokerPurposeAllowsTrading(effectivePurpose)) {
+                        const integrity = await getNativeDeviceIntegrityStatus();
+                        if (integrity && (!integrity.ok || integrity.liveTradingBlocked)) {
+                          const why =
+                            (integrity.reasons || []).map(formatIntegrityReasonLabel).join(', ') ||
+                            'device integrity check failed';
+                          setCtraderFeedback({
+                            ok: false,
+                            text: `Live trading blocked on this device (${why}). Switch to Data Feed Only to connect read-only.`,
+                          });
+                          return;
+                        }
+                      }
+                      const res = await connectCTraderOpenApi(baseUrl, token, {
+                        ...(ctraderAuthCode.trim() ? { authCodeOrUrl: ctraderAuthCode.trim() } : {}),
+                        ...(ctraderDirectToken.trim() ? { accessToken: ctraderDirectToken.trim() } : {}),
+                        ...(ctraderClientId.trim() ? { clientId: ctraderClientId.trim() } : {}),
+                        ...(ctraderClientSecret.trim() ? { clientSecret: ctraderClientSecret.trim() } : {}),
+                        preferredEnvironment: ctraderEnv,
+                        connectionPurpose: effectivePurpose,
+                      });
+                      if (res.status) {
+                        setCtraderStatus(res.status);
+                        saveBrokerPurpose('ctrader', res.status.connectionPurpose || effectivePurpose);
+                        invalidateCTraderChartFeedCache();
+                      }
+                      setCtraderFeedback({
+                        ok: res.ok,
+                        text: res.ok ? res.message || 'cTrader Open API connected.' : res.error || 'Connect failed.',
+                      });
+                    } finally {
+                      setCtraderBusy(false);
+                    }
+                  }}
+                  style={{
+                    width: '100%',
+                    padding: '10px 14px',
+                    borderRadius: 9,
+                    border: 'none',
+                    backgroundColor: ctraderMeta.accentColor,
+                    color: '#04120E',
+                    fontSize: 13,
+                    fontWeight: 900,
+                    cursor: ctraderBusy ? 'wait' : 'pointer',
+                  }}
+                >
+                  {ctraderBusy ? 'Connecting cTrader...' : 'Connect cTrader Open API'}
+                </button>
+              </div>
+            )}
+          </div>
+        ) : deltaConnectOpen && allowCoinDcxRealTrading && deltaMeta ? (
           <div
             data-testid="mobile-delta-connect-view"
             style={{ display: 'flex', flexDirection: 'column', gap: 11, overflowY: 'auto', flex: 1 }}
@@ -648,6 +1239,56 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                   <ShieldAlert size={15} color="#0EA5E9" style={{ flexShrink: 0, marginTop: 1 }} />
                   <div>
                     Enable <strong>Read + Trading</strong> only on Delta Exchange API Keys. Keep <strong>Withdrawals OFF</strong>. Keys are stored per-user AES-256-GCM encrypted.
+                  </div>
+                </div>
+
+                {/* Connection Purpose Selector (Data Feed / Live Trading / Both) */}
+                <div
+                  data-testid="mobile-delta-purpose-selector"
+                  style={{
+                    padding: '8px 9px',
+                    borderRadius: 9,
+                    border: `1px solid ${P.border}`,
+                    backgroundColor: P.inputBg,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontSize: 10.5, fontWeight: 800, color: P.textStrong }}>Use Delta Exchange for</span>
+                    <span style={{ fontSize: 10, fontWeight: 700, color: deltaMeta.accentColor }}>
+                      {BROKER_PURPOSE_OPTIONS.find((o) => o.id === deltaPurpose)?.shortLabel}
+                    </span>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
+                    {BROKER_PURPOSE_OPTIONS.map((opt) => {
+                      const active = deltaPurpose === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-testid={`mobile-delta-purpose-${opt.id}`}
+                          disabled={deltaBusy}
+                          onClick={() => {
+                            setDeltaPurpose(opt.id);
+                            saveBrokerPurpose('delta', opt.id);
+                          }}
+                          style={{
+                            padding: '6px 5px',
+                            borderRadius: 7,
+                            border: `1px solid ${active ? deltaMeta.accentColor : P.borderStrong}`,
+                            backgroundColor: active ? `${deltaMeta.accentColor}22` : 'transparent',
+                            color: active ? P.textStrong : P.muted,
+                            fontSize: 10.5,
+                            fontWeight: active ? 800 : 600,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -1174,334 +1815,278 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
               </button>
             </div>
 
-            {/* Dual-Role Status Strip + Live Trading / Data Feeds Switcher */}
+            {/* Unified Single-Tab Status Strip (Pick Data Feed / Live Trading / Both inside broker login) */}
             <div
               data-testid="mobile-broker-hub-dual-status-strip"
-              style={{ display: 'flex', flexDirection: 'column', gap: 6, flexShrink: 0 }}
+              style={{ display: 'flex', gap: 6, flexWrap: 'wrap', fontSize: 10, color: P.muted, flexShrink: 0 }}
             >
-              <div
+              <span
                 style={{
-                  display: 'grid',
-                  gridTemplateColumns: '1fr 1fr',
-                  gap: 4,
-                  padding: 3,
-                  borderRadius: 10,
+                  padding: '3px 8px',
+                  borderRadius: 999,
                   backgroundColor: P.inputBg,
                   border: `1px solid ${P.border}`,
                 }}
               >
-                <button
-                  type="button"
-                  data-testid="mobile-broker-hub-tab-trading"
-                  onClick={() => setHubMode('trading')}
-                  style={{
-                    padding: '6px 8px',
-                    borderRadius: 8,
-                    border: hubMode === 'trading' ? `1px solid ${P.borderStrong}` : '1px solid transparent',
-                    backgroundColor: hubMode === 'trading' ? P.surfaceAlt : 'transparent',
-                    color: hubMode === 'trading' ? P.textStrong : P.muted,
-                    fontSize: 11.5,
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 5,
-                  }}
-                >
-                  <Activity size={12} />
-                  <span>Live Trading</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="mobile-broker-hub-tab-data"
-                  onClick={() => setHubMode('data')}
-                  style={{
-                    padding: '6px 8px',
-                    borderRadius: 8,
-                    border: hubMode === 'data' ? `1px solid ${P.borderStrong}` : '1px solid transparent',
-                    backgroundColor: hubMode === 'data' ? P.surfaceAlt : 'transparent',
-                    color: hubMode === 'data' ? P.textStrong : P.muted,
-                    fontSize: 11.5,
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 5,
-                  }}
-                >
-                  <Database size={12} />
-                  <span>Data Feeds</span>
-                </button>
-              </div>
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', fontSize: 10, color: P.muted }}>
-                <span
-                  style={{
-                    padding: '3px 8px',
-                    borderRadius: 999,
-                    backgroundColor: P.inputBg,
-                    border: `1px solid ${P.border}`,
-                  }}
-                >
-                  Execution:{' '}
-                  <strong style={{ color: P.green }}>
-                    {allowCoinDcxRealTrading && coinDcxLiveStatus?.connected
-                      ? 'CoinDCX Live'
-                      : allowCoinDcxRealTrading && deltaStatus?.connected
-                        ? 'Delta Live'
+                Execution:{' '}
+                <strong style={{ color: P.green }}>
+                  {allowCoinDcxRealTrading && coinDcxLiveStatus?.connected
+                    ? 'CoinDCX Live'
+                    : allowCoinDcxRealTrading && deltaStatus?.connected
+                      ? 'Delta Live'
+                      : allowCoinDcxRealTrading && ctraderStatus?.connected && ctraderStatus.connectionPurpose !== 'data'
+                        ? `cTrader ${ctraderStatus.environment.toUpperCase()}`
                         : 'Paper / BYO'}
-                  </strong>
-                </span>
-                <span
-                  style={{
-                    padding: '3px 8px',
-                    borderRadius: 999,
-                    backgroundColor: P.inputBg,
-                    border: `1px solid ${P.border}`,
-                  }}
-                >
-                  Chart Data:{' '}
-                  <strong style={{ color: P.accentText }}>
-                    {(() => {
-                      const activePrimary =
-                        (mobilePrimaryOverride &&
-                          brokerConnections.find((c) => c.brokerId === mobilePrimaryOverride && c.connected)) ||
-                        brokerConnections.find((c) => c.connected && c.isPrimary);
-                      return activePrimary ? `${activePrimary.shortName} (NSE)` : 'Insiderview Cloud';
-                    })()}
-                  </strong>
-                </span>
-              </div>
+                </strong>
+              </span>
+              <button
+                type="button"
+                data-testid="mobile-broker-hub-data-status-pill"
+                onClick={() => setShowDataFeedsPeek((v) => !v)}
+                style={{
+                  padding: '3px 8px',
+                  borderRadius: 999,
+                  backgroundColor: showDataFeedsPeek ? 'rgba(56,189,248,0.14)' : P.inputBg,
+                  border: `1px solid ${showDataFeedsPeek ? P.accent : P.border}`,
+                  color: P.muted,
+                  fontSize: 10,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                }}
+              >
+                <Database size={10} color={P.accentText} />
+                <span>Chart Data:</span>
+                <strong style={{ color: P.accentText }}>
+                  {(() => {
+                    const activePrimary =
+                      (mobilePrimaryOverride &&
+                        brokerConnections.find((c) => c.brokerId === mobilePrimaryOverride && c.connected)) ||
+                      brokerConnections.find((c) => c.connected && c.isPrimary);
+                    return activePrimary ? `${activePrimary.shortName} (NSE)` : 'Insiderview Cloud';
+                  })()}
+                </strong>
+              </button>
             </div>
 
-            {hubMode === 'trading' && (
-              <>
-                {/* Search Input */}
-                <div style={{ position: 'relative', flexShrink: 0 }}>
-                  <Search
-                    size={14}
-                    color={P.muted}
-                    style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }}
-                  />
-                  <input
-                    type="text"
-                    data-testid="mobile-broker-hub-search"
-                    aria-label="Search brokers and exchanges"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search brokers and exchanges"
-                    style={{
-                      width: '100%',
-                      boxSizing: 'border-box',
-                      padding: '8px 30px 8px 32px',
-                      borderRadius: 10,
-                      border: `1px solid ${P.borderStrong}`,
-                      backgroundColor: P.inputBg,
-                      color: P.textStrong,
-                      fontSize: 12.5,
-                      outline: 'none',
-                    }}
-                  />
-                  {searchQuery && (
-                    <button
-                      type="button"
-                      aria-label="Clear search"
-                      onClick={() => setSearchQuery('')}
-                      style={{
-                        position: 'absolute',
-                        right: 8,
-                        top: '50%',
-                        transform: 'translateY(-50%)',
-                        background: 'transparent',
-                        border: 'none',
-                        color: P.muted,
-                        cursor: 'pointer',
-                        padding: 2,
-                        display: 'grid',
-                        placeItems: 'center',
-                      }}
-                    >
-                      <X size={13} />
-                    </button>
-                  )}
-                </div>
-
-                {/* Filter Pills */}
-                <div
+            {/* Search Input */}
+            <div style={{ position: 'relative', flexShrink: 0 }}>
+              <Search
+                size={14}
+                color={P.muted}
+                style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }}
+              />
+              <input
+                type="text"
+                data-testid="mobile-broker-hub-search"
+                aria-label="Search brokers and exchanges"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search brokers and exchanges"
+                style={{
+                  width: '100%',
+                  boxSizing: 'border-box',
+                  padding: '8px 30px 8px 32px',
+                  borderRadius: 10,
+                  border: `1px solid ${P.borderStrong}`,
+                  backgroundColor: P.inputBg,
+                  color: P.textStrong,
+                  fontSize: 12.5,
+                  outline: 'none',
+                }}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => setSearchQuery('')}
                   style={{
-                    display: 'flex',
-                    gap: 6,
-                    overflowX: 'auto',
-                    paddingBottom: 2,
-                    flexShrink: 0,
+                    position: 'absolute',
+                    right: 8,
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    background: 'transparent',
+                    border: 'none',
+                    color: P.muted,
+                    cursor: 'pointer',
+                    padding: 2,
+                    display: 'grid',
+                    placeItems: 'center',
                   }}
                 >
-                  {pills.map((pill) => {
-                    const selected = activeFilter === pill.id;
-                    return (
-                      <button
-                        key={pill.id}
-                        type="button"
-                        data-testid={`mobile-broker-filter-${pill.id}`}
-                        onClick={() => setActiveFilter(pill.id)}
-                        style={{
-                          padding: '5px 11px',
-                          borderRadius: 999,
-                          border: `1px solid ${selected ? P.textStrong : P.border}`,
-                          backgroundColor: selected ? P.textStrong : P.inputBg,
-                          color: selected ? P.bg : P.muted,
-                          fontSize: 11,
-                          fontWeight: 800,
-                          whiteSpace: 'nowrap',
-                          cursor: 'pointer',
-                          flexShrink: 0,
-                        }}
-                      >
-                        {pill.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </>
-            )}
+                  <X size={13} />
+                </button>
+              )}
+            </div>
 
-            {/* Scrollable Body */}
+            {/* Filter Pills */}
+            <div
+              style={{
+                display: 'flex',
+                gap: 6,
+                overflowX: 'auto',
+                paddingBottom: 2,
+                flexShrink: 0,
+              }}
+            >
+              {pills.map((pill) => {
+                const selected = activeFilter === pill.id;
+                return (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    data-testid={`mobile-broker-filter-${pill.id}`}
+                    onClick={() => setActiveFilter(pill.id)}
+                    style={{
+                      padding: '5px 11px',
+                      borderRadius: 999,
+                      border: `1px solid ${selected ? P.textStrong : P.border}`,
+                      backgroundColor: selected ? P.textStrong : P.inputBg,
+                      color: selected ? P.bg : P.muted,
+                      fontSize: 11,
+                      fontWeight: 800,
+                      whiteSpace: 'nowrap',
+                      cursor: 'pointer',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {pill.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Scrollable Body — Single Unified Broker Hub */}
             <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 12, paddingRight: 2 }}>
-              {hubMode === 'data' ? (
-                <div data-testid="mobile-broker-hub-data-feeds-view" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {showDataFeedsPeek && (
+                <div
+                  data-testid="mobile-broker-hub-data-feeds-view"
+                  style={{
+                    padding: '10px 11px',
+                    borderRadius: 11,
+                    border: `1px solid ${P.accent}`,
+                    backgroundColor: P.inputBg,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontSize: 10.5, fontWeight: 800, color: P.textStrong }}>
+                      Active Chart Data Feeds
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowDataFeedsPeek(false)}
+                      style={{ background: 'transparent', border: 'none', color: P.muted, fontSize: 10.5, fontWeight: 700, cursor: 'pointer' }}
+                    >
+                      Hide
+                    </button>
+                  </div>
                   {mobileDataFeedMsg && (
                     <div
                       style={{
-                        padding: '7px 10px',
+                        padding: '6px 9px',
                         borderRadius: 8,
                         backgroundColor: 'rgba(56,189,248,0.14)',
-                        border: '1px solid rgba(56,189,248,0.38)',
                         color: P.accentText,
-                        fontSize: 11,
+                        fontSize: 10.5,
                         fontWeight: 700,
                       }}
                     >
                       {mobileDataFeedMsg}
                     </div>
                   )}
-                  <div style={{ fontSize: 10.5, fontWeight: 800, color: P.muted, textTransform: 'uppercase' }}>
-                    Built-In Live Feeds
-                  </div>
                   {BUILT_IN_DATA_FEEDS.map((feed) => (
                     <div
                       key={feed.id}
                       style={{
-                        padding: '9px 11px',
-                        borderRadius: 10,
+                        padding: '7px 9px',
+                        borderRadius: 8,
                         border: `1px solid ${P.border}`,
-                        backgroundColor: P.inputBg,
+                        backgroundColor: P.surface,
                         display: 'flex',
                         flexDirection: 'column',
-                        gap: 3,
+                        gap: 2,
                       }}
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <strong style={{ fontSize: 12, color: P.textStrong }}>{feed.name}</strong>
+                        <strong style={{ fontSize: 11.5, color: P.textStrong }}>{feed.name}</strong>
                         <span style={{ fontSize: 9, fontWeight: 800, color: P.green }}>ACTIVE</span>
                       </div>
-                      <span style={{ fontSize: 10.5, color: feed.accentColor, fontWeight: 700 }}>{feed.markets}</span>
-                      <span style={{ fontSize: 10.5, color: P.muted }}>{feed.capability}</span>
+                      <span style={{ fontSize: 10, color: feed.accentColor, fontWeight: 700 }}>{feed.markets}</span>
                     </div>
                   ))}
-                  <div style={{ fontSize: 10.5, fontWeight: 800, color: P.muted, textTransform: 'uppercase', marginTop: 4 }}>
-                    Personal NSE Broker Data Feeds
-                  </div>
-                  {UNIFIED_BROKER_CATALOG.filter((b) => Boolean(b.cloudIndianBrokerId)).map((broker) => {
-                    const indId = broker.cloudIndianBrokerId!;
-                    const conn = brokerConnections.find((c) => c.brokerId === indId);
-                    const linked = Boolean(conn?.connected);
-                    const isPrimary = Boolean(
-                      linked && (mobilePrimaryOverride ? mobilePrimaryOverride === indId : conn?.isPrimary),
-                    );
-                    return (
-                      <div
-                        key={broker.id}
-                        data-testid={`mobile-data-feed-broker-${broker.id}`}
-                        style={{
-                          padding: '9px 11px',
-                          borderRadius: 10,
-                          border: `1px solid ${isPrimary ? P.accent : P.border}`,
-                          backgroundColor: P.inputBg,
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: 8,
-                        }}
-                      >
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ fontSize: 12, fontWeight: 800, color: P.textStrong }}>{broker.name}</div>
-                          <div style={{ fontSize: 10, color: P.muted }}>
-                            {isPrimary ? 'Active Primary NSE Feed' : linked ? 'Connected' : broker.apiLabel}
+                  {brokerConnections
+                    .filter((c) => c.connected)
+                    .map((conn) => {
+                      const isPrimary = mobilePrimaryOverride
+                        ? mobilePrimaryOverride === conn.brokerId
+                        : Boolean(conn.isPrimary);
+                      return (
+                        <div
+                          key={conn.brokerId}
+                          data-testid={`mobile-data-feed-broker-${conn.brokerId}`}
+                          style={{
+                            padding: '7px 9px',
+                            borderRadius: 8,
+                            border: `1px solid ${isPrimary ? P.accent : P.border}`,
+                            backgroundColor: P.surface,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                          }}
+                        >
+                          <div>
+                            <div style={{ fontSize: 11.5, fontWeight: 800, color: P.textStrong }}>{conn.name}</div>
+                            <div style={{ fontSize: 10, color: P.muted }}>
+                              {isPrimary ? 'Active Primary NSE Feed' : 'Connected'}
+                            </div>
                           </div>
-                        </div>
-                        {isPrimary ? (
-                          <span style={{ fontSize: 9.5, fontWeight: 800, color: P.accentText }}>PRIMARY</span>
-                        ) : linked ? (
-                          <button
-                            type="button"
-                            disabled={mobileDataFeedBusy === indId}
-                            onClick={async () => {
-                              setMobileDataFeedBusy(indId);
-                              try {
-                                const { baseUrl, token } = await resolveFreshWorkerContext();
-                                if (!token) return;
-                                const res = await setPrimaryBrokerAccount(baseUrl, token, indId);
-                                if (res.ok) {
-                                  setMobilePrimaryOverride(indId);
-                                  onPrimaryBrokerChanged?.(indId);
-                                  setMobileDataFeedMsg(`${broker.name} set as Primary NSE Chart Data Feed.`);
+                          {isPrimary ? (
+                            <span style={{ fontSize: 9.5, fontWeight: 800, color: P.accentText }}>PRIMARY</span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={mobileDataFeedBusy === conn.brokerId}
+                              onClick={async () => {
+                                setMobileDataFeedBusy(conn.brokerId);
+                                try {
+                                  const { baseUrl, token } = await resolveFreshWorkerContext();
+                                  if (!token) return;
+                                  const res = await setPrimaryBrokerAccount(baseUrl, token, conn.brokerId);
+                                  if (res.ok) {
+                                    setMobilePrimaryOverride(conn.brokerId);
+                                    onPrimaryBrokerChanged?.(conn.brokerId);
+                                    setMobileDataFeedMsg(`${conn.name} set as Primary NSE Chart Data Feed.`);
+                                  }
+                                } finally {
+                                  setMobileDataFeedBusy(null);
                                 }
-                              } finally {
-                                setMobileDataFeedBusy(null);
-                              }
-                            }}
-                            style={{
-                              padding: '5px 8px',
-                              borderRadius: 7,
-                              border: `1px solid ${P.borderStrong}`,
-                              backgroundColor: P.surfaceAlt,
-                              color: P.textStrong,
-                              fontSize: 10.5,
-                              fontWeight: 700,
-                              cursor: 'pointer',
-                            }}
-                          >
-                            Use for Data
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onClose();
-                              onSelectIndianBroker(indId);
-                            }}
-                            style={{
-                              padding: '5px 8px',
-                              borderRadius: 7,
-                              border: `1px solid ${P.border}`,
-                              backgroundColor: 'transparent',
-                              color: P.muted,
-                              fontSize: 10.5,
-                              fontWeight: 700,
-                              cursor: 'pointer',
-                            }}
-                          >
-                            Connect
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
+                              }}
+                              style={{
+                                padding: '4px 8px',
+                                borderRadius: 7,
+                                border: `1px solid ${P.borderStrong}`,
+                                backgroundColor: P.surfaceAlt,
+                                color: P.textStrong,
+                                fontSize: 10,
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              Use for Data
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
                 </div>
-              ) : (
-                <>
-                  {/* Paper Trading Featured Banner */}
+              )}
+
+              {/* Paper Trading Featured Banner */}
               <div
                 data-testid="mobile-broker-hub-paper-banner"
                 style={{
@@ -1671,11 +2256,9 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                   );
                 })
               )}
-                </>
-              )}
             </div>
 
-            {/* Instant Docked Compare & Request Drawers Above Footer (Works on BOTH Live Trading & Data Feeds Tabs) */}
+            {/* Instant Docked Compare & Request Drawers Above Footer */}
             {compareOpen && (
               <div
                 data-testid="mobile-broker-hub-compare-table"

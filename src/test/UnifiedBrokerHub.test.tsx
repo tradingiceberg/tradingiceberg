@@ -63,9 +63,9 @@ describe('Unified 13-Broker Hub (Desktop, Web & Mobile) + Security Hardening', (
     });
   });
 
-  it('registers all 13 requested brokers with accurate symbol category inference', () => {
+  it('registers all 14 requested brokers (including cTrader Open API) with accurate symbol category inference', () => {
     const ids = UNIFIED_BROKER_CATALOG.map((b) => b.id);
-    expect(ids).toHaveLength(13);
+    expect(ids).toHaveLength(14);
     expect(ids).toEqual(
       expect.arrayContaining([
         'angelone',
@@ -76,6 +76,7 @@ describe('Unified 13-Broker Hub (Desktop, Web & Mobile) + Security Hardening', (
         'sahi',
         'coindcx',
         'delta',
+        'ctrader',
         'mt5',
         'samco',
         'fivepaisa',
@@ -87,6 +88,7 @@ describe('Unified 13-Broker Hub (Desktop, Web & Mobile) + Security Hardening', (
     expect(inferActiveSymbolBrokerCategory('NIFTY50', 'FYERS')).toBe('indian');
     expect(inferActiveSymbolBrokerCategory('BTCUSDT', 'BINANCE')).toBe('crypto');
     expect(inferActiveSymbolBrokerCategory('XAUUSD', 'EXNESS')).toBe('forex');
+    expect(inferActiveSymbolBrokerCategory('EURUSD', 'CTRADER')).toBe('forex');
 
     const coinDcx = UNIFIED_BROKER_CATALOG.find((b) => b.id === 'coindcx')!;
     expect(getBrokerStatusBadge(coinDcx, 'mobile', { allowCoinDcxRealTrading: true })).toBe('LIVE');

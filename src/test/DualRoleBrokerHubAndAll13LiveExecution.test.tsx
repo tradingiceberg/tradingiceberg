@@ -349,28 +349,30 @@ describe('Option 1 + Option 2: Dual-Role Broker & Data Hub + All-13 Live Order E
 
     render(<BrokerConnectPanel colors={DESKTOP_COLORS} />);
 
-    // Dual-Role Status Strip displays independent Execution & Chart Data roles
+    // Dual-Role Status Strip displays independent Execution & Chart Data roles on a SINGLE unified tab (no separate 2-tab clutter!)
     expect(screen.getByTestId('broker-hub-dual-status-strip')).toBeInTheDocument();
+    expect(screen.queryByTestId('broker-hub-tab-data')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('broker-hub-tab-trading')).not.toBeInTheDocument();
     expect(screen.getByTestId('broker-hub-exec-status-pill')).toHaveTextContent('Paper Trading');
     await waitFor(() => {
       expect(screen.getByTestId('broker-hub-data-status-pill')).toHaveTextContent('Dhan (Personal NSE)');
     });
 
-    // Groww, Samco, 5paisa, Sahi show LIVE badge in Live Trading tab
+    // Groww, Samco, 5paisa, Sahi show LIVE badge directly in the unified broker hub
     expect(screen.getByTestId('broker-badge-samco')).toHaveTextContent('LIVE');
     expect(screen.getByTestId('broker-badge-fivepaisa')).toHaveTextContent('LIVE');
     expect(screen.getByTestId('broker-badge-sahi')).toHaveTextContent('LIVE');
 
-    // Switch to Data Feeds tab
-    fireEvent.click(screen.getByTestId('broker-hub-tab-data'));
+    // Clicking the Chart Data pill toggles the compact inline Data Feeds peek drawer
+    fireEvent.click(screen.getByTestId('broker-hub-data-status-pill'));
     expect(screen.getByTestId('broker-hub-data-feeds-view')).toBeInTheDocument();
     for (const feed of BUILT_IN_DATA_FEEDS) {
       expect(screen.getByTestId(`data-feed-builtin-${feed.id}`)).toBeInTheDocument();
     }
     expect(screen.getByTestId('data-feed-primary-badge-dhan')).toHaveTextContent('PRIMARY FEED');
-    expect(screen.getByTestId('data-feed-set-primary-groww')).toHaveTextContent('Use for Data');
+    expect(screen.getByTestId('data-feed-set-primary-groww')).toHaveTextContent('Use Groww for Data');
 
-    // Clicking "Use for Data" switches the active personal NSE chart data feed via /api/brokers/set-primary
+    // Clicking "Use Groww for Data" switches the active personal NSE chart data feed via /api/brokers/set-primary
     fireEvent.click(screen.getByTestId('data-feed-set-primary-groww'));
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(
@@ -379,14 +381,14 @@ describe('Option 1 + Option 2: Dual-Role Broker & Data Hub + All-13 Live Order E
       );
     });
 
-    // Footer "Browse all & compare" and "Request a broker" must also work immediately on the Data Feeds tab!
+    // Footer "Browse all & compare" and "Request a broker" still work immediately
     fireEvent.click(screen.getByTestId('broker-hub-compare-btn'));
     expect(screen.getByTestId('broker-hub-compare-table')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('broker-hub-request-btn'));
     expect(screen.getByTestId('broker-hub-request-form')).toBeInTheDocument();
   });
 
-  it('renders Mobile Dual-Role Status Strip and Data Feeds tab cleanly in MobileBrokerHubModal', () => {
+  it('renders Mobile unified single-tab Broker Hub with Chart Data peek drawer in MobileBrokerHubModal', () => {
     render(
       <MobileBrokerHubModal
         open={true}
@@ -415,12 +417,14 @@ describe('Option 1 + Option 2: Dual-Role Broker & Data Hub + All-13 Live Order E
     );
 
     expect(screen.getByTestId('mobile-broker-hub-dual-status-strip')).toBeInTheDocument();
+    expect(screen.queryByTestId('mobile-broker-hub-tab-data')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('mobile-broker-hub-tab-trading')).not.toBeInTheDocument();
     expect(screen.getByTestId('mobile-hub-badge-groww')).toHaveTextContent('LIVE');
     expect(screen.getByTestId('mobile-hub-badge-samco')).toHaveTextContent('LIVE');
     expect(screen.getByTestId('mobile-hub-badge-fivepaisa')).toHaveTextContent('LIVE');
     expect(screen.getByTestId('mobile-hub-badge-sahi')).toHaveTextContent('LIVE');
 
-    fireEvent.click(screen.getByTestId('mobile-broker-hub-tab-data'));
+    fireEvent.click(screen.getByTestId('mobile-broker-hub-data-status-pill'));
     expect(screen.getByTestId('mobile-broker-hub-data-feeds-view')).toBeInTheDocument();
     expect(screen.getByTestId('mobile-data-feed-broker-zerodha')).toHaveTextContent('Active Primary NSE Feed');
   });

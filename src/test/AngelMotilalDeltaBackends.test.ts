@@ -49,14 +49,15 @@ function createBucket3MockDb() {
             const hit = brokerStore.get(`${bound[0]}:${bound[1]}`);
             return hit ? (hit as T) : null;
           }
-          if (query.includes('FROM user_broker_connections') && query.includes("NOT IN ('coindcx_live', 'delta_live')")) {
+          if (query.includes('FROM user_broker_connections') && query.includes("NOT IN ('coindcx_live'")) {
             const rows = Array.from(brokerStore.values())
               .filter(
                 (r) =>
                   r.user_id === bound[0] &&
                   r.status === 'connected' &&
                   r.broker_id !== 'coindcx_live' &&
-                  r.broker_id !== 'delta_live',
+                  r.broker_id !== 'delta_live' &&
+                  r.broker_id !== 'ctrader_live',
               )
               .sort(
                 (a, b) =>

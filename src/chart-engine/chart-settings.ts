@@ -199,7 +199,8 @@ export const DEFAULT_CHART_SETTINGS: Readonly<ChartSettings> = Object.freeze({
   newYorkStartHourUtc: 12,
   newYorkEndHourUtc: 21,
   gridColor: '#2A2E39',
-  gridLineStyle: 'solid',
+  gridLineStyle: 'dotted',
+  gridStyleSchemaVersion: 2,
   showCurrentPriceLine: true,
   showPreviousCloseLine: false,
   crosshairLabelsVisible: true,
@@ -764,9 +765,28 @@ export function sanitizeChartSettings(
     }
   }
 
+  const incomingGridVer =
+    typeof partial.gridStyleSchemaVersion === 'number' &&
+    Number.isFinite(partial.gridStyleSchemaVersion)
+      ? Math.floor(partial.gridStyleSchemaVersion)
+      : undefined;
+  const baseGridVer =
+    typeof base.gridStyleSchemaVersion === 'number' &&
+    Number.isFinite(base.gridStyleSchemaVersion)
+      ? Math.floor(base.gridStyleSchemaVersion)
+      : 0;
+  const isLegacyUnmigratedSolidGrid =
+    incomingGridVer === undefined &&
+    baseGridVer < 2 &&
+    partial.gridLineStyle === 'solid' &&
+    Object.keys(partial).length > 3;
+
   if (VALID_LINE_STYLES.has(partial.gridLineStyle as ChartLineStyleId)) {
-    next.gridLineStyle = partial.gridLineStyle as ChartLineStyleId;
+    next.gridLineStyle = isLegacyUnmigratedSolidGrid
+      ? 'dotted'
+      : (partial.gridLineStyle as ChartLineStyleId);
   }
+  next.gridStyleSchemaVersion = Math.max(2, incomingGridVer ?? 2, baseGridVer);
   if (VALID_LINE_STYLES.has(partial.crosshairLineStyle as ChartLineStyleId)) {
     next.crosshairLineStyle = partial.crosshairLineStyle as ChartLineStyleId;
   }

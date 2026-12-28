@@ -179,9 +179,13 @@ export function aggregateCandlesByPixelColumn(params: {
 export function setCanvasDash(ctx: CanvasRenderingContext2D, style: LineStyle | undefined, dpr: number): void {
   const s = Math.max(1, dpr);
   switch (style) {
-    case LineStyle.Dotted:
-      ctx.setLineDash([1 * s, 2 * s]);
+    case LineStyle.Dotted: {
+      // Exact TradingView [1px dot, 3px gap] physical-pixel snapped dotted pattern
+      const dotPx = Math.max(1, Math.round(s));
+      const gapPx = Math.max(3, Math.round(3 * s));
+      ctx.setLineDash([dotPx, gapPx]);
       break;
+    }
     case LineStyle.Dashed:
       ctx.setLineDash([4 * s, 4 * s]);
       break;

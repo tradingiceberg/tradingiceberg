@@ -162,6 +162,28 @@ import {
   placeDeltaOrder,
 } from './deltaExchangeTrading';
 import {
+  amendCTraderOrder,
+  amendCTraderPositionSlTp,
+  buildCTraderDirectOAuthUrl,
+  cancelCTraderOrder,
+  closeCTraderPosition,
+  connectCTraderAccount,
+  disconnectCTraderAccount,
+  fetchCTraderAccountInfo,
+  fetchCTraderCandles,
+  fetchCTraderReconcile,
+  fetchCTraderSnapshot,
+  fetchCTraderSpotQuote,
+  fetchCTraderSymbols,
+  fetchPersonalCTraderCandlesIfEnabled,
+  fetchPersonalCTraderQuoteIfEnabled,
+  getCTraderLiveStatus,
+  placeCTraderOrder,
+  renderCTraderOAuthCallbackHtml,
+  selectCTraderAccount,
+  updateCTraderConnectionPurpose,
+} from './ctraderTrading';
+import {
   cancelCoinDcxLiveOrder,
   connectCoinDcxLiveAccount,
   disconnectCoinDcxLiveAccount,
@@ -1086,6 +1108,47 @@ export async function handleWorkerRequest(
     try {
       const cacheSec = getEdgeCacheTtlSec(timeframe);
 
+      // Personal cTrader Open API Forex/Metals/Indices Chart Feed (when user connected in Data or Both mode)
+      if (
+        upperProv === 'EXNESS_API' ||
+        upperProv === 'EXNESS' ||
+        upperProv === 'FOREX' ||
+        upperProv === 'CTRADER'
+      ) {
+        const claims = await authenticateRequest(request, env);
+        if (claims?.sub) {
+          const personalCt = await fetchPersonalCTraderCandlesIfEnabled(
+            env,
+            claims.sub,
+            { symbol, timeframe, limit, endTimeMs },
+            fetchFn,
+          );
+          if (personalCt && personalCt.candles.length > 0) {
+            return jsonResponse(
+              {
+                ok: true,
+                provider: 'CTRADER',
+                symbol: personalCt.symbol.toUpperCase(),
+                timeframe,
+                align: alignMode,
+                window: endTimeMs ? 'history' : 'personal_ctrader',
+                endTimeMs: endTimeMs ?? null,
+                source: personalCt.source,
+                digits: personalCt.digits,
+                count: personalCt.candles.length,
+                candles: personalCt.candles,
+              },
+              200,
+              cors,
+              {
+                'Cache-Control': 'private, no-store, max-age=0',
+                'X-OHLC-Cache': 'PERSONAL_CTRADER',
+              },
+            );
+          }
+        }
+      }
+
       if (use48hHotBuffer) {
         const hot = await getOrRefreshHotOhlcBuffer(
           env.DB,
@@ -1267,6 +1330,22 @@ export async function handleWorkerRequest(
           const personalQuote = await fetchPersonalBrokerNseQuote(env, claims.sub, symbol, fetchFn);
           if (personalQuote) {
             return jsonResponse(personalQuote, 200, cors, {
+              'Cache-Control': 'private, no-store, max-age=0',
+            });
+          }
+        }
+      }
+      if (
+        upperProv === 'EXNESS_API' ||
+        upperProv === 'EXNESS' ||
+        upperProv === 'FOREX' ||
+        upperProv === 'CTRADER'
+      ) {
+        const claims = await authenticateRequest(request, env);
+        if (claims?.sub) {
+          const personalCtQuote = await fetchPersonalCTraderQuoteIfEnabled(env, claims.sub, symbol, fetchFn);
+          if (personalCtQuote) {
+            return jsonResponse(personalCtQuote, 200, cors, {
               'Cache-Control': 'private, no-store, max-age=0',
             });
           }
@@ -2596,6 +2675,399 @@ export async function handleWorkerRequest(
     const orderId = url.searchParams.get('orderId') || '';
     const productId = url.searchParams.get('productId') || '';
     const res = await cancelDeltaOrder(env, session.sub, orderId, productId, fetchFn);
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+
+  // 9c-iv. Spotware cTrader Open API v2 (24/7 Cloud Forex, Gold & CFD OAuth Vault + Execution)
+  if (pathname === '/api/ctrader/oauth-callback' && request.method === 'GET') {
+    return new Response(
+      renderCTraderOAuthCallbackHtml(url.searchParams, env.WEB_APP_ORIGIN, env.ALLOWED_ORIGINS),
+      {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Content-Security-Policy':
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+          ...SECURITY_RESPONSE_HEADERS,
+        },
+      },
+    );
+  }
+  if (pathname === '/api/ctrader/status' && request.method === 'GET') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const status = await getCTraderLiveStatus(env, session.sub);
+    return jsonResponse({ ok: true, status }, 200, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/ctrader/oauth-url' && request.method === 'POST') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const body = await readJsonBody<{
+      clientId?: string;
+      redirectUri?: string;
+      scope?: 'trading' | 'accounts';
+    }>(request);
+    const res = buildCTraderDirectOAuthUrl(env, url.origin, {
+      clientId: body?.clientId,
+      redirectUri: body?.redirectUri,
+      scope: body?.scope,
+    });
+    return jsonResponse(res, res.ok ? 200 : 400, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/ctrader/connect' && request.method === 'POST') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `ctrader:connect:${session.sub}`,
+      maxAttempts: 10,
+      windowMs: 15 * 60 * 1000,
+      blockMs: 15 * 60 * 1000,
+    });
+    if (!rl.allowed) {
+      return jsonResponse(
+        { ok: false, error: 'Too many cTrader connection attempts. Please wait a few minutes.' },
+        429,
+        cors,
+        { 'Cache-Control': 'no-store', 'Retry-After': String(rl.retryAfterSec) },
+      );
+    }
+    const integrity = await verifyPlayIntegrityRequest(
+      request,
+      env,
+      session.sub,
+      getJwtSecret(env),
+      fetchFn,
+      Date.now(),
+      '/api/ctrader/connect',
+    );
+    if (!integrity.ok) {
+      return jsonResponse(
+        { ok: false, error: integrity.error || 'Device integrity check failed.' },
+        integrity.status || 403,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+    const body = await readJsonBody<{
+      authCodeOrUrl?: string;
+      accessToken?: string;
+      refreshToken?: string;
+      clientId?: string;
+      clientSecret?: string;
+      redirectUri?: string;
+      preferredAccountId?: number;
+      preferredEnvironment?: 'demo' | 'live';
+      connectionPurpose?: 'data' | 'trading' | 'both';
+    }>(request);
+    const res = await connectCTraderAccount(
+      env,
+      session.sub,
+      url.origin,
+      {
+        authCodeOrUrl: body?.authCodeOrUrl,
+        accessToken: body?.accessToken,
+        refreshToken: body?.refreshToken,
+        clientId: body?.clientId,
+        clientSecret: body?.clientSecret,
+        redirectUri: body?.redirectUri,
+        preferredAccountId: body?.preferredAccountId,
+        preferredEnvironment: body?.preferredEnvironment,
+        connectionPurpose: body?.connectionPurpose,
+      },
+      fetchFn,
+    );
+    if (res.body.ok) {
+      await appendSecurityAuditEvent(env, {
+        userId: session.sub,
+        eventType: 'CTRADER_CONNECTED',
+        severity: 'info',
+        summary: `Connected cTrader Open API (${res.body.status?.environment === 'live' ? 'LIVE' : 'DEMO'})`,
+        ipHash: await getHashedClientIp(request),
+        deviceId: (request.headers.get('X-Device-Id') || '').trim() || null,
+      });
+    }
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/ctrader/disconnect' && request.method === 'DELETE') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const res = await disconnectCTraderAccount(env, session.sub);
+    if (res.body.ok) {
+      await appendSecurityAuditEvent(env, {
+        userId: session.sub,
+        eventType: 'CTRADER_DISCONNECTED',
+        severity: 'warn',
+        summary: 'Disconnected & wiped cTrader Open API encrypted vault',
+        ipHash: await getHashedClientIp(request),
+        deviceId: (request.headers.get('X-Device-Id') || '').trim() || null,
+      });
+    }
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/ctrader/select-account' && request.method === 'POST') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const body = await readJsonBody<{ ctidTraderAccountId?: number }>(request);
+    const res = await selectCTraderAccount(env, session.sub, Number(body?.ctidTraderAccountId ?? 0), fetchFn);
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/ctrader/purpose' && request.method === 'POST') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const body = await readJsonBody<{ connectionPurpose?: 'data' | 'trading' | 'both' }>(request);
+    const res = await updateCTraderConnectionPurpose(env, session.sub, body?.connectionPurpose);
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/ctrader/snapshot' && request.method === 'GET') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, positions: [], orders: [], error: 'Unauthorized' }, 401, cors, {
+        'Cache-Control': 'no-store',
+      });
+    }
+    const res = await fetchCTraderSnapshot(env, session.sub, fetchFn);
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/ctrader/account-info' && request.method === 'GET') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const res = await fetchCTraderAccountInfo(env, session.sub, fetchFn);
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/ctrader/symbols' && request.method === 'GET') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, symbols: [], error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const q = url.searchParams.get('q') || '';
+    const res = await fetchCTraderSymbols(env, session.sub, q, fetchFn);
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/ctrader/quote' && request.method === 'GET') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const symbol = url.searchParams.get('symbol') || 'EURUSD';
+    const res = await fetchCTraderSpotQuote(env, session.sub, symbol, fetchFn);
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/ctrader/candles' && request.method === 'GET') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, candles: [], error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const symbol = url.searchParams.get('symbol') || 'EURUSD';
+    const timeframe = url.searchParams.get('timeframe') || '15m';
+    const limit = Number(url.searchParams.get('limit') || 250);
+    const fromMs = Number(url.searchParams.get('fromMs') || 0) || undefined;
+    const toMs = Number(url.searchParams.get('toMs') || 0) || undefined;
+    const res = await fetchCTraderCandles(env, session.sub, { symbol, timeframe, limit, fromMs, toMs }, fetchFn);
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/ctrader/reconcile' && request.method === 'GET') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, positions: [], orders: [], error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const res = await fetchCTraderReconcile(env, session.sub, fetchFn);
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/ctrader/order' && request.method === 'POST') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `ctrader:order:${session.sub}`,
+      maxAttempts: 15,
+      windowMs: 60 * 1000,
+      blockMs: 60 * 1000,
+    });
+    if (!rl.allowed) {
+      return jsonResponse({ ok: false, code: 'RATE_LIMITED', error: 'cTrader order rate limit reached.' }, 429, cors, {
+        'Cache-Control': 'no-store',
+        'Retry-After': String(rl.retryAfterSec),
+      });
+    }
+    const integrity = await verifyPlayIntegrityRequest(
+      request,
+      env,
+      session.sub,
+      getJwtSecret(env),
+      fetchFn,
+      Date.now(),
+      '/api/ctrader/order',
+    );
+    if (!integrity.ok) {
+      return jsonResponse({ ok: false, error: integrity.error || 'Device integrity check failed.' }, integrity.status || 403, cors, {
+        'Cache-Control': 'no-store',
+      });
+    }
+    const body = await readJsonBody<{
+      symbol?: string;
+      side?: 'BUY' | 'SELL';
+      orderType?: 'MARKET' | 'LIMIT' | 'STOP';
+      lots?: number;
+      limitPrice?: number;
+      stopPrice?: number;
+      stopLoss?: number;
+      takeProfit?: number;
+      comment?: string;
+      label?: string;
+    }>(request);
+    const res = await placeCTraderOrder(
+      env,
+      session.sub,
+      {
+        symbol: String(body?.symbol || ''),
+        side: body?.side === 'SELL' ? 'SELL' : 'BUY',
+        orderType: body?.orderType === 'LIMIT' ? 'LIMIT' : body?.orderType === 'STOP' ? 'STOP' : 'MARKET',
+        lots: Number(body?.lots ?? 0),
+        limitPrice: body?.limitPrice,
+        stopPrice: body?.stopPrice,
+        stopLoss: body?.stopLoss,
+        takeProfit: body?.takeProfit,
+        comment: body?.comment,
+        label: body?.label,
+      },
+      fetchFn,
+    );
+    if (res.body.ok) {
+      await appendSecurityAuditEvent(env, {
+        userId: session.sub,
+        eventType: 'CTRADER_ORDER_PLACED',
+        severity: 'info',
+        summary: `Placed cTrader order (${String(body?.side || 'BUY')} ${String(body?.lots || 0)} lot ${String(body?.symbol || '')})`,
+        metadata: { orderId: String(res.body.orderId || ''), positionId: String(res.body.positionId || '') },
+        ipHash: await getHashedClientIp(request),
+        deviceId: (request.headers.get('X-Device-Id') || '').trim() || null,
+      });
+    }
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/ctrader/order' && request.method === 'PUT') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const body = await readJsonBody<{
+      orderId?: string;
+      limitPrice?: number;
+      stopPrice?: number;
+      stopLoss?: number;
+      takeProfit?: number;
+    }>(request);
+    const res = await amendCTraderOrder(
+      env,
+      session.sub,
+      {
+        orderId: String(body?.orderId || ''),
+        limitPrice: body?.limitPrice,
+        stopPrice: body?.stopPrice,
+        stopLoss: body?.stopLoss,
+        takeProfit: body?.takeProfit,
+      },
+      fetchFn,
+    );
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/ctrader/order' && request.method === 'DELETE') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const orderId = url.searchParams.get('orderId') || '';
+    const res = await cancelCTraderOrder(env, session.sub, orderId, fetchFn);
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/ctrader/position/sltp' && request.method === 'PUT') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const body = await readJsonBody<{
+      positionId?: string;
+      stopLoss?: number | null;
+      takeProfit?: number | null;
+    }>(request);
+    const res = await amendCTraderPositionSlTp(
+      env,
+      session.sub,
+      {
+        positionId: String(body?.positionId || ''),
+        stopLoss: body?.stopLoss,
+        takeProfit: body?.takeProfit,
+      },
+      fetchFn,
+    );
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/ctrader/position/close' && request.method === 'POST') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `ctrader:order:${session.sub}`,
+      maxAttempts: 20,
+      windowMs: 60 * 1000,
+      blockMs: 60 * 1000,
+    });
+    if (!rl.allowed) {
+      return jsonResponse({ ok: false, code: 'RATE_LIMITED', error: 'cTrader rate limit reached.' }, 429, cors, {
+        'Cache-Control': 'no-store',
+      });
+    }
+    const integrity = await verifyPlayIntegrityRequest(
+      request,
+      env,
+      session.sub,
+      getJwtSecret(env),
+      fetchFn,
+      Date.now(),
+      '/api/ctrader/position/close',
+    );
+    if (!integrity.ok) {
+      return jsonResponse({ ok: false, error: integrity.error || 'Device integrity check failed.' }, integrity.status || 403, cors, {
+        'Cache-Control': 'no-store',
+      });
+    }
+    const body = await readJsonBody<{ positionId?: string; volumeCents?: number }>(request);
+    const res = await closeCTraderPosition(
+      env,
+      session.sub,
+      {
+        positionId: String(body?.positionId || ''),
+        volumeCents: body?.volumeCents,
+      },
+      fetchFn,
+    );
+    if (res.body.ok) {
+      await appendSecurityAuditEvent(env, {
+        userId: session.sub,
+        eventType: 'CTRADER_POSITION_CLOSED',
+        severity: 'info',
+        summary: `Closed cTrader position #${String(body?.positionId || '')}`,
+        ipHash: await getHashedClientIp(request),
+        deviceId: (request.headers.get('X-Device-Id') || '').trim() || null,
+      });
+    }
     return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
   }
 

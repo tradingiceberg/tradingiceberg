@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Activity,
   CheckCircle2,
   Database,
   Landmark,
@@ -22,6 +21,8 @@ import {
   type UserBrokerConnectionItem,
 } from '../../services/userBrokerClient';
 import { fetchDeltaLiveStatus, type DeltaLiveStatus } from '../../services/deltaExchangeClient';
+import { fetchCTraderLiveStatus, type CTraderLiveStatus } from '../../services/ctraderClient';
+import { getAllSavedBrokerPurposes, type BrokerConnectionPurpose } from '../../services/trading/brokerConnectionPurpose';
 import {
   BROKER_CATEGORY_META,
   BUILT_IN_DATA_FEEDS,
@@ -118,8 +119,12 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
   >({});
   const [cloudConnections, setCloudConnections] = useState<UserBrokerConnectionItem[]>([]);
   const [deltaStatus, setDeltaStatus] = useState<DeltaLiveStatus | null>(null);
+  const [ctraderStatus, setCtraderStatus] = useState<CTraderLiveStatus | null>(null);
+  const [brokerPurposes, setBrokerPurposes] = useState<Record<string, BrokerConnectionPurpose>>(() =>
+    getAllSavedBrokerPurposes(),
+  );
   const [searchQuery, setSearchQuery] = useState('');
-  const [hubMode, setHubMode] = useState<'trading' | 'data'>('trading');
+  const [showDataFeedsPeek, setShowDataFeedsPeek] = useState(false);
   const [activeFilter, setActiveFilter] = useState<UnifiedBrokerFilter>('all');
   const [dataFeedBusyId, setDataFeedBusyId] = useState<IndianBrokerId | null>(null);
   const [dataFeedMsg, setDataFeedMsg] = useState<string | null>(null);
@@ -164,13 +169,15 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
         const token = cs.token;
         if (token) {
           const base = cs.serverUrl || DEFAULT_CLOUD_SYNC_URL;
-          const [list, deltaSt] = await Promise.all([
+          const [list, deltaSt, ctraderSt] = await Promise.all([
             fetchUserBrokerConnections(base, token),
             fetchDeltaLiveStatus(base, token),
+            fetchCTraderLiveStatus(base, token),
           ]);
           if (active) {
             setCloudConnections(list);
             setDeltaStatus(deltaSt);
+            setCtraderStatus(ctraderSt);
           }
         }
       } catch {
@@ -178,6 +185,7 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
       }
     };
     void loadVaults();
+    setBrokerPurposes(getAllSavedBrokerPurposes());
     return () => {
       active = false;
     };
@@ -208,9 +216,11 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
   const primaryCloudDataFeed = cloudConnections.find((c) => c.connected && c.isPrimary) ?? null;
   const activeDataFeedLabel = primaryCloudDataFeed
     ? `${primaryCloudDataFeed.shortName} (Personal NSE)`
-    : vaultSummaries.FYERS?.connected
-      ? 'FYERS Data + Cloud'
-      : 'Insiderview Cloud (Default)';
+    : ctraderStatus?.connected && ctraderStatus.connectionPurpose !== 'trading'
+      ? `cTrader (${ctraderStatus.environment.toUpperCase()})`
+      : vaultSummaries.FYERS?.connected
+        ? 'FYERS Data + Cloud'
+        : 'Insiderview Cloud (Default)';
 
   const handleSetPrimaryDataFeed = async (brokerId: IndianBrokerId, brokerName: string) => {
     const cs = sharedCloudSyncClient.getState();
@@ -262,6 +272,9 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
       if (vaultSummaries[broker.desktopLiveBrokerId]?.connected) return true;
     }
     if (broker.id === 'delta' && deltaStatus?.connected) {
+      return true;
+    }
+    if (broker.id === 'ctrader' && ctraderStatus?.connected) {
       return true;
     }
     if (broker.cloudIndianBrokerId) {
@@ -534,7 +547,7 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
           </div>
         </div>
 
-        {/* Dual-Role Active Status Strip + Mode Switcher (Live Trading | Data Feeds) */}
+        {/* Unified Single-Tab Filter + Status Strip (Pick Data Feed / Live Trading / Both inside each broker login) */}
         <div
           data-testid="broker-hub-dual-status-strip"
           style={{
@@ -547,132 +560,8 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
             flexShrink: 0,
           }}
         >
-          {/* 2 Clean Top-Level Role Tabs */}
-          <div
-            role="tablist"
-            aria-label="Broker hub mode"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 4,
-              padding: 3,
-              borderRadius: 10,
-              background: modalTheme.surface,
-              border: `1px solid ${modalTheme.border}`,
-            }}
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={hubMode === 'trading'}
-              data-testid="broker-hub-tab-trading"
-              onClick={() => setHubMode('trading')}
-              style={{
-                padding: '5px 12px',
-                borderRadius: 7,
-                border: 'none',
-                background: hubMode === 'trading' ? (isLight ? '#0F172A' : isNebula ? '#7C5CFF' : '#262B38') : 'transparent',
-                color: hubMode === 'trading' ? '#FFFFFF' : modalTheme.textSecondary,
-                fontSize: 12,
-                fontWeight: 700,
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-              }}
-            >
-              <Activity size={13} />
-              <span>Live Trading</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={hubMode === 'data'}
-              data-testid="broker-hub-tab-data"
-              onClick={() => setHubMode('data')}
-              style={{
-                padding: '5px 12px',
-                borderRadius: 7,
-                border: 'none',
-                background: hubMode === 'data' ? (isLight ? '#0F172A' : isNebula ? '#7C5CFF' : '#262B38') : 'transparent',
-                color: hubMode === 'data' ? '#FFFFFF' : modalTheme.textSecondary,
-                fontSize: 12,
-                fontWeight: 700,
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-              }}
-            >
-              <Database size={13} />
-              <span>Data Feeds</span>
-            </button>
-          </div>
-
-          {/* Independent Order Execution & Chart Data Feed Pills */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              data-testid="broker-hub-exec-status-pill"
-              onClick={() => setHubMode('trading')}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-                padding: '4px 10px',
-                borderRadius: 999,
-                border: `1px solid ${modalTheme.border}`,
-                background: modalTheme.surface,
-                color: modalTheme.textSecondary,
-                fontSize: 11,
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              <span style={{ color: modalTheme.textMuted }}>Execution:</span>
-              <strong style={{ color: isLight ? '#047857' : '#36D6B8' }}>
-                {activeAccountLabel || 'Not Selected'}
-              </strong>
-            </button>
-
-            <button
-              type="button"
-              data-testid="broker-hub-data-status-pill"
-              onClick={() => setHubMode('data')}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-                padding: '4px 10px',
-                borderRadius: 999,
-                border: `1px solid ${modalTheme.border}`,
-                background: modalTheme.surface,
-                color: modalTheme.textSecondary,
-                fontSize: 11,
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              <span style={{ color: modalTheme.textMuted }}>Chart Data:</span>
-              <strong style={{ color: isLight ? '#0369A1' : '#38BDF8' }}>
-                {activeDataFeedLabel}
-              </strong>
-            </button>
-          </div>
-        </div>
-
-        {/* Category Filter Pills Row — Shown in Live Trading Mode */}
-        {hubMode === 'trading' && (
-          <div
-            style={{
-              padding: '0 22px 14px',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              flexWrap: 'wrap',
-              flexShrink: 0,
-            }}
-          >
+          {/* Category Filter Pills */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
             {filterPills.map((pill) => {
               const selected = activeFilter === pill.id;
               return (
@@ -706,23 +595,74 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
                 </button>
               );
             })}
+          </div>
+
+          {/* Independent Order Execution & Chart Data Feed Status Pills */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span
+              data-testid="broker-hub-exec-status-pill"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '4px 10px',
+                borderRadius: 999,
+                border: `1px solid ${modalTheme.border}`,
+                background: modalTheme.surface,
+                color: modalTheme.textSecondary,
+                fontSize: 11,
+                fontWeight: 600,
+              }}
+            >
+              <span style={{ color: modalTheme.textMuted }}>Execution:</span>
+              <strong style={{ color: isLight ? '#047857' : '#36D6B8' }}>
+                {activeAccountLabel || 'Not Selected'}
+              </strong>
+            </span>
+
+            <button
+              type="button"
+              data-testid="broker-hub-data-status-pill"
+              aria-expanded={showDataFeedsPeek}
+              onClick={() => setShowDataFeedsPeek((v) => !v)}
+              title="View active built-in & personal chart data feeds"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '4px 10px',
+                borderRadius: 999,
+                border: `1px solid ${showDataFeedsPeek ? 'rgba(56, 189, 248, 0.55)' : modalTheme.border}`,
+                background: showDataFeedsPeek ? 'rgba(56, 189, 248, 0.1)' : modalTheme.surface,
+                color: modalTheme.textSecondary,
+                fontSize: 11,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              <Database size={11} color={isLight ? '#0369A1' : '#38BDF8'} />
+              <span style={{ color: modalTheme.textMuted }}>Chart Data:</span>
+              <strong style={{ color: isLight ? '#0369A1' : '#38BDF8' }}>
+                {activeDataFeedLabel}
+              </strong>
+            </button>
+
             <span
               style={{
-                marginLeft: 'auto',
                 fontSize: 11,
                 color: modalTheme.textMuted,
                 display: 'inline-flex',
                 alignItems: 'center',
-                gap: 5,
+                gap: 4,
               }}
             >
               <ShieldCheck size={13} color="#10B981" />
-              <span>{UNIFIED_BROKER_CATALOG.length} Brokers · Encrypted Vault</span>
+              <span>{UNIFIED_BROKER_CATALOG.length} Brokers</span>
             </span>
           </div>
-        )}
+        </div>
 
-        {/* Scrollable Modal Body */}
+        {/* Scrollable Modal Body — Single Unified Broker Hub */}
         <div
           style={{
             flex: '1 1 auto',
@@ -731,226 +671,111 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
             padding: '0 22px 18px',
             display: 'flex',
             flexDirection: 'column',
-            gap: 18,
+            gap: 16,
           }}
         >
-          {hubMode === 'data' ? (
-            /* Dedicated Chart Data Feeds Tab (Independent from Execution Broker) */
-            <div data-testid="broker-hub-data-feeds-view" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-              <div
-                style={{
-                  padding: '12px 14px',
-                  borderRadius: 10,
-                  border: `1px solid ${modalTheme.border}`,
-                  background: modalTheme.surface,
-                  fontSize: 12,
-                  color: modalTheme.textSecondary,
-                  lineHeight: 1.5,
-                }}
-              >
-                <strong style={{ color: modalTheme.text }}>Independent Chart Data &amp; Order Execution:</strong>{' '}
-                Crypto &amp; Forex stream live out-of-the-box. For NSE India, you can run{' '}
-                <strong style={{ color: modalTheme.text }}>Data from one broker</strong> (e.g. FYERS or Dhan) while placing{' '}
-                <strong style={{ color: modalTheme.text }}>Live Orders on another</strong> (e.g. Zerodha, Angel One, or Groww).
+          {showDataFeedsPeek && (
+            <div
+              data-testid="broker-hub-data-feeds-view"
+              style={{
+                padding: '12px 14px',
+                borderRadius: 12,
+                border: `1px solid rgba(56, 189, 248, 0.35)`,
+                background: modalTheme.surface,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <span style={{ fontSize: 11.5, fontWeight: 800, color: modalTheme.text }}>
+                  Active Chart Data Feeds · Tip: Choose Data Feed / Live Trading / Both when logging into any broker below
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowDataFeedsPeek(false)}
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    color: modalTheme.textMuted,
+                    fontSize: 11,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Hide
+                </button>
               </div>
-
               {dataFeedMsg && (
                 <div
                   data-testid="broker-hub-data-feed-msg"
                   style={{
-                    padding: '8px 12px',
-                    borderRadius: 8,
+                    padding: '6px 10px',
+                    borderRadius: 7,
                     background: 'rgba(56, 189, 248, 0.12)',
-                    border: '1px solid rgba(56, 189, 248, 0.35)',
                     color: isLight ? '#0369A1' : '#38BDF8',
-                    fontSize: 12,
+                    fontSize: 11.5,
                     fontWeight: 600,
                   }}
                 >
                   {dataFeedMsg}
                 </div>
               )}
-
-              {/* Built-in Live Chart Feeds */}
-              <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div
-                  style={{
-                    fontSize: 11,
-                    fontWeight: 700,
-                    textTransform: 'uppercase',
-                    letterSpacing: '0.07em',
-                    color: modalTheme.textMuted,
-                  }}
-                >
-                  Built-In Market Data Feeds (Zero Setup)
-                </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: 10 }}>
-                  {BUILT_IN_DATA_FEEDS.map((feed) => (
-                    <div
-                      key={feed.id}
-                      data-testid={`data-feed-builtin-${feed.id}`}
-                      style={{
-                        padding: '12px 14px',
-                        borderRadius: 11,
-                        border: `1px solid ${modalTheme.border}`,
-                        background: modalTheme.cardBg,
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 5,
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                        <span style={{ fontSize: 12.5, fontWeight: 800, color: modalTheme.text }}>{feed.name}</span>
-                        <span
-                          style={{
-                            fontSize: 9,
-                            fontWeight: 800,
-                            padding: '2px 6px',
-                            borderRadius: 5,
-                            background: 'rgba(16, 185, 129, 0.16)',
-                            border: '1px solid rgba(16, 185, 129, 0.42)',
-                            color: isLight ? '#047857' : '#34D399',
-                          }}
-                        >
-                          ACTIVE
-                        </span>
-                      </div>
-                      <div style={{ fontSize: 11, fontWeight: 600, color: feed.accentColor }}>{feed.markets}</div>
-                      <div style={{ fontSize: 11, color: modalTheme.textMuted }}>{feed.capability}</div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 8 }}>
+                {BUILT_IN_DATA_FEEDS.map((feed) => (
+                  <div
+                    key={feed.id}
+                    data-testid={`data-feed-builtin-${feed.id}`}
+                    style={{
+                      padding: '9px 11px',
+                      borderRadius: 9,
+                      border: `1px solid ${modalTheme.border}`,
+                      background: modalTheme.cardBg,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 3,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontSize: 11.5, fontWeight: 800, color: modalTheme.text }}>{feed.name}</span>
+                      <span style={{ fontSize: 9, fontWeight: 800, color: isLight ? '#047857' : '#34D399' }}>ACTIVE</span>
                     </div>
-                  ))}
-                </div>
-              </section>
-
-              {/* Personal BYO Indian Broker Data Feeds */}
-              <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div
-                  style={{
-                    fontSize: 11,
-                    fontWeight: 700,
-                    textTransform: 'uppercase',
-                    letterSpacing: '0.07em',
-                    color: modalTheme.textMuted,
-                  }}
-                >
-                  Personal NSE Broker Data Feeds (Connect Once · Works for Both Data &amp; Execution)
-                </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: 10 }}>
-                  {UNIFIED_BROKER_CATALOG.filter((b) => Boolean(b.cloudIndianBrokerId)).map((broker) => {
-                    const indId = broker.cloudIndianBrokerId!;
-                    const conn = cloudConnections.find((c) => c.brokerId === indId);
-                    const isLinked = Boolean(conn?.connected);
-                    const isPrimary = Boolean(conn?.connected && conn.isPrimary);
-                    return (
-                      <div
-                        key={broker.id}
-                        data-testid={`data-feed-broker-${broker.id}`}
+                    <div style={{ fontSize: 10.5, fontWeight: 600, color: feed.accentColor }}>{feed.markets}</div>
+                  </div>
+                ))}
+              </div>
+              {cloudConnections.some((c) => c.connected) && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: 10.5, fontWeight: 700, color: modalTheme.textMuted }}>Personal NSE Feed:</span>
+                  {cloudConnections
+                    .filter((c) => c.connected)
+                    .map((c) => (
+                      <button
+                        key={c.brokerId}
+                        type="button"
+                        data-testid={c.isPrimary ? `data-feed-primary-badge-${c.brokerId}` : `data-feed-set-primary-${c.brokerId}`}
+                        disabled={c.isPrimary || dataFeedBusyId === c.brokerId}
+                        onClick={() => void handleSetPrimaryDataFeed(c.brokerId, c.shortName)}
                         style={{
-                          padding: '12px 14px',
-                          borderRadius: 11,
-                          border: `1px solid ${isPrimary ? 'rgba(56, 189, 248, 0.55)' : modalTheme.border}`,
-                          background: isPrimary ? 'rgba(56, 189, 248, 0.08)' : modalTheme.cardBg,
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: 10,
+                          padding: '3px 9px',
+                          borderRadius: 999,
+                          border: `1px solid ${c.isPrimary ? 'rgba(56, 189, 248, 0.55)' : modalTheme.border}`,
+                          background: c.isPrimary ? 'rgba(56, 189, 248, 0.16)' : modalTheme.cardBg,
+                          color: c.isPrimary ? (isLight ? '#0369A1' : '#38BDF8') : modalTheme.text,
+                          fontSize: 10.5,
+                          fontWeight: 700,
+                          cursor: c.isPrimary ? 'default' : 'pointer',
                         }}
                       >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-                          <div
-                            style={{
-                              width: 32,
-                              height: 32,
-                              borderRadius: 8,
-                              background: `${broker.accentColor}22`,
-                              border: `1px solid ${broker.accentColor}55`,
-                              color: broker.accentColor,
-                              display: 'grid',
-                              placeItems: 'center',
-                              fontWeight: 900,
-                              fontSize: 12,
-                              flexShrink: 0,
-                            }}
-                          >
-                            {broker.monogram}
-                          </div>
-                          <div style={{ minWidth: 0 }}>
-                            <div style={{ fontSize: 12.5, fontWeight: 800, color: modalTheme.text }}>{broker.name}</div>
-                            <div style={{ fontSize: 10.5, color: modalTheme.textMuted }}>
-                              {isPrimary
-                                ? 'Active Primary NSE Feed'
-                                : isLinked
-                                  ? 'Connected · Ready for quotes'
-                                  : broker.apiLabel}
-                            </div>
-                          </div>
-                        </div>
-
-                        {isPrimary ? (
-                          <span
-                            data-testid={`data-feed-primary-badge-${broker.id}`}
-                            style={{
-                              fontSize: 9.5,
-                              fontWeight: 800,
-                              padding: '3px 8px',
-                              borderRadius: 999,
-                              background: 'rgba(56, 189, 248, 0.16)',
-                              border: '1px solid rgba(56, 189, 248, 0.45)',
-                              color: isLight ? '#0369A1' : '#38BDF8',
-                              whiteSpace: 'nowrap',
-                            }}
-                          >
-                            PRIMARY FEED
-                          </span>
-                        ) : isLinked ? (
-                          <button
-                            type="button"
-                            data-testid={`data-feed-set-primary-${broker.id}`}
-                            disabled={dataFeedBusyId === indId}
-                            onClick={() => void handleSetPrimaryDataFeed(indId, broker.name)}
-                            style={{
-                              padding: '5px 9px',
-                              borderRadius: 7,
-                              border: `1px solid ${modalTheme.border}`,
-                              background: modalTheme.surface,
-                              color: modalTheme.text,
-                              fontSize: 11,
-                              fontWeight: 700,
-                              cursor: 'pointer',
-                              whiteSpace: 'nowrap',
-                            }}
-                          >
-                            {dataFeedBusyId === indId ? 'Setting...' : 'Use for Data'}
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            data-testid={`data-feed-connect-${broker.id}`}
-                            onClick={() => handleBrokerCardAction(broker)}
-                            style={{
-                              padding: '5px 9px',
-                              borderRadius: 7,
-                              border: `1px solid ${modalTheme.border}`,
-                              background: 'transparent',
-                              color: modalTheme.textSecondary,
-                              fontSize: 11,
-                              fontWeight: 700,
-                              cursor: 'pointer',
-                              whiteSpace: 'nowrap',
-                            }}
-                          >
-                            Connect
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
+                        {c.isPrimary ? `${c.shortName} · PRIMARY FEED` : `Use ${c.shortName} for Data`}
+                      </button>
+                    ))}
                 </div>
-              </section>
+              )}
             </div>
-          ) : (
-            <>
-              {/* Featured Paper Trading Simulator Banner — Exact Vela Banner Card */}
+          )}
+
+          {/* Featured Paper Trading Simulator Banner — Exact Vela Banner Card */}
           <div
             data-testid="broker-card-paper"
             style={{
@@ -1167,7 +992,17 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
                               letterSpacing: '0.04em',
                             }}
                           >
-                            {badgeStyle.label}
+                            {linked
+                              ? (broker.id === 'ctrader'
+                                  ? ctraderStatus?.connectionPurpose
+                                  : brokerPurposes[broker.id]) === 'data'
+                                ? 'DATA ONLY'
+                                : (broker.id === 'ctrader'
+                                      ? ctraderStatus?.connectionPurpose
+                                      : brokerPurposes[broker.id]) === 'trading'
+                                  ? 'LIVE ONLY'
+                                  : badgeStyle.label
+                              : badgeStyle.label}
                           </span>
 
                           {/* Centered Brand Monogram Tile (Vela / HeatCharting style) */}
@@ -1272,11 +1107,9 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
               );
             })
           )}
-            </>
-          )}
         </div>
 
-        {/* Instant Docked Drawers Above Footer — Always Visible on BOTH Live Trading & Data Feeds Tabs */}
+        {/* Instant Docked Drawers Above Footer */}
         {showCompareTable && (
           <div
             data-testid="broker-hub-compare-table"

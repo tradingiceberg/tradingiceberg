@@ -38,6 +38,11 @@ import {
   timeframeToMobileMs,
 } from './mobileTimeframeAlign';
 import { registerMobileAppStateChange } from './mobileNativeBridge';
+import { sharedCloudSyncClient } from '../services/cloudSyncClient';
+import {
+  brokerPurposeAllowsData,
+  getSavedBrokerPurpose,
+} from '../services/trading/brokerConnectionPurpose';
 
 export interface MobileSymbolEntry {
   id: string;
@@ -568,7 +573,23 @@ export async function fetchMobileOhlcCandles(
       // Use a brisk 5.5s Worker timeout for Binance Spot/Futures (which have instant direct REST fallback)
       const workerTimeoutMs =
         entry.provider === 'BINANCE_SPOT' || entry.provider === 'BINANCE_FUTURES' ? 5_500 : 10_000;
-      const res = await fetchWithTimeout(fetchFn, `${cleanWorker}/api/market/candles?${qs.toString()}`, workerTimeoutMs, signal);
+      const ctraderDataEnabled = brokerPurposeAllowsData(getSavedBrokerPurpose('ctrader', 'both'));
+      const isPersonalEligible =
+        entry.provider === 'FYERS' ||
+        entry.provider === 'NSE' ||
+        (entry.provider === 'EXNESS_API' && ctraderDataEnabled);
+      const cloudTok = isPersonalEligible ? String(sharedCloudSyncClient.getState().token || '').trim() : '';
+      const candleFetchFn = cloudTok
+        ? (input: string, init?: RequestInit) =>
+            fetchFn(input, {
+              ...init,
+              headers: {
+                ...(init?.headers as Record<string, string> | undefined),
+                Authorization: `Bearer ${cloudTok}`,
+              },
+            })
+        : fetchFn;
+      const res = await fetchWithTimeout(candleFetchFn, `${cleanWorker}/api/market/candles?${qs.toString()}`, workerTimeoutMs, signal);
       if (res.ok) {
         const json = (await res.json()) as {
           ok?: boolean;
@@ -1031,9 +1052,16 @@ export async function fetchWatchlistLiveQuotes(
               ? `&pair=${encodeURIComponent(e.providerPair)}`
               : '';
           const qHeaders: Record<string, string> = { Accept: 'application/json' };
-          const isNseItem = e.provider === 'FYERS' || e.provider === 'NSE';
-          const cleanTok = typeof options?.authToken === 'string' ? options.authToken.trim() : '';
-          if (isNseItem && cleanTok) qHeaders.Authorization = `Bearer ${cleanTok}`;
+          const ctraderDataEnabled = brokerPurposeAllowsData(getSavedBrokerPurpose('ctrader', 'both'));
+          const isPersonalQuoteProvider =
+            e.provider === 'FYERS' ||
+            e.provider === 'NSE' ||
+            (e.provider === 'EXNESS_API' && ctraderDataEnabled);
+          const cleanTok =
+            typeof options?.authToken === 'string' && options.authToken.trim()
+              ? options.authToken.trim()
+              : String(sharedCloudSyncClient.getState().token || '').trim();
+          if (isPersonalQuoteProvider && cleanTok) qHeaders.Authorization = `Bearer ${cleanTok}`;
           const res = await fetchWithTimeout(
             (i, init) => fetchFn(i, { ...init, headers: qHeaders }),
             `${cleanWorker}/api/market/quote?provider=${encodeURIComponent(e.provider)}&symbol=${encodeURIComponent(e.symbol)}${pairQ}`,
@@ -1649,9 +1677,12 @@ export function subscribeMobileLiveCandle(
             ? `&pair=${encodeURIComponent(entry.providerPair)}`
             : '';
         const qHeaders: Record<string, string> = { Accept: 'application/json' };
-        const rawLiveTok = callbacks?.getAuthToken?.() ?? callbacks?.authToken;
+        const rawLiveTok =
+          callbacks?.getAuthToken?.() ?? callbacks?.authToken ?? sharedCloudSyncClient.getState().token;
         const cleanLiveTok = typeof rawLiveTok === 'string' ? rawLiveTok.trim() : '';
-        if (isNse && cleanLiveTok) qHeaders.Authorization = `Bearer ${cleanLiveTok}`;
+        const ctraderDataEnabled = brokerPurposeAllowsData(getSavedBrokerPurpose('ctrader', 'both'));
+        const isPersonalLiveProvider = isNse || (entry.provider === 'EXNESS_API' && ctraderDataEnabled);
+        if (isPersonalLiveProvider && cleanLiveTok) qHeaders.Authorization = `Bearer ${cleanLiveTok}`;
         const pollAc = typeof AbortController !== 'undefined' ? new AbortController() : null;
         quotePollAbort = pollAc;
         const res = await fetchWithTimeout(
@@ -1668,6 +1699,7 @@ export function subscribeMobileLiveCandle(
           bid?: number | null;
           ask?: number | null;
           updatedAtMs?: number;
+          source?: string;
         };
         if (closed || !q.ok || typeof q.price !== 'number' || !Number.isFinite(q.price) || q.price <= 0) return;
         callbacks?.onStateChange?.('CONNECTED', 'REST_FALLBACK');
@@ -1677,7 +1709,7 @@ export function subscribeMobileLiveCandle(
           q.updatedAtMs ?? Date.now(),
           q.bid ?? null,
           q.ask ?? null,
-          'cloudflare_edge',
+          q.source && q.source.includes('ctrader') ? q.source : 'cloudflare_edge',
         );
       } catch {
         if (!closed) {

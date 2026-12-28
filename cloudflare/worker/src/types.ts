@@ -81,6 +81,10 @@ export interface WorkerEnv {
   VAULT_MASTER_KEY_PREV?: string;
   /** Optional sender email for new-device security login alerts (defaults to OTP_FROM_EMAIL) */
   SECURITY_ALERT_FROM_EMAIL?: string;
+  /** Optional Cloudflare Worker Secrets for 1-click Spotware cTrader Open API OAuth (Demo & Live Forex/CFDs) */
+  CTRADER_CLIENT_ID?: string;
+  CTRADER_CLIENT_SECRET?: string;
+  CTRADER_REDIRECT_URI?: string;
 }
 
 export type SyncEntityType = 'drawing' | 'indicator' | 'alert' | 'watchlist' | 'preference';

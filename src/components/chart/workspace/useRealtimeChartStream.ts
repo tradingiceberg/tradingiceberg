@@ -6,6 +6,7 @@ import {
   type ChartDrawingObject,
 } from '../../../chart-engine';
 import { backendClient } from '../../../services/backend-client';
+import { sharedCTraderChartStream } from '../../../services/ctrader/ctraderChartStream';
 import { CoalescedCandleFlusher, CoalescedQuoteFlusher, liveMarketBus } from '../../../services/live-market-bus';
 import { historicalDataManager } from '../../../services/historical-data-manager';
 import { mergeCandlePreservingRange } from '../../../utils/candle-merge';
@@ -98,12 +99,9 @@ export function useRealtimeChartStream(params: UseRealtimeChartStreamParams): vo
     setSvgTick,
   } = params;
 
-  // 2b. Listen to real-time WebSocket stream events via contextBridge without React re-render storms
+  // 2b. Listen to real-time WebSocket stream events via contextBridge AND personal cTrader stream without React re-render storms
   useEffect(() => {
     const streamApi = window.insiderview?.stream;
-    if (!streamApi?.onEvent) {
-      return;
-    }
     const targetKey = (effectiveInstrumentId || selectedSymbol).trim().toUpperCase();
     const expectedProduct = activeInstrument?.productType;
 
@@ -213,7 +211,12 @@ export function useRealtimeChartStream(params: UseRealtimeChartStreamParams): vo
       }
     });
 
-    const unsubscribe = streamApi.onEvent((event) => {
+    const handleStreamEvent = (event: {
+      type: string;
+      seq?: number;
+      timestampMs?: number;
+      payload: Record<string, unknown>;
+    }) => {
       if (useAppStore.getState().isReplayActive) {
         if (event.type !== 'stream_status_changed') {
           return;
@@ -361,7 +364,11 @@ export function useRealtimeChartStream(params: UseRealtimeChartStreamParams): vo
             (effectiveInstrumentId && eventInstId === effectiveInstrumentId.toUpperCase()) ||
             symMatch);
 
+        const isAlreadyTickAggregatedOrQuoteDriven =
+          isTickTimeframe(eventTf) || String(payload.source || '').startsWith('ctrader_');
+
         if (
+          !isAlreadyTickAggregatedOrQuoteDriven &&
           isTickTimeframe(activeTimeframe) &&
           Date.now() - lastDirectTradeTickMs > 2_500 &&
           (symMatch || eventInstId === targetKey) &&
@@ -687,8 +694,10 @@ export function useRealtimeChartStream(params: UseRealtimeChartStreamParams): vo
           const prevSnap = liveMarketBus.getLatestQuote(instId) ?? store.tickerSnapshots[instId];
           const quoteSnap = buildQuoteTickerSnapshot(p, prevSnap);
           if (quoteSnap) {
-            // Instant 0ms delivery to non-React subscribers (canvas overlays, orderflow widgets)
-            liveMarketBus.publishQuote(quoteSnap);
+            // Instant 0ms delivery to non-React subscribers (avoid duplicate publish when source already published)
+            if (p?.busPublished !== true) {
+              liveMarketBus.publishQuote(quoteSnap);
+            }
             // Coalesced batch mutation into Zustand (prevents full tickerSnapshots clone on every WS tick)
             quoteFlusher.enqueue(quoteSnap.instrumentId, quoteSnap);
             // Keep price alerts and paper order/position fills exact on every live tick
@@ -701,6 +710,7 @@ export function useRealtimeChartStream(params: UseRealtimeChartStreamParams): vo
               );
               // Quote-driven Tick Bar fallback for Forex/CFD/NSE instruments without trade tape
               if (
+                p?.skipTickFallback !== true &&
                 isTickTimeframe(activeTimeframe) &&
                 Date.now() - lastDirectTradeTickMs > 2_000 &&
                 matchesActiveInstrumentEvent(quoteSnap.instrumentId, p?.symbol) &&
@@ -826,7 +836,10 @@ export function useRealtimeChartStream(params: UseRealtimeChartStreamParams): vo
           }
         }
       }
-    });
+    };
+
+    const unsubscribeBridge = streamApi?.onEvent ? streamApi.onEvent(handleStreamEvent) : () => {};
+    const unsubscribeCTrader = sharedCTraderChartStream.onStreamEvent(handleStreamEvent);
 
     return () => {
       isEffectDisposed = true;
@@ -846,7 +859,8 @@ export function useRealtimeChartStream(params: UseRealtimeChartStreamParams): vo
         clearTimeout(footprintSummaryTimerRef.current);
         footprintSummaryTimerRef.current = null;
       }
-      unsubscribe();
+      unsubscribeBridge();
+      unsubscribeCTrader();
     };
   }, [
     effectiveInstrumentId,

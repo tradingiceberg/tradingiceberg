@@ -31,6 +31,11 @@ import { mergeCandlePreservingRange } from '../utils/candle-merge';
 import { DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_MODELS } from '../utils/geminiPolicy';
 import { sharedCloudSyncClient } from './cloudSyncClient';
 import {
+  isCTraderEligibleInstrument,
+  sharedCTraderChartStream,
+  tryFetchCTraderCandlesForChart,
+} from './ctrader/ctraderChartStream';
+import {
   fetchCloudFootprintArchive,
   fetchCloudWhaleArchive,
   mirrorFootprintToCloudArchive,
@@ -758,6 +763,43 @@ export class BackendCommunicationClient {
       return optResp;
     }
 
+    // Personal cTrader Open API Historical Candles (when connected in Data Feed or Both mode)
+    if (isCTraderEligibleInstrument(identityKey, params.symbol)) {
+      try {
+        const ctHistory = await tryFetchCTraderCandlesForChart({
+          instrumentId: identityKey,
+          symbol: params.symbol,
+          timeframe: params.timeframe,
+          limit: params.limit ?? 350,
+          startTimeMs: params.startTimeMs,
+          endTimeMs: params.endTimeMs,
+        });
+        if (ctHistory && ctHistory.candles.length > 0) {
+          const ctResp = {
+            instrumentId: identityKey,
+            symbol: params.symbol.toUpperCase(),
+            timeframe: params.timeframe,
+            count: ctHistory.candles.length,
+            candles: ctHistory.candles,
+            gaps: [] as DataGap[],
+            hasMoreBefore: ctHistory.candles.length >= Math.min(20, params.limit ?? 350),
+          };
+          if (!isRangeQuery && !params.bypassCache) {
+            this.seriesCache.set(key, {
+              candles: ctResp.candles,
+              gaps: ctResp.gaps,
+              hasMoreBefore: ctResp.hasMoreBefore,
+              requestedLimit: params.limit ?? 350,
+              cachedAtMs: Date.now(),
+            });
+          }
+          return ctResp;
+        }
+      } catch {
+        // Silent zero-downtime fallback to default Exness/Dukascopy chart feed
+      }
+    }
+
     if (!window.insiderview?.candles) {
       return {
         instrumentId: identityKey,
@@ -1312,6 +1354,34 @@ export class BackendCommunicationClient {
     streamType?: 'BARS' | 'KLINE' | 'QUOTES' | 'DEPTH' | 'TRADES';
     reason?: string;
   }): Promise<Record<string, unknown>> {
+    const identityKey = (params.instrumentId || params.symbol).trim().toUpperCase();
+    if (isCTraderEligibleInstrument(identityKey, params.symbol)) {
+      const cached = this.seriesCache.get(this.getCacheKey(identityKey, params.timeframe));
+      const seedCandle =
+        cached && cached.candles.length > 0 ? cached.candles[cached.candles.length - 1] : null;
+      const ctraderStarted = await sharedCTraderChartStream.startStream({
+        instrumentId: identityKey,
+        symbol: params.symbol,
+        timeframe: params.timeframe,
+        ownerId: params.ownerId,
+        seedCandle,
+        onLiveCandle: (liveBar, completed) => {
+          if (completed) {
+            this.upsertCachedCandle(identityKey, params.timeframe, completed);
+          }
+          this.upsertCachedCandle(identityKey, params.timeframe, liveBar);
+        },
+      });
+      if (ctraderStarted) {
+        // Prevent dual-source price fighting between personal cTrader feed and default Exness/Swissquote bridge
+        return {
+          status: 'SUBSCRIBED',
+          streamState: 'CONNECTED',
+          channel: 'ctrader_live',
+          source: 'ctrader',
+        };
+      }
+    }
     if (!window.insiderview?.stream) {
       return { status: 'UNAVAILABLE', streamState: 'DISCONNECTED' };
     }
@@ -1323,6 +1393,7 @@ export class BackendCommunicationClient {
     timeframe?: Timeframe;
     ownerId?: string;
   }): Promise<Record<string, unknown>> {
+    sharedCTraderChartStream.stopStream(params.instrumentId, params.timeframe, params.ownerId);
     if (!window.insiderview?.stream) {
       return { status: 'UNAVAILABLE' };
     }
@@ -1334,10 +1405,26 @@ export class BackendCommunicationClient {
     instrumentId?: string;
     timeframe?: Timeframe;
   }): Promise<Record<string, unknown>> {
+    const ctReleased = sharedCTraderChartStream.releaseOwner(
+      params.ownerId,
+      params.instrumentId,
+      params.timeframe,
+    );
     if (!window.insiderview?.stream?.releaseOwner) {
-      return { status: 'UNAVAILABLE', releasedKeys: [] };
+      return { status: ctReleased.length > 0 ? 'RELEASED' : 'UNAVAILABLE', releasedKeys: ctReleased };
     }
-    return window.insiderview.stream.releaseOwner(params);
+    const bridgeRes = await window.insiderview.stream.releaseOwner(params);
+    return ctReleased.length > 0
+      ? {
+          ...bridgeRes,
+          releasedKeys: Array.from(
+            new Set([
+              ...((Array.isArray(bridgeRes.releasedKeys) ? bridgeRes.releasedKeys : []) as string[]),
+              ...ctReleased,
+            ]),
+          ),
+        }
+      : bridgeRes;
   }
 
   public async getStreamLeases(): Promise<Record<string, unknown>> {
@@ -1350,10 +1437,15 @@ export class BackendCommunicationClient {
   public async notifyNetworkOnline(
     reason = 'renderer_online',
   ): Promise<{ ok: boolean; polledLeases: number }> {
+    const wokenCt = sharedCTraderChartStream.notifyOnline();
     if (!window.insiderview?.stream?.notifyNetworkOnline) {
-      return { ok: false, polledLeases: 0 };
+      return { ok: wokenCt > 0, polledLeases: wokenCt };
     }
-    return window.insiderview.stream.notifyNetworkOnline({ reason });
+    const res = await window.insiderview.stream.notifyNetworkOnline({ reason });
+    return {
+      ok: Boolean(res.ok || wokenCt > 0),
+      polledLeases: (res.polledLeases ?? 0) + wokenCt,
+    };
   }
 
   public async fetchFootprintClusters(params: {

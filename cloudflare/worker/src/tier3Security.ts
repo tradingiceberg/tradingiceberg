@@ -39,7 +39,11 @@ export type SecurityAuditEventType =
   | 'INDIAN_BROKER_ORDER_CANCELLED'
   | 'DELTA_CONNECTED'
   | 'DELTA_DISCONNECTED'
-  | 'DELTA_ORDER_PLACED';
+  | 'DELTA_ORDER_PLACED'
+  | 'CTRADER_CONNECTED'
+  | 'CTRADER_DISCONNECTED'
+  | 'CTRADER_ORDER_PLACED'
+  | 'CTRADER_POSITION_CLOSED';
 
 export interface SecurityAuditLogRecord {
   id: string;

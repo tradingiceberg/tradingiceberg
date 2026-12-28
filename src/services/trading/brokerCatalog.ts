@@ -22,6 +22,7 @@ export type UnifiedBrokerId =
   | 'sahi'
   | 'coindcx'
   | 'delta'
+  | 'ctrader'
   | 'mt5';
 
 export type UnifiedBrokerCategory = 'indian' | 'crypto' | 'forex';
@@ -437,8 +438,52 @@ export const UNIFIED_BROKER_CATALOG: readonly UnifiedBrokerCatalogItem[] = [
   },
 
   // ---------------------------------------------------------------------------
-  // FOREX & CFDS (1)
+  // FOREX & CFDS (2)
   // ---------------------------------------------------------------------------
+  {
+    id: 'ctrader',
+    name: 'cTrader Open API',
+    shortName: 'cTrader',
+    monogram: 'cT',
+    accentColor: '#10B981',
+    category: 'forex',
+    apiLabel: 'Spotware Open API v2',
+    subtitle: '24/7 Cloud Forex · Gold (XAUUSD) · Indices (Exness, IC Markets, Pepperstone, FxPro)',
+    actionHint: 'Sign in with cTrader ID',
+    portalUrl: 'https://openapi.ctrader.com/',
+    portalLabel: 'Open cTrader Open API Portal',
+    permissionNote:
+      'Connect your cTrader ID via official Spotware OAuth 2.0 (works 24/7 across Desktop, Web & Mobile even when your laptop is off). Tokens are encrypted with per-user AES-256-GCM before storage.',
+    whereToFindKeySteps: [
+      'Click "Sign in with cTrader ID" to authorize your Demo or Live cTrader accounts (IC Markets, Pepperstone, FxPro, Fusion, etc.) via Spotware OAuth.',
+      'Or expand "Use my own cTrader Open API App" to enter a Client ID & Client Secret created at openapi.ctrader.com (Applications -> Create Application).',
+      'Paste the authorization code (or redirect URL), choose Demo or Live account, and sync balance/positions.',
+    ],
+    termsAndFees: {
+      brokerageSummary: 'Raw ECN / Zero / Standard spreads & commissions per your cTrader broker (IC Markets, Pepperstone, FxPro, etc.).',
+      segments: '24/5 Cloud Forex Majors/Minors, Metals (XAUUSD, XAGUSD), Global Indices & Energy CFDs (Demo & Live)',
+      sessionPolicy: 'Official Spotware OAuth 2.0 with automatic token refresh in Cloudflare Worker AES-256-GCM vault; revoke anytime.',
+      apiCost: 'Free official Spotware cTrader Open API access — zero VPS or desktop terminal required.',
+      riskNotice:
+        'Leveraged Forex & CFD trading carries significant risk of loss. Always verify DEMO vs LIVE account badge and SL/TP levels before arming orders.',
+    },
+    keywords: [
+      'ctrader',
+      'spotware',
+      'forex',
+      'cfd',
+      'xauusd',
+      'gold',
+      'eurusd',
+      'gbpusd',
+      'ic markets',
+      'pepperstone',
+      'fxpro',
+      'fusion',
+      'cloud',
+      '24/7',
+    ],
+  },
   {
     id: 'mt5',
     name: 'MetaTrader 5',
@@ -545,6 +590,10 @@ export function getBrokerStatusBadge(
     if (platform === 'mobile' && !allowCoinDcxLive) return 'SOON';
     return 'LIVE';
   }
+  if (broker.id === 'ctrader') {
+    if (platform === 'mobile' && !allowCoinDcxLive) return 'DATA';
+    return 'LIVE';
+  }
   if (broker.id === 'mt5') {
     return platform === 'desktop' ? 'LIVE' : 'SOON';
   }
@@ -563,7 +612,7 @@ export function inferActiveSymbolBrokerCategory(
   if (p.includes('BINANCE') || p.includes('COINDCX') || p.includes('CRYPTO')) {
     return 'crypto';
   }
-  if (p.includes('EXNESS') || p.includes('DUKASCOPY') || p.includes('FOREX') || p.includes('MT5')) {
+  if (p.includes('EXNESS') || p.includes('DUKASCOPY') || p.includes('FOREX') || p.includes('MT5') || p.includes('CTRADER')) {
     return 'forex';
   }
   if (/(NIFTY|BANKNIFTY|FINNIFTY|SENSEX|MIDCPNIFTY|RELIANCE|TCS|INFY|HDFCBANK|SBIN|ICICIBANK|-EQ$|CE$|PE$)/.test(s)) {
@@ -662,4 +711,7 @@ export const BROKER_PORTAL_ALLOWED_HOSTS: readonly string[] = [
   'india.delta.exchange',
   'www.metatrader5.com',
   'www.exness.com',
+  'id.ctrader.com',
+  'openapi.ctrader.com',
+  'ctrader.com',
 ];

@@ -98,9 +98,9 @@ body,
 }
 
 .toolbar-profile-btn {
-  height: 28px;
-  padding: 0 2px;
-  border-radius: 8px;
+  height: 30px;
+  padding: 0;
+  border-radius: 999px;
   border: none !important;
   background-color: transparent !important;
   box-shadow: none !important;
@@ -120,42 +120,53 @@ body,
 
 .toolbar-profile-btn:hover .titlebar-user-name-pill,
 .toolbar-profile-btn.open .titlebar-user-name-pill {
-  border-color: var(--border-strong);
-  background-color: var(--bg-hover);
+  border-color: transparent;
+  background-color: transparent;
+}
+
+.toolbar-profile-btn:hover .titlebar-user-initial,
+.toolbar-profile-btn.open .titlebar-user-initial {
+  box-shadow: 0 0 0 2px rgba(41, 98, 255, 0.4);
+  filter: brightness(1.08);
 }
 
 .titlebar-user-name-pill {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  font-weight: var(--font-weight-ui);
-  color: var(--text-primary);
-  padding: 1px 7px 1px 2px;
-  border-radius: 8px;
-  background-color: var(--bg-hover);
-  border: 1px solid var(--border-subtle);
-  max-width: 132px;
+  justify-content: center;
+  padding: 0;
+  border-radius: 999px;
+  background-color: transparent;
+  border: none;
 }
 
 .titlebar-user-initial {
-  width: 17px;
-  height: 17px;
-  border-radius: 6px;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
   background: var(--accent-primary);
   color: #ffffff;
-  font-size: 10px;
+  font-size: 13px;
   font-weight: 600;
+  line-height: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  transition: box-shadow 0.14s ease, filter 0.14s ease;
 }
 
 .titlebar-user-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
   overflow: hidden;
-  text-overflow: ellipsis;
+  clip: rect(0, 0, 0, 0);
   white-space: nowrap;
+  border: 0;
 }
 
 .titlebar-logo-chevron {
@@ -2158,16 +2169,14 @@ body,
 }
 
 .app-shell[data-theme='light'] .titlebar-user-name-pill {
-  background-color: #f0f3fa;
+  background-color: transparent;
   border-color: transparent;
-  color: #131722;
-  font-weight: 600;
   box-shadow: none;
 }
 
 .app-shell[data-theme='light'] .toolbar-profile-btn:hover .titlebar-user-name-pill,
 .app-shell[data-theme='light'] .toolbar-profile-btn.open .titlebar-user-name-pill {
-  background-color: #e0e3eb;
+  background-color: transparent;
   border-color: transparent;
 }
 
