@@ -3072,6 +3072,14 @@ export interface PriceAlertItem {
   indicatorThreshold?: number;
   /** Send alert message via configured Telegram Bot */
   sendTelegram?: boolean;
+  /** Send 24/7 Cloud Email alert when triggered on Cloudflare Edge */
+  sendEmail?: boolean;
+  /** Send 24/7 Cloud Push (FCM) alert when triggered on Cloudflare Edge */
+  sendPush?: boolean;
+  /** Send 24/7 Cloud Webhook POST when triggered on Cloudflare Edge */
+  sendWebhook?: boolean;
+  /** Chart timeframe used by server-side indicator alert evaluation (e.g. '15m', '1h') */
+  timeframe?: string;
   /** Send native OS desktop notification */
   sendDesktopNotification?: boolean;
   /** Dedup timestamp of last evaluated candle openTimeMs to prevent intra-bar alert spam */

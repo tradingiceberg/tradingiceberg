@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { CloudAlertEngineCard } from '../alerts/CloudAlertEngineCard';
 import type { PriceAlertItem } from '../../types/market';
 import type { UnifiedAlertEvent } from '../../types/scanner';
 
@@ -220,74 +221,79 @@ export const AlertsPanel: React.FC = () => {
               ))}
             </div>
           )
-        ) : alerts.length === 0 ? (
-          <div
-            style={{
-              padding: '40px 16px',
-              textAlign: 'center',
-              color: 'var(--text-secondary, #787b86)',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              gap: 8,
-            }}
-          >
-            <Bell size={28} strokeWidth={1.5} opacity={0.6} />
-            <div style={{ fontWeight: 600 }}>No Price Alerts Set</div>
-            <div style={{ fontSize: 11, maxWidth: 220 }}>
-              Click New to create price crossing alerts on any active instrument.
-            </div>
-          </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column' }}>
-            {activePriceAlerts.length > 0 && (
-              <div>
-                <div
-                  style={{
-                    padding: '6px 12px',
-                    fontSize: 10,
-                    fontWeight: 600,
-                    textTransform: 'uppercase',
-                    color: 'var(--text-secondary, #787b86)',
-                    backgroundColor: 'rgba(255, 255, 255, 0.02)',
-                  }}
-                >
-                  Active ({activePriceAlerts.length})
+            <CloudAlertEngineCard />
+            {alerts.length === 0 ? (
+              <div
+                style={{
+                  padding: '32px 16px',
+                  textAlign: 'center',
+                  color: 'var(--text-secondary, #787b86)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  gap: 8,
+                }}
+              >
+                <Bell size={28} strokeWidth={1.5} opacity={0.6} />
+                <div style={{ fontWeight: 600 }}>No Price Alerts Set</div>
+                <div style={{ fontSize: 11, maxWidth: 220 }}>
+                  Click New to create price, trendline, or indicator alerts monitored 24/7 in Cloud.
                 </div>
-                {activePriceAlerts.map((alert) => (
-                  <PriceAlertRow
-                    key={alert.id}
-                    alert={alert}
-                    onToggle={() => togglePriceAlertStatus(alert.id)}
-                    onDelete={() => deletePriceAlert(alert.id)}
-                  />
-                ))}
               </div>
-            )}
+            ) : (
+              <>
+                {activePriceAlerts.length > 0 && (
+                  <div>
+                    <div
+                      style={{
+                        padding: '6px 12px',
+                        fontSize: 10,
+                        fontWeight: 600,
+                        textTransform: 'uppercase',
+                        color: 'var(--text-secondary, #787b86)',
+                        backgroundColor: 'rgba(255, 255, 255, 0.02)',
+                      }}
+                    >
+                      Active ({activePriceAlerts.length})
+                    </div>
+                    {activePriceAlerts.map((alert) => (
+                      <PriceAlertRow
+                        key={alert.id}
+                        alert={alert}
+                        onToggle={() => togglePriceAlertStatus(alert.id)}
+                        onDelete={() => deletePriceAlert(alert.id)}
+                      />
+                    ))}
+                  </div>
+                )}
 
-            {pastPriceAlerts.length > 0 && (
-              <div>
-                <div
-                  style={{
-                    padding: '6px 12px',
-                    fontSize: 10,
-                    fontWeight: 600,
-                    textTransform: 'uppercase',
-                    color: 'var(--text-secondary, #787b86)',
-                    backgroundColor: 'rgba(255, 255, 255, 0.02)',
-                  }}
-                >
-                  Triggered / Inactive ({pastPriceAlerts.length})
-                </div>
-                {pastPriceAlerts.map((alert) => (
-                  <PriceAlertRow
-                    key={alert.id}
-                    alert={alert}
-                    onToggle={() => togglePriceAlertStatus(alert.id)}
-                    onDelete={() => deletePriceAlert(alert.id)}
-                  />
-                ))}
-              </div>
+                {pastPriceAlerts.length > 0 && (
+                  <div>
+                    <div
+                      style={{
+                        padding: '6px 12px',
+                        fontSize: 10,
+                        fontWeight: 600,
+                        textTransform: 'uppercase',
+                        color: 'var(--text-secondary, #787b86)',
+                        backgroundColor: 'rgba(255, 255, 255, 0.02)',
+                      }}
+                    >
+                      Triggered / Inactive ({pastPriceAlerts.length})
+                    </div>
+                    {pastPriceAlerts.map((alert) => (
+                      <PriceAlertRow
+                        key={alert.id}
+                        alert={alert}
+                        onToggle={() => togglePriceAlertStatus(alert.id)}
+                        onDelete={() => deletePriceAlert(alert.id)}
+                      />
+                    ))}
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}

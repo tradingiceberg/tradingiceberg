@@ -85,6 +85,27 @@ export interface WorkerEnv {
   CTRADER_CLIENT_ID?: string;
   CTRADER_CLIENT_SECRET?: string;
   CTRADER_REDIRECT_URI?: string;
+  /** Optional sender address for 24/7 Cloud Alert emails (defaults to OTP_FROM_EMAIL) */
+  ALERT_FROM_EMAIL?: string;
+  /** Per-user SQLite Durable Object namespace powering 24/7 sub-minute real-time cloud alerts */
+  USER_ALERT_ENGINE?: UserAlertEngineNamespaceLike;
+}
+
+export interface UserAlertEngineStubLike {
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+  arm?(
+    userId: string,
+    cadenceSec?: number,
+  ): Promise<{ ok: boolean; armed: boolean; nextAlarmMs: number | null; cadenceSec: number }>;
+  disarm?(): Promise<{ ok: boolean; armed: boolean }>;
+  getStatus?(): Promise<Record<string, unknown>>;
+  runNow?(userId: string): Promise<Record<string, unknown>>;
+}
+
+export interface UserAlertEngineNamespaceLike {
+  getByName?(name: string): UserAlertEngineStubLike;
+  idFromName(name: string): unknown;
+  get(id: unknown): UserAlertEngineStubLike;
 }
 
 export type SyncEntityType = 'drawing' | 'indicator' | 'alert' | 'watchlist' | 'preference';

@@ -1,5 +1,6 @@
 import React from 'react';
 import { Trash2, Volume2 } from 'lucide-react';
+import { CloudAlertEngineCard } from '../../components/alerts/CloudAlertEngineCard';
 import {
   ALERT_SOUND_OPTIONS,
   alertAudioManager,
@@ -216,6 +217,20 @@ export function renderMobileAlertsBody(ctx: MobileAppViewContext): React.ReactNo
           + Create Alert ({activeSymbol.symbol})
         </button>
       </form>
+
+      <CloudAlertEngineCard
+        compact
+        palette={{
+          surface: P.inputBg,
+          inputBg: P.surface,
+          border: P.borderStrong,
+          text: P.textStrong,
+          muted: P.muted,
+          accent: P.accent,
+          green: P.green,
+          red: P.red,
+        }}
+      />
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         {alerts.length === 0 ? (

@@ -10,6 +10,8 @@ import { useAppStore } from '../../store/useAppStore';
 import type { AlertSoundType, AlertSourceKind, PriceAlertCondition, PriceAlertTriggerMode } from '../../types/market';
 import { alertAudioManager, ALERT_SOUND_OPTIONS } from '../../utils/alert-audio';
 import { sendTelegramAlertMessage } from '../../utils/alertEngine';
+import { saveCloudAlertChannels } from '../../services/cloudAlertsClient';
+import { sharedCloudSyncClient } from '../../services/cloudSyncClient';
 
 const ALERT_SOURCE_OPTIONS: ReadonlyArray<{ id: AlertSourceKind; label: string }> = [
   { id: 'price', label: 'Price Level' },
@@ -43,6 +45,7 @@ export const CreateAlertDialog: React.FC = () => {
   const [playSound, setPlaySound] = useState(true);
   const [sendDesktopNotification, setSendDesktopNotification] = useState(true);
   const [sendTelegram, setSendTelegram] = useState<boolean>(() => Boolean(telegramAlertConfig.enabled));
+  const [sendEmail, setSendEmail] = useState<boolean>(false);
   const [telegramTestStatus, setTelegramTestStatus] = useState<string | null>(null);
   const [soundType, setSoundType] = useState<AlertSoundType>('thin');
   const [message, setMessage] = useState('');
@@ -54,6 +57,7 @@ export const CreateAlertDialog: React.FC = () => {
       setSourceKind(nextKind);
       setPriceInput(String(createAlertTarget.price));
       setSendTelegram(Boolean(useAppStore.getState().telegramAlertConfig.enabled));
+      setSendEmail(false);
       setTelegramTestStatus(null);
       const autoMsg =
         nextKind === 'drawing_trendline'
@@ -123,11 +127,33 @@ export const CreateAlertDialog: React.FC = () => {
           : undefined,
       sendDesktopNotification,
       sendTelegram,
+      sendEmail,
+      sendPush: true,
+      sendWebhook: true,
+      timeframe: activeTimeframe,
       status: 'ACTIVE',
       playSound,
       showToast,
       soundType,
     });
+
+    // Mirror Telegram / Email preference to encrypted 24/7 Cloud Alert Engine when signed in
+    if (sharedCloudSyncClient.getState().token) {
+      const hasTg = sendTelegram && telegramAlertConfig.botToken.trim() && telegramAlertConfig.chatId.trim();
+      if (hasTg || sendEmail) {
+        void saveCloudAlertChannels({
+          enabled: true,
+          ...(hasTg
+            ? {
+                telegramEnabled: true,
+                telegramBotToken: telegramAlertConfig.botToken.trim(),
+                telegramChatId: telegramAlertConfig.chatId.trim(),
+              }
+            : {}),
+          ...(sendEmail ? { emailEnabled: true } : {}),
+        });
+      }
+    }
   };
 
   return (
@@ -519,6 +545,22 @@ export const CreateAlertDialog: React.FC = () => {
                     <div style={{ fontWeight: 600 }}>Desktop OS notification</div>
                     <div style={{ fontSize: 11, color: 'var(--text-secondary, #787b86)' }}>
                       Triggers a native Windows/OS banner even if Insiderview is minimized.
+                    </div>
+                  </div>
+                </label>
+
+                {/* 24/7 Cloud Email Alert Toggle */}
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    data-testid="alert-email-toggle"
+                    checked={sendEmail}
+                    onChange={(e) => setSendEmail(e.target.checked)}
+                  />
+                  <div>
+                    <div style={{ fontWeight: 600 }}>Send 24/7 Cloud Email alert</div>
+                    <div style={{ fontSize: 11, color: 'var(--text-secondary, #787b86)' }}>
+                      Fires from Cloudflare Edge even when Desktop &amp; Mobile are completely closed.
                     </div>
                   </div>
                 </label>

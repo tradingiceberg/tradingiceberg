@@ -1,5 +1,5 @@
 name = "insiderview-cloud-sync"
-main = "src/index.ts"
+main = "src/workerEntry.ts"
 compatibility_date = "2026-01-01"
 
 [observability]
@@ -34,3 +34,13 @@ migrations_dir = "migrations"
 # Cloudflare Workers AI binding (10,000 free neurons/day) — strictly isolated Market-Tape-Only analyst
 [ai]
 binding = "AI"
+
+# Per-User SQLite Durable Object powering 24/7 sub-minute real-time cloud alerts
+# (auto-disarms at $0 idle cost when user has 0 active alerts; supports WebSocket Hibernation)
+[[durable_objects.bindings]]
+name = "USER_ALERT_ENGINE"
+class_name = "UserAlertEngineDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["UserAlertEngineDO"]

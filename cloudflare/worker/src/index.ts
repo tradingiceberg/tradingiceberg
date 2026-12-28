@@ -116,11 +116,22 @@ import {
   unregisterPushDeviceToken,
 } from './telemetryPush';
 import {
-  evaluateBackgroundAlertsAndPush,
   getPushStatusForUser,
+  isFcmConfigured,
   sendPushToUserDevices,
   sendTestPushToUser,
 } from './pushNotifications';
+import {
+  evaluateConfiguredCloudChannelAlertsCron,
+  evaluateUserCloudAlerts,
+  getUserCloudAlertChannels,
+  listUserCloudAlertHistory,
+  loadActiveCloudAlertsForUser,
+  pruneExpiredCloudAlertDeliveries,
+  saveUserCloudAlertChannels,
+  sendTestCloudAlertChannel,
+  type SaveCloudAlertChannelsInput,
+} from './cloudAlertEngine';
 import {
   deleteAccountByEmailAndPassword,
   exportUserAccountData,
@@ -291,6 +302,57 @@ function jsonResponse(
       ...extraHeaders,
     },
   });
+}
+
+function getUserAlertEngineStub(env: WorkerEnv, userId: string) {
+  const ns = env.USER_ALERT_ENGINE;
+  if (!ns || !userId) return null;
+  if (typeof ns.getByName === 'function') {
+    return ns.getByName(`user-alerts:${userId}`);
+  }
+  return ns.get(ns.idFromName(`user-alerts:${userId}`));
+}
+
+async function armUserAlertEngineIfBound(
+  env: WorkerEnv,
+  userId: string,
+  cadenceSec?: number,
+): Promise<Record<string, unknown> | null> {
+  const stub = getUserAlertEngineStub(env, userId);
+  if (!stub) return null;
+  try {
+    let resolvedCadence = cadenceSec;
+    if (resolvedCadence === undefined) {
+      const cfg = await getUserCloudAlertChannels(env, userId);
+      if (!cfg.enabled) return null; // Respect user's paused 24/7 Cloud Alerts toggle
+      resolvedCadence = cfg.cadenceSec;
+    }
+    if (typeof stub.arm === 'function') {
+      return await stub.arm(userId, resolvedCadence);
+    }
+    const r = await stub.fetch('https://alert-do.internal/arm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId, cadenceSec: resolvedCadence }),
+    });
+    return (await r.json().catch(() => null)) as Record<string, unknown> | null;
+  } catch {
+    return null;
+  }
+}
+
+async function disarmUserAlertEngineIfBound(env: WorkerEnv, userId: string): Promise<void> {
+  const stub = getUserAlertEngineStub(env, userId);
+  if (!stub) return;
+  try {
+    if (typeof stub.disarm === 'function') {
+      await stub.disarm();
+    } else {
+      await stub.fetch('https://alert-do.internal/disarm', { method: 'POST' });
+    }
+  } catch {
+    // Non-fatal
+  }
 }
 
 function isCentralHubAdmin(env: WorkerEnv, claims: { email?: string }): boolean {
@@ -1012,9 +1074,11 @@ export async function handleWorkerRequest(
     const deviceId = String(body.deviceId || request.headers.get('X-Device-Id') || '').slice(0, 64);
     const nowMs = Date.now();
     const statements = [];
+    let pushedAlertEntity = false;
 
     for (const item of body.entities) {
       if (!item || !VALID_ENTITY_TYPES.has(item.entityType)) continue;
+      if (item.entityType === 'alert') pushedAlertEntity = true;
       const entityKey = String(item.entityKey || '').trim().slice(0, 160);
       if (!entityKey) continue;
       const payloadJson = JSON.stringify(item.payload && typeof item.payload === 'object' ? item.payload : {});
@@ -1059,6 +1123,12 @@ export async function handleWorkerRequest(
         }
         throw err;
       }
+    }
+
+    if (pushedAlertEntity && env.USER_ALERT_ENGINE) {
+      const armTask = armUserAlertEngineIfBound(env, claims.sub);
+      if (waitUntilFn) waitUntilFn(armTask);
+      else await armTask;
     }
 
     return jsonResponse(
@@ -2083,6 +2153,185 @@ export async function handleWorkerRequest(
         cors,
       );
     }
+  }
+
+  // 9a-2. 24/7 Cloud Real-Time Alert Engine (Per-User SQLite Durable Object + Push / Telegram / Email / Webhook)
+  if (pathname === '/api/alerts/cloud/status' && request.method === 'GET') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const [channels, activeAlerts, pushStatus, recentDeliveries] = await Promise.all([
+      getUserCloudAlertChannels(env, session.sub),
+      loadActiveCloudAlertsForUser(env, session.sub),
+      getPushStatusForUser(env, session.sub),
+      listUserCloudAlertHistory(env, session.sub, 15),
+    ]);
+    let engine: Record<string, unknown> | null = null;
+    const stub = getUserAlertEngineStub(env, session.sub);
+    if (stub) {
+      try {
+        if (typeof stub.getStatus === 'function') {
+          engine = await stub.getStatus();
+        } else {
+          const r = await stub.fetch('https://alert-do.internal/status', { method: 'GET' });
+          const j = (await r.json().catch(() => null)) as { engine?: Record<string, unknown> } | null;
+          engine = j?.engine ?? null;
+        }
+      } catch {
+        engine = null;
+      }
+    }
+    return jsonResponse(
+      {
+        ok: true,
+        channels,
+        activeAlertsCount: activeAlerts.length,
+        fcmConfigured: isFcmConfigured(env),
+        emailProviderConfigured: Boolean((env.RESEND_API_KEY || '').trim()),
+        registeredPushDevices: pushStatus.registeredDevices,
+        durableObjectAvailable: Boolean(env.USER_ALERT_ENGINE),
+        engine,
+        recentDeliveries,
+      },
+      200,
+      cors,
+      { 'Cache-Control': 'no-store' },
+    );
+  }
+
+  if (pathname === '/api/alerts/cloud/channels' && request.method === 'POST') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `alerts:cloud:cfg:${session.sub}`,
+      maxAttempts: 30,
+      windowMs: 15 * 60 * 1000,
+      blockMs: 15 * 60 * 1000,
+    });
+    if (!rl.allowed) {
+      return jsonResponse(
+        { ok: false, error: 'Too many alert channel updates. Please wait briefly.' },
+        429,
+        cors,
+        { 'Cache-Control': 'no-store', 'Retry-After': String(rl.retryAfterSec) },
+      );
+    }
+    const body = await readJsonBody<SaveCloudAlertChannelsInput>(request);
+    if (!body || typeof body !== 'object') {
+      return jsonResponse({ ok: false, error: 'Invalid JSON request body.' }, 400, cors, {
+        'Cache-Control': 'no-store',
+      });
+    }
+    const res = await saveUserCloudAlertChannels(env, session.sub, body);
+    if (res.body.ok && res.body.channels) {
+      if (res.body.channels.enabled) {
+        const active = await loadActiveCloudAlertsForUser(env, session.sub);
+        if (active.length > 0) {
+          await armUserAlertEngineIfBound(env, session.sub, res.body.channels.cadenceSec);
+        }
+      } else {
+        await disarmUserAlertEngineIfBound(env, session.sub);
+      }
+    }
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+
+  if (pathname === '/api/alerts/cloud/test' && request.method === 'POST') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `alerts:cloud:test:${session.sub}`,
+      maxAttempts: 15,
+      windowMs: 15 * 60 * 1000,
+      blockMs: 15 * 60 * 1000,
+    });
+    if (!rl.allowed) {
+      return jsonResponse({ ok: false, error: 'Cloud alert test rate limit reached.' }, 429, cors, {
+        'Cache-Control': 'no-store',
+        'Retry-After': String(rl.retryAfterSec),
+      });
+    }
+    const body = await readJsonBody<{ channel?: string }>(request);
+    const rawCh = String(body?.channel || 'all').trim().toLowerCase();
+    const channel: 'push' | 'telegram' | 'email' | 'webhook' | 'all' =
+      rawCh === 'push' || rawCh === 'telegram' || rawCh === 'email' || rawCh === 'webhook' ? rawCh : 'all';
+    const res = await sendTestCloudAlertChannel(env, session.sub, channel, session.email, fetchFn);
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+
+  if (pathname === '/api/alerts/cloud/run-now' && request.method === 'POST') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `alerts:cloud:run:${session.sub}`,
+      maxAttempts: 20,
+      windowMs: 5 * 60 * 1000,
+      blockMs: 5 * 60 * 1000,
+    });
+    if (!rl.allowed) {
+      return jsonResponse({ ok: false, error: 'Too many manual alert checks. Please wait briefly.' }, 429, cors, {
+        'Cache-Control': 'no-store',
+        'Retry-After': String(rl.retryAfterSec),
+      });
+    }
+    const stub = getUserAlertEngineStub(env, session.sub);
+    if (stub) {
+      try {
+        const result =
+          typeof stub.runNow === 'function'
+            ? await stub.runNow(session.sub)
+            : await stub
+                .fetch('https://alert-do.internal/run-now', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ userId: session.sub }),
+                })
+                .then((r) => r.json());
+        return jsonResponse({ ok: true, mode: 'durable_object', result }, 200, cors, {
+          'Cache-Control': 'no-store',
+        });
+      } catch {
+        // Fall back to direct Worker evaluation
+      }
+    }
+    const result = await evaluateUserCloudAlerts(env, session.sub, fetchFn);
+    return jsonResponse({ ok: true, mode: 'direct', result }, 200, cors, { 'Cache-Control': 'no-store' });
+  }
+
+  if (pathname === '/api/alerts/cloud/history' && request.method === 'GET') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const limitParam = Number(url.searchParams.get('limit') || '25');
+    const history = await listUserCloudAlertHistory(env, session.sub, Number.isFinite(limitParam) ? limitParam : 25);
+    return jsonResponse({ ok: true, deliveries: history }, 200, cors, { 'Cache-Control': 'no-store' });
+  }
+
+  if (pathname === '/api/alerts/cloud/ws' && request.method === 'GET') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+      return jsonResponse({ ok: false, error: 'WebSocket Upgrade header required.' }, 426, cors, {
+        'Cache-Control': 'no-store',
+      });
+    }
+    const stub = getUserAlertEngineStub(env, session.sub);
+    if (!stub) {
+      return jsonResponse({ ok: false, error: 'Durable Object WebSocket push unavailable.' }, 503, cors, {
+        'Cache-Control': 'no-store',
+      });
+    }
+    return stub.fetch(request);
   }
 
   // 9b. Google Play / GDPR / DPDP Compliance: Public Legal Pages, Data Export & Permanent Account Deletion
@@ -5350,7 +5599,13 @@ export default {
     const cronExpr = String(controller?.cron || '');
     const tasks: Promise<unknown>[] = [];
     if (cronExpr === '*/5 * * * *') {
-      tasks.push(evaluateBackgroundAlertsAndPush(env));
+      if (env.USER_ALERT_ENGINE) {
+        // Durable Object mode: arm any un-armed user DOs cleanly with zero duplicate push races
+        tasks.push(evaluateConfiguredCloudChannelAlertsCron(env));
+      } else {
+        // Non-DO fallback: run unified multi-channel evaluator ONLY (handles Push + TG + Email + Webhook once per user)
+        tasks.push(evaluateConfiguredCloudChannelAlertsCron(env));
+      }
     } else {
       // Do NOT duplicate evaluateBackgroundAlertsAndPush here: `*/5 * * * *` already runs at
       // 00:00 / 06:00 / 12:00 / 18:00 UTC, so running it in both causes duplicate FCM pushes & D1 races.
@@ -5359,6 +5614,7 @@ export default {
         pruneExpiredTickArchive(env.DB),
         pruneExpiredAuthArtifacts(env.DB),
         pruneExpiredTelemetryEvents(env.DB),
+        pruneExpiredCloudAlertDeliveries(env.DB),
         pruneSecurityTables(env),
         pruneExpiredAiQuotaRows(env.DB),
         ensureCentralFyersTokenFresh(env),

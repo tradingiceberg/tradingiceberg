@@ -80,6 +80,24 @@ export async function permanentlyDeleteUserAccount(
   await tryDelete('security_integrity_nonces', 'DELETE FROM security_integrity_nonces WHERE user_id = ?', false, cleanUserId);
   await tryDelete('oauth_pending_sessions', 'DELETE FROM oauth_pending_sessions WHERE user_id = ?', false, cleanUserId);
   await tryDelete('oauth_session_refresh_tokens', 'DELETE FROM oauth_session_refresh_tokens WHERE user_id = ?', false, cleanUserId);
+  await tryDelete('user_alert_channels', 'DELETE FROM user_alert_channels WHERE user_id = ?', false, cleanUserId);
+  await tryDelete('cloud_alert_deliveries', 'DELETE FROM cloud_alert_deliveries WHERE user_id = ?', false, cleanUserId);
+  await tryDelete('user_broker_purposes', 'DELETE FROM user_broker_purposes WHERE user_id = ?', false, cleanUserId);
+  try {
+    if (env.USER_ALERT_ENGINE) {
+      const stub =
+        typeof env.USER_ALERT_ENGINE.getByName === 'function'
+          ? env.USER_ALERT_ENGINE.getByName(`user-alerts:${cleanUserId}`)
+          : env.USER_ALERT_ENGINE.get(env.USER_ALERT_ENGINE.idFromName(`user-alerts:${cleanUserId}`));
+      if (typeof stub.disarm === 'function') {
+        await stub.disarm();
+      } else {
+        await stub.fetch('https://alert-do.internal/disarm', { method: 'POST' });
+      }
+    }
+  } catch {
+    // Non-fatal DO disarm cleanup
+  }
   const escapeSqlLike = (val: string): string =>
     val.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
   const escapedUserId = escapeSqlLike(cleanUserId);
