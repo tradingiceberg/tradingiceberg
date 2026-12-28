@@ -151,8 +151,14 @@ export const DrawingQuickToolbar: React.FC<DrawingQuickToolbarProps> = ({
     drawing.tool === 'frdp' ||
     drawing.tool === 'frvdt';
   const isFibTool = isFibOrGannTool(drawing.tool);
-  const isHorizontalLineTool = drawing.tool === 'hline' || drawing.tool === 'hray';
-  const isSlopedLineTool = drawing.tool === 'trendline' || drawing.tool === 'ray';
+  const isHorizontalLineTool =
+    drawing.tool === 'hline' || drawing.tool === 'hray' || drawing.tool === 'crossLine';
+  const isSlopedLineTool =
+    drawing.tool === 'trendline' ||
+    drawing.tool === 'ray' ||
+    drawing.tool === 'extendedLine' ||
+    drawing.tool === 'infoLine' ||
+    drawing.tool === 'trendAngle';
   const isAlertableLineTool = isHorizontalLineTool || isSlopedLineTool;
   const openCreateAlertModal = useAppStore((s) => s.openCreateAlertModal);
   const selectedSymbol = useAppStore((s) => s.selectedSymbol);
@@ -220,6 +226,11 @@ export const DrawingQuickToolbar: React.FC<DrawingQuickToolbarProps> = ({
   const hasFillControl =
     drawing.tool === 'measure' ||
     drawing.tool === 'dateRange' ||
+    drawing.tool === 'dateAndPriceRange' ||
+    drawing.tool === 'forecast' ||
+    drawing.tool === 'barsPattern' ||
+    drawing.tool === 'projection' ||
+    drawing.tool === 'parallelChannel' ||
     isTextLikeTool ||
     drawing.tool === 'rectangle' ||
     drawing.tool === 'rotatedRectangle' ||
@@ -236,13 +247,21 @@ export const DrawingQuickToolbar: React.FC<DrawingQuickToolbarProps> = ({
     drawing.tool === 'trianglePattern' ||
     drawing.tool === 'cyclicLines' ||
     isFibTool;
-  const hasTextBgControl = drawing.tool === 'measure' || drawing.tool === 'dateRange';
+  const hasTextBgControl =
+    drawing.tool === 'measure' ||
+    drawing.tool === 'dateRange' ||
+    drawing.tool === 'dateAndPriceRange' ||
+    drawing.tool === 'infoLine';
   const hasStrokeColorControl = !isProfileTool;
   const hasLineControls = drawing.tool !== 'text' && drawing.tool !== 'anchoredText' && !isProfileTool;
   const hasTextColorControl =
     isTextLikeTool ||
     drawing.tool === 'measure' ||
     drawing.tool === 'dateRange' ||
+    drawing.tool === 'dateAndPriceRange' ||
+    drawing.tool === 'infoLine' ||
+    drawing.tool === 'forecast' ||
+    drawing.tool === 'projection' ||
     drawing.tool === 'rectangle' ||
     isPositionTool ||
     isFibTool ||

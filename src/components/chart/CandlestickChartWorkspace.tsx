@@ -21,6 +21,7 @@ import {
   resolvePeriodMarketMode,
   type PeriodAnchorOpens,
   type PeriodMarketContext,
+  buildBarsPatternInitialPoints,
   buildCurvePointsWithControl,
   buildDoubleCurvePointsWithControls,
   computeIndicatorSeries,
@@ -28,6 +29,8 @@ import {
   getFixedMultiPointCount,
   isDrawingVisibleAtReplayCutoff,
   isDrawingVisibleOnTimeframe,
+  isLinesChannelsTool,
+  isPredictionMeasurementTool,
   isValidCanonicalCandle,
   registerSharedPriceCoordinateSource,
   snapPointToNearestOhlc,
@@ -3299,6 +3302,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       activeDrawingTool === 'hline' ||
       activeDrawingTool === 'vline' ||
       activeDrawingTool === 'hray' ||
+      activeDrawingTool === 'crossLine' ||
       activeDrawingTool === 'arrowMarkUp' ||
       activeDrawingTool === 'arrowMarkDown' ||
       activeDrawingTool === 'priceLabel' ||
@@ -3477,6 +3481,9 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
     if (
       activeDrawingTool === 'trendline' ||
       activeDrawingTool === 'ray' ||
+      activeDrawingTool === 'extendedLine' ||
+      activeDrawingTool === 'infoLine' ||
+      activeDrawingTool === 'trendAngle' ||
       activeDrawingTool === 'arrow' ||
       activeDrawingTool === 'arrowMarker' ||
       activeDrawingTool === 'note' ||
@@ -3487,6 +3494,9 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       activeDrawingTool === 'doubleCurve' ||
       activeDrawingTool === 'measure' ||
       activeDrawingTool === 'dateRange' ||
+      activeDrawingTool === 'dateAndPriceRange' ||
+      activeDrawingTool === 'forecast' ||
+      activeDrawingTool === 'barsPattern' ||
       activeDrawingTool === 'fibRetracement' ||
       activeDrawingTool === 'gannBox' ||
       activeDrawingTool === 'fibTimeZone' ||
@@ -3539,7 +3549,9 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
             ? buildCurvePointsWithControl(draftPoints[0], hit.pt, isLog)
             : activeDrawingTool === 'doubleCurve'
               ? buildDoubleCurvePointsWithControls(draftPoints[0], hit.pt, isLog)
-              : [draftPoints[0], hit.pt];
+              : activeDrawingTool === 'barsPattern'
+                ? buildBarsPatternInitialPoints(candles, draftPoints[0], hit.pt)
+                : [draftPoints[0], hit.pt];
         const defaultAnnotText =
           activeDrawingTool === 'note'
             ? { text: 'Note' }
@@ -4182,6 +4194,27 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
         ]);
         return;
       }
+      const isLogMove = controllerRef.current?.getPriceScaleState?.().scaleMode === 'logarithmic';
+      const useLogRatio =
+        isLogMove &&
+        (isLinesChannelsTool(targetDrawing.tool) || isPredictionMeasurementTool(targetDrawing.tool)) &&
+        dragMove.startPt.price > 0 &&
+        hit.pt.price > 0;
+      const logPriceMult = useLogRatio ? hit.pt.price / dragMove.startPt.price : 1;
+
+      // Bars Pattern body drag moves ONLY the 3rd projection anchor so historical cloned source candles stay intact!
+      if (targetDrawing.tool === 'barsPattern' && dragMove.originalPoints.length >= 3) {
+        const orig2 = dragMove.originalPoints[2];
+        const nextPrice =
+          useLogRatio && orig2.price > 0 ? Math.max(1e-9, orig2.price * logPriceMult) : orig2.price + dp;
+        updateDrawing(dragMove.drawingId, [
+          dragMove.originalPoints[0],
+          dragMove.originalPoints[1],
+          { timeSec: orig2.timeSec + dt, price: nextPrice },
+        ]);
+        return;
+      }
+
       const nextPoints = dragMove.originalPoints.map((orig) => {
         if (targetDrawing.tool === 'hline') {
           return { timeSec: orig.timeSec, price: orig.price + dp };
@@ -4189,7 +4222,9 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
         if (targetDrawing.tool === 'vline') {
           return { timeSec: hit.pt.timeSec, price: orig.price };
         }
-        return { timeSec: orig.timeSec + dt, price: orig.price + dp };
+        const nextPrice =
+          useLogRatio && orig.price > 0 ? Math.max(1e-9, orig.price * logPriceMult) : orig.price + dp;
+        return { timeSec: orig.timeSec + dt, price: nextPrice };
       });
       updateDrawing(dragMove.drawingId, nextPoints);
     };
@@ -4600,6 +4635,9 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
         activeDrawingTool === 'frvdt' ||
         activeDrawingTool === 'trendline' ||
         activeDrawingTool === 'ray' ||
+        activeDrawingTool === 'extendedLine' ||
+        activeDrawingTool === 'infoLine' ||
+        activeDrawingTool === 'trendAngle' ||
         activeDrawingTool === 'arrow' ||
         activeDrawingTool === 'arrowMarker' ||
         activeDrawingTool === 'note' ||
@@ -4610,6 +4648,9 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
         activeDrawingTool === 'doubleCurve' ||
         activeDrawingTool === 'measure' ||
         activeDrawingTool === 'dateRange' ||
+        activeDrawingTool === 'dateAndPriceRange' ||
+        activeDrawingTool === 'forecast' ||
+        activeDrawingTool === 'barsPattern' ||
         activeDrawingTool === 'fibRetracement' ||
         activeDrawingTool === 'gannBox' ||
         activeDrawingTool === 'fibTimeZone' ||
@@ -4664,7 +4705,9 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
               ? buildCurvePointsWithControl(draftPoints[0], endPt, isLog)
               : activeDrawingTool === 'doubleCurve'
                 ? buildDoubleCurvePointsWithControls(draftPoints[0], endPt, isLog)
-                : [draftPoints[0], endPt];
+                : activeDrawingTool === 'barsPattern'
+                  ? buildBarsPatternInitialPoints(candles, draftPoints[0], endPt)
+                  : [draftPoints[0], endPt];
           const defaultDragText =
             activeDrawingTool === 'note'
               ? { text: 'Note' }
@@ -4695,6 +4738,9 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
           activeDrawingTool === 'frvdt' ||
           activeDrawingTool === 'trendline' ||
           activeDrawingTool === 'ray' ||
+          activeDrawingTool === 'extendedLine' ||
+          activeDrawingTool === 'infoLine' ||
+          activeDrawingTool === 'trendAngle' ||
           activeDrawingTool === 'arrow' ||
           activeDrawingTool === 'arrowMarker' ||
           activeDrawingTool === 'note' ||
@@ -4705,6 +4751,9 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
           activeDrawingTool === 'doubleCurve' ||
           activeDrawingTool === 'measure' ||
           activeDrawingTool === 'dateRange' ||
+          activeDrawingTool === 'dateAndPriceRange' ||
+          activeDrawingTool === 'forecast' ||
+          activeDrawingTool === 'barsPattern' ||
           activeDrawingTool === 'fibRetracement' ||
           activeDrawingTool === 'gannBox' ||
           activeDrawingTool === 'fibTimeZone' ||
@@ -4757,8 +4806,16 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
                 ? buildCurvePointsWithControl(draftPoints[0], endPt, isLog)
                 : activeDrawingTool === 'doubleCurve'
                   ? buildDoubleCurvePointsWithControls(draftPoints[0], endPt, isLog)
-                  : [draftPoints[0], endPt];
-            const newObj = createDrawingForTool(activeDrawingTool, winDragPts);
+                  : activeDrawingTool === 'barsPattern'
+                    ? buildBarsPatternInitialPoints(candles, draftPoints[0], endPt)
+                    : [draftPoints[0], endPt];
+            const defaultWinText =
+              activeDrawingTool === 'note'
+                ? { text: 'Note' }
+                : activeDrawingTool === 'callout'
+                  ? { text: 'Callout' }
+                  : undefined;
+            const newObj = createDrawingForTool(activeDrawingTool, winDragPts, defaultWinText);
             addDrawing(newObj);
             setSelectedDrawingId(newObj.id);
             setDraftPoints([]);

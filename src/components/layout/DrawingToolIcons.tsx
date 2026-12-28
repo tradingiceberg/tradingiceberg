@@ -687,6 +687,91 @@ export const FlagMarkToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWid
   </svg>
 );
 
+/* LINES & CHANNELS SUITE (5 NEW TRADINGVIEW TOOLS) */
+export const ParallelChannelToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <line x1="5" y1="16" x2="21" y2="6" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
+    <line x1="7" y1="22" x2="23" y2="12" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
+    <line x1="6" y1="19" x2="22" y2="9" stroke="currentColor" strokeWidth={strokeWidth * 0.75} strokeDasharray="2 2" opacity="0.7" />
+    <circle cx="8" cy="14.1" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <circle cx="18" cy="7.9" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <circle cx="15" cy="17" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+  </svg>
+);
+
+export const ExtendedLineToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <line x1="4" y1="23" x2="24" y2="5" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
+    <circle cx="10.5" cy="17.1" r="1.6" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.95} />
+    <circle cx="17.5" cy="10.8" r="1.6" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.95} />
+  </svg>
+);
+
+export const InfoLineToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <line x1="5.5" y1="21.5" x2="18.5" y2="8.5" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
+    <circle cx="5.5" cy="21.5" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <circle cx="18.5" cy="8.5" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <rect x="13.5" y="15.5" width="9.5" height="7" rx="1.3" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <line x1="16" y1="19" x2="20.5" y2="19" stroke="currentColor" strokeWidth={strokeWidth * 0.85} strokeLinecap="round" />
+  </svg>
+);
+
+export const TrendAngleToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <line x1="5.5" y1="21" x2="22.5" y2="7" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
+    <line x1="5.5" y1="21" x2="23" y2="21" stroke="currentColor" strokeWidth={strokeWidth * 0.85} strokeDasharray="2.2 2" opacity="0.8" />
+    <path d="M13.5 21 A8 8 0 0 0 11.7 15.9" stroke="currentColor" strokeWidth={strokeWidth * 0.95} fill="none" />
+    <circle cx="5.5" cy="21" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <circle cx="22.5" cy="7" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+  </svg>
+);
+
+export const CrossLineToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <line x1="4" y1="14" x2="24" y2="14" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
+    <line x1="14" y1="4" x2="14" y2="24" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
+    <circle cx="14" cy="14" r="2" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth} />
+  </svg>
+);
+
+/* PREDICTION & MEASUREMENT SUITE (4 NEW TRADINGVIEW TOOLS) */
+export const DateAndPriceRangeToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <rect x="6" y="6" width="16" height="16" rx="1.2" fill="currentColor" fillOpacity="0.14" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <line x1="14" y1="8.5" x2="14" y2="19.5" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <path d="M11.5 11 L14 8.5 L16.5 11 M11.5 17 L14 19.5 L16.5 17" stroke="currentColor" strokeWidth={strokeWidth * 0.85} strokeLinecap="round" strokeLinejoin="round" />
+    <line x1="8.5" y1="14" x2="19.5" y2="14" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <path d="M11 11.5 L8.5 14 L11 16.5 M17 11.5 L19.5 14 L17 16.5" stroke="currentColor" strokeWidth={strokeWidth * 0.85} strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+export const ForecastToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <path d="M5.5 20.5 L21.5 7.5" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
+    <path d="M15.5 7.5 H21.5 V13.5" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" />
+    <rect x="6" y="7.5" width="15.5" height="13" rx="1.2" stroke="currentColor" strokeWidth={strokeWidth * 0.75} strokeDasharray="2 2" opacity="0.65" />
+    <circle cx="5.5" cy="20.5" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+  </svg>
+);
+
+export const BarsPatternToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <path d="M5 18 V12 M9 20 V9 M13 17 V11" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
+    <path d="M17 15 V9 M21 17 V6 M24 14 V8" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" opacity="0.6" strokeDasharray="1.8 1.5" />
+    <path d="M14.5 21 H22.5 M20 18.5 L22.5 21 L20 23.5" stroke="currentColor" strokeWidth={strokeWidth * 0.85} strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+export const ProjectionToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <path d="M6 21 L18.5 7.5 A14 14 0 0 1 23 19.5 Z" fill="currentColor" fillOpacity="0.14" stroke="currentColor" strokeWidth={strokeWidth} strokeLinejoin="round" />
+    <circle cx="6" cy="21" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <circle cx="18.5" cy="7.5" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <circle cx="23" cy="19.5" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+  </svg>
+);
+
 /* TOOL COLLECTIONS */
 export const PRIMARY_DRAWING_TOOLS: readonly DrawingToolItemMeta[] = [
   { id: 'crosshair', label: 'Crosshair', Icon: CrosshairToolIcon },
@@ -696,16 +781,25 @@ export const PRIMARY_DRAWING_TOOLS: readonly DrawingToolItemMeta[] = [
 export const LINE_DRAWING_TOOLS: readonly DrawingToolItemMeta[] = [
   { id: 'trendline', label: 'Trend Line', Icon: TrendLineToolIcon },
   { id: 'ray', label: 'Ray', Icon: RayToolIcon },
-  { id: 'hray', label: 'Horizontal Ray', Icon: HRayToolIcon },
+  { id: 'infoLine', label: 'Info Line', Icon: InfoLineToolIcon },
+  { id: 'extendedLine', label: 'Extended Line', Icon: ExtendedLineToolIcon },
+  { id: 'trendAngle', label: 'Trend Angle', Icon: TrendAngleToolIcon },
   { id: 'hline', label: 'Horizontal Line', Icon: HLineToolIcon },
+  { id: 'hray', label: 'Horizontal Ray', Icon: HRayToolIcon },
   { id: 'vline', label: 'Vertical Line', Icon: VLineToolIcon },
+  { id: 'crossLine', label: 'Cross Line', Icon: CrossLineToolIcon },
+  { id: 'parallelChannel', label: 'Parallel Channel', Icon: ParallelChannelToolIcon },
 ];
 
 export const POSITION_DRAWING_TOOLS: readonly DrawingToolItemMeta[] = [
   { id: 'longPosition', label: 'Long Position', Icon: LongPositionToolIcon },
   { id: 'shortPosition', label: 'Short Position', Icon: ShortPositionToolIcon },
+  { id: 'forecast', label: 'Forecast', Icon: ForecastToolIcon },
+  { id: 'barsPattern', label: 'Bars Pattern', Icon: BarsPatternToolIcon },
+  { id: 'projection', label: 'Projection', Icon: ProjectionToolIcon },
   { id: 'measure', label: 'Price Range', Icon: PriceRangeToolIcon },
   { id: 'dateRange', label: 'Date Range', Icon: DateRangeToolIcon },
+  { id: 'dateAndPriceRange', label: 'Date & Price Range', Icon: DateAndPriceRangeToolIcon },
   { id: 'path', label: 'Path', Icon: PathToolIcon },
   { id: 'frvp', label: 'Fixed Range Volume Profile', Icon: FRVPToolIcon },
   { id: 'frvdt', label: 'Fixed Range V·D·T Profile', Icon: FRVDTToolIcon },

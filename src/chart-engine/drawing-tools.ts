@@ -12,6 +12,11 @@ export type DrawingToolId =
   | 'hline'
   | 'vline'
   | 'ray'
+  | 'extendedLine'
+  | 'infoLine'
+  | 'trendAngle'
+  | 'crossLine'
+  | 'parallelChannel'
   | 'brush'
   | 'highlighter'
   | 'arrowMarker'
@@ -39,6 +44,10 @@ export type DrawingToolId =
   | 'doubleCurve'
   | 'hray'
   | 'dateRange'
+  | 'dateAndPriceRange'
+  | 'forecast'
+  | 'barsPattern'
+  | 'projection'
   | 'longPosition'
   | 'shortPosition'
   | 'fibRetracement'
@@ -574,6 +583,184 @@ export function isAnyTextTool(tool: DrawingToolId | string): boolean {
   return tool === 'text' || TEXT_ANNOTATION_TOOL_SET.has(tool as DrawingToolType);
 }
 
+export const LINES_CHANNELS_TOOL_SET = new Set<DrawingToolType>([
+  'parallelChannel',
+  'extendedLine',
+  'infoLine',
+  'trendAngle',
+  'crossLine',
+]);
+
+export function isLinesChannelsTool(tool: DrawingToolId | string): boolean {
+  return LINES_CHANNELS_TOOL_SET.has(tool as DrawingToolType);
+}
+
+export const PREDICTION_MEASUREMENT_TOOL_SET = new Set<DrawingToolType>([
+  'dateAndPriceRange',
+  'forecast',
+  'barsPattern',
+  'projection',
+]);
+
+export function isPredictionMeasurementTool(tool: DrawingToolId | string): boolean {
+  return PREDICTION_MEASUREMENT_TOOL_SET.has(tool as DrawingToolType);
+}
+
+export interface ForecastOutcome {
+  status: 'success' | 'failure' | 'open';
+  isBullish: boolean;
+  delta: number;
+  pct: number;
+  barsCount: number;
+  durationSec: number;
+}
+
+/**
+ * Evaluates a TradingView Forecast drawing (`pt0` entry -> `pt1` target price & horizon time)
+ * against real OHLC candles strictly after `pt0.timeSec` up to `pt1.timeSec`.
+ */
+export function evaluateForecastOutcome(
+  candles: readonly CanonicalCandle[],
+  pt0: ChartPoint,
+  pt1: ChartPoint,
+): ForecastOutcome {
+  const delta = pt1.price - pt0.price;
+  const pct = Math.abs(pt0.price) > 1e-9 ? (delta / pt0.price) * 100 : 0;
+  const isBullish = delta >= 0;
+  const isForwardHorizon = pt1.timeSec > pt0.timeSec;
+  const startT = Math.min(pt0.timeSec, pt1.timeSec);
+  const endT = Math.max(pt0.timeSec, pt1.timeSec);
+  const durationSec = Math.max(0, endT - startT);
+
+  let barsCount = 0;
+  let hitTarget = false;
+  let lastCandleSec = 0;
+
+  for (let i = 0; i < candles.length; i += 1) {
+    const c = candles[i];
+    const tSec = Math.floor(c.openTimeMs / 1000);
+    if (tSec > lastCandleSec) lastCandleSec = tSec;
+    if (tSec >= startT && tSec <= endT) {
+      barsCount += 1;
+      // Evaluate outcome strictly on bars AFTER entry so the entry candle's own wick never triggers instant false SUCCESS
+      if (isForwardHorizon && tSec > pt0.timeSec && tSec <= pt1.timeSec) {
+        if (isBullish ? c.high >= pt1.price : c.low <= pt1.price) {
+          hitTarget = true;
+        }
+      }
+    }
+  }
+
+  let status: ForecastOutcome['status'] = 'open';
+  if (isForwardHorizon) {
+    if (hitTarget) {
+      status = 'success';
+    } else if (lastCandleSec > 0 && lastCandleSec >= pt1.timeSec) {
+      status = 'failure';
+    }
+  }
+
+  return {
+    status,
+    isBullish,
+    delta,
+    pct,
+    barsCount,
+    durationSec,
+  };
+}
+
+/**
+ * Builds the 3-point Bars Pattern array `[srcStart, srcEnd, projectionAnchor]` from a 2-point
+ * selection, snapping the initial projection anchor cleanly to the closing price of the last
+ * selected source candle so the cloned fractal continues naturally from the right edge.
+ */
+export function buildBarsPatternInitialPoints(
+  candles: readonly CanonicalCandle[],
+  pt0: ChartPoint,
+  pt1: ChartPoint,
+): [ChartPoint, ChartPoint, ChartPoint] {
+  const minT = Math.min(pt0.timeSec, pt1.timeSec);
+  const maxT = Math.max(pt0.timeSec, pt1.timeSec);
+  const rightPt = pt0.timeSec <= pt1.timeSec ? pt1 : pt0;
+  let lastSrcClose: number | null = null;
+  let lastSrcTimeSec = rightPt.timeSec;
+  for (let i = 0; i < candles.length; i += 1) {
+    const c = candles[i];
+    const tSec = Math.floor(c.openTimeMs / 1000);
+    if (tSec >= minT && tSec <= maxT && Number.isFinite(c.close)) {
+      lastSrcClose = c.close;
+      lastSrcTimeSec = tSec;
+    }
+  }
+  const anchor: ChartPoint = {
+    timeSec: lastSrcClose !== null ? lastSrcTimeSec : rightPt.timeSec,
+    price: lastSrcClose !== null ? lastSrcClose : rightPt.price,
+  };
+  return [pt0, pt1, anchor];
+}
+
+export interface ClonedPatternBar {
+  timeSec: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  isBullish: boolean;
+}
+
+/**
+ * Clones the real OHLC candle sequence inside `[min(pt0.timeSec, pt1.timeSec), max(pt0.timeSec, pt1.timeSec)]`
+ * and projects it forward starting at `anchorPt` (using geometric ratio scaling on Log charts).
+ */
+export function buildBarsPatternClones(
+  candles: readonly CanonicalCandle[],
+  pt0: ChartPoint,
+  pt1: ChartPoint,
+  anchorPt: ChartPoint,
+  isLogScale = false,
+): ClonedPatternBar[] {
+  if (!candles || candles.length === 0) return [];
+  const minT = Math.min(pt0.timeSec, pt1.timeSec);
+  const maxT = Math.max(pt0.timeSec, pt1.timeSec);
+  const source: CanonicalCandle[] = [];
+  for (let i = 0; i < candles.length; i += 1) {
+    const tSec = Math.floor(candles[i].openTimeMs / 1000);
+    if (tSec >= minT && tSec <= maxT) {
+      source.push(candles[i]);
+      if (source.length >= 180) break;
+    }
+  }
+  if (source.length === 0) return [];
+  const first = source[0];
+  const baseTimeSec = Math.floor(first.openTimeMs / 1000);
+  const basePrice = first.open;
+  const useLog = isLogScale && basePrice > 0 && anchorPt.price > 0;
+  const scaleRatio = useLog ? anchorPt.price / basePrice : 1;
+  const priceShift = useLog ? 0 : anchorPt.price - basePrice;
+  const timeShift = anchorPt.timeSec - baseTimeSec;
+
+  const out: ClonedPatternBar[] = [];
+  for (let i = 0; i < source.length; i += 1) {
+    const c = source[i];
+    const tSec = Math.floor(c.openTimeMs / 1000) + timeShift;
+    const mapP = (p: number) => (useLog ? Math.max(1e-9, p * scaleRatio) : p + priceShift);
+    const o = mapP(c.open);
+    const h = mapP(c.high);
+    const l = mapP(c.low);
+    const cl = mapP(c.close);
+    out.push({
+      timeSec: tSec,
+      open: o,
+      high: Math.max(o, cl, h),
+      low: Math.min(o, cl, l),
+      close: cl,
+      isBullish: c.close >= c.open,
+    });
+  }
+  return out;
+}
+
 /**
  * Computes default bend control point(s) for 2-click Curve (1 bend handle) and Double Curve (2 S-curve handles)
  * in `(timeSec, price)` space so the curve immediately renders a clean bow / S-curve upon 2nd click.
@@ -649,6 +836,8 @@ export function getFixedMultiPointCount(tool: DrawingToolId | string): number | 
   if (
     tool === 'trendFibExtension' ||
     tool === 'fibChannel' ||
+    tool === 'parallelChannel' ||
+    tool === 'projection' ||
     tool === 'rotatedRectangle' ||
     tool === 'ellipse' ||
     tool === 'triangle' ||
@@ -695,6 +884,13 @@ export function getPatternPointLabels(tool: DrawingToolId | string): readonly st
   if (tool === 'callout') return ['Pointer Tip', 'Callout Box'];
   if (tool === 'comment' || tool === 'priceLabel' || tool === 'flagMark') return ['Anchor Point'];
   if (tool === 'anchoredText') return ['Screen Anchor'];
+  if (tool === 'parallelChannel') return ['Trend Start', 'Trend End', 'Channel Width'];
+  if (tool === 'extendedLine' || tool === 'infoLine' || tool === 'trendAngle') return ['Start Point', 'End Point'];
+  if (tool === 'crossLine') return ['Crosshair Anchor'];
+  if (tool === 'dateAndPriceRange') return ['Range Start', 'Range End'];
+  if (tool === 'forecast') return ['Entry Point', 'Target Projection'];
+  if (tool === 'barsPattern') return ['Source Start', 'Source End', 'Pattern Anchor'];
+  if (tool === 'projection') return ['Origin Point', 'Upper Leg', 'Lower Leg'];
   return [];
 }
 
@@ -967,13 +1163,13 @@ export function getDefaultDrawingStyleForTool(tool: DrawingToolType): Required<
                     ? '#38BDF8'
                     : tool === 'arc' || tool === 'curve' || tool === 'doubleCurve' || tool === 'polyline'
                       ? '#2962FF'
-                      : tool === 'frvdt' || tool === 'cyclicLines'
+                      : tool === 'frvdt' || tool === 'cyclicLines' || tool === 'trendAngle'
                         ? '#22D3EE'
-                        : tool === 'headAndShoulders' || tool === 'abcdPattern' || tool === 'flagMark'
+                        : tool === 'headAndShoulders' || tool === 'abcdPattern' || tool === 'flagMark' || tool === 'barsPattern'
                           ? '#089981'
-                          : tool === 'elliottImpulse'
+                          : tool === 'elliottImpulse' || tool === 'forecast'
                             ? '#F59E0B'
-                            : tool === 'elliottCorrection'
+                            : tool === 'elliottCorrection' || tool === 'projection'
                               ? '#38BDF8'
                               : tool === 'longPosition' || tool === 'shortPosition'
                                 ? '#787B86'
@@ -993,19 +1189,19 @@ export function getDefaultDrawingStyleForTool(tool: DrawingToolType): Required<
       tool === 'trianglePattern' ||
       tool === 'triangle'
         ? '#9C27B0'
-        : tool === 'circle' || tool === 'ellipse'
+        : tool === 'circle' || tool === 'ellipse' || tool === 'projection'
           ? '#38BDF8'
           : tool === 'arrowMarker'
             ? '#22C55E'
-            : tool === 'headAndShoulders' || tool === 'abcdPattern' || tool === 'flagMark'
+            : tool === 'headAndShoulders' || tool === 'abcdPattern' || tool === 'flagMark' || tool === 'barsPattern'
               ? '#089981'
               : tool === 'note' || tool === 'priceNote' || tool === 'callout' || tool === 'anchoredText'
                 ? '#131B2E'
-                : tool === 'cyclicLines'
+                : tool === 'cyclicLines' || tool === 'trendAngle'
                   ? '#22D3EE'
                   : '#2962FF',
     fillOpacity:
-      tool === 'measure' || tool === 'dateRange'
+      tool === 'measure' || tool === 'dateRange' || tool === 'dateAndPriceRange' || tool === 'parallelChannel' || tool === 'forecast' || tool === 'projection'
         ? 0.16
         : tool === 'note' ||
             tool === 'priceNote' ||
@@ -1040,6 +1236,10 @@ export function getDefaultDrawingStyleForTool(tool: DrawingToolType): Required<
     showFill:
       tool === 'measure' ||
       tool === 'dateRange' ||
+      tool === 'dateAndPriceRange' ||
+      tool === 'parallelChannel' ||
+      tool === 'forecast' ||
+      tool === 'projection' ||
       tool === 'text' ||
       isTextAnnotationTool(tool) ||
       tool === 'rectangle' ||
@@ -1057,14 +1257,16 @@ export function getDefaultDrawingStyleForTool(tool: DrawingToolType): Required<
       tool === 'shortPosition',
     textBgColor: '#2962FF',
     textBgOpacity: 1,
-    showTextBg: tool === 'measure' || tool === 'dateRange',
-    extendLeft: false,
-    extendRight: tool === 'ray' || tool === 'hray' || tool === 'trendFibExtension',
+    showTextBg: tool === 'measure' || tool === 'dateRange' || tool === 'dateAndPriceRange' || tool === 'infoLine',
+    extendLeft: tool === 'extendedLine',
+    extendRight: tool === 'ray' || tool === 'hray' || tool === 'extendedLine' || tool === 'trendFibExtension',
     extendAll: false,
     extendTop: false,
     extendBottom: false,
     showMiddleLine:
       tool === 'gannBox' ||
+      tool === 'parallelChannel' ||
+      tool === 'projection' ||
       tool === 'headAndShoulders' ||
       tool === 'elliottImpulse' ||
       tool === 'elliottCorrection',
@@ -1074,6 +1276,7 @@ export function getDefaultDrawingStyleForTool(tool: DrawingToolType): Required<
       tool === 'hline' ||
       tool === 'hray' ||
       tool === 'vline' ||
+      tool === 'crossLine' ||
       tool === 'priceNote' ||
       tool === 'priceLabel' ||
       tool === 'longPosition' ||
@@ -1081,6 +1284,11 @@ export function getDefaultDrawingStyleForTool(tool: DrawingToolType): Required<
     showStats:
       tool === 'measure' ||
       tool === 'dateRange' ||
+      tool === 'dateAndPriceRange' ||
+      tool === 'infoLine' ||
+      tool === 'trendAngle' ||
+      tool === 'forecast' ||
+      tool === 'projection' ||
       tool === 'longPosition' ||
       tool === 'shortPosition' ||
       isPatternWaveCycleTool(tool),
@@ -1200,6 +1408,11 @@ export const DRAWING_TOOLS_META: ReadonlyArray<{
   { id: 'hline', label: 'Horizontal Line', group: 'lines', pointsRequired: 1, description: 'Click price level to place horizontal line' },
   { id: 'vline', label: 'Vertical Line', group: 'lines', pointsRequired: 1, description: 'Click bar time to place vertical marker' },
   { id: 'ray', label: 'Ray', group: 'lines', pointsRequired: 2, description: 'Click anchor & direction for infinite ray' },
+  { id: 'infoLine', label: 'Info Line', group: 'lines', pointsRequired: 2, description: 'Trend line with live price delta, %, bars, duration, and angle info card' },
+  { id: 'extendedLine', label: 'Extended Line', group: 'lines', pointsRequired: 2, description: '2-point trend line extended infinitely in both directions' },
+  { id: 'trendAngle', label: 'Trend Angle', group: 'lines', pointsRequired: 2, description: 'Trend line with horizontal reference ray and live angular degree arc' },
+  { id: 'crossLine', label: 'Cross Line', group: 'lines', pointsRequired: 1, description: 'Single-click full-viewport intersecting horizontal & vertical crosshair lock (Alt+C)' },
+  { id: 'parallelChannel', label: 'Parallel Channel', group: 'lines', pointsRequired: 3, description: '3-point parallel trend channel with midline, fill, and log-scale parity' },
   { id: 'brush', label: 'Brush', group: 'annotate', pointsRequired: 2, description: 'Freehand stroke anchored in time/price coordinates' },
   { id: 'highlighter', label: 'Highlighter', group: 'annotate', pointsRequired: 2, description: 'Wide translucent freehand highlighter marker stroke' },
   { id: 'arrowMarker', label: 'Arrow Marker', group: 'annotate', pointsRequired: 2, description: 'Bold tapered directional arrow marker with optional text label' },
@@ -1227,6 +1440,10 @@ export const DRAWING_TOOLS_META: ReadonlyArray<{
   { id: 'doubleCurve', label: 'Double Curve', group: 'annotate', pointsRequired: 2, description: '2-click cubic Bezier S-curve with two draggable inflection handles' },
   { id: 'hray', label: 'Horizontal Ray', group: 'lines', pointsRequired: 1, description: 'Click anchor point for horizontal ray extending rightward' },
   { id: 'dateRange', label: 'Date Range', group: 'annotate', pointsRequired: 2, description: 'Measure bar count, time duration, distance, volume, and angle' },
+  { id: 'dateAndPriceRange', label: 'Date & Price Range', group: 'annotate', pointsRequired: 2, description: 'Measure combined price delta, %, bar count, duration, and cumulative volume' },
+  { id: 'forecast', label: 'Forecast', group: 'annotate', pointsRequired: 2, description: 'Project target price and date with live Success / Failure / Open outcome tracking' },
+  { id: 'barsPattern', label: 'Bars Pattern', group: 'annotate', pointsRequired: 2, description: 'Clone a real candle sequence and project it forward as a draggable fractal overlay' },
+  { id: 'projection', label: 'Projection', group: 'annotate', pointsRequired: 3, description: '3-point radiating price/time projection arc with customizable target rays and shading' },
   { id: 'longPosition', label: 'Long Position', group: 'annotate', pointsRequired: 1, description: 'Plan long trade entry, target, stop-loss, quantity, and risk/reward' },
   { id: 'shortPosition', label: 'Short Position', group: 'annotate', pointsRequired: 1, description: 'Plan short trade entry, target, stop-loss, quantity, and risk/reward' },
   { id: 'fibRetracement', label: 'Fibonacci Retracement', group: 'annotate', pointsRequired: 2, description: 'Measure key Fibonacci retracement and extension levels with customizable ratios' },

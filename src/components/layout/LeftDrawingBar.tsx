@@ -6,28 +6,37 @@ import {
   ArrowMarkDownToolIcon,
   ArrowMarkerToolIcon,
   ArrowMarkUpToolIcon,
+  BarsPatternToolIcon,
   BrushToolIcon,
   CalloutToolIcon,
   CircleToolIcon,
   CommentToolIcon,
   CrosshairToolIcon,
+  CrossLineToolIcon,
   CursorToolIcon,
   CurveToolIcon,
+  DateAndPriceRangeToolIcon,
   DateRangeToolIcon,
   DoubleCurveToolIcon,
   DrawLockToolIcon,
   EllipseToolIcon,
+  ExtendedLineToolIcon,
   FibBarsToolIcon,
   TrendFibExtToolIcon,
   FibChannelToolIcon,
   FibTimeZoneToolIcon,
   FlagMarkToolIcon,
+  ForecastToolIcon,
   GannBoxToolIcon,
   GannFanToolIcon,
   HighlighterToolIcon,
+  InfoLineToolIcon,
   NoteToolIcon,
+  ParallelChannelToolIcon,
   PriceLabelToolIcon,
   PriceNoteToolIcon,
+  ProjectionToolIcon,
+  TrendAngleToolIcon,
   XabcdPatternToolIcon,
   HeadAndShouldersToolIcon,
   AbcdPatternToolIcon,
@@ -128,13 +137,16 @@ export const LeftDrawingBar: React.FC = () => {
         return;
       }
       if (e.shiftKey) return;
-      if (keyLower !== 'l' && keyLower !== 'f') return;
+      if (keyLower !== 'l' && keyLower !== 'f' && keyLower !== 'c') return;
       e.preventDefault();
       if (keyLower === 'l') {
         toggleLeftBarCollapsed();
       } else if (keyLower === 'f') {
         setLastFibTool('fibRetracement');
         useAppStore.getState().setActiveDrawingTool('fibRetracement');
+      } else if (keyLower === 'c') {
+        setLastLineTool('crossLine');
+        useAppStore.getState().setActiveDrawingTool('crossLine');
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -331,14 +343,22 @@ export const LeftDrawingBar: React.FC = () => {
     crosshairTools[0];
   const ActiveCursorIcon = currentCursorTool.Icon;
 
-  // 2. Lines
-  const lineTools: DrawingToolItemMeta[] = [
+  // 2. Lines & Channels (Full TradingView Lines + Channels Suite)
+  const lineBasicTools: DrawingToolItemMeta[] = [
     { id: 'trendline', label: 'Trend Line', Icon: TrendLineToolIcon },
     { id: 'ray', label: 'Ray', Icon: RayToolIcon },
-    { id: 'hray', label: 'Horizontal Ray', Icon: HRayToolIcon },
+    { id: 'infoLine', label: 'Info Line', Icon: InfoLineToolIcon },
+    { id: 'extendedLine', label: 'Extended Line', Icon: ExtendedLineToolIcon },
+    { id: 'trendAngle', label: 'Trend Angle', Icon: TrendAngleToolIcon },
     { id: 'hline', label: 'Horizontal Line', Icon: HLineToolIcon },
+    { id: 'hray', label: 'Horizontal Ray', Icon: HRayToolIcon },
     { id: 'vline', label: 'Vertical Line', Icon: VLineToolIcon },
+    { id: 'crossLine', label: 'Cross Line', Icon: CrossLineToolIcon },
   ];
+  const channelTools: DrawingToolItemMeta[] = [
+    { id: 'parallelChannel', label: 'Parallel Channel', Icon: ParallelChannelToolIcon },
+  ];
+  const lineTools: DrawingToolItemMeta[] = [...lineBasicTools, ...channelTools];
   const isLineActive = lineTools.some((t) => t.id === activeDrawingTool);
   const currentLineTool = lineTools.find((t) => t.id === (isLineActive ? activeDrawingTool : lastLineTool)) ?? lineTools[0];
   const ActiveLineIcon = currentLineTool.Icon;
@@ -404,17 +424,30 @@ export const LeftDrawingBar: React.FC = () => {
   const currentShapeTool = shapeTools.find((t) => t.id === (isShapeActive ? activeDrawingTool : lastShapeTool)) ?? shapeTools[0];
   const ActiveShapeIcon = currentShapeTool.Icon;
 
-  // 5. Prediction & Measurement / Trade Position
-  const posTools: DrawingToolItemMeta[] = [
+  // 5. Prediction & Measurement / Trade Position & Volume Profiles
+  const predictionPosTools: DrawingToolItemMeta[] = [
+    { id: 'longPosition', label: 'Long Position', Icon: LongPositionToolIcon },
+    { id: 'shortPosition', label: 'Short Position', Icon: ShortPositionToolIcon },
+    { id: 'forecast', label: 'Forecast', Icon: ForecastToolIcon },
+    { id: 'barsPattern', label: 'Bars Pattern', Icon: BarsPatternToolIcon },
+    { id: 'projection', label: 'Projection', Icon: ProjectionToolIcon },
+  ];
+  const measurementPosTools: DrawingToolItemMeta[] = [
+    { id: 'measure', label: 'Price Range', Icon: PriceRangeToolIcon },
+    { id: 'dateRange', label: 'Date Range', Icon: DateRangeToolIcon },
+    { id: 'dateAndPriceRange', label: 'Date & Price Range', Icon: DateAndPriceRangeToolIcon },
+    { id: 'path', label: 'Path', Icon: PathToolIcon },
+  ];
+  const volumePosTools: DrawingToolItemMeta[] = [
     { id: 'frvp', label: 'Fixed Range Profile (Volume & Delta)', Icon: FRVPToolIcon },
     { id: 'frvdt', label: 'Fixed Range V·D·T Profile (Vol · Delta · Time)', Icon: FRVDTToolIcon },
     { id: 'avp', label: 'Anchored Profile (Volume & Delta)', Icon: AVPToolIcon },
     { id: 'avwap', label: 'Anchored VWAP (±σ Bands)', Icon: AVWAPToolIcon },
-    { id: 'longPosition', label: 'Long Position', Icon: LongPositionToolIcon },
-    { id: 'shortPosition', label: 'Short Position', Icon: ShortPositionToolIcon },
-    { id: 'measure', label: 'Price Range', Icon: PriceRangeToolIcon },
-    { id: 'dateRange', label: 'Date Range', Icon: DateRangeToolIcon },
-    { id: 'path', label: 'Path', Icon: PathToolIcon },
+  ];
+  const posTools: DrawingToolItemMeta[] = [
+    ...predictionPosTools,
+    ...measurementPosTools,
+    ...volumePosTools,
   ];
   const isPosActive =
     !isShapeActive &&
@@ -631,9 +664,51 @@ export const LeftDrawingBar: React.FC = () => {
         </button>
 
         {linesMenuOpen && (
-          <div className="drawing-flyout-menu" data-testid="drawing-lines-menu">
-            <div className="popover-section-title">Lines</div>
-            {renderFlyoutList(lineTools, (id) => setLastLineTool(id), 'drawing-line-option', 'drawing-line-fav')}
+          <div
+            className="drawing-flyout-menu"
+            data-testid="drawing-lines-menu"
+            style={{ minWidth: 236, maxHeight: 'min(74vh, 520px)', overflowY: 'auto' }}
+          >
+            <div className="popover-section-title">LINES</div>
+            {lineBasicTools.map(({ id, label, Icon }) => {
+              const isFav = favoriteDrawingTools.includes(id);
+              const isSelected = activeDrawingTool === id;
+              return (
+                <div key={id} className={`flyout-item-row ${isSelected ? 'active' : ''}`}>
+                  <button
+                    type="button"
+                    className="flyout-item-main"
+                    data-testid={`drawing-line-option-${id}`}
+                    onClick={() => {
+                      setLastLineTool(id);
+                      setActiveDrawingTool(id);
+                      closeAllMenus();
+                    }}
+                  >
+                    <Icon size={17} strokeWidth={STROKE_WIDTH} />
+                    <span style={{ flex: 1, textAlign: 'left' }}>{label}</span>
+                    {id === 'crossLine' && (
+                      <span style={{ fontSize: 10.5, opacity: 0.55, marginLeft: 8, fontWeight: 500 }}>
+                        Alt + C
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className={`menu-star-btn ${isFav ? 'fav' : ''}`}
+                    data-testid={`drawing-line-fav-${id}`}
+                    onClick={() => toggleFavoriteDrawingTool(id)}
+                    aria-label={`Favorite ${label}`}
+                  >
+                    <Star size={12} fill={isFav ? 'currentColor' : 'none'} />
+                  </button>
+                </div>
+              );
+            })}
+            <div className="popover-section-title" style={{ marginTop: 6, paddingTop: 6, borderTop: '1px solid var(--border-color, #2a2e39)' }}>
+              CHANNELS
+            </div>
+            {renderFlyoutList(channelTools, (id) => setLastLineTool(id), 'drawing-line-option', 'drawing-line-fav')}
           </div>
         )}
       </div>
@@ -875,9 +950,21 @@ export const LeftDrawingBar: React.FC = () => {
         </button>
 
         {posMenuOpen && (
-          <div className="drawing-flyout-menu" data-testid="drawing-pos-menu">
-            <div className="popover-section-title">Prediction & Measurement</div>
-            {renderFlyoutList(posTools, (id) => setLastPosTool(id), 'drawing-pos-option', 'drawing-pos-fav')}
+          <div
+            className="drawing-flyout-menu"
+            data-testid="drawing-pos-menu"
+            style={{ minWidth: 256, maxHeight: 'min(76vh, 560px)', overflowY: 'auto' }}
+          >
+            <div className="popover-section-title">PREDICTION</div>
+            {renderFlyoutList(predictionPosTools, (id) => setLastPosTool(id), 'drawing-pos-option', 'drawing-pos-fav')}
+            <div className="popover-section-title" style={{ marginTop: 6, paddingTop: 6, borderTop: '1px solid var(--border-color, #2a2e39)' }}>
+              MEASUREMENT
+            </div>
+            {renderFlyoutList(measurementPosTools, (id) => setLastPosTool(id), 'drawing-pos-option', 'drawing-pos-fav')}
+            <div className="popover-section-title" style={{ marginTop: 6, paddingTop: 6, borderTop: '1px solid var(--border-color, #2a2e39)' }}>
+              VOLUME-BASED
+            </div>
+            {renderFlyoutList(volumePosTools, (id) => setLastPosTool(id), 'drawing-pos-option', 'drawing-pos-fav')}
           </div>
         )}
       </div>

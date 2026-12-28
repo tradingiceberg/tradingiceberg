@@ -19,6 +19,7 @@ import {
 import { buildChartSeriesForType, usesLogicalOrderflowTimeMap } from '../../chart-engine/chart-type-switcher';
 import {
   DEFAULT_FIB_LEVELS,
+  buildBarsPatternClones,
   clipLineSegmentToRect,
   clipRayToRect,
   cloneDefaultGannTimeLevels,
@@ -27,11 +28,14 @@ import {
   computeFibLevelPrice,
   computeHarmonicLegRatio,
   computeTrendFibExtPrice,
+  evaluateForecastOutcome,
   formatElliottWaveLabel,
   formatGannFanRatioLabel,
   isDrawingVisibleAtReplayCutoff,
   isDrawingVisibleOnTimeframe,
+  isLinesChannelsTool,
   isPatternWaveCycleTool,
+  isPredictionMeasurementTool,
   isShapeArrowBrushTool,
   type ElliottWaveDegree,
 } from '../../chart-engine/drawing-tools';
@@ -2292,6 +2296,22 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
                   );
                 }
 
+                if (d.tool === 'crossLine') {
+                  const x = resolveX(d.points[0].timeSec);
+                  const y = activeS.priceToCoordinate(d.points[0].price);
+                  if (x === null && y === null) return null;
+                  return (
+                    <g key={d.id}>
+                      {y !== null && (
+                        <line x1={0} x2={plotW} y1={y} y2={y} stroke={col} strokeOpacity={strokeOp} strokeWidth={lw} strokeDasharray={dash} />
+                      )}
+                      {x !== null && (
+                        <line x1={x} x2={x} y1={0} y2={plotH} stroke={col} strokeOpacity={strokeOp} strokeWidth={lw} strokeDasharray={dash} />
+                      )}
+                    </g>
+                  );
+                }
+
                 if (d.tool === 'text') {
                   const x = resolveX(d.points[0].timeSec);
                   const y = activeS.priceToCoordinate(d.points[0].price);
@@ -2419,6 +2439,53 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     />
+                  );
+                }
+
+                if (d.tool === 'barsPattern' && d.points.length >= 2) {
+                  const isLogSlot = activeS.priceScale().options().mode === PriceScaleMode.Logarithmic;
+                  const pt2 = d.points[2] ?? d.points[1];
+                  const anchorX = resolveX(pt2.timeSec);
+                  const clones = buildBarsPatternClones(candlesCacheRef.current, d.points[0], d.points[1], pt2, isLogSlot);
+                  if (clones.length === 0) return null;
+                  const slotCandles = candlesCacheRef.current;
+                  const stepSec =
+                    slotCandles.length >= 2
+                      ? Math.max(1, Math.round((slotCandles[slotCandles.length - 1].openTimeMs - slotCandles[slotCandles.length - 2].openTimeMs) / 1000))
+                      : 900;
+                  const rawXs = clones.map((b) => resolveX(b.timeSec));
+                  let barStepPx = 7;
+                  for (let i = 1; i < rawXs.length; i += 1) {
+                    if (rawXs[i] !== null && rawXs[i - 1] !== null && rawXs[i]! - rawXs[i - 1]! > 0.5) {
+                      barStepPx = rawXs[i]! - rawXs[i - 1]!;
+                      break;
+                    }
+                  }
+                  const baseT = clones[0].timeSec;
+                  return (
+                    <g key={d.id} opacity={strokeOp}>
+                      {clones.map((b, i) => {
+                        const bx =
+                          rawXs[i] !== null
+                            ? rawXs[i]!
+                            : anchorX !== null
+                              ? anchorX + ((b.timeSec - baseT) / stepSec) * barStepPx
+                              : null;
+                        const yO = activeS.priceToCoordinate(b.open);
+                        const yH = activeS.priceToCoordinate(b.high);
+                        const yL = activeS.priceToCoordinate(b.low);
+                        const yC = activeS.priceToCoordinate(b.close);
+                        if (bx === null || yO === null || yH === null || yL === null || yC === null) return null;
+                        if (bx < -20 || bx > plotW + 20) return null;
+                        const cCol = b.isBullish ? '#089981' : '#F23645';
+                        return (
+                          <g key={i}>
+                            <line x1={bx} y1={yH} x2={bx} y2={yL} stroke={cCol} strokeWidth={1} />
+                            <rect x={bx - 2.5} y={Math.min(yO, yC)} width={5} height={Math.max(1.5, Math.abs(yC - yO))} fill={cCol} fillOpacity={0.65} />
+                          </g>
+                        );
+                      })}
+                    </g>
                   );
                 }
 
@@ -2910,6 +2977,107 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
                     }
                     if (d.tool === 'doubleCurve' && x3 !== null && y3 !== null && x4 !== null && y4 !== null) {
                       return <path key={d.id} d={`M ${x1} ${y1} C ${x3} ${y3} ${x4} ${y4} ${x2} ${y2}`} fill="none" stroke={col} strokeOpacity={strokeOp} strokeWidth={lw} strokeDasharray={dash} />;
+                    }
+                  }
+
+                  if (isLinesChannelsTool(d.tool) || isPredictionMeasurementTool(d.tool)) {
+                    const isLogSlot = activeS.priceScale().options().mode === PriceScaleMode.Logarithmic;
+                    if (d.tool === 'extendedLine' || d.tool === 'infoLine' || d.tool === 'trendAngle') {
+                      const extL = d.tool === 'extendedLine' ? d.extendLeft !== false : Boolean(d.extendLeft);
+                      const extR = d.tool === 'extendedLine' ? d.extendRight !== false : Boolean(d.extendRight);
+                      const seg = clipLineSegmentToRect(x1, y1, x2, y2, extL, extR, -8, -8, plotW + 8, plotH + 8);
+                      if (!seg) return null;
+                      return (
+                        <g key={d.id}>
+                          {d.tool === 'trendAngle' && (
+                            <line x1={x1} y1={y1} x2={x1 + 56} y2={y1} stroke={col} strokeOpacity={0.55} strokeWidth={1} strokeDasharray="3 3" />
+                          )}
+                          <line x1={seg.sx} y1={seg.sy} x2={seg.ex} y2={seg.ey} stroke={col} strokeOpacity={strokeOp} strokeWidth={lw} strokeDasharray={dash} />
+                        </g>
+                      );
+                    }
+                    if (d.tool === 'parallelChannel' && d.points.length >= 3) {
+                      const baseP = computeFibChannelPrices(d.points[0], d.points[1], d.points[2], 0, false, isLogSlot);
+                      const oppP = computeFibChannelPrices(d.points[0], d.points[1], d.points[2], 1, false, isLogSlot);
+                      const midP = computeFibChannelPrices(d.points[0], d.points[1], d.points[2], 0.5, false, isLogSlot);
+                      if (!baseP || !oppP) return null;
+                      const by0 = activeS.priceToCoordinate(baseP.pr0);
+                      const by1 = activeS.priceToCoordinate(baseP.pr1);
+                      const oy0 = activeS.priceToCoordinate(oppP.pr0);
+                      const oy1 = activeS.priceToCoordinate(oppP.pr1);
+                      if (by0 === null || by1 === null || oy0 === null || oy1 === null) return null;
+                      const bC = clipLineSegmentToRect(x1, by0, x2, by1, Boolean(d.extendLeft), Boolean(d.extendRight), -8, -8, plotW + 8, plotH + 8);
+                      const oC = clipLineSegmentToRect(x1, oy0, x2, oy1, Boolean(d.extendLeft), Boolean(d.extendRight), -8, -8, plotW + 8, plotH + 8);
+                      if (!bC || !oC) return null;
+                      let mC: { sx: number; sy: number; ex: number; ey: number } | null = null;
+                      if (d.showMiddleLine !== false && midP) {
+                        const my0 = activeS.priceToCoordinate(midP.pr0);
+                        const my1 = activeS.priceToCoordinate(midP.pr1);
+                        if (my0 !== null && my1 !== null) {
+                          mC = clipLineSegmentToRect(x1, my0, x2, my1, Boolean(d.extendLeft), Boolean(d.extendRight), -8, -8, plotW + 8, plotH + 8);
+                        }
+                      }
+                      return (
+                        <g key={d.id}>
+                          {d.showFill !== false && (
+                            <polygon points={`${bC.sx},${bC.sy} ${bC.ex},${bC.ey} ${oC.ex},${oC.ey} ${oC.sx},${oC.sy}`} fill={d.fillColor || col} fillOpacity={typeof d.fillOpacity === 'number' ? d.fillOpacity : 0.14} />
+                          )}
+                          <line x1={bC.sx} y1={bC.sy} x2={bC.ex} y2={bC.ey} stroke={col} strokeOpacity={strokeOp} strokeWidth={lw} strokeDasharray={dash} />
+                          <line x1={oC.sx} y1={oC.sy} x2={oC.ex} y2={oC.ey} stroke={col} strokeOpacity={strokeOp} strokeWidth={lw} strokeDasharray={dash} />
+                          {mC && <line x1={mC.sx} y1={mC.sy} x2={mC.ex} y2={mC.ey} stroke={col} strokeOpacity={strokeOp * 0.75} strokeWidth={1} strokeDasharray="4 4" />}
+                        </g>
+                      );
+                    }
+                    if (d.tool === 'dateAndPriceRange' || d.tool === 'forecast') {
+                      const rx = Math.min(x1, x2);
+                      const ry = Math.min(y1, y2);
+                      const rw = Math.max(4, Math.abs(x2 - x1));
+                      const rh = Math.max(4, Math.abs(y2 - y1));
+                      const out = d.tool === 'forecast' ? evaluateForecastOutcome(candlesCacheRef.current, d.points[0], d.points[1]) : null;
+                      const effCol = out ? (out.status === 'success' ? '#089981' : out.status === 'failure' ? '#F23645' : col) : col;
+                      return (
+                        <g key={d.id}>
+                          <rect x={rx} y={ry} width={rw} height={rh} fill={effCol} fillOpacity={d.showFill === false ? 0 : (d.fillOpacity ?? 0.14)} stroke={effCol} strokeOpacity={strokeOp} strokeWidth={lw} strokeDasharray={dash} />
+                          {d.tool === 'forecast' && <line x1={x1} y1={y1} x2={x2} y2={y2} stroke={effCol} strokeOpacity={strokeOp} strokeWidth={lw} />}
+                        </g>
+                      );
+                    }
+                    if (d.tool === 'projection' && d.points.length >= 3) {
+                      const x3 = resolveX(d.points[2].timeSec);
+                      const y3 = activeS.priceToCoordinate(d.points[2].price);
+                      if (x3 === null || y3 === null) return null;
+                      const r1 = Math.hypot(x2 - x1, y2 - y1);
+                      const r2 = Math.hypot(x3 - x1, y3 - y1);
+                      const a1 = Math.atan2(y2 - y1, x2 - x1);
+                      const a2 = Math.atan2(y3 - y1, x3 - x1);
+                      let da = a2 - a1;
+                      while (da > Math.PI) da -= Math.PI * 2;
+                      while (da < -Math.PI) da += Math.PI * 2;
+                      const arcPts: Array<{ x: number; y: number }> = [];
+                      for (let i = 0; i <= 20; i += 1) {
+                        const t = i / 20;
+                        const a = a1 + da * t;
+                        const r = r1 + (r2 - r1) * t;
+                        arcPts.push({ x: x1 + Math.cos(a) * r, y: y1 + Math.sin(a) * r });
+                      }
+                      const sectorD = `M ${x1} ${y1} ${arcPts.map((pt) => `L ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`).join(' ')} Z`;
+                      const midPt = arcPts[10];
+                      return (
+                        <g key={d.id}>
+                          <path
+                            d={sectorD}
+                            fill={d.showFill === false ? 'none' : d.fillColor || col}
+                            fillOpacity={typeof d.fillOpacity === 'number' ? d.fillOpacity : 0.15}
+                            stroke={col}
+                            strokeOpacity={strokeOp}
+                            strokeWidth={lw}
+                            strokeDasharray={dash}
+                          />
+                          {d.showMiddleLine !== false && (
+                            <line x1={x1} y1={y1} x2={midPt.x} y2={midPt.y} stroke={col} strokeOpacity={strokeOp * 0.75} strokeWidth={1} strokeDasharray="4 4" />
+                          )}
+                        </g>
+                      );
                     }
                   }
 

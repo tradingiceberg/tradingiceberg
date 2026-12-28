@@ -14,6 +14,7 @@
 
 import type { CandlestickChartController } from '../chart-engine/CandlestickChartController';
 import {
+  buildBarsPatternClones,
   clipLineSegmentToRect,
   clipRayToRect,
   cloneDefaultGannTimeLevels,
@@ -22,9 +23,12 @@ import {
   computeFibLevelPrice,
   computeHarmonicLegRatio,
   computeTrendFibExtPrice,
+  evaluateForecastOutcome,
   formatElliottWaveLabel,
   formatGannFanRatioLabel,
+  isLinesChannelsTool,
   isPatternWaveCycleTool,
+  isPredictionMeasurementTool,
   isShapeArrowBrushTool,
   type ChartDrawingObject,
   type ElliottWaveDegree,
@@ -577,6 +581,43 @@ function renderDrawingsOnSnapshotCanvas(
       continue;
     }
 
+    // 2b. CROSS LINE (Horizontal + Vertical Intersection + Dual Axis Badges)
+    if (d.tool === 'crossLine') {
+      const p0 = pts[0];
+      const hasX = p0.x !== null && p0.x >= plotLeft - 4 && p0.x <= plotRight + 4;
+      const hasY = p0.y !== null && p0.y >= plotTop - 4 && p0.y <= plotBottom + 4;
+      if (!hasX && !hasY) continue;
+      ctx.save();
+      ctx.globalAlpha = opacity;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = lw;
+      setLineStyleDash(ctx, d.lineStyle);
+      if (hasY && p0.y !== null) {
+        ctx.beginPath();
+        ctx.moveTo(plotLeft, p0.y);
+        ctx.lineTo(plotRight, p0.y);
+        ctx.stroke();
+        if (d.showPriceLabel !== false) {
+          deferredRightBadges.push({ y: p0.y, priceText: p0.price.toFixed(pricePrecision), color });
+        }
+      }
+      if (hasX && p0.x !== null) {
+        ctx.beginPath();
+        ctx.moveTo(p0.x, plotTop);
+        ctx.lineTo(p0.x, plotBottom);
+        ctx.stroke();
+        const axisLabel =
+          controller.formatChartAxisTimestamp?.(p0.timeSec, timeframe) ||
+          formatSnapshotVLineDate(p0.timeSec, timeframe);
+        if (axisLabel && d.showPriceLabel !== false) {
+          deferredBottomBadges.push({ x: p0.x, label: axisLabel, color });
+        }
+      }
+      ctx.restore();
+      rendered += 1;
+      continue;
+    }
+
     // 3. TEXT ANNOTATION
     if (d.tool === 'text') {
       const p0 = pts[0];
@@ -969,6 +1010,59 @@ function renderDrawingsOnSnapshotCanvas(
       }
       ctx.restore();
       rendered += 1;
+      continue;
+    }
+
+    // 6b. BARS PATTERN (Rendered before strict p0/p1 guard so off-screen source still exports visible ghost candles!)
+    if (d.tool === 'barsPattern' && d.points.length >= 2) {
+      const isLogSnap = controller.getPriceScaleState?.().scaleMode === 'logarithmic';
+      const pt2 = d.points[2] ?? d.points[1];
+      const anchorX = toX(pt2.timeSec);
+      const clones = buildBarsPatternClones(candles, d.points[0], d.points[1], pt2, isLogSnap);
+      if (clones.length > 0) {
+        const stepSec =
+          candles.length >= 2
+            ? Math.max(1, Math.round((candles[candles.length - 1].openTimeMs - candles[candles.length - 2].openTimeMs) / 1000))
+            : 900;
+        const rawXs = clones.map((b) => toX(b.timeSec));
+        let barStepPx = 7;
+        for (let i = 1; i < rawXs.length; i += 1) {
+          if (rawXs[i] !== null && rawXs[i - 1] !== null && rawXs[i]! - rawXs[i - 1]! > 0.5) {
+            barStepPx = rawXs[i]! - rawXs[i - 1]!;
+            break;
+          }
+        }
+        const baseT = clones[0].timeSec;
+        const bodyW = Math.max(3, Math.min(10, barStepPx * 0.65));
+        ctx.save();
+        for (let i = 0; i < clones.length; i += 1) {
+          const b = clones[i];
+          const bx =
+            rawXs[i] !== null
+              ? rawXs[i]!
+              : anchorX !== null
+                ? anchorX + ((b.timeSec - baseT) / stepSec) * barStepPx
+                : null;
+          const yO = toY(b.open);
+          const yH = toY(b.high);
+          const yL = toY(b.low);
+          const yC = toY(b.close);
+          if (bx === null || yO === null || yH === null || yL === null || yC === null) continue;
+          const bCol = b.isBullish ? '#089981' : '#F23645';
+          ctx.globalAlpha = opacity;
+          ctx.strokeStyle = bCol;
+          ctx.fillStyle = bCol;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(bx, yH);
+          ctx.lineTo(bx, yL);
+          ctx.stroke();
+          ctx.globalAlpha = opacity * 0.65;
+          ctx.fillRect(bx - bodyW * 0.5, Math.min(yO, yC), bodyW, Math.max(1.5, Math.abs(yC - yO)));
+        }
+        ctx.restore();
+        rendered += 1;
+      }
       continue;
     }
 
@@ -1607,6 +1701,188 @@ function renderDrawingsOnSnapshotCanvas(
               ctx.stroke();
             }
           }
+        }
+      }
+      ctx.restore();
+      rendered += 1;
+      continue;
+    }
+
+    // 9b. LINES & CHANNELS + PREDICTION & MEASUREMENT SUITE
+    if (isLinesChannelsTool(d.tool) || isPredictionMeasurementTool(d.tool)) {
+      const isLogSnap = controller.getPriceScaleState?.().scaleMode === 'logarithmic';
+      const fillAlpha = d.showFill === false ? 0 : opacity * (typeof d.fillOpacity === 'number' ? d.fillOpacity : 0.16);
+      ctx.save();
+      ctx.globalAlpha = opacity;
+      ctx.strokeStyle = color;
+      ctx.fillStyle = d.fillColor || color;
+      ctx.lineWidth = lw;
+      setLineStyleDash(ctx, d.lineStyle);
+
+      if (d.tool === 'extendedLine' || d.tool === 'infoLine' || d.tool === 'trendAngle') {
+        const extL = d.tool === 'extendedLine' ? d.extendLeft !== false : Boolean(d.extendLeft);
+        const extR = d.tool === 'extendedLine' ? d.extendRight !== false : Boolean(d.extendRight);
+        const seg = clipLineSegmentToRect(p0.x!, p0.y!, p1.x!, p1.y!, extL, extR, plotLeft, plotTop, plotRight, plotBottom);
+        if (seg) {
+          ctx.beginPath();
+          ctx.moveTo(seg.sx, seg.sy);
+          ctx.lineTo(seg.ex, seg.ey);
+          ctx.stroke();
+        }
+        if (d.tool === 'trendAngle') {
+          const deg = (Math.atan2(-(p1.y! - p0.y!), p1.x! - p0.x!) * 180) / Math.PI;
+          ctx.save();
+          if (typeof ctx.setLineDash === 'function') ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(p0.x!, p0.y!);
+          ctx.lineTo(Math.min(plotRight, p0.x! + 60), p0.y!);
+          ctx.stroke();
+          ctx.restore();
+          ctx.font = '700 10px "Inter", "Segoe UI", sans-serif';
+          const degTxt = `${deg >= 0 ? '+' : ''}${deg.toFixed(1)}°`;
+          const pillW = Math.max(44, Math.ceil(ctx.measureText(degTxt).width) + 12);
+          const px = Math.max(plotLeft + 4, Math.min(plotRight - pillW - 4, p0.x! + 22));
+          const py = Math.max(plotTop + 4, Math.min(plotBottom - 22, p0.y! - 22));
+          ctx.fillStyle = isLight ? 'rgba(255,255,255,0.92)' : 'rgba(15,23,42,0.9)';
+          drawRoundedRect(ctx, px, py, pillW, 18, 4);
+          ctx.fill();
+          ctx.fillStyle = color;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(degTxt, px + pillW * 0.5, py + 9.5);
+        } else if (d.tool === 'infoLine') {
+          const diff = d.points[1].price - d.points[0].price;
+          const pct = Math.abs(d.points[0].price) > 1e-9 ? (diff / d.points[0].price) * 100 : 0;
+          const txt = `${diff >= 0 ? '+' : ''}${diff.toFixed(pricePrecision)} (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)`;
+          ctx.font = '700 10px "Inter", "Segoe UI", sans-serif';
+          const pillW = Math.max(88, Math.ceil(ctx.measureText(txt).width) + 14);
+          const px = Math.max(plotLeft + 4, Math.min(plotRight - pillW - 4, (p0.x! + p1.x!) * 0.5 - pillW * 0.5));
+          const py = Math.max(plotTop + 4, Math.min(plotBottom - 22, Math.min(p0.y!, p1.y!) - 24));
+          ctx.fillStyle = isLight ? 'rgba(255,255,255,0.92)' : 'rgba(15,23,42,0.9)';
+          drawRoundedRect(ctx, px, py, pillW, 18, 4);
+          ctx.fill();
+          ctx.fillStyle = diff >= 0 ? '#089981' : '#F23645';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(txt, px + pillW * 0.5, py + 9.5);
+        }
+      } else if (d.tool === 'parallelChannel' && d.points.length >= 3) {
+        const baseP = computeFibChannelPrices(d.points[0], d.points[1], d.points[2], 0, false, isLogSnap);
+        const oppP = computeFibChannelPrices(d.points[0], d.points[1], d.points[2], 1, false, isLogSnap);
+        const midP = computeFibChannelPrices(d.points[0], d.points[1], d.points[2], 0.5, false, isLogSnap);
+        if (baseP && oppP) {
+          const by0 = toY(baseP.pr0);
+          const by1 = toY(baseP.pr1);
+          const oy0 = toY(oppP.pr0);
+          const oy1 = toY(oppP.pr1);
+          if (by0 !== null && by1 !== null && oy0 !== null && oy1 !== null) {
+            const bC = clipLineSegmentToRect(p0.x!, by0, p1.x!, by1, Boolean(d.extendLeft), Boolean(d.extendRight), plotLeft, plotTop, plotRight, plotBottom);
+            const oC = clipLineSegmentToRect(p0.x!, oy0, p1.x!, oy1, Boolean(d.extendLeft), Boolean(d.extendRight), plotLeft, plotTop, plotRight, plotBottom);
+            if (bC && oC) {
+              if (fillAlpha > 0) {
+                ctx.save();
+                ctx.globalAlpha = fillAlpha;
+                ctx.beginPath();
+                ctx.moveTo(bC.sx, bC.sy);
+                ctx.lineTo(bC.ex, bC.ey);
+                ctx.lineTo(oC.ex, oC.ey);
+                ctx.lineTo(oC.sx, oC.sy);
+                ctx.closePath();
+                ctx.fill();
+                ctx.restore();
+              }
+              ctx.beginPath();
+              ctx.moveTo(bC.sx, bC.sy);
+              ctx.lineTo(bC.ex, bC.ey);
+              ctx.moveTo(oC.sx, oC.sy);
+              ctx.lineTo(oC.ex, oC.ey);
+              ctx.stroke();
+              if (d.showMiddleLine !== false && midP) {
+                const my0 = toY(midP.pr0);
+                const my1 = toY(midP.pr1);
+                if (my0 !== null && my1 !== null) {
+                  const mC = clipLineSegmentToRect(p0.x!, my0, p1.x!, my1, Boolean(d.extendLeft), Boolean(d.extendRight), plotLeft, plotTop, plotRight, plotBottom);
+                  if (mC) {
+                    ctx.save();
+                    if (typeof ctx.setLineDash === 'function') ctx.setLineDash([4, 4]);
+                    ctx.beginPath();
+                    ctx.moveTo(mC.sx, mC.sy);
+                    ctx.lineTo(mC.ex, mC.ey);
+                    ctx.stroke();
+                    ctx.restore();
+                  }
+                }
+              }
+            }
+          }
+        }
+      } else if (d.tool === 'dateAndPriceRange' || d.tool === 'forecast') {
+        const rx = Math.min(p0.x!, p1.x!);
+        const ry = Math.min(p0.y!, p1.y!);
+        const rw = Math.max(4, Math.abs(p1.x! - p0.x!));
+        const rh = Math.max(4, Math.abs(p1.y! - p0.y!));
+        const out = d.tool === 'forecast' ? evaluateForecastOutcome(candles, d.points[0], d.points[1]) : null;
+        const effCol = out ? (out.status === 'success' ? '#089981' : out.status === 'failure' ? '#F23645' : color) : color;
+        if (fillAlpha > 0) {
+          ctx.save();
+          ctx.globalAlpha = fillAlpha;
+          ctx.fillStyle = effCol;
+          ctx.fillRect(rx, ry, rw, rh);
+          ctx.restore();
+        }
+        ctx.strokeStyle = effCol;
+        ctx.strokeRect(rx, ry, rw, rh);
+        if (d.tool === 'forecast') {
+          ctx.beginPath();
+          ctx.moveTo(p0.x!, p0.y!);
+          ctx.lineTo(p1.x!, p1.y!);
+          ctx.stroke();
+        }
+        if (d.showStats !== false) {
+          const diff = d.points[1].price - d.points[0].price;
+          const pct = Math.abs(d.points[0].price) > 1e-9 ? (diff / d.points[0].price) * 100 : 0;
+          const badgeTxt = out
+            ? `${out.status.toUpperCase()} ${diff >= 0 ? '+' : ''}${pct.toFixed(2)}%`
+            : `${diff >= 0 ? '+' : ''}${diff.toFixed(pricePrecision)} (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)`;
+          ctx.font = '700 10px "Inter", "Segoe UI", sans-serif';
+          const bw = Math.max(76, Math.ceil(ctx.measureText(badgeTxt).width) + 14);
+          const bx = Math.max(plotLeft + 4, Math.min(plotRight - bw - 4, rx + rw * 0.5 - bw * 0.5));
+          const by = Math.max(plotTop + 4, ry - 22);
+          ctx.fillStyle = effCol;
+          drawRoundedRect(ctx, bx, by, bw, 18, 4);
+          ctx.fill();
+          ctx.fillStyle = '#FFFFFF';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(badgeTxt, bx + bw * 0.5, by + 9.5);
+        }
+      } else if (d.tool === 'projection' && d.points.length >= 3) {
+        const x2 = toX(d.points[2].timeSec);
+        const y2 = toY(d.points[2].price);
+        if (x2 !== null && y2 !== null) {
+          const r1 = Math.hypot(p1.x! - p0.x!, p1.y! - p0.y!);
+          const r2 = Math.hypot(x2 - p0.x!, y2 - p0.y!);
+          const a1 = Math.atan2(p1.y! - p0.y!, p1.x! - p0.x!);
+          const a2 = Math.atan2(y2 - p0.y!, x2 - p0.x!);
+          let da = a2 - a1;
+          while (da > Math.PI) da -= Math.PI * 2;
+          while (da < -Math.PI) da += Math.PI * 2;
+          ctx.beginPath();
+          ctx.moveTo(p0.x!, p0.y!);
+          for (let i = 0; i <= 20; i += 1) {
+            const t = i / 20;
+            const a = a1 + da * t;
+            const r = r1 + (r2 - r1) * t;
+            ctx.lineTo(p0.x! + Math.cos(a) * r, p0.y! + Math.sin(a) * r);
+          }
+          ctx.closePath();
+          if (fillAlpha > 0) {
+            ctx.save();
+            ctx.globalAlpha = fillAlpha;
+            ctx.fill();
+            ctx.restore();
+          }
+          ctx.stroke();
         }
       }
       ctx.restore();

@@ -48,7 +48,7 @@ export function renderDrawingScaleBadges(ctx: DrawingOverlayContext): React.Reac
     > = [];
 
     for (const d of visibleDrawings) {
-      if (d.tool === 'hline' || d.tool === 'hray') {
+      if (d.tool === 'hline' || d.tool === 'hray' || d.tool === 'crossLine') {
         if (d.showPriceLabel !== false && d.points && d.points.length > 0) {
           drawingsWithBadges.push(d);
         }
@@ -56,7 +56,7 @@ export function renderDrawingScaleBadges(ctx: DrawingOverlayContext): React.Reac
     }
 
     if (
-      (activeDrawingTool === 'hline' || activeDrawingTool === 'hray') &&
+      (activeDrawingTool === 'hline' || activeDrawingTool === 'hray' || activeDrawingTool === 'crossLine') &&
       (hoverPoint || draftPoints[0])
     ) {
       const activePt = hoverPoint || draftPoints[0];
@@ -371,18 +371,18 @@ export function renderDrawingTimeScaleBadges(ctx: DrawingOverlayContext): React.
     > = [];
 
     for (const d of visibleDrawings) {
-      if (d.tool === 'vline' && d.points && d.points.length > 0) {
+      if ((d.tool === 'vline' || d.tool === 'crossLine') && d.points && d.points.length > 0) {
         if (d.showPriceLabel !== false) {
           drawingsWithTimeBadges.push(d);
         }
       }
     }
 
-    if (activeDrawingTool === 'vline' && (hoverPoint || draftPoints[0])) {
+    if ((activeDrawingTool === 'vline' || activeDrawingTool === 'crossLine') && (hoverPoint || draftPoints[0])) {
       const activePt = hoverPoint || draftPoints[0];
       drawingsWithTimeBadges.push({
         id: 'draft-time-badge',
-        tool: 'vline',
+        tool: activeDrawingTool,
         points: [activePt],
         color: '#2962FF',
         showPriceLabel: true,

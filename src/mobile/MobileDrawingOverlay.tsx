@@ -1,6 +1,8 @@
 import React, { memo, useEffect, useRef, useState } from 'react';
 import type { CandlestickChartController } from '../chart-engine/CandlestickChartController';
 import {
+  buildBarsPatternClones,
+  buildBarsPatternInitialPoints,
   buildCurvePointsWithControl,
   buildDoubleCurvePointsWithControls,
   clipLineSegmentToRect,
@@ -12,11 +14,14 @@ import {
   computeHarmonicLegRatio,
   computeStrokeDashArray,
   computeTrendFibExtPrice,
+  evaluateForecastOutcome,
   formatElliottWaveLabel,
   formatGannFanRatioLabel,
   getDefaultDrawingStyleForTool,
   getFixedMultiPointCount,
+  isLinesChannelsTool,
   isPatternWaveCycleTool,
+  isPredictionMeasurementTool,
   isShapeArrowBrushTool,
   type ChartDrawingObject,
   type ChartPoint,
@@ -83,6 +88,7 @@ const SINGLE_TAP_TOOLS = new Set<DrawingToolId>([
   'hline',
   'vline',
   'hray',
+  'crossLine',
   'text',
   'anchoredText',
   'comment',
@@ -621,15 +627,40 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
         if (!pt) return;
         const dt = pt.timeSec - drag.startPoint.timeSec;
         const dp = pt.price - drag.startPoint.price;
-        nextPoints = drag.origDrawing.points.map((p) => ({
-          timeSec:
-            drag.origDrawing.tool === 'hline'
-              ? p.timeSec
-              : drag.origDrawing.tool === 'vline'
-                ? pt.timeSec
-                : Math.round(p.timeSec + dt),
-          price: drag.origDrawing.tool === 'vline' ? p.price : p.price + dp,
-        }));
+        const isLogDrag = controller?.getPriceScaleState?.().scaleMode === 'logarithmic';
+        const useLogRatio =
+          isLogDrag &&
+          (isLinesChannelsTool(drag.origDrawing.tool) || isPredictionMeasurementTool(drag.origDrawing.tool)) &&
+          drag.startPoint.price > 0 &&
+          pt.price > 0;
+        const logMult = useLogRatio ? pt.price / drag.startPoint.price : 1;
+
+        if (drag.origDrawing.tool === 'barsPattern' && drag.origDrawing.points.length >= 3) {
+          const orig2 = drag.origDrawing.points[2];
+          nextPoints = [
+            drag.origDrawing.points[0],
+            drag.origDrawing.points[1],
+            {
+              timeSec: Math.round(orig2.timeSec + dt),
+              price: useLogRatio && orig2.price > 0 ? Math.max(1e-9, orig2.price * logMult) : orig2.price + dp,
+            },
+          ];
+        } else {
+          nextPoints = drag.origDrawing.points.map((p) => ({
+            timeSec:
+              drag.origDrawing.tool === 'hline'
+                ? p.timeSec
+                : drag.origDrawing.tool === 'vline'
+                  ? pt.timeSec
+                  : Math.round(p.timeSec + dt),
+            price:
+              drag.origDrawing.tool === 'vline'
+                ? p.price
+                : useLogRatio && p.price > 0
+                  ? Math.max(1e-9, p.price * logMult)
+                  : p.price + dp,
+          }));
+        }
       }
     }
 
@@ -834,6 +865,10 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
       commitDrawing(toolType, buildDoubleCurvePointsWithControls(draftPoints[0], pt, isLog));
       return;
     }
+    if (toolType === 'barsPattern') {
+      commitDrawing(toolType, buildBarsPatternInitialPoints(candles, draftPoints[0], pt));
+      return;
+    }
 
     const annotExtra =
       toolType === 'note' ? { text: 'Note' } : toolType === 'callout' ? { text: 'Callout' } : undefined;
@@ -933,6 +968,8 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
           } else if (toolType === 'doubleCurve') {
             const isLog = controller?.getPriceScaleState?.().scaleMode === 'logarithmic';
             commitDrawing(toolType, buildDoubleCurvePointsWithControls(draftPoints[0], endPt, isLog));
+          } else if (toolType === 'barsPattern') {
+            commitDrawing(toolType, buildBarsPatternInitialPoints(candles, draftPoints[0], endPt));
           } else {
             const annotExtra =
               toolType === 'note' ? { text: 'Note' } : toolType === 'callout' ? { text: 'Callout' } : undefined;
@@ -950,17 +987,18 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
   const bottomAxisY = bounds.top + bounds.height;
 
   const toSvgPoint = (timeSec: number, price: number): { x: number; y: number } | null => {
-    if (!controller) return null;
+    if (!controller || !Number.isFinite(timeSec) || !Number.isFinite(price)) return null;
     const pt = controller.pointToCoordinate(timeSec, price);
-    return pt ? { x: bounds.left + pt.x, y: bounds.top + pt.y } : null;
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return null;
+    return { x: bounds.left + pt.x, y: bounds.top + pt.y };
   };
   const toSvgX = (timeSec: number): number | null => {
-    if (!controller) return null;
+    if (!controller || !Number.isFinite(timeSec)) return null;
     const x = controller.timeToCoordinate(timeSec);
     return x !== null && Number.isFinite(x) ? bounds.left + x : null;
   };
   const toSvgY = (price: number): number | null => {
-    if (!controller) return null;
+    if (!controller || !Number.isFinite(price)) return null;
     const y = controller.priceToCoordinate(price);
     return y !== null && Number.isFinite(y) ? bounds.top + y : null;
   };
@@ -1028,7 +1066,7 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
   const renderBottomTimeAxisBadge = (x: number, timeSec: number, color: string, keyId: string) => {
     if (x < bounds.left - 2 || x > rightAxisX + 2) return null;
     const labelText =
-      controller?.formatChartAxisTimestamp(timeSec, timeframe) || formatVLineAxisDate(timeSec, timeframe);
+      controller?.formatChartAxisTimestamp?.(timeSec, timeframe) || formatVLineAxisDate(timeSec, timeframe);
     if (!labelText) return null;
     const pillW = Math.min(Math.max(88, labelText.length * 6.3 + 14), Math.max(92, bounds.width - 8));
     const clampedX = Math.max(bounds.left + 2, Math.min(rightAxisX - pillW - 2, x - pillW / 2));
@@ -1319,6 +1357,63 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
           </g>
         ),
         badge: renderBottomTimeAxisBadge(x, d.points[0].timeSec, color, d.id),
+      };
+    }
+
+    // 3b. CROSS LINE (1-Point Full Horizontal + Vertical Intersection + Dual Axis Badges!)
+    if (d.tool === 'crossLine') {
+      const x = toSvgX(d.points[0].timeSec);
+      const y = toSvgY(d.points[0].price);
+      if (x === null && y === null) return null;
+      return {
+        geom: (
+          <g key={d.id} opacity={opacity} data-testid={`mobile-cross-line-${d.id}`}>
+            <g
+              onPointerDown={(e) => startBodyDrag(e, d)}
+              style={{ pointerEvents: bodyPointerStyle, touchAction: 'none', cursor: 'move' }}
+            >
+              {y !== null && (
+                <>
+                  <line x1={bounds.left} y1={y} x2={rightAxisX} y2={y} stroke="transparent" strokeWidth={32} />
+                  <line
+                    x1={bounds.left}
+                    y1={y}
+                    x2={rightAxisX}
+                    y2={y}
+                    stroke={color}
+                    strokeWidth={isSelected ? strokeWidth + 1.2 : strokeWidth}
+                    strokeDasharray={dashArray}
+                  />
+                </>
+              )}
+              {x !== null && (
+                <>
+                  <line x1={x} y1={bounds.top} x2={x} y2={bottomAxisY} stroke="transparent" strokeWidth={32} />
+                  <line
+                    x1={x}
+                    y1={bounds.top}
+                    x2={x}
+                    y2={bottomAxisY}
+                    stroke={color}
+                    strokeWidth={isSelected ? strokeWidth + 1.2 : strokeWidth}
+                    strokeDasharray={dashArray}
+                  />
+                </>
+              )}
+            </g>
+            {x !== null && y !== null && (
+              <circle cx={x} cy={y} r={3.5} fill="#0B0F19" stroke={color} strokeWidth={1.6} style={{ pointerEvents: 'none' }} />
+            )}
+            {isSelected && x !== null && y !== null && renderHandle(d, 0, x, y, color)}
+          </g>
+        ),
+        badge:
+          d.showPriceLabel === false ? null : (
+            <React.Fragment key={`cross-badges-${d.id}`}>
+              {y !== null && renderRightPriceAxisBadge(y, d.points[0].price, color, `${d.id}-p`)}
+              {x !== null && renderBottomTimeAxisBadge(x, d.points[0].timeSec, color, `${d.id}-t`)}
+            </React.Fragment>
+          ),
       };
     }
 
@@ -1751,6 +1846,106 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
     }
 
     if (d.points.length < 2) return null;
+
+    // Bars Pattern rendered BEFORE strict p1/p2 guard so off-screen source window never hides visible projected ghost candles!
+    if (d.tool === 'barsPattern') {
+      const isLog = controller.getPriceScaleState?.().scaleMode === 'logarithmic';
+      const p1Opt = toSvgPoint(d.points[0].timeSec, d.points[0].price);
+      const p2Opt = toSvgPoint(d.points[1].timeSec, d.points[1].price);
+      const hasSrc = Boolean(p1Opt && p2Opt);
+
+      if (isDraft && d.points.length < 3) {
+        if (!p1Opt || !p2Opt) return null;
+        return {
+          geom: (
+            <g key={d.id} opacity={opacity} style={{ pointerEvents: 'none' }}>
+              <rect
+                x={Math.min(p1Opt.x, p2Opt.x)}
+                y={Math.min(p1Opt.y, p2Opt.y)}
+                width={Math.max(4, Math.abs(p2Opt.x - p1Opt.x))}
+                height={Math.max(4, Math.abs(p2Opt.y - p1Opt.y))}
+                fill={hexToRgba(color, 0.12)}
+                stroke={color}
+                strokeWidth={1.3}
+                strokeDasharray="4 3"
+              />
+            </g>
+          ),
+        };
+      }
+
+      const pt2 = d.points[2] ?? d.points[1];
+      const p3 = toSvgPoint(pt2.timeSec, pt2.price) ?? p2Opt;
+      if (!p3) return null;
+      const clones = buildBarsPatternClones(candles, d.points[0], d.points[1], pt2, isLog);
+      const barStepPx =
+        hasSrc && clones.length > 1
+          ? Math.max(4, Math.abs(p2Opt!.x - p1Opt!.x) / Math.max(1, clones.length - 1))
+          : 8;
+      const bodyW = Math.max(3, Math.min(12, barStepPx * 0.65));
+      const baseT = clones.length > 0 ? clones[0].timeSec : pt2.timeSec;
+      const stepSec =
+        candles.length >= 2
+          ? Math.max(1, Math.round((candles[candles.length - 1].openTimeMs - candles[candles.length - 2].openTimeMs) / 1000))
+          : 900;
+      const bars = clones
+        .map((b) => {
+          const xRaw = toSvgX(b.timeSec);
+          const x = xRaw !== null ? xRaw : p3.x + ((b.timeSec - baseT) / stepSec) * barStepPx;
+          const yO = toSvgY(b.open);
+          const yH = toSvgY(b.high);
+          const yL = toSvgY(b.low);
+          const yC = toSvgY(b.close);
+          if (yO === null || yH === null || yL === null || yC === null) return null;
+          return { x, yO, yH, yL, yC, isBullish: b.isBullish };
+        })
+        .filter((item): item is NonNullable<typeof item> => Boolean(item));
+      return {
+        geom: (
+          <g key={d.id} opacity={opacity} data-testid={`mobile-bars-pattern-${d.id}`}>
+            <g onPointerDown={(e) => startBodyDrag(e, d)} style={{ pointerEvents: boxPointerStyle, touchAction: 'none', cursor: 'move' }}>
+              {hasSrc && isSelected && (
+                <rect
+                  x={Math.min(p1Opt!.x, p2Opt!.x)}
+                  y={Math.min(p1Opt!.y, p2Opt!.y)}
+                  width={Math.max(4, Math.abs(p2Opt!.x - p1Opt!.x))}
+                  height={Math.max(4, Math.abs(p2Opt!.y - p1Opt!.y))}
+                  fill={hexToRgba(color, 0.08)}
+                  stroke={color}
+                  strokeWidth={1}
+                  strokeDasharray="4 3"
+                />
+              )}
+              {bars.map((b, i) => {
+                const bCol = b.isBullish ? '#089981' : '#F23645';
+                return (
+                  <g key={i}>
+                    <line x1={b.x} y1={b.yH} x2={b.x} y2={b.yL} stroke={bCol} strokeWidth={1.2} />
+                    <rect
+                      x={b.x - bodyW * 0.5}
+                      y={Math.min(b.yO, b.yC)}
+                      width={bodyW}
+                      height={Math.max(1.5, Math.abs(b.yC - b.yO))}
+                      fill={hexToRgba(bCol, 0.65)}
+                      stroke={bCol}
+                      strokeWidth={1}
+                    />
+                  </g>
+                );
+              })}
+            </g>
+            {isSelected && !d.locked && (
+              <>
+                {hasSrc && renderHandle(d, 0, p1Opt!.x, p1Opt!.y, color)}
+                {hasSrc && renderHandle(d, 1, p2Opt!.x, p2Opt!.y, color)}
+                {d.points.length >= 3 && renderHandle(d, 2, p3.x, p3.y, '#FBBF24')}
+              </>
+            )}
+          </g>
+        ),
+      };
+    }
+
     const isVerticalTimeOnlyTool = d.tool === 'fibTimeZone' || d.tool === 'cyclicLines';
     let p1 = toSvgPoint(d.points[0].timeSec, d.points[0].price);
     let p2 = toSvgPoint(d.points[1].timeSec, d.points[1].price);
@@ -3077,6 +3272,240 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
                   {renderHandle(d, 1, p2.x, p2.y, color)}
                   {p3 && renderHandle(d, 2, p3.x, p3.y, color)}
                   {p4 && renderHandle(d, 3, p4.x, p4.y, color)}
+                </>
+              )}
+            </g>
+          ),
+        };
+      }
+    }
+
+    // 10b. LINES & CHANNELS + PREDICTION & MEASUREMENT SUITE (8 multi-point tools)
+    if (isLinesChannelsTool(d.tool) || isPredictionMeasurementTool(d.tool)) {
+      const isLog = controller.getPriceScaleState?.().scaleMode === 'logarithmic';
+
+      if (d.tool === 'extendedLine' || d.tool === 'infoLine' || d.tool === 'trendAngle') {
+        const extL = d.tool === 'extendedLine' ? d.extendLeft !== false : Boolean(d.extendLeft);
+        const extR = d.tool === 'extendedLine' ? d.extendRight !== false : Boolean(d.extendRight);
+        const seg = clipLineSegmentToRect(
+          p1.x,
+          p1.y,
+          p2.x,
+          p2.y,
+          extL,
+          extR,
+          bounds.left - 8,
+          bounds.top - 8,
+          rightAxisX + 8,
+          bottomAxisY + 8,
+        );
+        if (!seg) return null;
+
+        const diff = d.points[1].price - d.points[0].price;
+        const pct = Math.abs(d.points[0].price) > 1e-9 ? (diff / d.points[0].price) * 100 : 0;
+        const rad = Math.atan2(-(p2.y - p1.y), p2.x - p1.x);
+        const deg = (rad * 180) / Math.PI;
+        const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+        const arcR = Math.max(18, Math.min(36, dist * 0.36));
+        let arcD = '';
+        if (d.tool === 'trendAngle' && dist >= 8) {
+          const pts: string[] = [];
+          for (let i = 0; i <= 14; i += 1) {
+            const a = (rad * i) / 14;
+            pts.push(`${(p1.x + Math.cos(a) * arcR).toFixed(1)} ${(p1.y - Math.sin(a) * arcR).toFixed(1)}`);
+          }
+          arcD = `M ${pts[0]} L ${pts.slice(1).join(' L ')}`;
+        }
+        const infoTxt =
+          d.tool === 'trendAngle'
+            ? `${deg >= 0 ? '+' : ''}${deg.toFixed(1)}°`
+            : `${diff >= 0 ? '+' : ''}${diff.toFixed(pricePrecision)} (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%) · ${formatDurationSpan(d.points[1].timeSec - d.points[0].timeSec)}`;
+        const badgeW = Math.max(54, infoTxt.length * 6.2 + 14);
+        const bx = Math.max(bounds.left + 4, Math.min(rightAxisX - badgeW - 4, (p1.x + p2.x) * 0.5 - badgeW * 0.5));
+        const by = Math.max(bounds.top + 4, Math.min(bottomAxisY - 24, Math.min(p1.y, p2.y) - 24));
+
+        return {
+          geom: (
+            <g key={d.id} opacity={opacity} data-testid={`mobile-${d.tool}-${d.id}`}>
+              {d.tool === 'trendAngle' && (
+                <>
+                  <line x1={p1.x} y1={p1.y} x2={p1.x + Math.max(38, Math.min(80, dist * 0.6))} y2={p1.y} stroke={hexToRgba(color, 0.7)} strokeWidth={1.1} strokeDasharray="3 3" style={{ pointerEvents: 'none' }} />
+                  {arcD && <path d={arcD} fill="none" stroke={color} strokeWidth={1.3} style={{ pointerEvents: 'none' }} />}
+                </>
+              )}
+              <g onPointerDown={(e) => startBodyDrag(e, d)} style={{ pointerEvents: bodyPointerStyle, touchAction: 'none', cursor: 'move' }}>
+                <line x1={seg.sx} y1={seg.sy} x2={seg.ex} y2={seg.ey} stroke="transparent" strokeWidth={32} />
+                <line x1={seg.sx} y1={seg.sy} x2={seg.ex} y2={seg.ey} stroke={color} strokeWidth={isSelected ? strokeWidth + 1.2 : strokeWidth} strokeDasharray={dashArray} />
+              </g>
+              {(d.tool === 'infoLine' || d.tool === 'trendAngle') && d.showStats !== false && (
+                <g style={{ pointerEvents: 'none' }}>
+                  <rect x={bx} y={by} width={badgeW} height={20} rx={4} fill="rgba(15, 23, 42, 0.9)" stroke={color} strokeWidth={1} />
+                  <text x={bx + badgeW * 0.5} y={by + 13.5} fill="#F8FAFC" fontSize={10} fontWeight={700} textAnchor="middle">
+                    {infoTxt}
+                  </text>
+                </g>
+              )}
+              {isSelected && !d.locked && (
+                <>
+                  {renderHandle(d, 0, p1.x, p1.y, color)}
+                  {renderHandle(d, 1, p2.x, p2.y, color)}
+                </>
+              )}
+            </g>
+          ),
+        };
+      }
+
+      if (d.tool === 'parallelChannel') {
+        const pt2 = d.points[2];
+        const p3 = pt2 ? toSvgPoint(pt2.timeSec, pt2.price) : null;
+        if (!pt2 || !p3) {
+          return {
+            geom: (
+              <g key={d.id} opacity={opacity}>
+                <line x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke={color} strokeWidth={strokeWidth} strokeDasharray="4 4" />
+              </g>
+            ),
+          };
+        }
+        const baseP = computeFibChannelPrices(d.points[0], d.points[1], pt2, 0, false, isLog);
+        const midP = computeFibChannelPrices(d.points[0], d.points[1], pt2, 0.5, false, isLog);
+        const oppP = computeFibChannelPrices(d.points[0], d.points[1], pt2, 1, false, isLog);
+        if (!baseP || !oppP) return null;
+        const by0 = toSvgY(baseP.pr0);
+        const by1 = toSvgY(baseP.pr1);
+        const oy0 = toSvgY(oppP.pr0);
+        const oy1 = toSvgY(oppP.pr1);
+        if (by0 === null || by1 === null || oy0 === null || oy1 === null) return null;
+        const extL = Boolean(d.extendLeft);
+        const extR = Boolean(d.extendRight);
+        const baseC = clipLineSegmentToRect(p1.x, by0, p2.x, by1, extL, extR, bounds.left - 8, bounds.top - 8, rightAxisX + 8, bottomAxisY + 8);
+        const oppC = clipLineSegmentToRect(p1.x, oy0, p2.x, oy1, extL, extR, bounds.left - 8, bounds.top - 8, rightAxisX + 8, bottomAxisY + 8);
+        if (!baseC || !oppC) return null;
+        let midC: { sx: number; sy: number; ex: number; ey: number } | null = null;
+        if (d.showMiddleLine !== false && midP) {
+          const my0 = toSvgY(midP.pr0);
+          const my1 = toSvgY(midP.pr1);
+          if (my0 !== null && my1 !== null) {
+            midC = clipLineSegmentToRect(p1.x, my0, p2.x, my1, extL, extR, bounds.left - 8, bounds.top - 8, rightAxisX + 8, bottomAxisY + 8);
+          }
+        }
+        const poly = `${baseC.sx},${baseC.sy} ${baseC.ex},${baseC.ey} ${oppC.ex},${oppC.ey} ${oppC.sx},${oppC.sy}`;
+        return {
+          geom: (
+            <g key={d.id} opacity={opacity} data-testid={`mobile-parallel-channel-${d.id}`}>
+              <g onPointerDown={(e) => startBodyDrag(e, d)} style={{ pointerEvents: boxPointerStyle, touchAction: 'none', cursor: 'move' }}>
+                <polygon points={poly} fill={d.showFill === false ? 'rgba(0,0,0,0.001)' : hexToRgba(d.fillColor || color, d.fillOpacity ?? 0.14)} stroke="none" />
+                <line x1={baseC.sx} y1={baseC.sy} x2={baseC.ex} y2={baseC.ey} stroke={color} strokeWidth={isSelected ? strokeWidth + 1.2 : strokeWidth} strokeDasharray={dashArray} />
+                <line x1={oppC.sx} y1={oppC.sy} x2={oppC.ex} y2={oppC.ey} stroke={color} strokeWidth={isSelected ? strokeWidth + 1.2 : strokeWidth} strokeDasharray={dashArray} />
+                {midC && <line x1={midC.sx} y1={midC.sy} x2={midC.ex} y2={midC.ey} stroke={color} strokeWidth={Math.max(1, strokeWidth * 0.75)} strokeDasharray="4 4" />}
+              </g>
+              {isSelected && !d.locked && (
+                <>
+                  {renderHandle(d, 0, p1.x, p1.y, color)}
+                  {renderHandle(d, 1, p2.x, p2.y, color)}
+                  {renderHandle(d, 2, p3.x, p3.y, color)}
+                </>
+              )}
+            </g>
+          ),
+        };
+      }
+
+      if (d.tool === 'dateAndPriceRange' || d.tool === 'forecast') {
+        const rx = Math.min(p1.x, p2.x);
+        const ry = Math.min(p1.y, p2.y);
+        const rw = Math.max(4, Math.abs(p2.x - p1.x));
+        const rh = Math.max(4, Math.abs(p2.y - p1.y));
+        const outcome = d.tool === 'forecast' ? evaluateForecastOutcome(candles, d.points[0], d.points[1]) : null;
+        const effCol = outcome
+          ? outcome.status === 'success'
+            ? '#089981'
+            : outcome.status === 'failure'
+              ? '#F23645'
+              : color
+          : color;
+        const diff = d.points[1].price - d.points[0].price;
+        const pct = Math.abs(d.points[0].price) > 1e-9 ? (diff / d.points[0].price) * 100 : 0;
+        const label = outcome
+          ? `${outcome.status.toUpperCase()} ${diff >= 0 ? '+' : ''}${pct.toFixed(2)}%`
+          : `${diff >= 0 ? '+' : ''}${diff.toFixed(pricePrecision)} (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%) · ${formatDurationSpan(d.points[1].timeSec - d.points[0].timeSec)}`;
+        const bw = Math.max(92, label.length * 6.1 + 14);
+        const bx = Math.max(bounds.left + 4, Math.min(rightAxisX - bw - 4, rx + rw * 0.5 - bw * 0.5));
+        const by = Math.max(bounds.top + 4, ry - 24);
+        return {
+          geom: (
+            <g key={d.id} opacity={opacity} data-testid={`mobile-${d.tool}-${d.id}`}>
+              <g onPointerDown={(e) => startBodyDrag(e, d)} style={{ pointerEvents: boxPointerStyle, touchAction: 'none', cursor: 'move' }}>
+                <rect x={rx} y={ry} width={rw} height={rh} fill={d.showFill === false ? 'rgba(0,0,0,0.001)' : hexToRgba(effCol, d.fillOpacity ?? 0.16)} stroke={effCol} strokeWidth={strokeWidth} strokeDasharray={dashArray} />
+                {d.tool === 'forecast' ? (
+                  <line x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke={effCol} strokeWidth={strokeWidth} />
+                ) : (
+                  <>
+                    <line x1={rx} y1={ry + rh * 0.5} x2={rx + rw} y2={ry + rh * 0.5} stroke={effCol} strokeWidth={1.2} />
+                    <line x1={rx + rw * 0.5} y1={ry} x2={rx + rw * 0.5} y2={ry + rh} stroke={effCol} strokeWidth={1.2} />
+                  </>
+                )}
+              </g>
+              {d.showStats !== false && (
+                <g style={{ pointerEvents: 'none' }}>
+                  <rect x={bx} y={by} width={bw} height={20} rx={4} fill={effCol} />
+                  <text x={bx + bw * 0.5} y={by + 13.5} fill="#FFFFFF" fontSize={10} fontWeight={700} textAnchor="middle">
+                    {label}
+                  </text>
+                </g>
+              )}
+              {isSelected && !d.locked && (
+                <>
+                  {renderHandle(d, 0, p1.x, p1.y, effCol)}
+                  {renderHandle(d, 1, p2.x, p2.y, effCol)}
+                </>
+              )}
+            </g>
+          ),
+        };
+      }
+
+      if (d.tool === 'projection') {
+        const pt2 = d.points[2];
+        const p3 = pt2 ? toSvgPoint(pt2.timeSec, pt2.price) : null;
+        if (!pt2 || !p3) {
+          return {
+            geom: (
+              <g key={d.id} opacity={opacity}>
+                <line x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke={color} strokeWidth={strokeWidth} strokeDasharray="4 4" />
+              </g>
+            ),
+          };
+        }
+        const r1 = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+        const r2 = Math.hypot(p3.x - p1.x, p3.y - p1.y);
+        const a1 = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+        const a2 = Math.atan2(p3.y - p1.y, p3.x - p1.x);
+        let da = a2 - a1;
+        while (da > Math.PI) da -= Math.PI * 2;
+        while (da < -Math.PI) da += Math.PI * 2;
+        const arcPts: Array<{ x: number; y: number }> = [];
+        for (let i = 0; i <= 20; i += 1) {
+          const t = i / 20;
+          const a = a1 + da * t;
+          const r = r1 + (r2 - r1) * t;
+          arcPts.push({ x: p1.x + Math.cos(a) * r, y: p1.y + Math.sin(a) * r });
+        }
+        const sectorD = `M ${p1.x} ${p1.y} ${arcPts.map((pt) => `L ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`).join(' ')} Z`;
+        const midPt = arcPts[10];
+        return {
+          geom: (
+            <g key={d.id} opacity={opacity} data-testid={`mobile-projection-${d.id}`}>
+              <g onPointerDown={(e) => startBodyDrag(e, d)} style={{ pointerEvents: boxPointerStyle, touchAction: 'none', cursor: 'move' }}>
+                <path d={sectorD} fill={d.showFill === false ? 'rgba(0,0,0,0.001)' : hexToRgba(d.fillColor || color, d.fillOpacity ?? 0.16)} stroke={color} strokeWidth={strokeWidth} strokeDasharray={dashArray} />
+                {d.showMiddleLine !== false && <line x1={p1.x} y1={p1.y} x2={midPt.x} y2={midPt.y} stroke={color} strokeWidth={1.1} strokeDasharray="4 4" />}
+              </g>
+              {isSelected && !d.locked && (
+                <>
+                  {renderHandle(d, 0, p1.x, p1.y, color)}
+                  {renderHandle(d, 1, p2.x, p2.y, color)}
+                  {renderHandle(d, 2, p3.x, p3.y, color)}
                 </>
               )}
             </g>

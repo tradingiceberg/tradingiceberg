@@ -444,6 +444,11 @@ export const DrawingToolSettingsModal: React.FC = () => {
   const hasFillSection =
     drawing.tool === 'measure' ||
     drawing.tool === 'dateRange' ||
+    drawing.tool === 'dateAndPriceRange' ||
+    drawing.tool === 'forecast' ||
+    drawing.tool === 'barsPattern' ||
+    drawing.tool === 'projection' ||
+    drawing.tool === 'parallelChannel' ||
     isTextLikeTool ||
     drawing.tool === 'rectangle' ||
     drawing.tool === 'rotatedRectangle' ||
@@ -945,7 +950,9 @@ export const DrawingToolSettingsModal: React.FC = () => {
                     </div>
                   )}
 
-                  {(drawing.tool === 'measure' || drawing.tool === 'dateRange') && (
+                  {(drawing.tool === 'measure' ||
+                    drawing.tool === 'dateRange' ||
+                    drawing.tool === 'dateAndPriceRange') && (
                     <div className="tv-setting-row">
                       <label className="tv-setting-check-label">
                         <input
@@ -966,6 +973,31 @@ export const DrawingToolSettingsModal: React.FC = () => {
                       />
                     </div>
                   )}
+                </div>
+              )}
+
+              {drawing.tool === 'infoLine' && (
+                <div className="dts-group">
+                  <div className="dts-group-title">INFO CARD</div>
+                  <div className="tv-setting-row">
+                    <label className="tv-setting-check-label">
+                      <input
+                        type="checkbox"
+                        data-testid="drawing-appearance-show-text-bg"
+                        checked={showTextBg}
+                        onChange={(e) => patch({ showTextBg: e.target.checked })}
+                      />
+                      <span>Info Card Background</span>
+                    </label>
+                    <TradingViewColorPicker
+                      color={textBgColor}
+                      opacity={textBgOpacity}
+                      disabled={!showTextBg}
+                      testId="drawing-appearance-text-bg-color"
+                      ariaLabel="Info card background color"
+                      onApply={(hex, op) => patch({ textBgColor: hex, textBgOpacity: op })}
+                    />
+                  </div>
                 </div>
               )}
 
@@ -1239,7 +1271,14 @@ export const DrawingToolSettingsModal: React.FC = () => {
                   {drawing.tool === 'path' ? 'ARROW & EDGE' : 'EDGE & OPTIONS'}
                 </div>
 
-                {(drawing.tool === 'path' || drawing.tool === 'arrow' || drawing.tool === 'arc' || drawing.tool === 'curve' || drawing.tool === 'doubleCurve') && (
+                {(drawing.tool === 'path' ||
+                  drawing.tool === 'arrow' ||
+                  drawing.tool === 'extendedLine' ||
+                  drawing.tool === 'infoLine' ||
+                  drawing.tool === 'trendAngle' ||
+                  drawing.tool === 'arc' ||
+                  drawing.tool === 'curve' ||
+                  drawing.tool === 'doubleCurve') && (
                   <>
                     <div className="tv-setting-row">
                       <span>First Point Arrow</span>
@@ -1394,7 +1433,16 @@ export const DrawingToolSettingsModal: React.FC = () => {
                   </div>
                 )}
 
-                {(drawing.tool === 'trendline' || drawing.tool === 'ray' || drawing.tool === 'arrow' || drawing.tool === 'measure' || drawing.tool === 'rectangle' || drawing.tool === 'headAndShoulders') && (
+                {(drawing.tool === 'trendline' ||
+                  drawing.tool === 'ray' ||
+                  drawing.tool === 'extendedLine' ||
+                  drawing.tool === 'infoLine' ||
+                  drawing.tool === 'trendAngle' ||
+                  drawing.tool === 'parallelChannel' ||
+                  drawing.tool === 'arrow' ||
+                  drawing.tool === 'measure' ||
+                  drawing.tool === 'rectangle' ||
+                  drawing.tool === 'headAndShoulders') && (
                   <>
                     <div className="tv-setting-row">
                       <span>{drawing.tool === 'headAndShoulders' ? 'Extend Neckline Left' : 'Extended Left'}</span>
@@ -1432,17 +1480,21 @@ export const DrawingToolSettingsModal: React.FC = () => {
                   </>
                 )}
 
-                {drawing.tool === 'rectangle' && (
+                {(drawing.tool === 'rectangle' ||
+                  drawing.tool === 'parallelChannel' ||
+                  drawing.tool === 'projection') && (
                   <>
-                    <div className="tv-setting-row">
-                      <span>Extend All</span>
-                      <input
-                        type="checkbox"
-                        data-testid="drawing-option-extend-all"
-                        checked={extendAll}
-                        onChange={(e) => patch({ extendAll: e.target.checked })}
-                      />
-                    </div>
+                    {drawing.tool === 'rectangle' && (
+                      <div className="tv-setting-row">
+                        <span>Extend All</span>
+                        <input
+                          type="checkbox"
+                          data-testid="drawing-option-extend-all"
+                          checked={extendAll}
+                          onChange={(e) => patch({ extendAll: e.target.checked })}
+                        />
+                      </div>
+                    )}
                     <div className="tv-setting-row">
                       <span>Show Middle Line</span>
                       <input
@@ -1458,9 +1510,11 @@ export const DrawingToolSettingsModal: React.FC = () => {
                 {(drawing.tool === 'hline' ||
                   drawing.tool === 'hray' ||
                   drawing.tool === 'vline' ||
+                  drawing.tool === 'crossLine' ||
                   drawing.tool === 'trendline' ||
                   drawing.tool === 'measure' ||
                   drawing.tool === 'dateRange' ||
+                  drawing.tool === 'dateAndPriceRange' ||
                   drawing.tool === 'path' ||
                   drawing.tool === 'fibRetracement' ||
                   drawing.tool === 'rectangle' ||
@@ -1469,6 +1523,7 @@ export const DrawingToolSettingsModal: React.FC = () => {
                     <span>
                       {drawing.tool === 'measure' ||
                       drawing.tool === 'dateRange' ||
+                      drawing.tool === 'dateAndPriceRange' ||
                       drawing.tool === 'path' ||
                       drawing.tool === 'rectangle' ||
                       drawing.tool === 'fibRetracement' ||
@@ -1476,7 +1531,9 @@ export const DrawingToolSettingsModal: React.FC = () => {
                         ? 'Edges'
                         : drawing.tool === 'vline'
                           ? 'Show Time Label'
-                          : 'Show Price Label'}
+                          : drawing.tool === 'crossLine'
+                            ? 'Show Price & Time Labels'
+                            : 'Show Price Label'}
                     </span>
                     <input
                       type="checkbox"
@@ -1532,8 +1589,13 @@ export const DrawingToolSettingsModal: React.FC = () => {
                 {(drawing.tool === 'trendline' ||
                   drawing.tool === 'ray' ||
                   drawing.tool === 'hray' ||
+                  drawing.tool === 'infoLine' ||
+                  drawing.tool === 'trendAngle' ||
                   drawing.tool === 'measure' ||
                   drawing.tool === 'dateRange' ||
+                  drawing.tool === 'dateAndPriceRange' ||
+                  drawing.tool === 'forecast' ||
+                  drawing.tool === 'projection' ||
                   drawing.tool === 'fibRetracement' ||
                   drawing.tool === 'path' ||
                   isPatternTool) && (
@@ -1670,6 +1732,7 @@ export const DrawingToolSettingsModal: React.FC = () => {
                 drawing.tool === 'priceLabel' ||
                 drawing.tool === 'flagMark' ||
                 drawing.tool === 'hray' ||
+                drawing.tool === 'crossLine' ||
                 drawing.tool === 'arrowMarkUp' ||
                 drawing.tool === 'arrowMarkDown') &&
                 drawing.points[0] && (
@@ -1706,6 +1769,10 @@ export const DrawingToolSettingsModal: React.FC = () => {
 
               {(drawing.tool === 'trendline' ||
                 drawing.tool === 'ray' ||
+                drawing.tool === 'extendedLine' ||
+                drawing.tool === 'infoLine' ||
+                drawing.tool === 'trendAngle' ||
+                drawing.tool === 'parallelChannel' ||
                 drawing.tool === 'arrow' ||
                 drawing.tool === 'arrowMarker' ||
                 drawing.tool === 'note' ||
@@ -1713,6 +1780,10 @@ export const DrawingToolSettingsModal: React.FC = () => {
                 drawing.tool === 'callout' ||
                 drawing.tool === 'measure' ||
                 drawing.tool === 'dateRange' ||
+                drawing.tool === 'dateAndPriceRange' ||
+                drawing.tool === 'forecast' ||
+                drawing.tool === 'barsPattern' ||
+                drawing.tool === 'projection' ||
                 drawing.tool === 'fibRetracement' ||
                 drawing.tool === 'trendFibExtension' ||
                 drawing.tool === 'fibChannel' ||
@@ -1736,7 +1807,8 @@ export const DrawingToolSettingsModal: React.FC = () => {
                     drawing.tool === 'path' ||
                     drawing.tool === 'polyline' ||
                     drawing.tool === 'curve' ||
-                    drawing.tool === 'doubleCurve'
+                    drawing.tool === 'doubleCurve' ||
+                    drawing.tool === 'barsPattern'
                       ? drawing.points
                       : fixedCnt !== null
                         ? drawing.points.slice(0, fixedCnt)

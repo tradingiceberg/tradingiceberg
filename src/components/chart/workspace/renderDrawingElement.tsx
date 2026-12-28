@@ -3,7 +3,9 @@ import {
   computeStrokeDashArray,
   getDefaultDrawingStyleForTool,
   hexToRgba,
+  isLinesChannelsTool,
   isPatternWaveCycleTool,
+  isPredictionMeasurementTool,
   isShapeArrowBrushTool,
   isTextAnnotationTool,
   resolveDrawingFontStack,
@@ -11,6 +13,7 @@ import {
 import type { DrawingRenderInput, DrawingRenderContext, DrawingRenderFrame } from './drawingRenderTypes';
 import { renderBasicDrawing } from './renderBasicDrawings';
 import { renderFibGannDrawing } from './renderFibGannDrawings';
+import { renderLinesAndPredictionDrawing } from './renderLinesAndPredictionDrawings';
 import { renderPatternWaveDrawing } from './renderPatternWaveDrawings';
 import { renderShapeArrowDrawing } from './renderShapeArrowDrawings';
 import { renderTextAnnotationDrawing } from './renderTextAnnotationDrawings';
@@ -231,11 +234,17 @@ export function renderDrawingElement(
           p0 = { x: x0, y: y0 };
         } else if (
           drawing.tool === 'vline' ||
+          drawing.tool === 'crossLine' ||
           drawing.tool === 'fibTimeZone' ||
           drawing.tool === 'cyclicLines'
         ) {
           p0 = { x: x0, y: 0 };
         }
+      } else if (y0 !== null && Number.isFinite(y0) && drawing.tool === 'crossLine') {
+        p0 = { x: Math.round(w * 0.5), y: y0 };
+      } else if (drawing.tool === 'barsPattern' && drawing.points.length >= 3) {
+        // Keep projected Bars Pattern visible even when historical source candles scroll off-screen
+        p0 = controller.pointToCoordinate(drawing.points[2].timeSec, drawing.points[2].price);
       }
     }
     if (!p0) return null;
@@ -456,6 +465,9 @@ export function renderDrawingElement(
   }
   if (isTextAnnotationTool(drawing.tool)) {
     return renderTextAnnotationDrawing(drawing, isDraft, ctx, frame);
+  }
+  if (isLinesChannelsTool(drawing.tool) || isPredictionMeasurementTool(drawing.tool)) {
+    return renderLinesAndPredictionDrawing(drawing, isDraft, ctx, frame);
   }
   return renderBasicDrawing(drawing, isDraft, ctx, frame);
 }

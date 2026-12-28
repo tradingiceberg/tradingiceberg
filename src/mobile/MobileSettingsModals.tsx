@@ -180,6 +180,11 @@ export const MobileDrawingSettingsModal: React.FC<{
     drawing.tool === 'triangle' ||
     drawing.tool === 'arc' ||
     drawing.tool === 'curve' ||
+    drawing.tool === 'parallelChannel' ||
+    drawing.tool === 'dateAndPriceRange' ||
+    drawing.tool === 'forecast' ||
+    drawing.tool === 'barsPattern' ||
+    drawing.tool === 'projection' ||
     drawing.tool === 'anchoredText' ||
     drawing.tool === 'note' ||
     drawing.tool === 'priceNote' ||
@@ -201,6 +206,10 @@ export const MobileDrawingSettingsModal: React.FC<{
     drawing.tool === 'trendline' ||
     drawing.tool === 'ray' ||
     drawing.tool === 'hray' ||
+    drawing.tool === 'extendedLine' ||
+    drawing.tool === 'infoLine' ||
+    drawing.tool === 'trendAngle' ||
+    drawing.tool === 'parallelChannel' ||
     drawing.tool === 'arrow' ||
     drawing.tool === 'headAndShoulders' ||
     drawing.tool === 'fibRetracement' ||
@@ -216,6 +225,13 @@ export const MobileDrawingSettingsModal: React.FC<{
     drawing.tool === 'comment' ||
     drawing.tool === 'priceLabel' ||
     drawing.tool === 'flagMark' ||
+    drawing.tool === 'parallelChannel' ||
+    drawing.tool === 'infoLine' ||
+    drawing.tool === 'trendAngle' ||
+    drawing.tool === 'crossLine' ||
+    drawing.tool === 'dateAndPriceRange' ||
+    drawing.tool === 'forecast' ||
+    drawing.tool === 'projection' ||
     drawing.tool === 'rectangle' ||
     drawing.tool === 'rotatedRectangle' ||
     drawing.tool === 'circle' ||
