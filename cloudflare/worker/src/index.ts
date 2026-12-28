@@ -108,6 +108,7 @@ import {
   connectUserBroker,
   disconnectUserBroker,
   fetchPersonalBrokerNseBulkQuotes,
+  fetchPersonalBrokerNseCandles,
   fetchPersonalBrokerNseQuote,
   isValidIndianBrokerId,
   listTopBrokerRequests,
@@ -1220,6 +1221,42 @@ export async function handleWorkerRequest(
             {
               'Cache-Control': 'private, no-store, max-age=0',
               'X-OHLC-Cache': 'PERSONAL_CTRADER',
+            },
+          );
+        }
+      }
+
+      if (
+        upperProv === 'FYERS' ||
+        upperProv === 'NSE' ||
+        upperProv === 'BSE' ||
+        upperProv === 'MCX'
+      ) {
+        const personalIndian = await fetchPersonalBrokerNseCandles(
+          env,
+          claims.sub,
+          { symbol, timeframe, limit, endTimeMs },
+          fetchFn,
+        );
+        if (personalIndian && personalIndian.candles.length > 0) {
+          return jsonResponse(
+            {
+              ok: true,
+              provider: 'FYERS',
+              symbol: personalIndian.symbol,
+              timeframe,
+              align: alignMode,
+              window: endTimeMs ? 'history' : 'personal_indian',
+              endTimeMs: endTimeMs ?? null,
+              source: personalIndian.source,
+              count: personalIndian.candles.length,
+              candles: personalIndian.candles,
+            },
+            200,
+            cors,
+            {
+              'Cache-Control': 'private, no-store, max-age=0',
+              'X-OHLC-Cache': 'PERSONAL_INDIAN_BROKER',
             },
           );
         }

@@ -49,6 +49,7 @@ import {
   invalidateMt5ChartFeedCache,
   sharedMt5ChartStream,
 } from '../../services/mt5/mt5ChartStream';
+import { isSimulationModeActive } from '../../services/simulationFeedEngine';
 import {
   brokerPurposeAllowsTrading,
   saveBrokerPurpose,
@@ -468,6 +469,13 @@ export const Mt5BridgePanel: React.FC<Mt5BridgePanelProps> = ({
           return;
         }
       }
+      if (isSimulationModeActive()) {
+        setFeedback({
+          ok: false,
+          text: 'Simulation Mode uses synthetic prices — real MT5 orders are blocked. Exit Simulation Mode first.',
+        });
+        return;
+      }
       if (transport === 'local' && window.insiderview?.tradingBroker?.placeOrder) {
         const res = await window.insiderview.tradingBroker.placeOrder({
           broker: 'EXNESS',
@@ -516,6 +524,13 @@ export const Mt5BridgePanel: React.FC<Mt5BridgePanelProps> = ({
 
   const handleClosePosition = async (ticket: string) => {
     if (!canTradeLive) return;
+    if (isSimulationModeActive()) {
+      setFeedback({
+        ok: false,
+        text: 'Simulation Mode uses synthetic prices — closing real MT5 positions is blocked. Exit Simulation Mode first.',
+      });
+      return;
+    }
     setBusy(true);
     setFeedback(null);
     try {
@@ -543,6 +558,13 @@ export const Mt5BridgePanel: React.FC<Mt5BridgePanelProps> = ({
 
   const handleQuickClearSlTp = async (ticket: string, sl: number | null, tp: number | null) => {
     if (!canTradeLive) return;
+    if (isSimulationModeActive()) {
+      setFeedback({
+        ok: false,
+        text: 'Simulation Mode uses synthetic prices — modifying real MT5 SL/TP is blocked. Exit Simulation Mode first.',
+      });
+      return;
+    }
     setBusy(true);
     setFeedback(null);
     try {
@@ -563,6 +585,13 @@ export const Mt5BridgePanel: React.FC<Mt5BridgePanelProps> = ({
 
   const handleCancelOrder = async (ticket: string) => {
     if (!canTradeLive) return;
+    if (isSimulationModeActive()) {
+      setFeedback({
+        ok: false,
+        text: 'Simulation Mode uses synthetic prices — cancelling real MT5 orders is blocked. Exit Simulation Mode first.',
+      });
+      return;
+    }
     setBusy(true);
     setFeedback(null);
     try {

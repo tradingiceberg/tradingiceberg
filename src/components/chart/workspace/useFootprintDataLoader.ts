@@ -5,6 +5,7 @@ import {
   historicalDataManager,
 } from '../../../services/historical-data-manager';
 import { backendClient } from '../../../services/backend-client';
+import { isSimulationModeActive } from '../../../services/simulationFeedEngine';
 import { useAppStore } from '../../../store/useAppStore';
 import type {
   FootprintAvailability,
@@ -63,6 +64,7 @@ export function useFootprintDataLoader(params: UseFootprintDataLoaderParams): vo
   } = params;
 
   const [initialFpLoadSeq, setInitialFpLoadSeq] = useState(0);
+  const providerConfigVersion = useAppStore((s) => s.providerConfigVersion);
 
   // 2c. Load persisted + in-memory Footprint clusters whenever Footprint overlay or Delta Profile is active
   useEffect(() => {
@@ -84,7 +86,7 @@ export function useFootprintDataLoader(params: UseFootprintDataLoaderParams): vo
     ) {
       return;
     }
-    if (connectionState !== 'CONNECTED') {
+    if (!isSimulationModeActive() && connectionState !== 'CONNECTED') {
       return;
     }
     let cancelled = false;
@@ -240,6 +242,7 @@ export function useFootprintDataLoader(params: UseFootprintDataLoaderParams): vo
     activeTimeframe,
     activeInstrument?.productType,
     connectionState,
+    providerConfigVersion,
     hasDeltaProfileTool,
     orderflowMarkersSettings.divergenceMarkersEnabled,
     orderflowMarkersSettings.hvnProfileEnabled,
@@ -256,7 +259,7 @@ export function useFootprintDataLoader(params: UseFootprintDataLoaderParams): vo
   );
   const lastTailHydrateKeyRef = useRef<string>('');
   useEffect(() => {
-    if (!isFootprintActive || isReplayActive || connectionState !== 'CONNECTED' || latestChartBarOpenMs <= 0) return;
+    if (!isFootprintActive || isReplayActive || (!isSimulationModeActive() && connectionState !== 'CONNECTED') || latestChartBarOpenMs <= 0) return;
     if (footprintCandlesMapRef.current.has(latestChartBarOpenMs)) return;
     if (footprintCandlesSortedRef.current.length === 0) return;
 
@@ -335,6 +338,7 @@ export function useFootprintDataLoader(params: UseFootprintDataLoaderParams): vo
     isReplayActive,
     initialFpLoadSeq,
     connectionState,
+    providerConfigVersion,
     effectiveInstrumentId,
     selectedSymbol,
     activeTimeframe,

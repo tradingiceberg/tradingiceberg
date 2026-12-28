@@ -52,6 +52,11 @@ import {
   mirrorWhalesToCloudArchive,
 } from './cloudTickArchiveClient';
 import {
+  isSimulationModeActive,
+  sharedSimulationFeedEngine,
+} from './simulationFeedEngine';
+import { isInstrumentAuthorizedForData } from './byoFeedPolicy';
+import {
   DEFAULT_WORKSPACE_LAYOUT,
   persistUiSessionSnapshot,
   sanitizeChartTemplates,
@@ -415,6 +420,86 @@ export class BackendCommunicationClient {
     const isChartSeriesQuery =
       !isRangeQuery && !params.bypassCache && (params.limit ?? 350) >= 50;
     const identityKey = (params.instrumentId || params.symbol).trim().toUpperCase();
+    if (isSimulationModeActive()) {
+      // For Tick timeframes (1T..1000T) in Simulation Mode, seed tickAggregator so live trade ticks stay continuous!
+      if (isTickTimeframe(params.timeframe)) {
+        if (params.forceRefresh || params.bypassCache || tickAggregator.isSeriesStale(identityKey, params.timeframe, 30_000)) {
+          tickAggregator.reset(identityKey, params.timeframe);
+        }
+        let tickCandles = tickAggregator.getCandles(identityKey, params.timeframe);
+        if (tickCandles.length === 0) {
+          const targetTicks = parseTickCount(params.timeframe) ?? 100;
+          if (targetTicks <= 10) {
+            const recentTrades = sharedSimulationFeedEngine.getTimeSales({
+              instrumentId: params.instrumentId || identityKey,
+              symbol: params.symbol,
+              limit: 250,
+            }).trades;
+            if (recentTrades.length >= Math.max(15, targetTicks * 12)) {
+              tickAggregator.seedFromTrades(
+                identityKey,
+                params.timeframe,
+                recentTrades.map((tr) => ({
+                  price: tr.price,
+                  quantity: tr.quantity,
+                  timestampMs: tr.timestampMs,
+                  side: tr.aggressorSide === 'BUY' || tr.aggressorSide === 'SELL' ? tr.aggressorSide : 'UNKNOWN',
+                })),
+                { symbol: params.symbol, instrumentId: identityKey },
+                { forceReset: true },
+              );
+              tickCandles = tickAggregator.getCandles(identityKey, params.timeframe);
+            }
+          }
+          if (tickCandles.length === 0) {
+            const base1m = sharedSimulationFeedEngine.getHistoricalCandles({
+              instrumentId: params.instrumentId || identityKey,
+              symbol: params.symbol,
+              timeframe: '1m',
+              limit: Math.max(240, params.limit ?? 240),
+            }).candles;
+            if (base1m.length > 0) {
+              tickAggregator.seedFromCandles(
+                identityKey,
+                params.timeframe,
+                base1m,
+                { symbol: params.symbol, instrumentId: identityKey },
+                { forceReset: true },
+              );
+              tickCandles = tickAggregator.getCandles(identityKey, params.timeframe);
+            }
+          }
+        }
+        return {
+          instrumentId: identityKey,
+          symbol: params.symbol.toUpperCase(),
+          timeframe: params.timeframe,
+          count: tickCandles.length,
+          candles: tickCandles,
+          gaps: [],
+          hasMoreBefore: false,
+          perf: { path: 'CACHE_HIT', cacheMs: 0, reconcileMs: 0, networkMs: 0, totalMs: 0 },
+        };
+      }
+      const simRes = sharedSimulationFeedEngine.getHistoricalCandles({
+        instrumentId: params.instrumentId || identityKey,
+        symbol: params.symbol,
+        timeframe: params.timeframe,
+        limit: params.limit,
+        startTimeMs: params.startTimeMs,
+        endTimeMs: params.endTimeMs,
+      });
+      return {
+        ...simRes,
+        perf: {
+          path: 'CACHE_HIT',
+          cacheMs: 0,
+          reconcileMs: 0,
+          networkMs: 0,
+          totalMs: 0,
+        },
+      };
+    }
     const key = this.getCacheKey(identityKey, params.timeframe);
     if (isChartSeriesQuery && !isTickTimeframe(params.timeframe) && this.seriesCache.has(key)) {
       const entry = this.seriesCache.get(key)!;
@@ -573,6 +658,17 @@ export class BackendCommunicationClient {
       const optProvider = resolveOptionChartProvider(params.symbol, identityKey);
       const isIndianOpt = optProvider === 'FYERS';
       const isCoinDcxOpt = optProvider === 'COINDCX';
+      if (!isInstrumentAuthorizedForData(identityKey, params.symbol, optProvider)) {
+        return {
+          instrumentId: identityKey,
+          symbol: params.symbol.toUpperCase(),
+          timeframe: params.timeframe,
+          count: 0,
+          candles: [],
+          gaps: [],
+          hasMoreBefore: false,
+        };
+      }
 
       // 1a. For Indian NSE/BSE options, try genuine FYERS historical OHLCV candles first when available
       if (isIndianOpt && window.insiderview?.candles) {
@@ -724,6 +820,19 @@ export class BackendCommunicationClient {
         }
       }
 
+      // Strict BYO Compliance: never synthesize fake option bars on a live chart when real underlying candles are missing
+      if (!underlyingCandles || underlyingCandles.length === 0) {
+        return {
+          instrumentId: identityKey,
+          symbol: params.symbol.toUpperCase(),
+          timeframe: params.timeframe,
+          count: 0,
+          candles: [],
+          gaps: [],
+          hasMoreBefore: false,
+        };
+      }
+
       const snapshots = useAppStore.getState().tickerSnapshots;
       const symUpper = params.symbol.toUpperCase();
       const optSnap =
@@ -748,7 +857,7 @@ export class BackendCommunicationClient {
         ? generatedOptionCandles.map((c) => ({
             ...c,
             instrumentId: identityKey.startsWith('COINDCX:') ? identityKey : `COINDCX:OPTIONS:${symUpper}`,
-            source: underlyingCandles && underlyingCandles.length > 0 ? 'COINDCX_OPTION_DERIVED' : 'COINDCX_OPTION_SYNTHETIC',
+            source: 'COINDCX_OPTION_DERIVED',
           }))
         : generatedOptionCandles;
 
@@ -939,6 +1048,7 @@ export class BackendCommunicationClient {
     const resp = await window.insiderview.candles.get(reqPayload);
 
     if (
+      !isSimulationModeActive() &&
       isChartSeriesQuery &&
       Array.isArray(resp.candles) &&
       resp.candles.length > 0 &&
@@ -1437,6 +1547,18 @@ export class BackendCommunicationClient {
     reason?: string;
   }): Promise<Record<string, unknown>> {
     const identityKey = (params.instrumentId || params.symbol).trim().toUpperCase();
+    if (isSimulationModeActive()) {
+      const simSub = sharedSimulationFeedEngine.acquireStream({
+        instrumentId: identityKey,
+        symbol: params.symbol,
+        timeframe: params.timeframe,
+        ownerId: params.ownerId,
+      });
+      return {
+        ...simSub,
+        channelName: 'simulation_synthetic',
+      };
+    }
     if (isIndianCloudEligibleInstrument(identityKey, params.symbol)) {
       const cached = this.seriesCache.get(this.getCacheKey(identityKey, params.timeframe));
       const seedCandle =
@@ -1527,11 +1649,13 @@ export class BackendCommunicationClient {
     timeframe?: Timeframe;
     ownerId?: string;
   }): Promise<Record<string, unknown>> {
+    sharedSimulationFeedEngine.releaseStream(params.instrumentId, params.timeframe, params.ownerId);
     sharedIndianCloudChartStream.stopStream(params.instrumentId, params.timeframe, params.ownerId);
     sharedMt5ChartStream.stopStream(params.instrumentId, params.timeframe, params.ownerId);
     sharedCTraderChartStream.stopStream(params.instrumentId, params.timeframe, params.ownerId);
+    // Always release real Electron/Web stream leases even when entering Simulation Mode so zero real sockets stay open!
     if (!window.insiderview?.stream) {
-      return { status: 'UNAVAILABLE' };
+      return { status: isSimulationModeActive() ? 'UNSUBSCRIBED' : 'UNAVAILABLE' };
     }
     return window.insiderview.stream.unsubscribe(params);
   }
@@ -1541,6 +1665,11 @@ export class BackendCommunicationClient {
     instrumentId?: string;
     timeframe?: Timeframe;
   }): Promise<Record<string, unknown>> {
+    const simReleased = sharedSimulationFeedEngine.releaseOwner(
+      params.ownerId,
+      params.instrumentId,
+      params.timeframe,
+    );
     const indReleased = sharedIndianCloudChartStream.releaseOwner(
       params.ownerId,
       params.instrumentId,
@@ -1556,7 +1685,7 @@ export class BackendCommunicationClient {
       params.instrumentId,
       params.timeframe,
     );
-    const localReleased = Array.from(new Set([...indReleased, ...mt5Released, ...ctReleased]));
+    const localReleased = Array.from(new Set([...simReleased, ...indReleased, ...mt5Released, ...ctReleased]));
     if (!window.insiderview?.stream?.releaseOwner) {
       return { status: localReleased.length > 0 ? 'RELEASED' : 'UNAVAILABLE', releasedKeys: localReleased };
     }
@@ -1606,6 +1735,9 @@ export class BackendCommunicationClient {
     startTimeMs?: number;
     endTimeMs?: number;
   }): Promise<FootprintQueryResponse> {
+    if (isSimulationModeActive()) {
+      return sharedSimulationFeedEngine.getFootprintClusters(params);
+    }
     const fallbackId = (params.instrumentId || params.symbol).trim().toUpperCase();
     let localRes: FootprintQueryResponse | null = null;
     if (window.insiderview?.footprint) {
@@ -1751,6 +1883,9 @@ export class BackendCommunicationClient {
     startTimeMs?: number;
     endTimeMs?: number;
   }): Promise<FootprintQueryResponse> {
+    if (isSimulationModeActive()) {
+      return sharedSimulationFeedEngine.getFootprintClusters(params);
+    }
     const fallbackId = (params.instrumentId || params.symbol).trim().toUpperCase();
     if (!window.insiderview?.footprint?.getInner) {
       return {
@@ -1797,7 +1932,7 @@ export class BackendCommunicationClient {
     startTimeMs?: number;
     endTimeMs?: number;
   }): Promise<Record<string, unknown>> {
-    if (!window.insiderview?.volumeProfile?.get) {
+    if (isSimulationModeActive() || !window.insiderview?.volumeProfile?.get) {
       return {
         instrumentId: (params.instrumentId || params.symbol).trim().toUpperCase(),
         symbol: params.symbol.toUpperCase(),
@@ -1813,6 +1948,9 @@ export class BackendCommunicationClient {
     symbol: string;
     timeframe: Timeframe;
   }): Promise<FootprintLatestResponse> {
+    if (isSimulationModeActive()) {
+      return sharedSimulationFeedEngine.getLatestFootprint(params);
+    }
     const fallbackId = (params.instrumentId || params.symbol).trim().toUpperCase();
     if (!window.insiderview?.footprint) {
       return {
@@ -1838,6 +1976,9 @@ export class BackendCommunicationClient {
     startTimeMs?: number;
     endTimeMs?: number;
   }): Promise<FootprintAvailability> {
+    if (isSimulationModeActive()) {
+      return sharedSimulationFeedEngine.getFootprintAvailability(params);
+    }
     const fallbackId = (params.instrumentId || params.symbol).trim().toUpperCase();
     if (!window.insiderview?.footprint) {
       return {
@@ -1868,14 +2009,16 @@ export class BackendCommunicationClient {
     ticksPerRow?: number;
     limit?: number;
   }): Promise<Record<string, unknown>> {
-    if (!window.insiderview?.deltaProfile) {
+    if (isSimulationModeActive() || !window.insiderview?.deltaProfile) {
       return {
         instrumentId: params.instrumentId,
         symbol: params.symbol,
         timeframe: params.timeframe,
         hasData: false,
         dataCoverageStatus: 'UNAVAILABLE',
-        limitation: 'Electron delta-profile bridge is unavailable.',
+        limitation: isSimulationModeActive()
+          ? 'Delta Profile derives directly from live synthetic Footprint clusters in Simulation Mode.'
+          : 'Electron delta-profile bridge is unavailable.',
         rows: [],
       };
     }
@@ -1889,6 +2032,9 @@ export class BackendCommunicationClient {
     aggregationStep?: number;
     forceRefresh?: boolean;
   }): Promise<OrderBookSnapshotView> {
+    if (isSimulationModeActive()) {
+      return sharedSimulationFeedEngine.getOrderBook(params);
+    }
     const fallbackId = (params.instrumentId || params.symbol).trim().toUpperCase();
     if (!window.insiderview?.orderbook) {
       return {
@@ -1928,6 +2074,9 @@ export class BackendCommunicationClient {
     depth?: number;
     aggregationStep?: number;
   }): Promise<OrderBookSnapshotView> {
+    if (isSimulationModeActive()) {
+      return sharedSimulationFeedEngine.getOrderBook(params);
+    }
     if (!window.insiderview?.orderbook) {
       return this.fetchOrderBook(params);
     }
@@ -1941,6 +2090,9 @@ export class BackendCommunicationClient {
     sampleIntervalMs?: number;
     limit?: number;
   }): Promise<OrderBookHistorySnapshot[]> {
+    if (isSimulationModeActive()) {
+      return sharedSimulationFeedEngine.getOrderBookHistory(params);
+    }
     if (!window.insiderview?.orderbook?.history) return [];
     return window.insiderview.orderbook.history(params);
   }
@@ -1953,6 +2105,9 @@ export class BackendCommunicationClient {
     startTimeMs?: number;
     endTimeMs?: number;
   }): Promise<TimeSalesResponse> {
+    if (isSimulationModeActive()) {
+      return sharedSimulationFeedEngine.getTimeSales(params);
+    }
     const fallbackId = (params.instrumentId || params.symbol).trim().toUpperCase();
     if (!window.insiderview?.timesales) {
       return {
@@ -1993,6 +2148,9 @@ export class BackendCommunicationClient {
       thresholdUsed?: number;
     }>;
   }> {
+    if (isSimulationModeActive()) {
+      return sharedSimulationFeedEngine.getLargeOrders(filter);
+    }
     let localEvents: Array<{
       eventId: string;
       instrumentId: string;
@@ -2176,6 +2334,32 @@ export class BackendCommunicationClient {
       provider = 'COINDCX';
     }
     const passedSpot = params.spotPrice ?? params.spot_price;
+    if (isSimulationModeActive()) {
+      const simSpot = sharedSimulationFeedEngine.getSyntheticQuote(underlying, underlying).lastPrice;
+      return {
+        underlying,
+        provider,
+        spotPrice: typeof passedSpot === 'number' && passedSpot > 0 ? passedSpot : simSpot,
+        spotChange24hPct: 0,
+        status: 'UNAVAILABLE',
+        statusReason: 'Option Chain requires a connected broker — exit Simulation Mode and connect FYERS/CoinDCX.',
+        coverageStatus: 'UNAVAILABLE',
+        availableExpiries: [],
+        availableExpiriesMeta: [],
+        selectedExpiry: '',
+        dte: 0,
+        strikes: [],
+        totalCallOi: 0,
+        totalPutOi: 0,
+        pcrRatio: 0,
+        maxPainStrike: null,
+        updatedAtMs: Date.now(),
+        source: 'SIMULATION_SYNTHETIC',
+        dataProvenance: 'UNAVAILABLE',
+        isStale: false,
+      };
+    }
+
     const dedupKey = `${provider}::${underlying}::${params.expiry || ''}`;
     const existingFlight = this.inFlightOptionChains.get(dedupKey);
     if (existingFlight) {
@@ -2251,6 +2435,40 @@ export class BackendCommunicationClient {
       }
     >
   > {
+    if (isSimulationModeActive()) {
+      const out: Record<
+        string,
+        {
+          key: string;
+          instrumentId: string;
+          symbol: string;
+          lastPrice: number;
+          changeAbs: number;
+          changePercent: number;
+          volume: number;
+          source: string;
+          updatedAtMs: number;
+        }
+      > = {};
+      for (const raw of symbols ?? []) {
+        const clean = String(raw || '').trim();
+        if (!clean) continue;
+        const q = sharedSimulationFeedEngine.getSyntheticQuote(clean, clean);
+        const symPart = clean.split(':').pop() || clean;
+        out[clean] = {
+          key: clean,
+          instrumentId: clean,
+          symbol: symPart.toUpperCase(),
+          lastPrice: q.lastPrice,
+          changeAbs: q.changeAbs ?? 0,
+          changePercent: q.changePercent,
+          volume: q.volume,
+          source: 'SIMULATION_SYNTHETIC',
+          updatedAtMs: q.updatedAtMs,
+        };
+      }
+      return out;
+    }
     try {
       if (window.insiderview?.quotes?.batch) {
         const res = await window.insiderview.quotes.batch({ symbols });

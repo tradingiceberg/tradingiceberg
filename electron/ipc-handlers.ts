@@ -2595,7 +2595,9 @@ export function registerIpcHandlers(
     'trading-broker:save-credentials',
     async (_event, params: { broker: string; payload: Record<string, unknown> }) => {
       const broker = parseTradingBroker(params?.broker);
-      return getTradingBrokerManager().saveCredentials(broker, params?.payload || {});
+      const res = await getTradingBrokerManager().saveCredentials(broker, params?.payload || {});
+      supervisor.notifyBrokerAuthChanged();
+      return res;
     },
   );
 
@@ -2612,25 +2614,31 @@ export function registerIpcHandlers(
       },
     ) => {
       const broker = parseTradingBroker(params?.broker);
-      return getTradingBrokerManager().startOAuthLogin(broker, {
+      const res = await getTradingBrokerManager().startOAuthLogin(broker, {
         ...(params?.appId !== undefined ? { appId: params.appId } : {}),
         ...(params?.appSecret !== undefined ? { appSecret: params.appSecret } : {}),
         ...(params?.redirectUri !== undefined ? { redirectUri: params.redirectUri } : {}),
         ...(params?.partnerLoginUrl !== undefined ? { partnerLoginUrl: params.partnerLoginUrl } : {}),
       });
+      supervisor.notifyBrokerAuthChanged();
+      return res;
     },
   );
 
   handleSecure('trading-broker:verify-connection', async (_event, params: { broker: string }) => {
     const broker = parseTradingBroker(params?.broker);
-    return getTradingBrokerManager().verifyConnection(broker);
+    const res = await getTradingBrokerManager().verifyConnection(broker);
+    supervisor.notifyBrokerAuthChanged();
+    return res;
   });
 
   handleSecure(
     'trading-broker:disconnect-account',
     async (_event, params: { broker: string; wipeSecrets?: boolean }) => {
       const broker = parseTradingBroker(params?.broker);
-      return getTradingBrokerManager().disconnectAccount(broker, Boolean(params?.wipeSecrets));
+      const res = await getTradingBrokerManager().disconnectAccount(broker, Boolean(params?.wipeSecrets));
+      supervisor.notifyBrokerAuthChanged();
+      return res;
     },
   );
 

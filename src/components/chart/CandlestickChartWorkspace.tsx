@@ -45,6 +45,7 @@ import {
   type DateRangePresetId,
 } from '../../chart-engine/date-range-presets';
 import { backendClient } from '../../services/backend-client';
+import { isSimulationModeActive } from '../../services/simulationFeedEngine';
 import { isSameInstrumentId } from '../../services/cloudSyncClient';
 import { computeThirtyDayBarBudget, historicalDataManager } from '../../services/historical-data-manager';
 import { resolveExchangeIanaTimezone } from '../../utils/timezones';
@@ -1874,14 +1875,15 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
   // 2. Request initial bounded window from HistoricalDataManager when instrument/timeframe/connection changes
   useEffect(() => {
     let isCancelled = false;
-    if (!window.insiderview?.candles || connectionState !== 'CONNECTED') {
+    const simActive = isSimulationModeActive();
+    if (!simActive && (!window.insiderview?.candles || connectionState !== 'CONNECTED')) {
       return;
     }
 
-    const reqSeriesKey = historicalDataManager.makeSeriesKey(
+    const reqSeriesKey = `${historicalDataManager.makeSeriesKey(
       effectiveInstrumentId || selectedSymbol,
       activeTimeframe,
-    );
+    )}::${simActive ? 'SIM' : 'LIVE'}`;
     activeSeriesKeyRef.current = reqSeriesKey;
     setIsLoadingOlderHistory(false);
 
@@ -1962,7 +1964,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
     // Overlap WS subscription with initial historical load (eliminates serial waterfall).
     // Tick timeframes (1T..1000T) subscribe to the underlying 1m/trade feed so live ticks flow cleanly.
     const streamTimeframe: Timeframe = isTickTimeframe(activeTimeframe) ? '1m' : activeTimeframe;
-    if (window.insiderview?.stream) {
+    if (simActive || window.insiderview?.stream) {
       void backendClient
         .subscribeStream({
           instrumentId: effectiveInstrumentId,
@@ -2115,7 +2117,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       switchAbort.abort();
       void backendClient.cancelPendingCandleLoads(ownerId);
       void backendClient.flushPendingLogicalRange();
-      if (window.insiderview?.stream) {
+      if (simActive || window.insiderview?.stream) {
         void backendClient
           .unsubscribeStream({
             instrumentId: targetIdentifier,
@@ -2239,7 +2241,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
     if (!hasVisiblePeriodSeparatorTier || isReplayActive) return;
     if (isDailyActiveTimeframe) return;
     if (!latestPeriodSignature) return;
-    if (!window.insiderview?.candles || connectionState !== 'CONNECTED') return;
+    if (!isSimulationModeActive() && (!window.insiderview?.candles || connectionState !== 'CONNECTED')) return;
 
     let isCancelled = false;
     const targetSymbol = selectedSymbol;
@@ -2462,8 +2464,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
     // Never paginate/overwrite historical candles from live cache while Bar Replay is active!
     if (
       useAppStore.getState().isReplayActive ||
-      !window.insiderview?.candles ||
-      connectionState !== 'CONNECTED' ||
+      (!isSimulationModeActive() && (!window.insiderview?.candles || connectionState !== 'CONNECTED')) ||
       isLoadingCandlesRef.current
     ) {
       return;
@@ -2474,7 +2475,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
     if (!visibleRange) return;
 
     const identity = effectiveInstrumentId || selectedSymbol;
-    const expectedKey = historicalDataManager.makeSeriesKey(identity, activeTimeframe);
+    const expectedKey = activeSeriesKeyRef.current;
 
     // 1. Independent Footprint zoom-out backfill: even if OHLC candles already cover the visible
     // range, ensure Footprint clusters load whenever the user zooms/scrolls left past loaded FP bars.
@@ -2753,8 +2754,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
 
     if (
       !usesLogicalOrderflowTimeMap(activeChartType) ||
-      !window.insiderview?.candles ||
-      connectionState !== 'CONNECTED' ||
+      (!isSimulationModeActive() && (!window.insiderview?.candles || connectionState !== 'CONNECTED')) ||
       isLoadingCandlesRef.current
     ) {
       return;
@@ -2782,7 +2782,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       return;
     }
 
-    const expectedKey = historicalDataManager.makeSeriesKey(identity, activeTimeframe);
+    const expectedKey = activeSeriesKeyRef.current;
     let cancelled = false;
     setIsLoadingOlderHistory(true);
     void historicalDataManager

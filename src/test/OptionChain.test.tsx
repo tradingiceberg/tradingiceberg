@@ -2636,14 +2636,38 @@ describe('OI-05: Full Options Chain Coverage & Dynamic Discovery', () => {
     expect(useAppStore.getState().selectedSymbol).toBe('BTC-23NOV26-61000-C');
     expect(useAppStore.getState().selectedInstrumentId).toBe('OPTION:BTC-23NOV26-61000-C');
 
-    // Verify option candles generation
-    const candleResp = await backendClient.fetchCandles({
-      symbol: 'BTC-23NOV26-61000-C',
-      instrumentId: 'OPTION:BTC-23NOV26-61000-C',
-      timeframe: '1m',
-    });
-    expect(candleResp.candles.length).toBeGreaterThan(0);
-    expect(candleResp.candles[0].symbol).toBe('BTC-23NOV26-61000-C');
+    // Verify option candles generation when CoinDCX BYO feed is authorized and underlying bars exist
+    const { setDesktopBrokerAuthSnapshot } = await import('../services/byoFeedPolicy');
+    const origBridge = (window as unknown as { insiderview?: unknown }).insiderview;
+    const nowMs = Date.now();
+    setDesktopBrokerAuthSnapshot({ coindcx: true });
+    (window as unknown as { insiderview: unknown }).insiderview = {
+      candles: {
+        get: vi.fn().mockResolvedValue({
+          candles: Array.from({ length: 12 }, (_, idx) => ({
+            openTimeMs: nowMs - (12 - idx) * 60_000,
+            open: 61_000 + idx * 15,
+            high: 61_040 + idx * 15,
+            low: 60_980 + idx * 15,
+            close: 61_020 + idx * 15,
+            volume: 25,
+          })),
+        }),
+      },
+    };
+    try {
+      const candleResp = await backendClient.fetchCandles({
+        symbol: 'BTC-23NOV26-61000-C',
+        instrumentId: 'OPTION:BTC-23NOV26-61000-C',
+        timeframe: '1m',
+        bypassCache: true,
+      });
+      expect(candleResp.candles.length).toBeGreaterThan(0);
+      expect(candleResp.candles[0].symbol).toBe('BTC-23NOV26-61000-C');
+    } finally {
+      setDesktopBrokerAuthSnapshot({ coindcx: false });
+      (window as unknown as { insiderview?: unknown }).insiderview = origBridge;
+    }
   });
 
   it('maps option contracts to COINDCX exchange and renders Option Premium Chart view in OptionChainModal', async () => {

@@ -4,6 +4,7 @@
  */
 
 import { sharedCloudSyncClient } from './cloudSyncClient';
+import { isSimulationModeActive } from './simulationFeedEngine';
 import type {
   CoinDcxInstrumentSpec,
   CoinDcxMarginCurrency,
@@ -158,7 +159,8 @@ export interface CoinDcxPlaceOrderResponse {
     | 'AMBIGUOUS_TIMEOUT'
     | 'AUTH_EXPIRED'
     | 'VALIDATION_ERROR'
-    | 'BROKER_REJECTED';
+    | 'BROKER_REJECTED'
+    | 'SIMULATION_MODE_LIVE_BLOCKED';
   ambiguous?: boolean;
   reauthRequired?: boolean;
   orderId?: string;
@@ -538,6 +540,13 @@ export async function submitCoinDcxLiveOrder(
   order: CoinDcxPlaceOrderRequest,
   extraHeaders?: Record<string, string>,
 ): Promise<CoinDcxPlaceOrderResponse> {
+  if (isSimulationModeActive()) {
+    return {
+      ok: false,
+      code: 'SIMULATION_MODE_LIVE_BLOCKED',
+      error: 'Simulation Mode uses synthetic prices — real CoinDCX orders are blocked. Exit Simulation Mode to trade live.',
+    };
+  }
   const lockKey = buildCoinDcxOrderLockKey(order);
   const nowMs = Date.now();
   if (COINDCX_IN_FLIGHT_ORDERS.has(lockKey)) {
@@ -644,6 +653,13 @@ export async function exitCoinDcxLivePosition(
   message?: string;
   error?: string;
 }> {
+  if (isSimulationModeActive()) {
+    return {
+      ok: false,
+      code: 'SIMULATION_MODE_LIVE_BLOCKED',
+      error: 'Simulation Mode uses synthetic prices — real CoinDCX position exits are blocked. Exit Simulation Mode first.',
+    };
+  }
   const cleanId = String(positionId || '').trim();
   if (!cleanId) {
     return { ok: false, code: 'VALIDATION_ERROR', error: 'Position ID is required.' };
@@ -715,6 +731,13 @@ export async function updateCoinDcxLivePositionTpSl(
   message?: string;
   error?: string;
 }> {
+  if (isSimulationModeActive()) {
+    return {
+      ok: false,
+      code: 'SIMULATION_MODE_LIVE_BLOCKED',
+      error: 'Simulation Mode uses synthetic prices — real CoinDCX TP/SL updates are blocked. Exit Simulation Mode first.',
+    };
+  }
   const lockKey = `${params.positionId}::${params.slPrice ?? ''}::${params.tpPrice ?? ''}`;
   if (COINDCX_IN_FLIGHT_TPSL.has(lockKey)) {
     return {
@@ -784,6 +807,13 @@ export async function cancelCoinDcxLiveOrderRequest(
   message?: string;
   error?: string;
 }> {
+  if (isSimulationModeActive()) {
+    return {
+      ok: false,
+      code: 'SIMULATION_MODE_LIVE_BLOCKED',
+      error: 'Simulation Mode uses synthetic prices — real CoinDCX order cancellations are blocked. Exit Simulation Mode first.',
+    };
+  }
   const cleanId = String(params.orderId || '').trim();
   if (!cleanId) {
     return { ok: false, code: 'VALIDATION_ERROR', error: 'Order ID is required to cancel.' };

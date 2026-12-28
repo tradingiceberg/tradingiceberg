@@ -291,6 +291,8 @@ describe('Options Subsystem Audit Regression Tests', () => {
         backendClient as unknown as { fetchDeribitOptionCandles: (...args: unknown[]) => Promise<unknown> },
         'fetchDeribitOptionCandles',
       );
+      const { setDesktopBrokerAuthSnapshot } = await import('../services/byoFeedPolicy');
+      setDesktopBrokerAuthSnapshot({ coindcx: true });
       (window as unknown as { insiderview: unknown }).insiderview = {
         candles: { get: getCandlesMock },
       };
@@ -316,6 +318,7 @@ describe('Options Subsystem Audit Regression Tests', () => {
         expect(res.candles[0].instrumentId).toBe(cdxId);
         expect(res.candles[0].source).toBe('COINDCX_OPTION_DERIVED');
       } finally {
+        setDesktopBrokerAuthSnapshot({ coindcx: false });
         deribitSpy.mockRestore();
         (window as unknown as { insiderview?: unknown }).insiderview = origBridge;
       }

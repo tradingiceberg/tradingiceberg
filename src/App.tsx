@@ -6,7 +6,9 @@ import { PanelErrorBoundary } from './components/layout/PanelErrorBoundary';
 import { StartupSplash } from './components/startup/StartupSplash';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 import { backendClient } from './services/backend-client';
-import { setDesktopBrokerAuthSnapshot } from './services/byoFeedPolicy';
+import { setDesktopBrokerAuthSnapshot, subscribeByoAuthPolicy } from './services/byoFeedPolicy';
+import { sharedCloudBrokerSyncManager } from './services/trading/cloudBrokerSyncManager';
+import { isSimulationModeActive } from './services/simulationFeedEngine';
 import { historicalDataManager } from './services/historical-data-manager';
 import { rendererFrameCapController } from './utils/frameRateLimiter';
 import { persistUiSessionSnapshot, useAppStore } from './store/useAppStore';
@@ -511,7 +513,7 @@ const AppContent: React.FC = () => {
   const providerConfigVersion = useAppStore((s) => s.providerConfigVersion);
   const tradingBrokerVaultVersion = useAppStore((s) => s.tradingBrokerVaultVersion);
 
-  // Hydrate Desktop Electron personal broker connection state into BYO Feed Policy
+  // Hydrate Desktop Electron + Cloud personal broker connection state into BYO Feed Policy
   useEffect(() => {
     if (authState !== 'AUTHENTICATED') {
       setDesktopBrokerAuthSnapshot({
@@ -523,10 +525,16 @@ const AppContent: React.FC = () => {
       });
       return;
     }
+    const isTestEnv =
+      typeof process !== 'undefined' &&
+      (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test');
+    if (!isTestEnv) {
+      void sharedCloudBrokerSyncManager.refresh({ force: true });
+    }
     const bridge = typeof window !== 'undefined' ? window.insiderview : undefined;
     if (!bridge || bridge.__isWebRuntime) return;
     let cancelled = false;
-    void (async () => {
+    const syncDesktopAuth = async () => {
       const [fyersCfg, exnessCfg, accounts, mt5Stat] = await Promise.all([
         bridge.fyers?.getConfig?.().catch(() => null),
         bridge.exness?.getConfig?.().catch(() => null),
@@ -539,13 +547,49 @@ const AppContent: React.FC = () => {
         fyers: Boolean(fyersCfg?.hasSession || accounts?.FYERS?.connected),
         coindcx: Boolean(accounts?.COINDCX?.connected || accounts?.COINDCX?.hasApiCredentials),
         mt5Local: Boolean(mt5Obj?.running && mt5Obj?.eaOnline),
-        exnessGateway: Boolean(exnessCfg?.restBaseUrl && exnessCfg?.isReady),
+        exnessGateway: Boolean(exnessCfg?.hasApiKey && exnessCfg?.hasApiSecret && exnessCfg?.restBaseUrl && exnessCfg?.isReady),
       });
-    })();
+    };
+    void syncDesktopAuth();
+    // Lightweight heartbeat check for Local MT5 EA online/offline transitions when Broker Hub is closed
+    const mt5HeartbeatTimer = !isTestEnv
+      ? window.setInterval(() => {
+          if (typeof document !== 'undefined' && document.hidden) return;
+          void bridge.mt5Bridge
+            ?.getStatus?.()
+            .then((mt5Stat) => {
+              if (cancelled) return;
+              const mt5Obj = mt5Stat as { running?: boolean; eaOnline?: boolean } | null | undefined;
+              setDesktopBrokerAuthSnapshot({
+                mt5Local: Boolean(mt5Obj?.running && mt5Obj?.eaOnline),
+              });
+            })
+            .catch(() => {});
+        }, 12_000)
+      : null;
     return () => {
       cancelled = true;
+      if (mt5HeartbeatTimer !== null) window.clearInterval(mt5HeartbeatTimer);
     };
   }, [authState, providerConfigVersion, tradingBrokerVaultVersion]);
+
+  // Whenever BYO broker authorization changes (connect or disconnect), refresh chart candles automatically
+  useEffect(() => {
+    let bumpTimer: ReturnType<typeof setTimeout> | null = null;
+    const unsub = subscribeByoAuthPolicy(() => {
+      if (isSimulationModeActive()) return;
+      if (bumpTimer) clearTimeout(bumpTimer);
+      bumpTimer = setTimeout(() => {
+        bumpTimer = null;
+        backendClient.invalidateCache();
+        useAppStore.getState().bumpProviderConfigVersion();
+      }, 60);
+    });
+    return () => {
+      unsub();
+      if (bumpTimer) clearTimeout(bumpTimer);
+    };
+  }, []);
 
   // Defer updater metadata + GitHub check until after user authenticates (zero network contention on Login screen)
   useEffect(() => {

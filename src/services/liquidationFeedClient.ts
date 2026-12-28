@@ -13,7 +13,8 @@ import {
   type LiquidationEvent,
 } from '../chart-engine/heatmap-ribbon';
 import { extractCryptoBaseForMultiVenue } from './multiVenueDepthClient';
-import { isFamilyAuthorizedForData } from './byoFeedPolicy';
+import { isFamilyAuthorizedForData, subscribeByoAuthPolicy } from './byoFeedPolicy';
+import { isSimulationModeActive, subscribeSimulationMode } from './simulationFeedEngine';
 
 const STORAGE_PREFIX = 'insiderview:liq_clusters:v1:';
 const MAX_BACKOFF_MS = 30_000;
@@ -174,6 +175,33 @@ interface BaseAssetLiqChannel {
 class LiquidationFeedClient {
   private channels = new Map<string, BaseAssetLiqChannel>();
 
+  constructor() {
+    const enforceAuthOrSimTeardown = () => {
+      if (isSimulationModeActive() || !isFamilyAuthorizedForData('BINANCE')) {
+        this.channels.forEach((ch) => {
+          if (ch.reconnectTimer != null && typeof window !== 'undefined') {
+            window.clearTimeout(ch.reconnectTimer);
+            ch.reconnectTimer = null;
+          }
+          if (ch.ws) {
+            try {
+              ch.ws.onopen = null;
+              ch.ws.onmessage = null;
+              ch.ws.onerror = null;
+              ch.ws.onclose = null;
+              ch.ws.close();
+            } catch {
+              // ignore
+            }
+            ch.ws = null;
+          }
+        });
+      }
+    };
+    subscribeByoAuthPolicy(enforceAuthOrSimTeardown);
+    subscribeSimulationMode(enforceAuthOrSimTeardown);
+  }
+
   public subscribe(
     params: { instrumentId?: string; symbol?: string; dataProvider?: string },
     listener: LiquidationListener,
@@ -284,8 +312,9 @@ class LiquidationFeedClient {
   }
 
   private connectWebSocket(channel: BaseAssetLiqChannel): void {
-    // Strict BYO-Broker Mode: never open unauthenticated public Binance Futures @forceOrder WebSocket.
-    if (!isFamilyAuthorizedForData('BINANCE')) return;
+    // Strict BYO-Broker Mode & Simulation Isolation: never open Binance Futures @forceOrder WS
+    // when Binance is unauthorized OR while zero-network Simulation Mode is active.
+    if (isSimulationModeActive() || !isFamilyAuthorizedForData('BINANCE')) return;
     if (channel.closed || typeof WebSocket === 'undefined') return;
     if (typeof document !== 'undefined' && document.hidden) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;

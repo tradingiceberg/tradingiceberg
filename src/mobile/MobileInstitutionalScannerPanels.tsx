@@ -361,6 +361,11 @@ export const MobileInstitutionalScannerPanels: React.FC<{
     const url = `${baseUrl}${requestPath}${bypassCache ? '&refresh=true' : ''}`;
     fetch(url, { headers: { Accept: 'application/json' }, signal: controller.signal })
       .then(async (res) => {
+        if (res.status === 410 || res.status === 403) {
+          throw new Error(
+            'Connect your own Indian broker in Broker Hub to unlock NSE institutional scanner data.',
+          );
+        }
         if (!res.ok) throw new Error(`Scanner feed returned HTTP ${res.status}`);
         return res.json();
       })

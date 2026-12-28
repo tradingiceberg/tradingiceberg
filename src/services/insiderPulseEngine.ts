@@ -21,7 +21,8 @@
  */
 
 import { backendClient } from './backend-client';
-import { isFamilyAuthorizedForData } from './byoFeedPolicy';
+import { isFamilyAuthorizedForData, subscribeByoAuthPolicy } from './byoFeedPolicy';
+import { isSimulationModeActive, subscribeSimulationMode } from './simulationFeedEngine';
 import { useAppStore } from '../store/useAppStore';
 import type { Instrument, InstrumentTickerSnapshot } from '../types/market';
 
@@ -855,7 +856,52 @@ class InsiderPulseEngine {
     );
   }
 
+  private authPolicyUnsub: (() => void) | null = null;
+  private simModeUnsub: (() => void) | null = null;
+
+  private teardownBinanceSocketOnly(): void {
+    this.clearConnectTimeout();
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.ws) {
+      try {
+        this.ws.onopen = null;
+        this.ws.onmessage = null;
+        this.ws.onerror = null;
+        this.ws.onclose = null;
+        this.ws.close();
+      } catch {
+        // ignore
+      }
+      this.ws = null;
+    }
+  }
+
   private start(): void {
+    if (!this.authPolicyUnsub) {
+      this.authPolicyUnsub = subscribeByoAuthPolicy(() => {
+        if (!isFamilyAuthorizedForData('BINANCE')) {
+          this.teardownBinanceSocketOnly();
+          this.status = 'IDLE';
+          this.invalidateAndNotify(true);
+        } else if (this.listeners.size > 0 && !this.paused && !isSimulationModeActive() && !this.ws) {
+          this.connectBinanceWs();
+        }
+      });
+    }
+    if (!this.simModeUnsub) {
+      this.simModeUnsub = subscribeSimulationMode((simOn) => {
+        if (simOn) {
+          this.teardownBinanceSocketOnly();
+          this.status = 'IDLE';
+          this.invalidateAndNotify(true);
+        } else if (this.listeners.size > 0 && !this.paused && isFamilyAuthorizedForData('BINANCE') && !this.ws) {
+          this.connectBinanceWs();
+        }
+      });
+    }
     // 1. Observe live Forex / NSE ticker & active candle updates from the store
     if (!this.storeUnsub) {
       let prevSnaps = useAppStore.getState().tickerSnapshots;
@@ -958,7 +1004,7 @@ class InsiderPulseEngine {
     // 3. Lightweight background quote poller strictly when the user has a connected BYO broker
     if (!this.quotePollTimer && typeof backendClient.fetchLiveQuotes === 'function') {
       const pollFxNse = () => {
-        if (this.paused || this.listeners.size === 0) return;
+        if (this.paused || this.listeners.size === 0 || isSimulationModeActive()) return;
         if (typeof document !== 'undefined' && document.hidden) return;
         if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
         if (!isFamilyAuthorizedForData('INDIAN') && !isFamilyAuthorizedForData('FOREX')) return;
@@ -1006,8 +1052,9 @@ class InsiderPulseEngine {
   }
 
   private connectBinanceWs(): void {
-    // Strict BYO-Broker Mode: never open unauthenticated public Binance WebSockets.
-    if (!isFamilyAuthorizedForData('BINANCE')) {
+    // Strict BYO-Broker Mode & Simulation Isolation: never open Binance WS unauthorized or during Simulation Mode.
+    if (isSimulationModeActive() || !isFamilyAuthorizedForData('BINANCE')) {
+      this.teardownBinanceSocketOnly();
       this.status = 'IDLE';
       this.invalidateAndNotify(true);
       return;

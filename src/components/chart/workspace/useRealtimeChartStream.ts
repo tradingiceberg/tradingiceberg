@@ -9,6 +9,11 @@ import { backendClient } from '../../../services/backend-client';
 import { sharedCTraderChartStream } from '../../../services/ctrader/ctraderChartStream';
 import { sharedMt5ChartStream } from '../../../services/mt5/mt5ChartStream';
 import { sharedIndianCloudChartStream } from '../../../services/indian/indianCloudChartStream';
+import {
+  SIMULATION_MODE_SOURCE,
+  isSimulationModeActive,
+  sharedSimulationFeedEngine,
+} from '../../../services/simulationFeedEngine';
 import { CoalescedCandleFlusher, CoalescedQuoteFlusher, liveMarketBus } from '../../../services/live-market-bus';
 import { historicalDataManager } from '../../../services/historical-data-manager';
 import { mergeCandlePreservingRange } from '../../../utils/candle-merge';
@@ -415,14 +420,17 @@ export function useRealtimeChartStream(params: UseRealtimeChartStreamParams): vo
             controllerRef.current?.updateCandle(mergedLiveCandle);
             chartPricePublisherRef.current();
           }
-          liveMarketBus.publishCandle(
-            effectiveInstrumentId || selectedInstrumentId || eventInstId,
-            activeTimeframe,
-            mergedLiveCandle,
-          );
+          if (payload.busPublished !== true) {
+            liveMarketBus.publishCandle(
+              effectiveInstrumentId || selectedInstrumentId || eventInstId,
+              activeTimeframe,
+              mergedLiveCandle,
+            );
+          }
           candleFlusher.enqueue(mergedLiveCandle);
           rendererFrameCapController.recordEventReceived('candle');
           if (
+            payload.source !== SIMULATION_MODE_SOURCE &&
             (isTradeFootprintActive || isOrderflowBarFootprintActiveRef.current) &&
             typeof backendClient.fetchLatestFootprint === 'function'
           ) {
@@ -676,7 +684,7 @@ export function useRealtimeChartStream(params: UseRealtimeChartStreamParams): vo
             const price = Number(p.price ?? p.p);
             const qty = Number(p.qty ?? p.quantity ?? p.q ?? 1);
             const ts = Number(p.timestampMs ?? p.ts ?? Date.now());
-            const rawSide = String(p.side || '').toUpperCase();
+            const rawSide = String(p.side || p.aggressorSide || '').toUpperCase();
             const side: 'BUY' | 'SELL' | 'UNKNOWN' =
               rawSide === 'BUY' || rawSide === 'SELL' ? rawSide : 'UNKNOWN';
             if (Number.isFinite(price) && price > 0) {
@@ -793,7 +801,9 @@ export function useRealtimeChartStream(params: UseRealtimeChartStreamParams): vo
             maxCandles: 500,
           });
           if (merged) {
-            liveMarketBus.publishFootprint(fpEvent);
+            if ((event.payload as Record<string, unknown>)?.busPublished !== true) {
+              liveMarketBus.publishFootprint(fpEvent);
+            }
             if (isOrderflowBarFootprintActiveRef.current) {
               const nowSync = Date.now();
               if (nowSync - lastDerivedFpSyncMsRef.current >= 120) {
@@ -843,10 +853,20 @@ export function useRealtimeChartStream(params: UseRealtimeChartStreamParams): vo
       }
     };
 
-    const unsubscribeBridge = streamApi?.onEvent ? streamApi.onEvent(handleStreamEvent) : () => {};
-    const unsubscribeCTrader = sharedCTraderChartStream.onStreamEvent(handleStreamEvent);
-    const unsubscribeMt5 = sharedMt5ChartStream.onStreamEvent(handleStreamEvent);
-    const unsubscribeIndianCloud = sharedIndianCloudChartStream.onStreamEvent(handleStreamEvent);
+    const handleRealStreamEvent: typeof handleStreamEvent = (event) => {
+      if (isSimulationModeActive()) return;
+      handleStreamEvent(event);
+    };
+    const handleSimStreamEvent: typeof handleStreamEvent = (event) => {
+      if (!isSimulationModeActive()) return;
+      handleStreamEvent(event);
+    };
+
+    const unsubscribeBridge = streamApi?.onEvent ? streamApi.onEvent(handleRealStreamEvent) : () => {};
+    const unsubscribeCTrader = sharedCTraderChartStream.onStreamEvent(handleRealStreamEvent);
+    const unsubscribeMt5 = sharedMt5ChartStream.onStreamEvent(handleRealStreamEvent);
+    const unsubscribeIndianCloud = sharedIndianCloudChartStream.onStreamEvent(handleRealStreamEvent);
+    const unsubscribeSimulation = sharedSimulationFeedEngine.onStreamEvent(handleSimStreamEvent);
 
     return () => {
       isEffectDisposed = true;
@@ -870,6 +890,7 @@ export function useRealtimeChartStream(params: UseRealtimeChartStreamParams): vo
       unsubscribeCTrader();
       unsubscribeMt5();
       unsubscribeIndianCloud();
+      unsubscribeSimulation();
     };
   }, [
     effectiveInstrumentId,

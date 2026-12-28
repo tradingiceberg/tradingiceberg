@@ -1,9 +1,15 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { sharedCloudSyncClient } from '../../services/cloudSyncClient';
 import {
   BYO_BROKER_REQUIRED_MESSAGE,
   isInstrumentAuthorizedForData,
+  subscribeByoAuthPolicy,
 } from '../../services/byoFeedPolicy';
+import {
+  isSimulationModeActive,
+  sharedSimulationFeedEngine,
+  subscribeSimulationMode,
+} from '../../services/simulationFeedEngine';
 import { mergeCandlePreservingRange } from '../../utils/candle-merge';
 import {
   alignMobileCandleBucketOpenMs,
@@ -66,12 +72,26 @@ export function useMobileChartDataStream(params: UseMobileChartDataStreamParams)
 
   const isLightRef = useRef(isLight);
   isLightRef.current = isLight;
+  const [simModeActive, setSimModeActive] = useState<boolean>(() => isSimulationModeActive());
+  const [byoAuthTick, setByoAuthTick] = useState(0);
+
+  useEffect(() => {
+    setSimModeActive(isSimulationModeActive());
+    const unsubSim = subscribeSimulationMode((next) => setSimModeActive(next));
+    const unsubAuth = subscribeByoAuthPolicy(() => setByoAuthTick((v) => v + 1));
+    return () => {
+      unsubSim();
+      unsubAuth();
+    };
+  }, []);
 
   useEffect(() => {
     if (!isAuthenticated || !vaultReady) return;
-    if (!isInstrumentAuthorizedForData(activeSymbol.id, activeSymbol.symbol, activeSymbol.provider)) {
+    if (!simModeActive && !isInstrumentAuthorizedForData(activeSymbol.id, activeSymbol.symbol, activeSymbol.provider)) {
       candlesRef.current = [];
       setCandles([]);
+      controllerRef.current?.setCandles([]);
+      controllerRef.current?.setIndicators([], activeSymbol.provider);
       setLiveActiveQuote(null);
       setLegend(null);
       setHasMoreHistory(false);
@@ -296,6 +316,124 @@ export function useMobileChartDataStream(params: UseMobileChartDataStreamParams)
 
     let gapHealInFlight = false;
     let lastGapHealMs = 0;
+
+    // Zero-network Synthetic Simulation Mode branch (never writes into real IndexedDB cache!)
+    if (simModeActive) {
+      const simOwnerId = `mobile-sim:${seriesKey}`;
+      const simInitial = sharedSimulationFeedEngine.getHistoricalCandles({
+        instrumentId: activeSymbol.id,
+        symbol: activeSymbol.symbol,
+        timeframe,
+        limit: INITIAL_CANDLE_LIMIT,
+      });
+      const initialBars = simInitial.candles;
+      candlesRef.current = [...initialBars];
+      if (initialBars.length > 0) {
+        const tail = initialBars[initialBars.length - 1];
+        paintedOpenTimeMs = tail.openTimeMs;
+        visualClose = tail.close;
+        lastRealPrice = tail.close;
+        prevCloseRef.current = tail.close;
+        setAlertTargetPrice(tail.close.toFixed(activeSymbol.pricePrecision));
+        setLiveActiveQuote({
+          price: tail.close,
+          bid: null,
+          ask: null,
+          changePct: 0,
+        });
+        updateHeaderPriceDom(tail.close, 'flat');
+      }
+      setCandles([...initialBars]);
+      setHasMoreHistory(simInitial.hasMoreBefore);
+      setFeedSource('Simulation · Synthetic');
+      setFeedError(null);
+      setLoadingCandles(false);
+      controllerRef.current?.setCandles(initialBars, {
+        pricePrecision: activeSymbol.pricePrecision,
+        pipSize: activeSymbol.pipSize,
+        chartType: chartTypeRef.current,
+        initialLogicalRange: latestViewportRange(initialBars.length),
+        forceInitialLogicalRange: true,
+      });
+      controllerRef.current?.resetPriceScale();
+      controllerRef.current?.setIndicators(indicatorsRef.current, activeSymbol.provider);
+      hydrateUnlockTimer = window.setTimeout(() => {
+        if (!cancelled && activeSeriesKeyRef.current === seriesKey) {
+          isChartHydratedRef.current = true;
+        }
+      }, 200);
+
+      sharedSimulationFeedEngine.acquireStream({
+        instrumentId: activeSymbol.id,
+        symbol: activeSymbol.symbol,
+        timeframe,
+        ownerId: simOwnerId,
+      });
+
+      const unsubSimEvents = sharedSimulationFeedEngine.onStreamEvent((event) => {
+        if (cancelled || !event?.payload) return;
+        const p = event.payload;
+        const pInst = String(p.instrumentId || '').trim().toUpperCase();
+        if (pInst && pInst !== activeSymbol.id.trim().toUpperCase()) return;
+
+        if (event.type === 'live_quote_update') {
+          const px = Number(p.lastPrice ?? p.price);
+          if (!Number.isFinite(px) || px <= 0) return;
+          const dir: 'up' | 'down' | 'flat' =
+            lastRealPrice === null ? 'flat' : px > lastRealPrice ? 'up' : px < lastRealPrice ? 'down' : 'flat';
+          lastRealPrice = px;
+          updateHeaderPriceDom(px, dir);
+          pendingQuoteTick = {
+            price: px,
+            bid: typeof p.bidPrice === 'number' ? p.bidPrice : null,
+            ask: typeof p.askPrice === 'number' ? p.askPrice : null,
+          };
+          scheduleReactFlush(false);
+          return;
+        }
+
+        if (event.type === 'live_candle_update') {
+          const liveBar = p.candle as CanonicalCandle | undefined;
+          if (!liveBar || String(p.timeframe || '') !== String(timeframe)) return;
+          const curr = candlesRef.current;
+          let mergedLiveBar = liveBar;
+          let isRollover = false;
+          if (curr.length === 0) {
+            candlesRef.current = [liveBar];
+            isRollover = true;
+          } else {
+            const last = curr[curr.length - 1];
+            if (liveBar.openTimeMs < last.openTimeMs) return;
+            if (last.openTimeMs === liveBar.openTimeMs) {
+              mergedLiveBar = mergeCandlePreservingRange(last, liveBar);
+              curr[curr.length - 1] = mergedLiveBar;
+            } else {
+              candlesRef.current = [...curr, liveBar].slice(-MAX_LOADED_CANDLES);
+              isRollover = true;
+            }
+          }
+          scheduleCanvasCandlePaint(mergedLiveBar);
+          pendingReactBar = mergedLiveBar;
+          scheduleReactFlush(isRollover);
+        }
+      });
+
+      return () => {
+        cancelled = true;
+        abortController.abort();
+        backfillAbortRef.current?.abort();
+        backfillAbortRef.current = null;
+        if (hydrateUnlockTimer !== null) window.clearTimeout(hydrateUnlockTimer);
+        if (animRafId !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+          window.cancelAnimationFrame(animRafId);
+        }
+        if (reactSyncTimer !== null && typeof window !== 'undefined') {
+          window.clearTimeout(reactSyncTimer);
+        }
+        unsubSimEvents();
+        sharedSimulationFeedEngine.releaseStream(activeSymbol.id, timeframe, simOwnerId);
+      };
+    }
 
     let stopLive = subscribeMobileLiveCandle(
       activeSymbol,
@@ -595,7 +733,7 @@ export function useMobileChartDataStream(params: UseMobileChartDataStreamParams)
       }
       stopLive();
     };
-  }, [isAuthenticated, vaultReady, activeSymbol.id, activeOptionFyersContract, timeframe, effectiveWorkerUrl, onlineReconnectTick]);
+  }, [isAuthenticated, vaultReady, activeSymbol.id, activeOptionFyersContract, timeframe, effectiveWorkerUrl, onlineReconnectTick, simModeActive, byoAuthTick]);
 
   // Build live snapshot dynamically at push time & run delta Two-Way Cloud Sync across Desktop, Web & Mobile
 }

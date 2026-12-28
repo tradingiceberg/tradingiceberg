@@ -7,11 +7,14 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
+  FlaskConical,
   GripVertical,
   LayoutGrid,
   Lock,
   Minus,
   Pencil,
+  Play,
+  Plug,
   Plus,
   Save,
   Settings,
@@ -20,6 +23,12 @@ import {
   X,
 } from 'lucide-react';
 import { isSameInstrumentId } from '../../services/cloudSyncClient';
+import { BYO_BROKER_REQUIRED_MESSAGE } from '../../services/byoFeedPolicy';
+import {
+  isSimulationModeActive,
+  setSimulationModeActive,
+  subscribeSimulationMode,
+} from '../../services/simulationFeedEngine';
 import {
   computeDefaultOrderPlan,
   formatMobileOrderLotSummary,
@@ -79,6 +88,7 @@ export const MobileChartTopAndDrawingHud: React.FC<{ ctx: MobileAppViewContext }
     applyDrawingBarDragMove,
     handleDeleteIndicator,
     handleToggleIndicatorVisible,
+    handleOpenMobileBrokerHub,
     handlePlacePaperTrade,
     activeCoinDcxLiveMarket,
     isCoinDcxLiveActiveOnChart,
@@ -95,7 +105,13 @@ export const MobileChartTopAndDrawingHud: React.FC<{ ctx: MobileAppViewContext }
   const [templateDropdownOpen, setTemplateDropdownOpen] = useState(false);
   const [saveTplMode, setSaveTplMode] = useState(false);
   const [newTplName, setNewTplName] = useState('');
+  const [simActive, setSimActive] = useState<boolean>(() => isSimulationModeActive());
   const tplInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setSimActive(isSimulationModeActive());
+    return subscribeSimulationMode((next) => setSimActive(next));
+  }, []);
 
   useEffect(() => {
     setWidthDropdownOpen(false);
@@ -200,6 +216,15 @@ export const MobileChartTopAndDrawingHud: React.FC<{ ctx: MobileAppViewContext }
                         data-testid="mobile-coindcx-exec-mode-btn"
                         aria-label="Toggle Paper or Live CoinDCX Trading"
                         onClick={() => {
+                          if (simActive) {
+                            triggerMobileHaptic('medium', hapticsEnabled);
+                            setCoinDcxExecutionMode('PAPER');
+                            showToast(
+                              'Simulation Mode uses synthetic prices — CoinDCX LIVE mode is blocked until you exit Simulation Mode.',
+                              3_600,
+                            );
+                            return;
+                          }
                           triggerMobileHaptic('medium', hapticsEnabled);
                           const next = coinDcxExecutionMode === 'LIVE' ? 'PAPER' : 'LIVE';
                           setCoinDcxExecutionMode(next);
@@ -823,7 +848,215 @@ export const MobileChartTopAndDrawingHud: React.FC<{ ctx: MobileAppViewContext }
               <span>Insiderview</span>
             </div>
 
-            {feedError && isOnline && (
+            {simActive && (
+              <div
+                style={{
+                  position: 'absolute',
+                  top: quickTradeCollapsed ? 10 : 54,
+                  left: 8,
+                  right: 8,
+                  zIndex: 24,
+                  pointerEvents: 'none',
+                  display: 'flex',
+                  justifyContent: 'center',
+                }}
+              >
+                <div
+                  data-testid="mobile-simulation-banner"
+                  role="status"
+                  aria-live="polite"
+                  aria-atomic="true"
+                  style={{
+                    pointerEvents: 'auto',
+                    display: 'inline-flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                    maxWidth: '100%',
+                    padding: '4px 8px 4px 10px',
+                    borderRadius: 12,
+                    backgroundColor: 'rgba(180, 83, 9, 0.94)',
+                    border: '1px solid rgba(251, 191, 36, 0.72)',
+                    boxShadow: '0 4px 14px rgba(0, 0, 0, 0.36)',
+                    color: '#FFFBEB',
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <FlaskConical size={12} color="#FDE68A" aria-hidden="true" style={{ flexShrink: 0 }} />
+                    <span>SIMULATION · Synthetic Data (Not Real Prices)</span>
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <button
+                      type="button"
+                      data-testid="mobile-sim-connect-broker"
+                      onClick={() => handleOpenMobileBrokerHub()}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        minHeight: 28,
+                        padding: '0 9px',
+                        borderRadius: 999,
+                        border: '1px solid rgba(254, 243, 199, 0.55)',
+                        backgroundColor: 'rgba(15, 23, 42, 0.45)',
+                        color: '#FEF3C7',
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <Plug size={11} aria-hidden="true" />
+                      <span>Broker</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="mobile-sim-exit"
+                      aria-label="Exit Simulation Mode"
+                      onClick={() => {
+                        triggerMobileHaptic('light', hapticsEnabled);
+                        setSimulationModeActive(false);
+                      }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 3,
+                        minHeight: 28,
+                        padding: '0 9px',
+                        borderRadius: 999,
+                        border: '1px solid rgba(254, 243, 199, 0.4)',
+                        backgroundColor: 'rgba(120, 53, 15, 0.78)',
+                        color: '#FFFFFF',
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <X size={11} aria-hidden="true" />
+                      <span>Exit</span>
+                    </button>
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {!simActive &&
+              feedError === BYO_BROKER_REQUIRED_MESSAGE &&
+              candles.length === 0 &&
+              !loadingCandles && (
+                <div
+                  data-testid="mobile-byo-onboarding-card"
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    zIndex: 25,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    padding: 18,
+                    pointerEvents: 'none',
+                  }}
+                >
+                  <div
+                    style={{
+                      pointerEvents: 'auto',
+                      width: '100%',
+                      maxWidth: 360,
+                      padding: '18px 16px',
+                      borderRadius: 12,
+                      backgroundColor: P.surface,
+                      border: `1px solid ${P.borderStrong}`,
+                      boxShadow: '0 12px 32px rgba(0, 0, 0, 0.42)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 10,
+                    }}
+                  >
+                    <div
+                      style={{
+                        fontSize: 14,
+                        fontWeight: 700,
+                        color: P.textStrong,
+                      }}
+                    >
+                      Connect Your Broker to Stream Live Data
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 11.5,
+                        lineHeight: 1.5,
+                        color: P.muted,
+                      }}
+                    >
+                      Insiderview streams live prices strictly from your own connected broker (MT5 EA, cTrader Open API, Indian Brokers, or Crypto API Keys).
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, marginTop: 2 }}>
+                      <button
+                        type="button"
+                        data-testid="mobile-cta-connect-broker"
+                        onClick={() => handleOpenMobileBrokerHub()}
+                        style={{
+                          flex: 1,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: 6,
+                          height: 38,
+                          borderRadius: 8,
+                          border: 'none',
+                          backgroundColor: P.accent,
+                          color: '#FFFFFF',
+                          fontSize: 12,
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <Plug size={13} aria-hidden="true" />
+                        <span>Connect Broker</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="mobile-cta-try-simulation"
+                        onClick={() => {
+                          triggerMobileHaptic('medium', hapticsEnabled);
+                          setCoinDcxExecutionMode('PAPER');
+                          setSimulationModeActive(true);
+                          showToast('Simulation Mode started (synthetic local data — not real prices).', 3_000);
+                        }}
+                        style={{
+                          flex: 1,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: 6,
+                          height: 38,
+                          borderRadius: 8,
+                          border: isLight
+                            ? '1px solid rgba(180, 83, 9, 0.55)'
+                            : '1px solid rgba(245, 158, 11, 0.55)',
+                          backgroundColor: isLight
+                            ? 'rgba(245, 158, 11, 0.16)'
+                            : 'rgba(245, 158, 11, 0.14)',
+                          color: isLight ? '#92400E' : '#FCD34D',
+                          fontSize: 12,
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <Play size={12} aria-hidden="true" />
+                        <span>Try Simulation</span>
+                      </button>
+                    </div>
+                    <div style={{ fontSize: 10, color: P.muted, lineHeight: 1.4 }}>
+                      Simulation uses 100% synthetic local data (not real exchange prices) so you can preview charts &amp; Paper Trading immediately.
+                    </div>
+                  </div>
+                </div>
+              )}
+
+            {feedError && feedError !== BYO_BROKER_REQUIRED_MESSAGE && isOnline && (
               <div
                 style={{
                   position: 'absolute',

@@ -2529,6 +2529,35 @@ export class TradingBrokerExecutionManager {
       return null;
     }
   }
+
+  /**
+   * Main-process-only helper exposing a user's Broker-Hub FYERS OAuth/session credentials
+   * so Desktop candles, WS ticks, live quotes, and Option Chain work immediately after
+   * logging into FYERS in Broker Hub without requiring a second login in FyersSettingsModal.
+   */
+  public getFyersVaultCredentialsForFeed(): {
+    appId: string;
+    accessToken: string;
+    secretKey?: string;
+    fyersId?: string;
+  } | null {
+    try {
+      const summary = this.vault.getSafeSummary('FYERS');
+      const rec = this.vault.getRecord('FYERS');
+      const rawAppId = (rec.appId || '').trim().toUpperCase();
+      const appId = rawAppId && !rawAppId.includes('-') ? `${rawAppId}-100` : rawAppId;
+      const accessToken = (rec.accessToken || '').trim();
+      if (!appId || !accessToken) return null;
+      if (!summary.connected && !rec.connectedAt) return null;
+      return {
+        appId,
+        accessToken,
+        secretKey: (rec.appSecret || rec.apiSecret || '').trim() || undefined,
+      };
+    } catch {
+      return null;
+    }
+  }
 }
 
 let sharedBrokerManager: TradingBrokerExecutionManager | null = null;

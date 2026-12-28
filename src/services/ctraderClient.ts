@@ -4,6 +4,10 @@
  */
 
 import type { CTraderConnectionPurpose, CTraderEnvironment } from './ctrader/ctraderProtocol';
+import { isSimulationModeActive } from './simulationFeedEngine';
+
+const SIM_CTRADER_BLOCK_ERR =
+  'Simulation Mode uses synthetic prices — real cTrader live execution is blocked. Exit Simulation Mode to trade live.';
 
 export type CTraderAuthSource = 'app_oauth' | 'byok_oauth' | 'byok_token';
 export type { CTraderConnectionPurpose };
@@ -498,6 +502,7 @@ export async function placeCTraderLiveOrder(
   message?: string;
   error?: string;
 }> {
+  if (isSimulationModeActive()) return { ok: false, error: SIM_CTRADER_BLOCK_ERR };
   try {
     const r = await fetchFn(`${cleanBase(workerUrl)}/api/ctrader/order`, {
       method: 'POST',
@@ -531,6 +536,7 @@ export async function cancelCTraderPendingOrder(
   orderId: string,
   fetchFn: typeof fetch = fetch,
 ): Promise<{ ok: boolean; message?: string; error?: string }> {
+  if (isSimulationModeActive()) return { ok: false, error: SIM_CTRADER_BLOCK_ERR };
   try {
     const r = await fetchFn(
       `${cleanBase(workerUrl)}/api/ctrader/order?orderId=${encodeURIComponent(orderId)}`,
@@ -552,6 +558,7 @@ export async function updateCTraderPositionSlTp(
   payload: { positionId: string; stopLoss?: number | null; takeProfit?: number | null },
   fetchFn: typeof fetch = fetch,
 ): Promise<{ ok: boolean; message?: string; error?: string }> {
+  if (isSimulationModeActive()) return { ok: false, error: SIM_CTRADER_BLOCK_ERR };
   try {
     const r = await fetchFn(`${cleanBase(workerUrl)}/api/ctrader/position/sltp`, {
       method: 'PUT',
@@ -572,6 +579,7 @@ export async function closeCTraderOpenPosition(
   volumeCents?: number,
   fetchFn: typeof fetch = fetch,
 ): Promise<{ ok: boolean; message?: string; error?: string }> {
+  if (isSimulationModeActive()) return { ok: false, error: SIM_CTRADER_BLOCK_ERR };
   try {
     const r = await fetchFn(`${cleanBase(workerUrl)}/api/ctrader/position/close`, {
       method: 'POST',

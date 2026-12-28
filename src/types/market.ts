@@ -2809,7 +2809,8 @@ export type TradingBrokerOrderErrorCode =
   | 'AMBIGUOUS_TIMEOUT'
   | 'AUTH_EXPIRED'
   | 'VALIDATION_ERROR'
-  | 'BROKER_REJECTED';
+  | 'BROKER_REJECTED'
+  | 'SIMULATION_MODE_LIVE_BLOCKED';
 
 export interface TradingBrokerOrderResponse {
   ok: boolean;

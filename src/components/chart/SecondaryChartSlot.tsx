@@ -47,6 +47,10 @@ import { backendClient } from '../../services/backend-client';
 import { sharedCTraderChartStream } from '../../services/ctrader/ctraderChartStream';
 import { sharedMt5ChartStream } from '../../services/mt5/mt5ChartStream';
 import { sharedIndianCloudChartStream } from '../../services/indian/indianCloudChartStream';
+import {
+  isSimulationModeActive,
+  sharedSimulationFeedEngine,
+} from '../../services/simulationFeedEngine';
 import { isSameInstrumentId, matchesInstrumentDrawing } from '../../services/cloudSyncClient';
 import { historicalDataManager } from '../../services/historical-data-manager';
 import { persistChartTabs } from '../../store/storageHelpers';
@@ -410,6 +414,7 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
   const drawings = useAppStore((s) => s.drawings);
   const drawingsHidden = useAppStore((s) => s.drawingsHidden);
   const connectionState = useAppStore((s) => s.connectionState);
+  const providerConfigVersion = useAppStore((s) => s.providerConfigVersion);
   const streamState = useAppStore((s) => s.streamState);
   const isReplayActive = useAppStore((s) => s.isReplayActive);
   const isReplaySelecting = useAppStore((s) => s.isReplaySelecting);
@@ -1094,7 +1099,7 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
           setOverlayTick((t) => (t + 1) % 1_000_000);
         }
       }
-      if (!isMounted || !logicalRange || loadingOlderRef.current || !window.insiderview?.candles) {
+      if (!isMounted || !logicalRange || loadingOlderRef.current || (!isSimulationModeActive() && !window.insiderview?.candles)) {
         return;
       }
       if (useAppStore.getState().isReplayActive) {
@@ -1246,7 +1251,7 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
       seriesRef.current = null;
       lineSeriesRef.current = null;
     };
-  }, [tab.instrumentId, tab.symbol, tab.timeframe, tab.id]);
+  }, [tab.instrumentId, tab.symbol, tab.timeframe, tab.id, providerConfigVersion]);
 
   // Re-render secondary slot series cleanly when chartSettings, resolved exchange timezone, or tab.chartType updates
   useEffect(() => {
@@ -1282,9 +1287,10 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
     }
   }, [chartSettings, slotExchangeIana, tab.chartType, tab.instrumentId, tab.symbol, renderSlotData]);
 
-  // Separate non-exclusive stream lease so backend reconnects re-subscribe without destroying the chart canvas
+  // Separate non-exclusive stream lease so backend reconnects & Simulation Mode toggles re-subscribe cleanly
   useEffect(() => {
-    if (!window.insiderview?.stream) return;
+    const simActive = isSimulationModeActive();
+    if (!simActive && !window.insiderview?.stream) return;
     const ownerId = `chart-slot:${tab.id}`;
     const streamTf: Timeframe = isTickTimeframe(tab.timeframe) ? '1m' : tab.timeframe;
     void backendClient
@@ -1309,7 +1315,7 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
         })
         .catch(() => {});
     };
-  }, [tab.instrumentId, tab.symbol, tab.timeframe, tab.id, connectionState]);
+  }, [tab.instrumentId, tab.symbol, tab.timeframe, tab.id, connectionState, providerConfigVersion]);
 
   // Apply theme palette & price-scale mode changes without tearing down chart controllers or streams
   useEffect(() => {
@@ -1519,7 +1525,7 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
           const price = Number(p.price ?? p.p);
           const qty = Number(p.qty ?? p.quantity ?? p.q ?? 1);
           const ts = Number(p.timestampMs ?? p.ts ?? Date.now());
-          const rawSide = String(p.side || '').toUpperCase();
+          const rawSide = String(p.side || p.aggressorSide || '').toUpperCase();
           const side: 'BUY' | 'SELL' | 'UNKNOWN' =
             rawSide === 'BUY' || rawSide === 'SELL' ? rawSide : 'UNKNOWN';
           if (Number.isFinite(price) && price > 0) {
@@ -1631,12 +1637,22 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
       }
     };
 
+    const handleRealSecondaryEvent: typeof handleSecondaryStreamEvent = (event) => {
+      if (isSimulationModeActive()) return;
+      handleSecondaryStreamEvent(event);
+    };
+    const handleSimSecondaryEvent: typeof handleSecondaryStreamEvent = (event) => {
+      if (!isSimulationModeActive()) return;
+      handleSecondaryStreamEvent(event);
+    };
+
     const unsubscribeBridge = window.insiderview?.stream?.onEvent
-      ? window.insiderview.stream.onEvent(handleSecondaryStreamEvent)
+      ? window.insiderview.stream.onEvent(handleRealSecondaryEvent)
       : () => {};
-    const unsubscribeCTrader = sharedCTraderChartStream.onStreamEvent(handleSecondaryStreamEvent);
-    const unsubscribeMt5 = sharedMt5ChartStream.onStreamEvent(handleSecondaryStreamEvent);
-    const unsubscribeIndianCloud = sharedIndianCloudChartStream.onStreamEvent(handleSecondaryStreamEvent);
+    const unsubscribeCTrader = sharedCTraderChartStream.onStreamEvent(handleRealSecondaryEvent);
+    const unsubscribeMt5 = sharedMt5ChartStream.onStreamEvent(handleRealSecondaryEvent);
+    const unsubscribeIndianCloud = sharedIndianCloudChartStream.onStreamEvent(handleRealSecondaryEvent);
+    const unsubscribeSimulation = sharedSimulationFeedEngine.onStreamEvent(handleSimSecondaryEvent);
 
     return () => {
       cancelled = true;
@@ -1644,8 +1660,9 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
       unsubscribeCTrader();
       unsubscribeMt5();
       unsubscribeIndianCloud();
+      unsubscribeSimulation();
     };
-  }, [tab.instrumentId, tab.symbol, tab.timeframe, tab.id]);
+  }, [tab.instrumentId, tab.symbol, tab.timeframe, tab.id, providerConfigVersion]);
 
   // Synchronized Multi-Chart Bar Replay: strictly cut/step every secondary pane to the active
   // replay timestamp (with zero future-leak HTF synthesis & auto historical backfill on deep jumps),

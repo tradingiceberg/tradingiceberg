@@ -11,6 +11,7 @@ import {
   type PeriodMarketContext,
 } from '../../chart-engine';
 import { backendClient } from '../../services/backend-client';
+import { isSimulationModeActive } from '../../services/simulationFeedEngine';
 import type { AppThemeId, CanonicalCandle, ChartSettings } from '../../types/market';
 import { useControllerViewportSync } from './workspace/useControllerViewportSync';
 import type { PlotBounds } from './workspace/drawingRenderTypes';
@@ -116,7 +117,7 @@ export const HtfCandlesOverlay: React.FC<HtfCandlesOverlayProps> = React.memo(
     const targetTfsKey = targetTfs.join(',');
     useEffect(() => {
       if (!enabled || isReplayActive || targetTfs.length === 0) return;
-      if (!window.insiderview?.candles || connectionState !== 'CONNECTED') return;
+      if (!isSimulationModeActive() && (!window.insiderview?.candles || connectionState !== 'CONNECTED')) return;
 
       let cancelled = false;
       const immediateMap: Partial<Record<HtfCandleTimeframe, CanonicalCandle[]>> = {};

@@ -1597,6 +1597,107 @@ async function getPrimaryConnectedBrokerSession(
   };
 }
 
+export async function fetchPersonalBrokerNseCandles(
+  env: WorkerEnv,
+  userId: string,
+  params: { symbol: string; timeframe: string; limit?: number; endTimeMs?: number },
+  fetchFn: BrokerFetchLike = (input, init) => fetch(input, init),
+): Promise<{
+  candles: Array<{
+    openTimeMs: number;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume: number;
+    isComplete: boolean;
+  }>;
+  source: string;
+  symbol: string;
+} | null> {
+  const session = await getPrimaryConnectedBrokerSession(env, userId);
+  if (!session || session.brokerId !== 'fyers' || !session.apiKey || !session.accessToken) {
+    return null;
+  }
+
+  const tf = String(params.timeframe || '15m').trim();
+  const resMap: Record<string, { resolution: string; sec: number }> = {
+    '1m': { resolution: '1', sec: 60 },
+    '2m': { resolution: '2', sec: 120 },
+    '3m': { resolution: '3', sec: 180 },
+    '5m': { resolution: '5', sec: 300 },
+    '10m': { resolution: '10', sec: 600 },
+    '15m': { resolution: '15', sec: 900 },
+    '30m': { resolution: '30', sec: 1800 },
+    '45m': { resolution: '45', sec: 2700 },
+    '1h': { resolution: '60', sec: 3600 },
+    '2h': { resolution: '120', sec: 7200 },
+    '4h': { resolution: '240', sec: 14400 },
+    '1D': { resolution: 'D', sec: 86400 },
+    '1W': { resolution: 'D', sec: 86400 },
+  };
+  const cfg = resMap[tf] ?? resMap[tf.toLowerCase()] ?? { resolution: '15', sec: 900 };
+  const limit = Math.max(20, Math.min(1000, Math.floor(params.limit ?? 300)));
+  const toSec = Math.floor((params.endTimeMs && params.endTimeMs > 0 ? params.endTimeMs : Date.now()) / 1000);
+  const maxSpanSec = cfg.resolution === 'D' ? 360 * 86400 : 95 * 86400;
+  const wantSpanSec = Math.min(maxSpanSec, Math.max(cfg.sec * limit * 2, cfg.resolution === 'D' ? 90 * 86400 : 5 * 86400));
+  const fromSec = Math.max(946684800, toSec - wantSpanSec);
+  const fyersSym = resolveFyersSymbolFromCloud(params.symbol);
+
+  const qs = new URLSearchParams({
+    symbol: fyersSym,
+    resolution: cfg.resolution,
+    date_format: '0',
+    range_from: String(fromSec),
+    range_to: String(toSec),
+    cont_flag: '1',
+  });
+
+  const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ac ? setTimeout(() => ac.abort(), 8_500) : null;
+  try {
+    const r = await fetchFn(`https://api-t1.fyers.in/data/history?${qs.toString()}`, {
+      headers: {
+        Accept: 'application/json',
+        Authorization: `${session.apiKey}:${session.accessToken}`,
+      },
+      signal: ac?.signal,
+    });
+    if (!r.ok) return null;
+    const json = (await r.json()) as { s?: string; candles?: unknown[] };
+    if (json?.s !== 'ok' || !Array.isArray(json.candles) || json.candles.length === 0) return null;
+
+    const nowMs = Date.now();
+    const out = json.candles
+      .filter((row): row is [number, number, number, number, number, number] => Array.isArray(row) && row.length >= 6)
+      .map((row) => {
+        const openTimeMs = Number(row[0]) * 1000;
+        return {
+          openTimeMs,
+          open: Number(row[1]),
+          high: Number(row[2]),
+          low: Number(row[3]),
+          close: Number(row[4]),
+          volume: Number(row[5]) || 0,
+          isComplete: openTimeMs + cfg.sec * 1000 <= nowMs,
+        };
+      })
+      .filter((c) => Number.isFinite(c.openTimeMs) && Number.isFinite(c.close) && c.close > 0)
+      .sort((a, b) => a.openTimeMs - b.openTimeMs);
+
+    const sliced = out.length > limit ? out.slice(-limit) : out;
+    return {
+      candles: sliced,
+      source: 'personal_broker:fyers',
+      symbol: params.symbol.trim().toUpperCase(),
+    };
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /**
  * Fetches an NSE live quote directly through the authenticated user's OWN primary
  * connected personal broker session (isolated strictly per user JWT).

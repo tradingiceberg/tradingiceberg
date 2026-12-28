@@ -14,6 +14,7 @@ import {
   brokerPurposeAllowsData,
   getSavedBrokerPurpose,
 } from './trading/brokerConnectionPurpose';
+import { isSimulationModeActive } from './simulationFeedEngine';
 
 export const BYO_BROKER_REQUIRED_CODE = 'BYO_BROKER_REQUIRED';
 export const BYO_BROKER_REQUIRED_MESSAGE =
@@ -218,6 +219,20 @@ export function isInstrumentAuthorizedForData(
   const family = classifyMarketFeedFamily(id, sym, provider);
   if (family === 'UNKNOWN') return false;
   return isFamilyAuthorizedForData(family);
+}
+
+/**
+ * Returns true if the chart canvas can render live data — either from a real connected
+ * BYO broker feed OR because the user explicitly activated zero-network Simulation Mode.
+ * NOTE: Real network adapters must ALWAYS check `isInstrumentAuthorizedForData(...)` directly!
+ */
+export function isChartDataAvailableForInstrument(
+  instrumentId?: string | null,
+  symbol?: string | null,
+  provider?: string | null,
+): boolean {
+  if (isSimulationModeActive()) return true;
+  return isInstrumentAuthorizedForData(instrumentId, symbol, provider);
 }
 
 export function hasAnyConnectedDataBroker(): boolean {

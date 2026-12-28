@@ -3,6 +3,11 @@
  * (HMAC-SHA256 signed via Cloudflare Worker per-user AES-256-GCM Vault).
  */
 
+import { isSimulationModeActive } from './simulationFeedEngine';
+
+const SIM_DELTA_BLOCK_ERR =
+  'Simulation Mode uses synthetic prices — real Delta Exchange execution is blocked. Exit Simulation Mode to trade live.';
+
 export type DeltaEnvironment = 'india' | 'global';
 
 export interface DeltaLiveStatus {
@@ -160,6 +165,7 @@ export async function placeDeltaExchangeOrder(
   },
   fetchFn: typeof fetch = fetch,
 ): Promise<{ ok: boolean; orderId?: string; productId?: number; message?: string; error?: string }> {
+  if (isSimulationModeActive()) return { ok: false, error: SIM_DELTA_BLOCK_ERR };
   try {
     const r = await fetchFn(`${cleanBase(workerUrl)}/api/delta/order`, {
       method: 'POST',
@@ -191,6 +197,7 @@ export async function modifyDeltaExchangeOrder(
   payload: { orderId: string; productId: number; size?: number; limitPrice?: number; stopPrice?: number },
   fetchFn: typeof fetch = fetch,
 ): Promise<{ ok: boolean; orderId?: string; message?: string; error?: string }> {
+  if (isSimulationModeActive()) return { ok: false, error: SIM_DELTA_BLOCK_ERR };
   try {
     const r = await fetchFn(`${cleanBase(workerUrl)}/api/delta/order`, {
       method: 'PUT',
@@ -211,6 +218,7 @@ export async function cancelDeltaExchangeOrder(
   productId: number,
   fetchFn: typeof fetch = fetch,
 ): Promise<{ ok: boolean; message?: string; error?: string }> {
+  if (isSimulationModeActive()) return { ok: false, error: SIM_DELTA_BLOCK_ERR };
   try {
     const r = await fetchFn(
       `${cleanBase(workerUrl)}/api/delta/order?orderId=${encodeURIComponent(orderId)}&productId=${encodeURIComponent(String(productId))}`,

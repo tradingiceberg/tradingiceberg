@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { backendClient } from '../../services/backend-client';
+import { exitSimulationMode } from '../../services/simulationModeController';
 import { useAppStore } from '../../store/useAppStore';
 import type {
   ExnessConfigPayload,
@@ -154,6 +155,9 @@ export const ExnessSettingsModal: React.FC = () => {
       if (updated) {
         setConfigView(updated);
         setTestResult(testRes);
+        exitSimulationMode();
+        backendClient.invalidateCache();
+        useAppStore.getState().bumpProviderConfigVersion();
         try {
           await backendClient.refreshInstruments();
         } catch (refreshErr) {
@@ -188,6 +192,8 @@ export const ExnessSettingsModal: React.FC = () => {
         setRestBaseUrl('');
         setWsUrl('');
         setSymbolSuffix('');
+        backendClient.invalidateCache();
+        useAppStore.getState().bumpProviderConfigVersion();
         setTestResult({
           success: false,
           state: 'DISCONNECTED',

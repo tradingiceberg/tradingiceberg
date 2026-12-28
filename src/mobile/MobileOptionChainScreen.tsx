@@ -504,6 +504,7 @@ async function fetchOptionChainFromWorker(params: {
       ...(params.forceLive ? { cache: 'no-store' as RequestCache } : {}),
       signal: controller.signal,
     });
+    // Strict BYO-Broker Mode: production Worker returns HTTP 410/403 when retired or unauthorized
     if (!res.ok) return null;
     const data = (await res.json()) as MobileOptionChainSnapshot;
     if (data && typeof data === 'object' && Array.isArray(data.strikes)) {

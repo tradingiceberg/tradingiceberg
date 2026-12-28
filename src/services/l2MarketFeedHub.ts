@@ -17,6 +17,11 @@ import { backendClient } from './backend-client';
 import { isSameInstrumentId } from './cloudSyncClient';
 import { liquidationFeedClient } from './liquidationFeedClient';
 import {
+  isSimulationModeActive,
+  sharedSimulationFeedEngine,
+  subscribeSimulationMode,
+} from './simulationFeedEngine';
+import {
   extractCryptoBaseForMultiVenue,
   fetchMultiVenueWideBook,
 } from './multiVenueDepthClient';
@@ -391,6 +396,38 @@ export function buildAggregatedOrderBookView(
 class L2MarketFeedHub {
   private channels = new Map<string, InstrumentChannel>();
   private nextSubId = 1;
+  private modeEpoch = 0;
+
+  constructor() {
+    subscribeSimulationMode(() => {
+      this.modeEpoch += 1;
+      this.channels.forEach((channel) => {
+        channel.latestBook = null;
+        channel.latestRadarFrame = null;
+        channel.latestWideBook = null;
+        channel.liquidationClusters = [];
+        channel.trades = [];
+        channel.tradeKeySet.clear();
+        channel.tradesAvailable = null;
+        channel.tradesUnavailableReason = null;
+        channel.lastPushBookMs = 0;
+        channel.lastPushTradeMs = 0;
+        channel.lastPollBookMs = 0;
+        channel.lastPollTradeMs = 0;
+        channel.lastPollWideBookMs = 0;
+        channel.engine.reset();
+        channel.ribbonRecorder.reset();
+        this.syncChannelLeases(channel);
+        this.syncLiquidationFeed(channel);
+        this.notifySubscribers(channel);
+        const { needRibbonHistory } = this.getChannelNeeds(channel);
+        if (needRibbonHistory) {
+          void this.ensureRibbonHistorySeeded(channel);
+        }
+        void this.pollChannel(channel, true);
+      });
+    });
+  }
 
   public subscribe(options: L2HubSubscriptionOptions, listener: L2HubListener): () => void {
     const key = normalizeChannelKey(options.instrumentId, options.symbol);
@@ -524,7 +561,7 @@ class L2MarketFeedHub {
       dataProvider: options.dataProvider,
     });
     try {
-      if (typeof window !== 'undefined' && window.sessionStorage) {
+      if (!isSimulationModeActive() && typeof window !== 'undefined' && window.sessionStorage) {
         const storageKey = `${RIBBON_STORAGE_PREFIX}${key}`;
         const raw = window.sessionStorage.getItem(storageKey);
         const restored = deserializeRibbonColumns(raw);
@@ -574,9 +611,12 @@ class L2MarketFeedHub {
       updatedAtMs: 0,
     };
 
-    // Single shared Electron/Web push listener for BOTH live_orderbook_update and live_trade_update
-    if (typeof window !== 'undefined' && window.insiderview?.stream?.onEvent) {
-      channel.unsubscribeStream = window.insiderview.stream.onEvent((event) => {
+    // Single shared Electron/Web + Simulation push listener for BOTH live_orderbook_update and live_trade_update
+    const handleStreamPush = (event: {
+      type: string;
+      timestampMs?: number;
+      payload?: Record<string, unknown>;
+    }) => {
         if (useAppStore.getState().isReplayActive || !event?.payload) return;
         const p = event.payload as Record<string, unknown>;
         const pInst = String(p.instrumentId || p.symbol || '');
@@ -646,7 +686,7 @@ class L2MarketFeedHub {
             aggressorSide,
             isOutOfOrder: false,
             isDelayed: false,
-            source: 'STREAM',
+            source: String(p.source || 'STREAM'),
           };
           channel.lastPushTradeMs = nowMs;
           channel.tradesAvailable = true;
@@ -659,8 +699,22 @@ class L2MarketFeedHub {
             this.notifySubscribers(channel);
           }
         }
-      });
-    }
+    };
+    const unsubBridge =
+      typeof window !== 'undefined' && window.insiderview?.stream?.onEvent
+        ? window.insiderview.stream.onEvent((event) => {
+            if (isSimulationModeActive()) return;
+            handleStreamPush(event);
+          })
+        : () => {};
+    const unsubSim = sharedSimulationFeedEngine.onStreamEvent((event) => {
+      if (!isSimulationModeActive()) return;
+      handleStreamPush(event);
+    });
+    channel.unsubscribeStream = () => {
+      unsubBridge();
+      unsubSim();
+    };
 
     if (typeof document !== 'undefined') {
       channel.visibilityHandler = () => {
@@ -706,7 +760,8 @@ class L2MarketFeedHub {
 
   private syncLiquidationFeed(channel: InstrumentChannel, onSyncEmit?: () => void): void {
     const { needLiquidations } = this.getChannelNeeds(channel);
-    if (needLiquidations && channel.wideBookSupported) {
+    // Strict Simulation Isolation: never open real Binance @forceOrder WS during Simulation Mode!
+    if (!isSimulationModeActive() && needLiquidations && channel.wideBookSupported) {
       if (!channel.unsubscribeLiquidations) {
         let inSyncSubscribe = true;
         channel.unsubscribeLiquidations = liquidationFeedClient.subscribe(
@@ -734,10 +789,14 @@ class L2MarketFeedHub {
 
   private async ensureRibbonHistorySeeded(channel: InstrumentChannel): Promise<void> {
     if (channel.ribbonRecorder.hasSeededFromDb() || channel.inFlightRibbonSeed) return;
-    if (typeof window === 'undefined' || !window.insiderview?.orderbook?.history) {
+    if (
+      !isSimulationModeActive() &&
+      (typeof window === 'undefined' || !window.insiderview?.orderbook?.history)
+    ) {
       channel.ribbonRecorder.markSeededFromDb();
       return;
     }
+    const epochAtStart = this.modeEpoch;
     channel.inFlightRibbonSeed = true;
     try {
       const nowMs = Date.now();
@@ -748,7 +807,7 @@ class L2MarketFeedHub {
         sampleIntervalMs: 20_000,
         limit: 720,
       });
-      if (!this.channels.has(channel.key)) return;
+      if (!this.channels.has(channel.key) || this.modeEpoch !== epochAtStart) return;
       if (Array.isArray(history) && history.length > 0) {
         const merged = channel.ribbonRecorder.seedFromHistorySnapshots(history, 20_000, Date.now());
         if (merged) {
@@ -767,6 +826,7 @@ class L2MarketFeedHub {
   }
 
   private persistRibbonThrottled(channel: InstrumentChannel, force = false): void {
+    if (isSimulationModeActive()) return;
     try {
       if (typeof window === 'undefined' || !window.sessionStorage) return;
       const now = Date.now();
@@ -785,9 +845,35 @@ class L2MarketFeedHub {
 
   private syncChannelLeases(channel: InstrumentChannel): void {
     const stream = typeof window !== 'undefined' ? window.insiderview?.stream : undefined;
-    if (!stream?.subscribe) return;
-
     const { needBook, needTrades } = this.getChannelNeeds(channel);
+
+    // Strict Simulation Isolation: tear down any real broker leases and acquire/release a local sim lease instead!
+    if (isSimulationModeActive()) {
+      if (stream?.releaseOwner) {
+        if (channel.hasLeasedBook) {
+          channel.hasLeasedBook = false;
+          void stream.releaseOwner({ ownerId: `${channel.ownerId}:depth` }).catch(() => {});
+        }
+        if (channel.hasLeasedTrades) {
+          channel.hasLeasedTrades = false;
+          void stream.releaseOwner({ ownerId: `${channel.ownerId}:trades` }).catch(() => {});
+        }
+      }
+      if (needBook || needTrades) {
+        sharedSimulationFeedEngine.acquireStream({
+          instrumentId: channel.instrumentId,
+          symbol: channel.symbol,
+          timeframe: (channel.timeframe || '1m') as import('../types/market').Timeframe,
+          ownerId: `${channel.ownerId}:sim`,
+        });
+      } else {
+        sharedSimulationFeedEngine.releaseOwner(`${channel.ownerId}:sim`);
+      }
+      return;
+    }
+
+    sharedSimulationFeedEngine.releaseOwner(`${channel.ownerId}:sim`);
+    if (!stream?.subscribe) return;
     if (needBook && !channel.hasLeasedBook) {
       channel.hasLeasedBook = true;
       void stream
@@ -857,6 +943,7 @@ class L2MarketFeedHub {
         void stream.releaseOwner({ ownerId: `${channel.ownerId}:trades` }).catch(() => {});
       }
     }
+    sharedSimulationFeedEngine.releaseOwner(`${channel.ownerId}:sim`);
     channel.engine.reset();
   }
 
@@ -865,6 +952,7 @@ class L2MarketFeedHub {
     if (useAppStore.getState().isReplayActive) return;
     if (!force && typeof document !== 'undefined' && document.hidden) return;
 
+    const epochAtStart = this.modeEpoch;
     const nowMs = Date.now();
     const { needBook, needTrades, needWideBook } = this.getChannelNeeds(channel);
 
@@ -886,6 +974,7 @@ class L2MarketFeedHub {
         nowMs - channel.lastPollBookMs >= PUSH_HEALTHY_HEARTBEAT_MS);
 
     const shouldPollWideBook =
+      !isSimulationModeActive() &&
       needWideBook &&
       channel.wideBookSupported &&
       !channel.inFlightWideBook &&
@@ -974,7 +1063,7 @@ class L2MarketFeedHub {
     }
 
     await Promise.all(tasks);
-    if (!this.channels.has(channel.key)) return;
+    if (!this.channels.has(channel.key) || this.modeEpoch !== epochAtStart) return;
 
     const applyMs = Date.now();
     let changed = false;

@@ -6,6 +6,7 @@ import {
   type RiskManagerState,
 } from '../../utils/smartDomAtm';
 import { getMarketSessionStatus } from '../../utils/marketHours';
+import { isSimulationModeActive } from '../../services/simulationFeedEngine';
 import {
   findBestTickerSnapshot,
   isCandleMatchingChart,
@@ -261,7 +262,7 @@ export const createPaperTradingSlice = (set: StoreSet): PaperTradingSlice => ({
         assetCategory: sessionInst?.assetCategory,
         nowMs: now,
       });
-      const isSessionOpen = prev.isReplayActive || sessionStatus.isOpen;
+      const isSessionOpen = prev.isReplayActive || isSimulationModeActive() || sessionStatus.isOpen;
 
       if (!isSessionOpen && order.type === 'MARKET') {
         const rejectReason =
@@ -632,7 +633,7 @@ export const createPaperTradingSlice = (set: StoreSet): PaperTradingSlice => ({
         assetCategory: inst?.assetCategory,
         nowMs: now,
       });
-      if (!isPosReplay && !closeSessionStatus.isOpen && reason !== 'EXPIRED') {
+      if (!isPosReplay && !isSimulationModeActive() && !closeSessionStatus.isOpen && reason !== 'EXPIRED') {
         const rejectReason =
           closeSessionStatus.reason ||
           `Market is closed (${closeSessionStatus.sessionLabel}). Position cannot be closed at market outside trading hours.`;
@@ -1257,7 +1258,7 @@ export const createPaperTradingSlice = (set: StoreSet): PaperTradingSlice => ({
         const orderInst = prev.instruments.find(
           (ins) => ins.id === order.instrumentId || ins.symbol === order.symbol,
         );
-        if (!isReplay) {
+        if (!isReplay && !isSimulationModeActive()) {
           const orderSession = getMarketSessionStatus({
             symbol: order.symbol,
             instrumentId: order.instrumentId,
@@ -1533,7 +1534,7 @@ export const createPaperTradingSlice = (set: StoreSet): PaperTradingSlice => ({
         }
 
         const inst = prev.instruments.find((ins) => ins.id === pos.instrumentId || ins.symbol === pos.symbol);
-        if (!isReplay) {
+        if (!isReplay && !isSimulationModeActive()) {
           const posSession = getMarketSessionStatus({
             symbol: pos.symbol,
             instrumentId: pos.instrumentId,

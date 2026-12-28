@@ -206,6 +206,13 @@ const MobileEconomicCalendarPanel: React.FC<{
           headers: { Accept: 'application/json' },
           signal: controller?.signal,
         });
+        if (res.status === 410 || res.status === 403) {
+          if (!mountedRef.current || reqSeqRef.current !== seq) return;
+          setLiveItems([]);
+          setFeedSource('SCHEDULED');
+          setErrorMsg(null);
+          return;
+        }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const json = (await res.json()) as {
           ok?: boolean;

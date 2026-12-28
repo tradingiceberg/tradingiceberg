@@ -14,6 +14,12 @@ import {
 } from '../../utils/live-price';
 import { mapDesktopLiveIdToUnified } from '../../services/trading/brokerCatalog';
 import {
+  isSimulationModeActive,
+  setSimulationModeActive,
+  sharedSimulationFeedEngine,
+} from '../../services/simulationFeedEngine';
+import { liveMarketBus } from '../../services/live-market-bus';
+import {
   getBrokerSpecification,
   convertAmountToAccountCurrency,
   calculateOrderFees,
@@ -255,6 +261,12 @@ export const createLiveBrokerAndJournalSlice = (set: StoreSet, get: StoreGet): L
     })),
 
   connectTradingAccount: (account) => {
+    // Auto-exit Synthetic Simulation Mode immediately when user connects a real live broker
+    if (account !== 'PAPER' && account !== 'NONE' && isSimulationModeActive()) {
+      sharedSimulationFeedEngine.clearAllData();
+      setSimulationModeActive(false);
+      liveMarketBus.clearSnapshots();
+    }
     try {
       window.localStorage.setItem('insiderview_connected_trading_account_v1', account);
     } catch {
@@ -315,7 +327,14 @@ export const createLiveBrokerAndJournalSlice = (set: StoreSet, get: StoreGet): L
       };
     }),
 
-  setLiveChartOrderArmed: (isLiveChartOrderArmed) => set({ isLiveChartOrderArmed }),
+  setLiveChartOrderArmed: (isLiveChartOrderArmed) => {
+    // Hard safety guard: never allow arming live real-money orders while Simulation Mode is active
+    if (isLiveChartOrderArmed && isSimulationModeActive()) {
+      set({ isLiveChartOrderArmed: false });
+      return;
+    }
+    set({ isLiveChartOrderArmed });
+  },
   setPaperBrokerProfile: (paperBrokerProfile) => {
     try {
       if (typeof window !== 'undefined') {
@@ -724,7 +743,17 @@ export const createLiveBrokerAndJournalSlice = (set: StoreSet, get: StoreGet): L
       return { ok: true, routedTo: 'PAPER', isAmo: paperRes.isAmo, message: paperRes.message };
     }
 
-    // Live Broker Account (FYERS / EXNESS)
+    // Live Broker Account (FYERS / EXNESS / COINDCX)
+    if (isSimulationModeActive()) {
+      return {
+        ok: false,
+        routedTo: 'BLOCKED',
+        code: 'SIMULATION_MODE_LIVE_BLOCKED',
+        reason:
+          'Simulation Mode uses synthetic prices — real live broker orders are blocked. Switch to Paper Trading or exit Simulation Mode to trade live.',
+      };
+    }
+
     if (!state.isLiveChartOrderArmed) {
       set({
         isPaperBottomPanelOpen: true,
@@ -979,6 +1008,13 @@ export const createLiveBrokerAndJournalSlice = (set: StoreSet, get: StoreGet): L
     }),
 
   modifyLiveOrder: async (id, patch) => {
+    if (isSimulationModeActive()) {
+      return {
+        ok: false,
+        message:
+          'Simulation Mode uses synthetic prices — modifying real broker orders is blocked. Exit Simulation Mode first.',
+      };
+    }
     const state = get();
     const target = state.liveOrders.find((o) => o.id === id && (o.status === 'OPEN' || o.status === 'FILLED'));
     if (!target) return { ok: false, message: 'Order not found or already closed.' };
@@ -1041,6 +1077,7 @@ export const createLiveBrokerAndJournalSlice = (set: StoreSet, get: StoreGet): L
 
   cancelLiveOrder: (id) =>
     set((prev) => {
+      if (isSimulationModeActive()) return prev;
       const target = prev.liveOrders.find((o) => o.id === id && o.status === 'OPEN');
       if (!target) return prev;
       // Never locally overwrite an order while submission or remote cancellation is already in flight
@@ -1146,6 +1183,7 @@ export const createLiveBrokerAndJournalSlice = (set: StoreSet, get: StoreGet): L
 
   closeLiveOrder: (id, exitPriceOverride) =>
     set((prev) => {
+      if (isSimulationModeActive()) return prev;
       const nowMs = Date.now();
       const next = prev.liveOrders.map((o) => {
         if (o.id !== id || o.status !== 'FILLED') return o;

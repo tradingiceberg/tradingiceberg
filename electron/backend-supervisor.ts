@@ -341,19 +341,29 @@ export class BackendSupervisor {
               ? (this.storage.appStore.getSetting('provider_fyers_config').value as Record<string, unknown> | null)
               : null;
             const appId = normalizeFyersAppId(typeof saved?.appId === 'string' ? saved.appId : '');
-            if (!appId) return null;
             const accessToken = creds?.accessToken?.trim() ?? '';
             const hasTotp = Boolean(saved?.fyersId && creds?.secretKey && creds?.pin && creds?.totpKey);
-            if (!accessToken && !hasTotp) return null;
-            return {
-              appId,
-              accessToken: accessToken || undefined,
-              fyersId: typeof saved?.fyersId === 'string' ? saved.fyersId.trim() : undefined,
-              secretKey: creds?.secretKey || undefined,
-              pin: creds?.pin || undefined,
-              totpKey: creds?.totpKey || undefined,
-              redirectUri: typeof saved?.redirectUri === 'string' ? saved.redirectUri.trim() : undefined,
-            };
+            if (appId && (accessToken || hasTotp)) {
+              return {
+                appId,
+                accessToken: accessToken || undefined,
+                fyersId: typeof saved?.fyersId === 'string' ? saved.fyersId.trim() : undefined,
+                secretKey: creds?.secretKey || undefined,
+                pin: creds?.pin || undefined,
+                totpKey: creds?.totpKey || undefined,
+                redirectUri: typeof saved?.redirectUri === 'string' ? saved.redirectUri.trim() : undefined,
+              };
+            }
+            const hubFyers = getTradingBrokerManager().getFyersVaultCredentialsForFeed();
+            if (hubFyers) {
+              return {
+                appId: hubFyers.appId,
+                accessToken: hubFyers.accessToken,
+                secretKey: hubFyers.secretKey,
+                fyersId: hubFyers.fyersId,
+              };
+            }
+            return null;
           },
           getTotpCooldownUntilMs: () => {
             const saved = this.storage?.isStarted()
@@ -992,10 +1002,10 @@ export class BackendSupervisor {
       restBaseUrl: typeof saved?.restBaseUrl === 'string' ? saved.restBaseUrl : '',
       wsUrl: typeof saved?.wsUrl === 'string' ? saved.wsUrl : '',
       symbolSuffix: typeof saved?.symbolSuffix === 'string' ? saved.symbolSuffix : '',
-      isReady: isEnabled && (isAuthenticated || hasCustomGateway),
+      isReady: isEnabled && isAuthenticated && hasCustomGateway,
       status: {
         auth: {
-          state: isAuthenticated ? 'AUTHENTICATED' : isEnabled ? 'PUBLIC_REST' : 'DISCONNECTED',
+          state: isAuthenticated && hasCustomGateway ? 'AUTHENTICATED' : 'DISCONNECTED',
         },
         transport: 'HTTP_REST',
         instruments: 31,
@@ -1072,6 +1082,7 @@ export class BackendSupervisor {
       }
       this.exnessSyncState = 'SUCCESS';
       this.exnessSyncRetryCount = 0;
+      this.notifyBrokerAuthChanged();
       return this.buildLocalExnessConfigView();
     }
 
@@ -1201,6 +1212,7 @@ export class BackendSupervisor {
       }
       this.exnessSyncState = 'IDLE';
       this.exnessSyncRetryCount = 0;
+      this.notifyBrokerAuthChanged();
       return this.buildLocalExnessConfigView();
     }
     // 1. Request backend provider shutdown and runtime credential clearing first
@@ -1794,6 +1806,7 @@ export class BackendSupervisor {
       }
       this.fyersSyncState = lastError ? 'FAILED' : 'SUCCESS';
       this.fyersSyncRetryCount = 0;
+      this.notifyBrokerAuthChanged();
       return this.buildLocalFyersConfigView();
     }
     if (hasCredentialInput) {
@@ -2381,6 +2394,7 @@ export class BackendSupervisor {
       }
       this.fyersSyncState = 'IDLE';
       this.fyersSyncRetryCount = 0;
+      this.notifyBrokerAuthChanged();
       return this.buildLocalFyersConfigView();
     }
     const result = await this.authenticatedPost<Record<string, unknown>>('/api/v1/providers/fyers/disconnect', {});
@@ -3240,24 +3254,39 @@ export class BackendSupervisor {
     return this.authenticatedGet<Record<string, unknown>>(`/api/v1/timesales?${query.toString()}`);
   }
 
+  public notifyBrokerAuthChanged(): void {
+    this.optionChainService?.clearCache();
+    this.feedManager?.getFyersAdapter()?.clearRuntimeCaches();
+    this.feedManager?.onBrokerAuthChanged();
+  }
+
+  private resolveDesktopFyersFeedCredentials(): {
+    appId: string;
+    accessToken: string;
+    fyersId?: string;
+    secretKey?: string;
+  } | null {
+    const creds = this.readFyersSecureCredentials();
+    const saved = this.storage?.isStarted()
+      ? (this.storage.appStore.getSetting('provider_fyers_config').value as Record<string, unknown> | null)
+      : null;
+    const appId = normalizeFyersAppId(typeof saved?.appId === 'string' ? saved.appId : '');
+    const accessToken = creds?.accessToken?.trim() ?? '';
+    if (appId && accessToken) {
+      return {
+        appId,
+        accessToken,
+        fyersId: typeof saved?.fyersId === 'string' ? saved.fyersId.trim() : undefined,
+        secretKey: creds?.secretKey ?? undefined,
+      };
+    }
+    return getTradingBrokerManager().getFyersVaultCredentialsForFeed();
+  }
+
   private getOrCreateOptionChainService(): OptionChainService {
     if (!this.optionChainService) {
       this.optionChainService = new OptionChainService({
-        getFyersCredentials: () => {
-          const creds = this.readFyersSecureCredentials();
-          const saved = this.storage?.isStarted()
-            ? (this.storage.appStore.getSetting('provider_fyers_config').value as Record<string, unknown> | null)
-            : null;
-          const appId = normalizeFyersAppId(typeof saved?.appId === 'string' ? saved.appId : '');
-          const accessToken = creds?.accessToken?.trim() ?? '';
-          if (!appId || !accessToken) return null;
-          return {
-            appId,
-            accessToken,
-            fyersId: typeof saved?.fyersId === 'string' ? saved.fyersId.trim() : undefined,
-            secretKey: creds?.secretKey ?? undefined,
-          };
-        },
+        getFyersCredentials: () => this.resolveDesktopFyersFeedCredentials(),
       });
     }
     return this.optionChainService;
@@ -3266,21 +3295,7 @@ export class BackendSupervisor {
   private getOrCreateLiveQuotesService(): LiveQuotesService {
     if (!this.liveQuotesService) {
       this.liveQuotesService = new LiveQuotesService({
-        getFyersCredentials: () => {
-          const creds = this.readFyersSecureCredentials();
-          const saved = this.storage?.isStarted()
-            ? (this.storage.appStore.getSetting('provider_fyers_config').value as Record<string, unknown> | null)
-            : null;
-          const appId = normalizeFyersAppId(typeof saved?.appId === 'string' ? saved.appId : '');
-          const accessToken = creds?.accessToken?.trim() ?? '';
-          if (!appId || !accessToken) return null;
-          return {
-            appId,
-            accessToken,
-            fyersId: typeof saved?.fyersId === 'string' ? saved.fyersId.trim() : undefined,
-            secretKey: creds?.secretKey ?? undefined,
-          };
-        },
+        getFyersCredentials: () => this.resolveDesktopFyersFeedCredentials(),
       });
     }
     return this.liveQuotesService;
@@ -3317,11 +3332,18 @@ export class BackendSupervisor {
     return this.authenticatedGet<Record<string, unknown>>(`/api/v1/options/chain?${query.toString()}`);
   }
 
-  private getOrCreateNseScannerService(): NseScannerService {
-    if (!this.nseScannerService) {
-      this.nseScannerService = new NseScannerService();
-    }
-    return this.nseScannerService;
+  private buildByoScannerUnavailable(extra: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      ok: false,
+      status: 'UNAVAILABLE',
+      code: 'BYO_BROKER_REQUIRED',
+      source: 'BYO_BROKER_REQUIRED',
+      message: 'Unauthenticated public NSE/Binance scanner scraping is disabled. Connect your own broker in Broker Hub.',
+      updatedAt: new Date().toISOString(),
+      updatedAtMs: Date.now(),
+      items: [],
+      ...extra,
+    };
   }
 
   public async getNseMovers(params: {
@@ -3329,7 +3351,12 @@ export class BackendSupervisor {
     limit?: number;
   }): Promise<Record<string, unknown>> {
     if (!this.port) {
-      return await this.getOrCreateNseScannerService().getNseMovers(params);
+      return this.buildByoScannerUnavailable({
+        universe: params.universe || 'NIFTY',
+        gainers: [],
+        losers: [],
+        mostActive: [],
+      });
     }
     const query = new URLSearchParams({
       universe: params.universe || 'NIFTY',
@@ -3378,7 +3405,11 @@ export class BackendSupervisor {
     refresh?: boolean;
   }): Promise<Record<string, unknown>> {
     if (!this.port) {
-      return await this.getOrCreateNseScannerService().getFiiDiiFlow(params);
+      return this.buildByoScannerUnavailable({
+        days: params.days ?? 15,
+        rows: [],
+        series: [],
+      });
     }
     const query = new URLSearchParams({
       days: String(params.days ?? 15),
@@ -3392,7 +3423,11 @@ export class BackendSupervisor {
     refresh?: boolean;
   }): Promise<Record<string, unknown>> {
     if (!this.port) {
-      return await this.getOrCreateNseScannerService().getSectorRotation(params);
+      return this.buildByoScannerUnavailable({
+        timeframe: (params.timeframe || '1D').toUpperCase(),
+        sectors: [],
+        indiaVix: null,
+      });
     }
     const query = new URLSearchParams({
       timeframe: (params.timeframe || '1D').toUpperCase(),
@@ -3408,7 +3443,10 @@ export class BackendSupervisor {
     refresh?: boolean;
   }): Promise<Record<string, unknown>> {
     if (!this.port) {
-      return await this.getOrCreateNseScannerService().getFoBuildupScan(params);
+      return this.buildByoScannerUnavailable({
+        horizon: (params.horizon || '1D').toUpperCase(),
+        rows: [],
+      });
     }
     const query = new URLSearchParams({
       horizon: (params.horizon || '1D').toUpperCase(),
@@ -3427,7 +3465,10 @@ export class BackendSupervisor {
     refresh?: boolean;
   }): Promise<Record<string, unknown>> {
     if (!this.port) {
-      return await this.getOrCreateNseScannerService().getDeliveryScan(params);
+      return this.buildByoScannerUnavailable({
+        universe: (params.universe || 'FO').toUpperCase(),
+        rows: [],
+      });
     }
     const query = new URLSearchParams({
       universe: (params.universe || 'FO').toUpperCase(),
@@ -3445,7 +3486,11 @@ export class BackendSupervisor {
     refresh?: boolean;
   }): Promise<Record<string, unknown>> {
     if (!this.port) {
-      return await this.getOrCreateNseScannerService().getFoBanMwplScan(params);
+      return this.buildByoScannerUnavailable({
+        inBan: [],
+        watchlist: [],
+        rows: [],
+      });
     }
     const query = new URLSearchParams({
       viewFilter: (params.viewFilter || 'ALL_WATCHLIST').toUpperCase(),
@@ -3462,7 +3507,10 @@ export class BackendSupervisor {
     refresh?: boolean;
   }): Promise<Record<string, unknown>> {
     if (!this.port) {
-      return await this.getOrCreateNseScannerService().getEventCalendar(params);
+      return this.buildByoScannerUnavailable({
+        windowDays: params.windowDays ?? 30,
+        events: [],
+      });
     }
     const query = new URLSearchParams({
       windowDays: String(params.windowDays ?? 30),
@@ -3479,7 +3527,10 @@ export class BackendSupervisor {
     refresh?: boolean;
   }): Promise<Record<string, unknown>> {
     if (!this.port) {
-      return await this.getOrCreateNseScannerService().getOrderflowScan(params);
+      return this.buildByoScannerUnavailable({
+        market: String(params.market || 'CRYPTO').toUpperCase() === 'NSE' ? 'NSE' : 'CRYPTO',
+        rows: [],
+      });
     }
     const query = new URLSearchParams({
       market: String(params.market || 'CRYPTO').toUpperCase() === 'NSE' ? 'NSE' : 'CRYPTO',

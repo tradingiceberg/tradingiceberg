@@ -79,6 +79,10 @@ import {
 } from '../services/userBrokerClient';
 import { MobileBrokerConnectModal } from './MobileBrokerConnectModal';
 import { MobileBrokerHubModal } from './MobileBrokerHubModal';
+import {
+  isSimulationModeActive,
+  setSimulationModeActive,
+} from '../services/simulationFeedEngine';
 import { UNIFIED_BROKER_CATALOG } from '../services/trading/brokerCatalog';
 import { MobileCoinDcxLivePanel } from './MobileCoinDcxLivePanel';
 import {
@@ -2536,6 +2540,8 @@ export const MobileMenuScreen: React.FC<{
   onToggleScreenPrivacy?: () => void;
   deviceIntegrity?: NativeDeviceIntegrityStatus | null;
   onSensitiveModalChange?: (open: boolean) => void;
+  autoOpenBrokerHub?: boolean;
+  onBrokerHubAutoOpened?: () => void;
 }> = memo(({
   palette: P,
   cloudState,
@@ -2576,6 +2582,8 @@ export const MobileMenuScreen: React.FC<{
   onToggleScreenPrivacy,
   deviceIntegrity = null,
   onSensitiveModalChange,
+  autoOpenBrokerHub = false,
+  onBrokerHubAutoOpened,
 }) => {
   const workerUrl = (cloudState.serverUrl || DEFAULT_CLOUD_SYNC_URL).trim();
   const [brokerConnections, setBrokerConnections] = useState<UserBrokerConnectionItem[]>([]);
@@ -2608,6 +2616,13 @@ export const MobileMenuScreen: React.FC<{
       menuMountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (autoOpenBrokerHub) {
+      setBrokerHubOpen(true);
+      onBrokerHubAutoOpened?.();
+    }
+  }, [autoOpenBrokerHub, onBrokerHubAutoOpened]);
 
   // Reset audit log state cleanly on sign-out or account switch (preventing cross-account leak)
   useEffect(() => {
@@ -4379,7 +4394,12 @@ export const MobileMenuScreen: React.FC<{
         hapticsEnabled={hapticsEnabled}
         deviceIntegrityBlocked={Boolean(deviceIntegrity?.liveTradingBlocked)}
         deviceIntegrityReasons={deviceIntegrity?.reasons}
-        onUpdated={(next) => setBrokerConnections(next)}
+        onUpdated={(next) => {
+          setBrokerConnections(next);
+          if (isSimulationModeActive() && next.some((b) => b.connected)) {
+            setSimulationModeActive(false);
+          }
+        }}
         onClose={() => setSelectedBrokerId(null)}
       />
 

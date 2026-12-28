@@ -390,29 +390,36 @@ describe('Full Insiderview Desktop App Running Natively on Web Browser (TradingV
     const localhostCalls = fetchSpy.mock.calls.filter((c) => String(c[0]).includes('127.0.0.1'));
     expect(localhostCalls).toHaveLength(0);
 
-    // 3. Stream ref-counting: subscribe returns streamState + channelName, and OrderBook/secondary unmount keeps primary stream alive
-    const sub1 = await window.insiderview.stream!.subscribe({
-      instrumentId: 'BINANCE:SPOT:BTCUSDT',
-      symbol: 'BTCUSDT',
-      timeframe: '15m',
-      ownerId: 'primary-chart',
-    });
-    expect(sub1.ok).toBe(true);
-    expect(sub1.streamState).toBe('CONNECTING');
-    expect(sub1.channelName).toBe('BTCUSDT@kline_15m');
+    // 3. Stream ref-counting: subscribe returns streamState + channelName when BYO broker is authorized,
+    // and OrderBook/secondary unmount keeps primary stream alive
+    const { setDesktopBrokerAuthSnapshot } = await import('../services/byoFeedPolicy');
+    setDesktopBrokerAuthSnapshot({ binance: true });
+    try {
+      const sub1 = await window.insiderview.stream!.subscribe({
+        instrumentId: 'BINANCE:SPOT:BTCUSDT',
+        symbol: 'BTCUSDT',
+        timeframe: '15m',
+        ownerId: 'primary-chart',
+      });
+      expect(sub1.ok).toBe(true);
+      expect(sub1.streamState).toBe('CONNECTING');
+      expect(sub1.channelName).toBe('BTCUSDT@kline_15m');
 
-    await window.insiderview.stream!.subscribe({
-      instrumentId: 'BINANCE:SPOT:BTCUSDT',
-      symbol: 'BTCUSDT',
-      timeframe: '1m',
-      ownerId: 'orderbook-panel',
-    });
-    await window.insiderview.stream!.unsubscribe({
-      instrumentId: 'BINANCE:SPOT:BTCUSDT',
-      ownerId: 'orderbook-panel',
-    });
-    const leasesAfterOrderbook = await window.insiderview.stream!.getLeases!();
-    expect(leasesAfterOrderbook.count).toBe(1);
+      await window.insiderview.stream!.subscribe({
+        instrumentId: 'BINANCE:SPOT:BTCUSDT',
+        symbol: 'BTCUSDT',
+        timeframe: '1m',
+        ownerId: 'orderbook-panel',
+      });
+      await window.insiderview.stream!.unsubscribe({
+        instrumentId: 'BINANCE:SPOT:BTCUSDT',
+        ownerId: 'orderbook-panel',
+      });
+      const leasesAfterOrderbook = await window.insiderview.stream!.getLeases!();
+      expect(leasesAfterOrderbook.count).toBe(1);
+    } finally {
+      setDesktopBrokerAuthSnapshot({ binance: false });
+    }
 
     // 4. Timeframe duration & Monday-aligned 1W / 1M buckets
     expect(timeframeToMs('2h')).toBe(7_200_000);

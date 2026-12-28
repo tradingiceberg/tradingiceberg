@@ -43,6 +43,17 @@ import {
 } from '../utils/alertEngine';
 import { alertAudioManager, getAlertSoundLabel, normalizeAlertSoundType } from '../utils/alert-audio';
 import {
+  isSimulationModeActive,
+  setSimulationModeActive,
+  subscribeSimulationMode,
+} from '../services/simulationFeedEngine';
+import { sharedCloudBrokerSyncManager } from '../services/trading/cloudBrokerSyncManager';
+import {
+  fetchUserBrokerConnections,
+  type IndianBrokerId,
+  type UserBrokerConnectionItem,
+} from '../services/userBrokerClient';
+import {
   isMobileMarketOpen,
   parseMobileCustomTimeframeInput,
   persistMobileCustomTimeframes,
@@ -159,6 +170,8 @@ import {
   type MobilePrimaryTab,
   type MobileScannerTab,
 } from './MobileScreens';
+import { MobileBrokerHubModal } from './MobileBrokerHubModal';
+import { MobileBrokerConnectModal } from './MobileBrokerConnectModal';
 import {
   authenticateNativeBiometric,
   buildPlayIntegrityAttestationHeaders,
@@ -1269,10 +1282,30 @@ export const MobileApp: React.FC = () => {
     }
   }, [selectedInstrumentId]);
 
+  const [simModeActive, setSimModeActive] = useState<boolean>(() => isSimulationModeActive());
+  useEffect(() => {
+    setSimModeActive(isSimulationModeActive());
+    return subscribeSimulationMode((next) => {
+      setSimModeActive(next);
+      if (!next) {
+        setWatchlistQuotes({});
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    const isTestEnv =
+      typeof process !== 'undefined' &&
+      (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test');
+    if (isAuthenticated && vaultReady && !isTestEnv) {
+      void sharedCloudBrokerSyncManager.refresh({ force: true });
+    }
+  }, [isAuthenticated, vaultReady]);
+
   const isMarketOpen = useMemo(
-    () => isMobileMarketOpen(activeSymbol),
+    () => simModeActive || isMobileMarketOpen(activeSymbol),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [activeSymbol, marketClockTick],
+    [activeSymbol, marketClockTick, simModeActive],
   );
   const isMarketOpenRef = useRef<boolean>(isMarketOpen);
   isMarketOpenRef.current = isMarketOpen;
@@ -1934,7 +1967,7 @@ export const MobileApp: React.FC = () => {
       window.clearInterval(timer);
       stopAppState();
     };
-  }, [isAuthenticated, isDesktopWeb, rightDockOpen, mobilePrimaryTab, buildLiveQuoteTargets, buildVisibleQuoteOptions, buildWatchlistProtectedQuoteKeys, effectiveWorkerUrl, coordinateForegroundAuthRefresh]);
+  }, [isAuthenticated, isDesktopWeb, rightDockOpen, mobilePrimaryTab, simModeActive, buildLiveQuoteTargets, buildVisibleQuoteOptions, buildWatchlistProtectedQuoteKeys, effectiveWorkerUrl, coordinateForegroundAuthRefresh]);
 
   // Infinite Left-Scroll Historical Candle Backfill (zero viewport jump!)
   const loadOlderHistory = useCallback(async () => {
@@ -1999,7 +2032,9 @@ export const MobileApp: React.FC = () => {
           : null,
       });
       ctrl?.setIndicators(indicatorsRef.current, sym.provider);
-      void saveCachedWebCandles(sym.id, timeframe, merged);
+      if (!isSimulationModeActive()) {
+        void saveCachedWebCandles(sym.id, timeframe, merged);
+      }
     } catch {
       // Non-fatal backfill retry on next scroll
     } finally {
@@ -3895,7 +3930,7 @@ export const MobileApp: React.FC = () => {
       assetCategory: targetSym.category,
       nowMs,
     });
-    if (!tradeSession.isOpen) {
+    if (!isSimulationModeActive() && !tradeSession.isOpen) {
       triggerMobileHaptic('medium', hapticsEnabled);
       showToast(
         tradeSession.reason ||
@@ -4384,6 +4419,15 @@ export const MobileApp: React.FC = () => {
 
   const requestCoinDcxLiveOrderConfirmation = useCallback(
     (req: MobileCoinDcxOrderConfirmRequest) => {
+      if (isSimulationModeActive()) {
+        triggerMobileHaptic('medium', hapticsEnabled);
+        setCoinDcxExecutionMode('PAPER');
+        showToast(
+          'Simulation Mode uses synthetic prices — real live broker orders are blocked. Use Paper Trading or exit Simulation Mode.',
+          4_000,
+        );
+        return;
+      }
       if (deviceIntegrity && (!deviceIntegrity.ok || deviceIntegrity.liveTradingBlocked)) {
         triggerMobileHaptic('medium', hapticsEnabled);
         showToast(
@@ -4424,6 +4468,15 @@ export const MobileApp: React.FC = () => {
       clientOrderId: string;
     }) => {
       const req = pendingCoinDcxConfirm;
+      if (isSimulationModeActive()) {
+        setPendingCoinDcxConfirm(null);
+        setCoinDcxExecutionMode('PAPER');
+        showToast(
+          'Simulation Mode uses synthetic prices — real CoinDCX orders are blocked. Exit Simulation Mode to trade live.',
+          4_000,
+        );
+        return;
+      }
       if (!req || (!cloudState.token && !cloudState.refreshToken) || coinDcxSubmittingRef.current) return;
       coinDcxSubmittingRef.current = true;
       setCoinDcxSubmittingOrder(true);
@@ -4529,6 +4582,13 @@ export const MobileApp: React.FC = () => {
 
   const handleExitCoinDcxPosition = useCallback(
     async (positionId: string) => {
+      if (isSimulationModeActive()) {
+        showToast(
+          'Simulation Mode uses synthetic prices — closing real CoinDCX positions is blocked. Exit Simulation Mode first.',
+          4_000,
+        );
+        return;
+      }
       if ((!cloudState.token && !cloudState.refreshToken) || inFlightCoinDcxExitIdsRef.current.has(positionId)) return;
       inFlightCoinDcxExitIdsRef.current.add(positionId);
       setExitingCoinDcxPositionIds(new Set(inFlightCoinDcxExitIdsRef.current));
@@ -4589,6 +4649,13 @@ export const MobileApp: React.FC = () => {
       slPrice: number | null;
       tpPrice: number | null;
     }): Promise<boolean> => {
+      if (isSimulationModeActive()) {
+        showToast(
+          'Simulation Mode uses synthetic prices — modifying real CoinDCX TP/SL is blocked. Exit Simulation Mode first.',
+          4_000,
+        );
+        return false;
+      }
       if ((!cloudState.token && !cloudState.refreshToken) || inFlightCoinDcxTpSlIdsRef.current.has(params.positionId)) return false;
       if (params.slPrice === null && params.tpPrice === null) {
         showToast('Enter at least Stop Loss or Take Profit price.', 3_000);
@@ -4655,6 +4722,13 @@ export const MobileApp: React.FC = () => {
 
   const handleCancelCoinDcxOrder = useCallback(
     async (orderId: string, marketType: CoinDcxMarketType) => {
+      if (isSimulationModeActive()) {
+        showToast(
+          'Simulation Mode uses synthetic prices — cancelling real CoinDCX orders is blocked. Exit Simulation Mode first.',
+          4_000,
+        );
+        return;
+      }
       if ((!cloudState.token && !cloudState.refreshToken) || inFlightCoinDcxCancelIdsRef.current.has(orderId)) return;
       inFlightCoinDcxCancelIdsRef.current.add(orderId);
       setCancellingCoinDcxOrderIds(new Set(inFlightCoinDcxCancelIdsRef.current));
@@ -4720,6 +4794,35 @@ export const MobileApp: React.FC = () => {
   const handleCloseCoinDcxLeveragePicker = useCallback(() => {
     setCoinDcxLeveragePickerOpen(false);
   }, []);
+  const [autoOpenBrokerHub, setAutoOpenBrokerHub] = useState(false);
+  const [desktopWebBrokerHubOpen, setDesktopWebBrokerHubOpen] = useState(false);
+  const [desktopWebBrokerConnections, setDesktopWebBrokerConnections] = useState<UserBrokerConnectionItem[]>([]);
+  const [desktopWebSelectedBrokerId, setDesktopWebSelectedBrokerId] = useState<IndianBrokerId | null>(null);
+  const refreshDesktopWebBrokerConnections = useCallback(() => {
+    const tok = sharedCloudSyncClient.getState().token;
+    const workerUrl = (cloudState.serverUrl || DEFAULT_CLOUD_SYNC_URL).trim();
+    if (!tok || !workerUrl) return;
+    void fetchUserBrokerConnections(workerUrl, tok)
+      .then((list) => {
+        if (Array.isArray(list)) setDesktopWebBrokerConnections(list);
+      })
+      .catch(() => {});
+  }, [cloudState.serverUrl]);
+  const handleOpenMobileBrokerHub = useCallback(() => {
+    triggerMobileHaptic('light', hapticsEnabled);
+    if (isDesktopWebRef.current) {
+      setDesktopWebBrokerHubOpen(true);
+      refreshDesktopWebBrokerConnections();
+      return;
+    }
+    setMobileFullscreen(false);
+    setAutoOpenBrokerHub(true);
+    setMobilePrimaryTab('menu');
+  }, [hapticsEnabled, refreshDesktopWebBrokerConnections]);
+  const handleBrokerHubAutoOpened = useCallback(() => {
+    setAutoOpenBrokerHub(false);
+  }, []);
+
   const handleOpenCoinDcxConnect = useCallback(() => {
     setCoinDcxConnectModalOpen(true);
   }, []);
@@ -4736,13 +4839,18 @@ export const MobileApp: React.FC = () => {
     (next: CoinDcxLiveStatus | null) => {
       setCoinDcxLiveStatus(next);
       if (next?.connected) {
+        // Auto-exit Simulation Mode immediately when user connects real CoinDCX API keys
+        if (isSimulationModeActive()) {
+          setSimulationModeActive(false);
+          showToast('Connected CoinDCX — switched from Simulation Mode to live broker data.', 3_400);
+        }
         void refreshCoinDcxLiveAccount();
       } else {
         setCoinDcxLiveAccount(null);
         setCoinDcxExecutionMode('PAPER');
       }
     },
-    [refreshCoinDcxLiveAccount],
+    [refreshCoinDcxLiveAccount, showToast],
   );
   const handleApplyCoinDcxLeveragePicker = useCallback(
     ({
@@ -4814,9 +4922,9 @@ export const MobileApp: React.FC = () => {
     });
     const isEffectivelyMarket =
       plan.orderMode === 'MARKET' ||
-      (draftSession.isOpen && Math.abs(plan.entryPrice - livePx) <= tick * 1.5);
+      ((isSimulationModeActive() || draftSession.isOpen) && Math.abs(plan.entryPrice - livePx) <= tick * 1.5);
 
-    if (!draftSession.isOpen && isEffectivelyMarket && !(isCoinDcxLiveActiveOnChart && activeCoinDcxLiveMarket)) {
+    if (!isSimulationModeActive() && !draftSession.isOpen && isEffectivelyMarket && !(isCoinDcxLiveActiveOnChart && activeCoinDcxLiveMarket)) {
       triggerMobileHaptic('medium', hapticsEnabled);
       showToast(
         draftSession.reason ||
@@ -5197,7 +5305,7 @@ export const MobileApp: React.FC = () => {
       assetCategory: closeHint.assetCategory,
       nowMs,
     });
-    if (!closeSession.isOpen) {
+    if (!isSimulationModeActive() && !closeSession.isOpen) {
       if (reason === 'CLOSE_MARKET') {
         triggerMobileHaptic('medium', hapticsEnabled);
         showToast(
@@ -6298,6 +6406,7 @@ export const MobileApp: React.FC = () => {
     handleCreateOptionStrikeAlert,
     handleToggleFavorite,
     handleToggleMobileFullscreen,
+    handleOpenMobileBrokerHub,
     handlePlacePaperTrade,
     activeCoinDcxLiveMarket,
     isCoinDcxLiveActiveOnChart,
@@ -6711,6 +6820,8 @@ export const MobileApp: React.FC = () => {
             onSelectPaperTrading={() => {
               setMobilePrimaryTab('trade');
             }}
+            autoOpenBrokerHub={autoOpenBrokerHub}
+            onBrokerHubAutoOpened={handleBrokerHubAutoOpened}
             onOpenScannerTab={(tab) => {
               triggerMobileHaptic('light', hapticsEnabled);
               setScannerInitialTab(tab);
@@ -7774,6 +7885,62 @@ export const MobileApp: React.FC = () => {
           savedScriptLeverages={savedCoinDcxLeverageSummaries}
           onApply={handleApplyCoinDcxLeveragePicker}
           onClose={handleCloseCoinDcxLeveragePicker}
+        />
+      )}
+
+      {/* ==================== DESKTOP-WEB BROKER HUB & DIRECT BROKER CONNECT MODALS ==================== */}
+      {isDesktopWeb && desktopWebBrokerHubOpen && (
+        <MobileBrokerHubModal
+          open
+          palette={P}
+          workerUrl={cloudState.serverUrl || DEFAULT_CLOUD_SYNC_URL}
+          authToken={cloudState.token}
+          activeSymbol={activeSymbol.symbol}
+          activeProvider={activeSymbol.provider}
+          brokerConnections={desktopWebBrokerConnections}
+          allowCoinDcxRealTrading={allowCoinDcxRealTrading}
+          coinDcxLiveStatus={coinDcxLiveStatus}
+          hapticsEnabled={hapticsEnabled}
+          onSelectPaperTrading={() => {
+            setDesktopWebBrokerHubOpen(false);
+            setPaperDrawerOpen(true);
+          }}
+          onSelectIndianBroker={(id) => {
+            setDesktopWebBrokerHubOpen(false);
+            setDesktopWebSelectedBrokerId(id);
+          }}
+          onPrimaryBrokerChanged={(primaryId) => {
+            setDesktopWebBrokerConnections((prev) =>
+              prev.map((c) => ({ ...c, isPrimary: c.brokerId === primaryId })),
+            );
+          }}
+          onOpenCoinDcxConnect={() => {
+            setDesktopWebBrokerHubOpen(false);
+            handleOpenCoinDcxConnect();
+          }}
+          onClose={() => setDesktopWebBrokerHubOpen(false)}
+        />
+      )}
+      {isDesktopWeb && desktopWebSelectedBrokerId && (
+        <MobileBrokerConnectModal
+          open
+          brokerId={desktopWebSelectedBrokerId}
+          palette={P}
+          workerUrl={cloudState.serverUrl || DEFAULT_CLOUD_SYNC_URL}
+          authToken={cloudState.token}
+          connection={
+            desktopWebBrokerConnections.find((c) => c.brokerId === desktopWebSelectedBrokerId) ?? null
+          }
+          hapticsEnabled={hapticsEnabled}
+          onUpdated={(next) => {
+            setDesktopWebBrokerConnections(next);
+            void sharedCloudBrokerSyncManager.refresh({ force: true });
+            if (isSimulationModeActive() && next.some((b) => b.connected)) {
+              setSimulationModeActive(false);
+              showToast('Broker connected — switched from Simulation Mode to live broker data.', 3_400);
+            }
+          }}
+          onClose={() => setDesktopWebSelectedBrokerId(null)}
         />
       )}
 

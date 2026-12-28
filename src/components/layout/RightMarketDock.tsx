@@ -41,6 +41,15 @@ import {
 import { backendClient } from '../../services/backend-client';
 import { matchesInstrumentDrawing } from '../../services/cloudSyncClient';
 import {
+  isChartDataAvailableForInstrument,
+  subscribeByoAuthPolicy,
+} from '../../services/byoFeedPolicy';
+import {
+  isSimulationModeActive,
+  sharedSimulationFeedEngine,
+  subscribeSimulationMode,
+} from '../../services/simulationFeedEngine';
+import {
   WATCHLIST_COLLAPSED_WIDTH,
   WATCHLIST_MAX_WIDTH,
   WATCHLIST_MIN_WIDTH,
@@ -1249,6 +1258,16 @@ export const RightMarketDock: React.FC = () => {
     }
   }, [activeWatchlistId]);
 
+  const [wlFeedRevision, setWlFeedRevision] = useState(0);
+  useEffect(() => {
+    const unsubSim = subscribeSimulationMode(() => setWlFeedRevision((v) => v + 1));
+    const unsubAuth = subscribeByoAuthPolicy(() => setWlFeedRevision((v) => v + 1));
+    return () => {
+      unsubSim();
+      unsubAuth();
+    };
+  }, []);
+
   // Proactively fetch & live-poll latest candle snapshot for visible watchlist instruments
   // Keyed on rawWatchlistInstruments (NOT tick-volatile sorted watchlistInstruments) so sorting never thrashes polls!
   useEffect(() => {
@@ -1258,6 +1277,7 @@ export const RightMarketDock: React.FC = () => {
     let isPollInFlight = false;
 
     const fetchOneAndApply = async (inst: Instrument, liveRefresh: boolean) => {
+      if (!isChartDataAvailableForInstrument(inst.id, inst.symbol, inst.dataProvider)) return;
       try {
         const isQuotaLimitedBroker =
           inst.dataProvider === 'FYERS' || inst.dataProvider === 'EXNESS_API';
@@ -1315,8 +1335,8 @@ export const RightMarketDock: React.FC = () => {
     let roundRobinIdx = 0;
     const exnessLastForceMs = new Map<string, number>();
 
-    // Update visible Forex watchlist rows directly from live WebSocket quotes without REST storms
-    const streamUnsub = window.insiderview?.stream?.onEvent?.((event) => {
+    // Update visible watchlist rows directly from live WebSocket OR Simulation quotes without REST storms
+    const handleWlQuoteEvent = (event: { type: string; payload?: Record<string, unknown> }) => {
       if (isCancelled || event.type !== 'live_quote_update') return;
       const p = event.payload || {};
       const instId = String(p.instrumentId || '').trim();
@@ -1326,22 +1346,43 @@ export const RightMarketDock: React.FC = () => {
       if (quoteSnap) {
         setTickerSnapshot(quoteSnap.instrumentId, quoteSnap);
       }
+    };
+    const streamUnsub = window.insiderview?.stream?.onEvent?.((event) => {
+      if (isSimulationModeActive()) return;
+      handleWlQuoteEvent(event);
+    });
+    const simStreamUnsub = sharedSimulationFeedEngine.onStreamEvent((event) => {
+      if (!isSimulationModeActive()) return;
+      handleWlQuoteEvent(event);
     });
 
     const isWebRuntime = Boolean(typeof window !== 'undefined' && window.insiderview?.__isWebRuntime);
 
     const fetchWebBatchQuotes = async (targets: Instrument[]) => {
-      if (isCancelled || targets.length === 0 || !window.insiderview?.quotes?.batch) return;
+      const authorizedTargets = targets.filter((t) =>
+        isChartDataAvailableForInstrument(t.id, t.symbol, t.dataProvider),
+      );
+      if (isCancelled || authorizedTargets.length === 0) return;
+      if (isSimulationModeActive()) {
+        const stNow = useAppStore.getState();
+        const batchUpdates: Record<string, import('../../types/market').InstrumentTickerSnapshot> = {};
+        for (const inst of authorizedTargets) {
+          batchUpdates[inst.id] = sharedSimulationFeedEngine.getSyntheticQuote(inst.id, inst.symbol);
+        }
+        stNow.setBatchTickerSnapshots(batchUpdates);
+        return;
+      }
+      if (!window.insiderview?.quotes?.batch) return;
       try {
         const res = await window.insiderview.quotes.batch({
-          symbols: targets.map((t) => t.id),
+          symbols: authorizedTargets.map((t) => t.id),
         });
         if (isCancelled || !res?.quotes) return;
         const stNow = useAppStore.getState();
         const batchUpdates: Record<string, import('../../types/market').InstrumentTickerSnapshot> = {};
         let updateCount = 0;
         const nowMs = Date.now();
-        for (const inst of targets) {
+        for (const inst of authorizedTargets) {
           const q = res.quotes[inst.id] || res.quotes[inst.symbol];
           if (!q || !Number.isFinite(q.lastPrice) || q.lastPrice <= 0) continue;
           const existingSnap = stNow.tickerSnapshots[inst.id];
@@ -1376,13 +1417,14 @@ export const RightMarketDock: React.FC = () => {
     const activeSymNow = useAppStore.getState().selectedSymbol;
     const missing = rawWatchlistInstruments.filter(
       (inst) =>
+        isChartDataAvailableForInstrument(inst.id, inst.symbol, inst.dataProvider) &&
         inst.id !== activeIdNow &&
         inst.symbol !== activeSymNow &&
         !snapshots[inst.id] &&
         !snapshots[inst.symbol],
     );
     if (missing.length > 0) {
-      if (isWebRuntime) {
+      if (isSimulationModeActive() || isWebRuntime) {
         void fetchWebBatchQuotes(missing.slice(0, 40));
       } else {
         // Fast initial hydration in small batches (2 for Dukascopy Forex so chart switches are never starved)
@@ -1403,9 +1445,12 @@ export const RightMarketDock: React.FC = () => {
         const { start, end } = visibleRangeRef.current;
         const currentList = watchlistInstrumentsRef.current;
         const visibleTargets = currentList.slice(start, end);
-        const pool = visibleTargets.length > 0 ? visibleTargets : currentList.slice(0, 15);
+        const rawPool = visibleTargets.length > 0 ? visibleTargets : currentList.slice(0, 15);
+        const pool = rawPool.filter((inst) =>
+          isChartDataAvailableForInstrument(inst.id, inst.symbol, inst.dataProvider),
+        );
         if (pool.length === 0) return;
-        if (isWebRuntime) {
+        if (isSimulationModeActive() || isWebRuntime) {
           await fetchWebBatchQuotes(pool.slice(0, 30));
           return;
         }
@@ -1467,8 +1512,9 @@ export const RightMarketDock: React.FC = () => {
         window.removeEventListener('online', handleWatchlistOnline);
       }
       streamUnsub?.();
+      simStreamUnsub();
     };
-  }, [collapsed, rightDockTab, rawWatchlistInstruments, setTickerSnapshot]);
+  }, [collapsed, rightDockTab, rawWatchlistInstruments, setTickerSnapshot, wlFeedRevision]);
 
   const effectiveViewportH = listViewportHeight > 0 ? listViewportHeight : 600;
   const visibleStartIdx = Math.max(

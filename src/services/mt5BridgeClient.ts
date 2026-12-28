@@ -7,6 +7,10 @@
  */
 
 import type { BrokerConnectionPurpose } from './trading/brokerConnectionPurpose';
+import { isSimulationModeActive } from './simulationFeedEngine';
+
+const SIM_MT5_BLOCK_ERR =
+  'Simulation Mode uses synthetic prices — real MT5 execution is blocked. Exit Simulation Mode to trade live.';
 
 export type Mt5ConnectionPurpose = BrokerConnectionPurpose;
 
@@ -296,6 +300,7 @@ export async function amendLocalMt5PositionSlTp(params: {
   stopLoss?: number | null;
   takeProfit?: number | null;
 }): Promise<{ ok: boolean; message?: string; error?: string }> {
+  if (isSimulationModeActive()) return { ok: false, error: SIM_MT5_BLOCK_ERR };
   if (!hasDesktopLocalMt5Bridge()) return { ok: false, error: 'Local MT5 bridge unavailable.' };
   try {
     const res = await window.insiderview!.mt5Bridge!.amendPositionSlTp(params);
@@ -313,6 +318,7 @@ export async function closeLocalMt5Position(params: {
   ticket: string;
   volume?: number;
 }): Promise<{ ok: boolean; message?: string; error?: string }> {
+  if (isSimulationModeActive()) return { ok: false, error: SIM_MT5_BLOCK_ERR };
   if (!hasDesktopLocalMt5Bridge()) return { ok: false, error: 'Local MT5 bridge unavailable.' };
   try {
     const res = await window.insiderview!.mt5Bridge!.closePosition(params);
@@ -604,6 +610,7 @@ export async function placeMt5CloudOrder(
   extraHeaders?: Record<string, string>,
   fetchFn: typeof fetch = fetch,
 ): Promise<{ ok: boolean; ticket?: string; deal?: string; price?: number; message?: string; error?: string }> {
+  if (isSimulationModeActive()) return { ok: false, error: SIM_MT5_BLOCK_ERR };
   try {
     const r = await fetchFn(`${cleanBase(workerUrl)}/api/mt5/order`, {
       method: 'POST',
@@ -641,6 +648,7 @@ export async function modifyMt5CloudOrder(
   payload: { ticket: string; price?: number; stopLoss?: number | null; takeProfit?: number | null },
   fetchFn: typeof fetch = fetch,
 ): Promise<{ ok: boolean; message?: string; error?: string }> {
+  if (isSimulationModeActive()) return { ok: false, error: SIM_MT5_BLOCK_ERR };
   try {
     const r = await fetchFn(`${cleanBase(workerUrl)}/api/mt5/order`, {
       method: 'PUT',
@@ -664,6 +672,7 @@ export async function cancelMt5CloudOrder(
   ticket: string,
   fetchFn: typeof fetch = fetch,
 ): Promise<{ ok: boolean; message?: string; error?: string }> {
+  if (isSimulationModeActive()) return { ok: false, error: SIM_MT5_BLOCK_ERR };
   try {
     const r = await fetchFn(
       `${cleanBase(workerUrl)}/api/mt5/order?ticket=${encodeURIComponent(ticket)}`,
@@ -689,6 +698,7 @@ export async function amendMt5CloudPositionSlTp(
   payload: { ticket: string; stopLoss?: number | null; takeProfit?: number | null },
   fetchFn: typeof fetch = fetch,
 ): Promise<{ ok: boolean; message?: string; error?: string }> {
+  if (isSimulationModeActive()) return { ok: false, error: SIM_MT5_BLOCK_ERR };
   try {
     const r = await fetchFn(`${cleanBase(workerUrl)}/api/mt5/position/sltp`, {
       method: 'PUT',
@@ -713,6 +723,7 @@ export async function closeMt5CloudPosition(
   extraHeaders?: Record<string, string>,
   fetchFn: typeof fetch = fetch,
 ): Promise<{ ok: boolean; message?: string; error?: string }> {
+  if (isSimulationModeActive()) return { ok: false, error: SIM_MT5_BLOCK_ERR };
   try {
     const r = await fetchFn(`${cleanBase(workerUrl)}/api/mt5/position/close`, {
       method: 'POST',

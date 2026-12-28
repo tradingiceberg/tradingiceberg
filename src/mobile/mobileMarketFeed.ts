@@ -19,6 +19,10 @@ import {
 } from '../utils/timeframe';
 import { generateOptionCandles } from '../services/trading/OptionPricingEngine';
 import {
+  isSimulationModeActive,
+  sharedSimulationFeedEngine,
+} from '../services/simulationFeedEngine';
+import {
   buildMobileOptionInstrumentId,
   formatIndianOptionContractTitle,
   getIndianLotSize,
@@ -290,6 +294,18 @@ export async function fetchMobileOhlcCandles(
     throw abortErr;
   }
 
+  // Zero-network Synthetic Simulation Mode (explicitly activated by user)
+  if (isSimulationModeActive()) {
+    const simRes = sharedSimulationFeedEngine.getHistoricalCandles({
+      instrumentId: entry.id,
+      symbol: entry.symbol,
+      timeframe,
+      limit,
+      endTimeMs: safeEndTimeMs,
+    });
+    return { source: 'cloudflare_proxy', candles: simRes.candles };
+  }
+
   // Strict BYO-Broker Mode: refuse to fetch unauthenticated public market candles.
   if (!isInstrumentAuthorizedForData(entry.id, entry.symbol, entry.provider)) {
     return { source: 'cloudflare_proxy', candles: [] };
@@ -455,6 +471,10 @@ export async function fetchMobileOhlcCandles(
 
     if (cleanWorkerOpt) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      const authTok = sharedCloudSyncClient.getState().token;
+      const authHeaders: Record<string, string> = authTok
+        ? { Accept: 'application/json', Authorization: `Bearer ${authTok}` }
+        : { Accept: 'application/json' };
       const uQs = new URLSearchParams({
         provider: isCoinDcxOpt ? 'BINANCE_SPOT' : 'FYERS',
         symbol: underlyingQuerySym,
@@ -464,56 +484,31 @@ export async function fetchMobileOhlcCandles(
       });
       if (safeEndTimeMs) uQs.set('endTimeMs', String(safeEndTimeMs));
 
-      const ocQs = new URLSearchParams({
-        underlying,
-        provider: optProvider,
-      });
-      if (expiry) ocQs.set('expiry', expiry);
-
-      const requests: Array<Promise<Response>> = [
-        fetchWithTimeout(fetchFn, `${cleanWorkerOpt}/api/market/candles?${uQs.toString()}`, 10_000, signal),
-      ];
-      if (!safeEndTimeMs) {
-        requests.push(
-          fetchWithTimeout(fetchFn, `${cleanWorkerOpt}/api/options/chain?${ocQs.toString()}`, 9_000, signal),
+      try {
+        const uRes = await fetchWithTimeout(
+          (i, init) => fetchFn(i, { ...init, headers: { ...authHeaders, ...(init?.headers as Record<string, string> | undefined) } }),
+          `${cleanWorkerOpt}/api/market/candles?${uQs.toString()}`,
+          10_000,
+          signal,
         );
-      }
-      const settled = await Promise.allSettled(requests);
-      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-      const uRes = settled[0];
-      const ocRes = settled[1];
-
-      if (uRes && uRes.status === 'fulfilled' && uRes.value.ok) {
-        try {
-          const uJson = (await uRes.value.json()) as {
+        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        if (uRes.ok) {
+          const uJson = (await uRes.json()) as {
             ok?: boolean;
             candles?: Array<{ openTimeMs: number; open: number; high: number; low: number; close: number; volume: number }>;
           };
           if (uJson.ok && Array.isArray(uJson.candles) && uJson.candles.length > 0) {
             underlyingBars = uJson.candles;
           }
-        } catch {
-          // ignore
         }
+      } catch (err) {
+        if (signal?.aborted) throw err;
       }
+    }
 
-      if (ocRes && ocRes.status === 'fulfilled' && ocRes.value.ok) {
-        try {
-          const ocJson = (await ocRes.value.json()) as {
-            strikes?: Array<{
-              strike: number;
-              call?: { ltp?: number; iv?: number };
-              put?: { ltp?: number; iv?: number };
-            }>;
-          };
-          const matchedRow = ocJson.strikes?.find((r) => Math.abs(r.strike - strike) < 0.0001);
-          const matchedLeg = side === 'CALL' ? matchedRow?.call : matchedRow?.put;
-          if (matchedLeg?.ltp && matchedLeg.ltp > 0) liveLtp = matchedLeg.ltp;
-          if (matchedLeg?.iv && matchedLeg.iv > 0) liveIv = matchedLeg.iv;
-        } catch {
-          // ignore
-        }
-      }
+    // Strict BYO Compliance: never fabricate synthetic option candles outside Simulation Mode
+    if (underlyingBars.length === 0) {
+      return { source: 'cloudflare_proxy', candles: [] };
     }
 
     const derived = generateOptionCandles({
@@ -526,7 +521,7 @@ export async function fetchMobileOhlcCandles(
       optionTypeOverride: side,
       expiryMsOverride: meta?.expiryMs,
       skipLiveAnchor: Boolean(safeEndTimeMs),
-      underlyingCandles: underlyingBars.length > 0 ? underlyingBars : undefined,
+      underlyingCandles: underlyingBars,
     });
 
     const mappedOptionCandles: CanonicalCandle[] = derived.map((c) => ({
@@ -542,12 +537,7 @@ export async function fetchMobileOhlcCandles(
       close: c.close,
       volume: c.volume,
       isComplete: c.isComplete,
-      source:
-        underlyingBars.length > 0
-          ? isCoinDcxOpt
-            ? 'coindcx_option_derived'
-            : 'nse_option_derived'
-          : 'option_synthetic',
+      source: isCoinDcxOpt ? 'coindcx_option_derived' : 'nse_option_derived',
       ingestedAt: nowIso,
     }));
 
@@ -738,6 +728,21 @@ export async function fetchWatchlistLiveQuotes(
   options?: FetchWatchlistLiveQuotesOptions,
 ): Promise<Record<string, WatchlistQuoteItem>> {
   const out: Record<string, WatchlistQuoteItem> = {};
+  // Zero-network Synthetic Simulation Mode: hydrate Watchlist rows locally with 0 external requests
+  if (isSimulationModeActive()) {
+    const visibleSet = options?.visibleEntryIds ? new Set(options.visibleEntryIds) : null;
+    const targets = visibleSet ? entries.filter((e) => visibleSet.has(e.id)) : entries.slice(0, 60);
+    for (const e of targets) {
+      const q = sharedSimulationFeedEngine.getSyntheticQuote(e.id, e.symbol);
+      out[e.id] = {
+        price: q.lastPrice,
+        bid: q.bidPrice ?? null,
+        ask: q.askPrice ?? null,
+        changePct: q.changePercent,
+      };
+    }
+    return out;
+  }
   const cleanWorker = cloudWorkerUrl.trim().replace(/\/+$/, '');
   const allowedScopes = options?.scopes && options.scopes.length > 0 ? new Set(options.scopes) : null;
   const cleanAuthToken =
@@ -879,7 +884,7 @@ export interface MobileLiveStreamCallbacks {
   onGapDetected?: () => void;
 }
 
-type WsKind = 'binance_vision_spot' | 'binance_futures' | 'coindcx_ws' | 'bybit_spot' | 'bybit_linear' | 'okx_spot' | 'okx_swap';
+type WsKind = 'binance_vision_spot' | 'binance_futures' | 'coindcx_ws';
 
 function inferCoinDcxChannelPair(symbol: string, explicitPair?: string): string {
   if (explicitPair && explicitPair.trim()) return explicitPair.trim();
@@ -888,12 +893,6 @@ function inferCoinDcxChannelPair(symbol: string, explicitPair?: string): string 
   if (s.endsWith('USDT') && s.length > 4) return `B-${s.slice(0, -4)}_USDT`;
   if (s.endsWith('BTC') && s.length > 3) return `B-${s.slice(0, -3)}_BTC`;
   return `B-${s}_USDT`;
-}
-
-function toOkxWsInstId(symbol: string, isFutures: boolean): string {
-  const s = symbol.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-  const base = s.endsWith('USDT') ? s.slice(0, -4) : s.endsWith('USD') ? s.slice(0, -3) : s;
-  return isFutures ? `${base}-USDT-SWAP` : `${base}-USDT`;
 }
 
 /**
@@ -1457,12 +1456,10 @@ export function subscribeMobileLiveCandle(
         wsUrl = `wss://fstream.binance.com/market/stream?streams=${streams}`;
       } else if (kind === 'coindcx_ws') {
         wsUrl = 'wss://stream.coindcx.com/socket.io/?EIO=3&transport=websocket';
-      } else if (kind === 'bybit_spot') {
-        wsUrl = 'wss://stream.bybit.com/v5/public/spot';
-      } else if (kind === 'bybit_linear') {
-        wsUrl = 'wss://stream.bybit.com/v5/public/linear';
       } else {
-        wsUrl = 'wss://ws.okx.com:8443/ws/v5/public';
+        // Strict BYO-Broker Mode: unauthenticated Bybit/OKX public WS tiers retired
+        scheduleReconnect(true);
+        return;
       }
 
       // If this WS candidate fails to connect within 2.5s (e.g. ISP block), failover immediately!
@@ -1507,39 +1504,7 @@ export function subscribeMobileLiveCandle(
             }, 8_000);
           }
 
-          if (kind === 'bybit_spot' || kind === 'bybit_linear') {
-            try {
-              sock.send(
-                JSON.stringify({
-                  op: 'subscribe',
-                  args: [`publicTrade.${effectiveCryptoSym}`, `tickers.${effectiveCryptoSym}`],
-                }),
-              );
-            } catch {}
-            pingTimer = window.setInterval(() => {
-              try {
-                if (sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify({ op: 'ping' }));
-              } catch {}
-            }, 18_000);
-          } else if (kind === 'okx_spot' || kind === 'okx_swap') {
-            const instId = toOkxWsInstId(effectiveCryptoSym, kind === 'okx_swap');
-            try {
-              sock.send(
-                JSON.stringify({
-                  op: 'subscribe',
-                  args: [
-                    { channel: 'trades', instId },
-                    { channel: 'tickers', instId },
-                  ],
-                }),
-              );
-            } catch {}
-            pingTimer = window.setInterval(() => {
-              try {
-                if (sock.readyState === WebSocket.OPEN) sock.send('ping');
-              } catch {}
-            }, 20_000);
-          } else if (kind === 'coindcx_ws') {
+          if (kind === 'coindcx_ws') {
             pingTimer = window.setInterval(() => {
               try {
                 if (sock.readyState === WebSocket.OPEN) sock.send('2');
@@ -1678,136 +1643,6 @@ export function subscribeMobileLiveCandle(
                 callbacks?.onQuoteTick?.({ price: close, bid: null, ask: null, updatedAtMs: nowMs });
               }
               return;
-            }
-
-            // Bybit v5 Spot / Linear (`publicTrade` + `tickers`)
-            if (kind === 'bybit_spot' || kind === 'bybit_linear') {
-              const topic = String(parsed.topic ?? '');
-              if (topic.startsWith('publicTrade.')) {
-                const rows = Array.isArray(parsed.data) ? (parsed.data as Array<Record<string, unknown>>) : [];
-                if (rows.length > 0) {
-                  const lastTrade = rows[rows.length - 1];
-                  const price = Number(lastTrade.p);
-                  let totalQty = 0;
-                  let buyQty = 0;
-                  let sellQty = 0;
-                  let batchHigh = 0;
-                  let batchLow = Number.POSITIVE_INFINITY;
-                  for (const row of rows) {
-                    const rp = Number(row.p);
-                    if (Number.isFinite(rp) && rp > 0) {
-                      if (rp > batchHigh) batchHigh = rp;
-                      if (rp < batchLow) batchLow = rp;
-                    }
-                    const q = Number(row.v ?? 0);
-                    if (Number.isFinite(q) && q > 0) {
-                      totalQty += q;
-                      const sideStr = String(row.S ?? '').toLowerCase();
-                      if (sideStr === 'buy') buyQty += q;
-                      else if (sideStr === 'sell') sellQty += q;
-                    }
-                  }
-                  const ts = Number(lastTrade.T ?? parsed.ts ?? Date.now());
-                  const dominantSide: 'buy' | 'sell' | undefined =
-                    buyQty > 0 || sellQty > 0 ? (buyQty >= sellQty ? 'buy' : 'sell') : undefined;
-                  if (Number.isFinite(price) && price > 0) {
-                    markTickReceived();
-                    applyLivePriceTick(
-                      price,
-                      totalQty,
-                      ts,
-                      null,
-                      null,
-                      'bybit_ws',
-                      batchHigh > 0 ? batchHigh : price,
-                      Number.isFinite(batchLow) ? batchLow : price,
-                      dominantSide,
-                    );
-                  }
-                }
-                return;
-              }
-              if (topic.startsWith('tickers.')) {
-                const d = parsed.data as Record<string, unknown> | undefined;
-                const price = Number(d?.lastPrice);
-                const bid = Number(d?.bid1Price);
-                const ask = Number(d?.ask1Price);
-                if (Number.isFinite(price) && price > 0) {
-                  markTickReceived();
-                  applyLivePriceTick(
-                    price,
-                    0,
-                    Number(parsed.ts ?? Date.now()),
-                    Number.isFinite(bid) && bid > 0 ? bid : null,
-                    Number.isFinite(ask) && ask > 0 ? ask : null,
-                    'bybit_ws',
-                  );
-                }
-              }
-              return;
-            }
-
-            // OKX v5 (`trades` + `tickers`)
-            if (kind === 'okx_spot' || kind === 'okx_swap') {
-              const arg = parsed.arg as { channel?: string } | undefined;
-              const rows = Array.isArray(parsed.data) ? (parsed.data as Array<Record<string, unknown>>) : [];
-              if (rows.length === 0) return;
-              const item = rows[rows.length - 1];
-              if (arg?.channel === 'trades') {
-                const price = Number(item.px);
-                let totalQty = 0;
-                let buyQty = 0;
-                let sellQty = 0;
-                let batchHigh = 0;
-                let batchLow = Number.POSITIVE_INFINITY;
-                for (const row of rows) {
-                  const rp = Number(row.px);
-                  if (Number.isFinite(rp) && rp > 0) {
-                    if (rp > batchHigh) batchHigh = rp;
-                    if (rp < batchLow) batchLow = rp;
-                  }
-                  const rq = Number(row.sz ?? 0);
-                  if (Number.isFinite(rq) && rq > 0) {
-                    totalQty += rq;
-                    const sideStr = String(row.side ?? '').toLowerCase();
-                    if (sideStr === 'buy') buyQty += rq;
-                    else if (sideStr === 'sell') sellQty += rq;
-                  }
-                }
-                const ts = Number(item.ts ?? Date.now());
-                const dominantSide: 'buy' | 'sell' | undefined =
-                  buyQty > 0 || sellQty > 0 ? (buyQty >= sellQty ? 'buy' : 'sell') : undefined;
-                if (Number.isFinite(price) && price > 0) {
-                  markTickReceived();
-                  applyLivePriceTick(
-                    price,
-                    totalQty,
-                    ts,
-                    null,
-                    null,
-                    'okx_ws',
-                    batchHigh > 0 ? batchHigh : price,
-                    Number.isFinite(batchLow) ? batchLow : price,
-                    dominantSide,
-                  );
-                }
-              } else if (arg?.channel === 'tickers') {
-                const price = Number(item.last);
-                const bid = Number(item.bidPx);
-                const ask = Number(item.askPx);
-                const ts = Number(item.ts ?? Date.now());
-                if (Number.isFinite(price) && price > 0) {
-                  markTickReceived();
-                  applyLivePriceTick(
-                    price,
-                    0,
-                    ts,
-                    Number.isFinite(bid) && bid > 0 ? bid : null,
-                    Number.isFinite(ask) && ask > 0 ? ask : null,
-                    'okx_ws',
-                  );
-                }
-              }
             }
           } catch {
             // Ignore malformed WS frames

@@ -10,6 +10,7 @@ import {
   CloudUpload,
   Columns,
   Crosshair,
+  FlaskConical,
   FolderOpen,
   GitCompareArrows,
   Grid2X2,
@@ -53,6 +54,11 @@ import {
 } from '../../utils/instrument-discovery';
 import { triggerChartScreenshotAction } from '../../utils/chart-screenshot';
 import { resolveChartMarketTypeLabel } from '../../utils/liveDataSource';
+import {
+  isSimulationModeActive,
+  subscribeSimulationMode,
+} from '../../services/simulationFeedEngine';
+import { exitSimulationMode } from '../../services/simulationModeController';
 
 interface TimeframeGroupDef {
   group: string;
@@ -260,7 +266,13 @@ export const TopToolbar: React.FC = () => {
   const [customTfNotice, setCustomTfNotice] = useState<string | null>(null);
   const [tfSearchQuery, setTfSearchQuery] = useState('');
   const [tfEditMode, setTfEditMode] = useState(false);
+  const [simModeActive, setSimModeActive] = useState<boolean>(() => isSimulationModeActive());
   const tfSearchInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setSimModeActive(isSimulationModeActive());
+    return subscribeSimulationMode((next) => setSimModeActive(next));
+  }, []);
 
   const multiChartLayout = useAppStore((s) => s.multiChartLayout);
   const setMultiChartLayout = useAppStore((s) => s.setMultiChartLayout);
@@ -2186,6 +2198,41 @@ export const TopToolbar: React.FC = () => {
         </>
       ) : (
         <div className="toolbar-spacer" aria-hidden="true" style={{ flex: '1 1 0', minWidth: 0 }} />
+      )}
+
+      {/* Persistent Simulation Mode indicator across ALL workspaces (Chart, Option Chain, Scanner, Journal, COT) */}
+      {simModeActive && (
+        <button
+          type="button"
+          data-testid="toolbar-sim-badge"
+          aria-label="Exit Simulation Mode (Synthetic Market Data Active)"
+          title="SIMULATION MODE · Synthetic Market Data (Not Real Prices). Click to exit Simulation Mode."
+          onClick={() => exitSimulationMode()}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '5px',
+            height: '24px',
+            padding: '0 8px',
+            borderRadius: '6px',
+            border: isLightTheme
+              ? '1px solid rgba(180, 83, 9, 0.55)'
+              : '1px solid rgba(245, 158, 11, 0.65)',
+            background: isLightTheme
+              ? 'rgba(245, 158, 11, 0.16)'
+              : 'rgba(217, 119, 6, 0.22)',
+            color: isLightTheme ? '#92400E' : '#FCD34D',
+            fontSize: '11px',
+            fontWeight: 700,
+            letterSpacing: '0.03em',
+            cursor: 'pointer',
+            flexShrink: 0,
+          }}
+        >
+          <FlaskConical size={12} aria-hidden="true" />
+          <span>SIM · Exit</span>
+          <X size={11} aria-hidden="true" />
+        </button>
       )}
 
       {/* Right-corner User Profile Menu (includes Chart Settings & Screenshot actions) */}

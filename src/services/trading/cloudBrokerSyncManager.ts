@@ -273,9 +273,16 @@ export class CloudBrokerSyncManager {
 
 export const sharedCloudBrokerSyncManager = new CloudBrokerSyncManager();
 
-// Auto-hydrate all 14 brokers whenever the user signs in to Insiderview Cloud Sync on any platform
+// Auto-hydrate all 14 brokers whenever the user signs in (OR reloads already signed-in) on any platform
 if (typeof window !== 'undefined') {
-  let prevCloudToken = sharedCloudSyncClient.getState().token || '';
+  const isVitest =
+    typeof process !== 'undefined' &&
+    (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test');
+  const initState = sharedCloudSyncClient.getState();
+  let prevCloudToken = initState.token || '';
+  if (!isVitest && (initState.token || initState.refreshToken)) {
+    void sharedCloudBrokerSyncManager.refresh({ force: true });
+  }
   sharedCloudSyncClient.subscribe((nextState) => {
     const nextTok = nextState.token || '';
     if (nextTok && nextTok !== prevCloudToken) {

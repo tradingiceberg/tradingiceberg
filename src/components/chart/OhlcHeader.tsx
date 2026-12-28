@@ -1,4 +1,4 @@
-import React, { useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import {
   buildChartSeriesForType,
@@ -9,6 +9,10 @@ import {
 } from '../../chart-engine';
 import { useAppStore } from '../../store/useAppStore';
 import { isMarketSessionOpen } from '../../utils/marketHours';
+import {
+  isSimulationModeActive,
+  subscribeSimulationMode,
+} from '../../services/simulationFeedEngine';
 import {
   resolveChartDataSourceLabel,
   resolveChartMarketTypeLabel,
@@ -451,7 +455,19 @@ export const OhlcHeader: React.FC<OhlcHeaderProps> = React.memo(({
   const changePrefix = activeReadout && activeReadout.change > 0 ? '+' : '';
   const pctPrefix = activeReadout && activeReadout.changePercent > 0 ? '+' : '';
 
+  const [simModeActive, setSimModeActive] = useState<boolean>(() => isSimulationModeActive());
+  useEffect(() => {
+    setSimModeActive(isSimulationModeActive());
+    return subscribeSimulationMode((next) => setSimModeActive(next));
+  }, []);
+
   const marketStatus = useMemo(() => {
+    if (simModeActive) {
+      return {
+        isOpen: true,
+        tooltip: 'Simulation Mode · Synthetic 24/7 Data (Not Real Prices)',
+      };
+    }
     const lastTimestampMs =
       activeReadout?.timeMs ||
       latestLiveCandle?.openTimeMs ||
@@ -477,6 +493,7 @@ export const OhlcHeader: React.FC<OhlcHeaderProps> = React.memo(({
       tooltip: `Market is closed as on ${asOnStr}`,
     };
   }, [
+    simModeActive,
     activeReadout,
     latestLiveCandle,
     candles,

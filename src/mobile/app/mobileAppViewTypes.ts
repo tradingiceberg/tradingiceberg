@@ -228,6 +228,7 @@ export interface MobileAppViewContext {
   handleCreateOptionStrikeAlert: (payload: { provider: "NSE" | "COINDCX"; underlying: string; strike: number; spotPrice: number; }) => void;
   handleToggleFavorite: (instrumentId: string) => void;
   handleToggleMobileFullscreen: () => void;
+  handleOpenMobileBrokerHub: () => void;
   handlePlacePaperTrade: (side: "LONG" | "SHORT", qtyOrLotsOverride?: number, orderOpts?: { slPrice?: number | null; tpPrice?: number | null; entryPriceOverride?: number; symbolOverride?: MobileSymbolEntry; silentPrefix?: string; isMaker?: boolean; leverage?: number; }) => boolean;
   activeCoinDcxLiveMarket: CoinDcxMarketType | null;
   isCoinDcxLiveActiveOnChart: boolean;

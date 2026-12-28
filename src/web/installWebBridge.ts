@@ -82,6 +82,7 @@ import type {
   TradingBrokerAccountSummary,
 } from '../types/market';
 import { mergeCandlePreservingRange } from '../utils/candle-merge';
+import { isSimulationModeActive } from '../services/simulationFeedEngine';
 
 import {
   APP_VERSION,
@@ -1705,6 +1706,15 @@ export function createWebBridge(): InsiderviewBridge {
         const entry = toMobileSymbolEntry(inst);
         const streamKey = `${inst.id}::${tf}`;
         const channelName = `${inst.symbol}@kline_${tf}`;
+        if (!isSimulationModeActive() && !isInstrumentAuthorizedForData(inst.id, inst.symbol, inst.dataProvider)) {
+          return {
+            ok: false,
+            subscribed: streamKey,
+            streamState: 'DISCONNECTED',
+            channelName,
+            code: 'BYO_BROKER_REQUIRED',
+          };
+        }
         const pRec = params as unknown as Record<string, unknown>;
         const streamType = String(pRec.streamType || '').toUpperCase();
         const ownerId =

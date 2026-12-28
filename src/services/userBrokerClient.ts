@@ -3,6 +3,11 @@
  * & Google Play Compliance (In-App Account Deletion + Hosted Legal URLs).
  */
 
+import { isSimulationModeActive } from './simulationFeedEngine';
+
+const SIM_INDIAN_BLOCK_ERR =
+  'Simulation Mode uses synthetic prices — real Indian broker execution is blocked. Exit Simulation Mode to trade live.';
+
 export type IndianBrokerId =
   | 'dhan'
   | 'upstox'
@@ -471,6 +476,7 @@ export async function placeIndianBrokerOrder(
   reauthRequired?: boolean;
   error?: string;
 }> {
+  if (isSimulationModeActive()) return { ok: false, error: SIM_INDIAN_BLOCK_ERR };
   try {
     const r = await fetchFn(`${cleanBase(workerUrl)}/api/brokers/order`, {
       method: 'POST',
@@ -511,6 +517,7 @@ export async function modifyIndianBrokerOrder(
   },
   fetchFn: typeof fetch = fetch,
 ): Promise<{ ok: boolean; orderId?: string; message?: string; reauthRequired?: boolean; error?: string }> {
+  if (isSimulationModeActive()) return { ok: false, error: SIM_INDIAN_BLOCK_ERR };
   try {
     const r = await fetchFn(`${cleanBase(workerUrl)}/api/brokers/order`, {
       method: 'PUT',
@@ -543,6 +550,7 @@ export async function cancelIndianBrokerOrder(
   orderId: string,
   fetchFn: typeof fetch = fetch,
 ): Promise<{ ok: boolean; message?: string; reauthRequired?: boolean; error?: string }> {
+  if (isSimulationModeActive()) return { ok: false, error: SIM_INDIAN_BLOCK_ERR };
   try {
     const r = await fetchFn(
       `${cleanBase(workerUrl)}/api/brokers/order?brokerId=${encodeURIComponent(brokerId)}&orderId=${encodeURIComponent(orderId)}`,

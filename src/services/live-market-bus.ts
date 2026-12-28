@@ -337,6 +337,13 @@ export class LiveMarketBus {
     };
   }
 
+  /** Purges cached quote/candle/book snapshots without detaching active subscribers (used on Simulation Mode toggle). */
+  public clearSnapshots(): void {
+    this.latestQuotes.clear();
+    this.latestCandles.clear();
+    this.latestOrderBooks.clear();
+  }
+
   public clear(): void {
     this.latestQuotes.clear();
     this.latestCandles.clear();
