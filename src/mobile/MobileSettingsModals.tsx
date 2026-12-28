@@ -173,6 +173,13 @@ export const MobileDrawingSettingsModal: React.FC<{
   const isElliottTool = drawing.tool === 'elliottImpulse' || drawing.tool === 'elliottCorrection';
   const isZoneTool =
     drawing.tool === 'rectangle' ||
+    drawing.tool === 'rotatedRectangle' ||
+    drawing.tool === 'circle' ||
+    drawing.tool === 'ellipse' ||
+    drawing.tool === 'polyline' ||
+    drawing.tool === 'triangle' ||
+    drawing.tool === 'arc' ||
+    drawing.tool === 'curve' ||
     drawing.tool === 'measure' ||
     drawing.tool === 'dateRange' ||
     drawing.tool === 'longPosition' ||
@@ -187,12 +194,23 @@ export const MobileDrawingSettingsModal: React.FC<{
     drawing.tool === 'trendline' ||
     drawing.tool === 'ray' ||
     drawing.tool === 'hray' ||
+    drawing.tool === 'arrow' ||
     drawing.tool === 'headAndShoulders' ||
     drawing.tool === 'fibRetracement' ||
     drawing.tool === 'trendFibExtension' ||
     drawing.tool === 'fibChannel' ||
     drawing.tool === 'gannBox';
-  const isTextCapable = drawing.tool === 'text' || drawing.tool === 'rectangle';
+  const isTextCapable =
+    drawing.tool === 'text' ||
+    drawing.tool === 'rectangle' ||
+    drawing.tool === 'rotatedRectangle' ||
+    drawing.tool === 'circle' ||
+    drawing.tool === 'ellipse' ||
+    drawing.tool === 'triangle' ||
+    drawing.tool === 'arrow' ||
+    drawing.tool === 'arrowMarker' ||
+    drawing.tool === 'arrowMarkUp' ||
+    drawing.tool === 'arrowMarkDown';
 
   const patch = (partial: Partial<ChartDrawingObject>) => {
     onUpdate({

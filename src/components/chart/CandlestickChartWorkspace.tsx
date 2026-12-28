@@ -21,6 +21,8 @@ import {
   resolvePeriodMarketMode,
   type PeriodAnchorOpens,
   type PeriodMarketContext,
+  buildCurvePointsWithControl,
+  buildDoubleCurvePointsWithControls,
   computeIndicatorSeries,
   getDefaultDrawingStyleForTool,
   getFixedMultiPointCount,
@@ -3278,13 +3280,19 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       }
     }
 
-    const isBrushTool = activeDrawingTool === 'brush';
+    const isBrushTool = activeDrawingTool === 'brush' || activeDrawingTool === 'highlighter';
     const ctrlOrMeta = Boolean(e.ctrlKey || e.metaKey);
     const usePreciseTime = isBrushTool || (!magnetEnabled && !ctrlOrMeta && activeDrawingTool !== 'frvp' && activeDrawingTool !== 'frdp' && activeDrawingTool !== 'frvdt' && activeDrawingTool !== 'avp' && activeDrawingTool !== 'adp' && activeDrawingTool !== 'avwap' && activeDrawingTool !== 'vline');
     const hit = resolveCanvasPoint(e.clientX, e.clientY, false, usePreciseTime, isBrushTool, ctrlOrMeta);
     if (!hit) return;
 
-    if (activeDrawingTool === 'hline' || activeDrawingTool === 'vline' || activeDrawingTool === 'hray') {
+    if (
+      activeDrawingTool === 'hline' ||
+      activeDrawingTool === 'vline' ||
+      activeDrawingTool === 'hray' ||
+      activeDrawingTool === 'arrowMarkUp' ||
+      activeDrawingTool === 'arrowMarkDown'
+    ) {
       const newObj = createDrawingForTool(activeDrawingTool, [hit.pt]);
       addDrawing(newObj);
       finishActiveDrawing();
@@ -3406,7 +3414,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       return;
     }
 
-    if (activeDrawingTool === 'brush') {
+    if (activeDrawingTool === 'brush' || activeDrawingTool === 'highlighter') {
       setIsBrushing(true);
       brushDraftRef.current = [hit.pt];
       brushLastScreenPtRef.current = { x: hit.x, y: hit.y };
@@ -3437,6 +3445,11 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
     if (
       activeDrawingTool === 'trendline' ||
       activeDrawingTool === 'ray' ||
+      activeDrawingTool === 'arrow' ||
+      activeDrawingTool === 'arrowMarker' ||
+      activeDrawingTool === 'circle' ||
+      activeDrawingTool === 'curve' ||
+      activeDrawingTool === 'doubleCurve' ||
       activeDrawingTool === 'measure' ||
       activeDrawingTool === 'dateRange' ||
       activeDrawingTool === 'fibRetracement' ||
@@ -3485,8 +3498,16 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
           finishActiveDrawing();
           return;
         }
-        const newObj = createDrawingForTool(activeDrawingTool, [draftPoints[0], hit.pt]);
+        const isLog = controllerRef.current?.getPriceScaleState?.().scaleMode === 'logarithmic';
+        const finalPts =
+          activeDrawingTool === 'curve'
+            ? buildCurvePointsWithControl(draftPoints[0], hit.pt, isLog)
+            : activeDrawingTool === 'doubleCurve'
+              ? buildDoubleCurvePointsWithControls(draftPoints[0], hit.pt, isLog)
+              : [draftPoints[0], hit.pt];
+        const newObj = createDrawingForTool(activeDrawingTool, finalPts);
         addDrawing(newObj);
+        setSelectedDrawingId(newObj.id);
         setDraftPoints([]);
         setHoverPoint(null);
         draftDragStartRef.current = null;
@@ -3495,7 +3516,19 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       return;
     }
 
-    if (activeDrawingTool === 'path') {
+    if (activeDrawingTool === 'path' || activeDrawingTool === 'polyline') {
+      if (activeDrawingTool === 'polyline' && draftPoints.length >= 3 && controllerRef.current) {
+        const firstCoord = controllerRef.current.pointToCoordinate(draftPoints[0].timeSec, draftPoints[0].price);
+        if (firstCoord && Math.hypot(hit.x - firstCoord.x, hit.y - firstCoord.y) <= 14) {
+          const closedObj = createDrawingForTool('polyline', draftPoints, { showFill: true });
+          addDrawing(closedObj);
+          setSelectedDrawingId(closedObj.id);
+          setDraftPoints([]);
+          setHoverPoint(null);
+          finishActiveDrawing();
+          return;
+        }
+      }
       const next = [...draftPoints, hit.pt];
       setDraftPoints(next);
       setHoverPoint(hit.pt);
@@ -3503,19 +3536,32 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
   };
 
   const commitPathDraft = useCallback(() => {
-    if (activeDrawingTool !== 'path' || draftPoints.length < 2) {
+    if ((activeDrawingTool !== 'path' && activeDrawingTool !== 'polyline') || draftPoints.length < 2) {
       setDraftPoints([]);
       setHoverPoint(null);
       return;
     }
-    addDrawing(createDrawingForTool('path', draftPoints));
+    // Deduplicate trailing double-click duplicate vertex (mousedown + mousedown + dblclick)
+    const deduped = draftPoints.filter((pt, idx) => {
+      if (idx === 0) return true;
+      const prev = draftPoints[idx - 1];
+      return pt.timeSec !== prev.timeSec || Math.abs(pt.price - prev.price) > 1e-9;
+    });
+    if (deduped.length < 2) {
+      setDraftPoints([]);
+      setHoverPoint(null);
+      return;
+    }
+    const created = createDrawingForTool(activeDrawingTool, deduped);
+    addDrawing(created);
+    setSelectedDrawingId(created.id);
     setDraftPoints([]);
     setHoverPoint(null);
     finishActiveDrawing();
-  }, [activeDrawingTool, addDrawing, createDrawingForTool, draftPoints, finishActiveDrawing]);
+  }, [activeDrawingTool, addDrawing, createDrawingForTool, draftPoints, finishActiveDrawing, setSelectedDrawingId]);
 
   const handleSvgDoubleClick = (e: React.MouseEvent<SVGSVGElement>) => {
-    if (activeDrawingTool === 'path' && draftPoints.length >= 2) {
+    if ((activeDrawingTool === 'path' || activeDrawingTool === 'polyline') && draftPoints.length >= 2) {
       e.preventDefault();
       e.stopPropagation();
       commitPathDraft();
@@ -3553,7 +3599,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
         return;
       }
 
-      if (e.key === 'Enter' && activeDrawingTool === 'path' && draftPoints.length >= 2) {
+      if (e.key === 'Enter' && (activeDrawingTool === 'path' || activeDrawingTool === 'polyline') && draftPoints.length >= 2) {
         e.preventDefault();
         commitPathDraft();
         return;
@@ -4023,7 +4069,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       setDragMove(null);
       return;
     }
-    const isBrush = targetDrawing.tool === 'brush';
+    const isBrush = targetDrawing.tool === 'brush' || targetDrawing.tool === 'highlighter';
     const usePrecise =
       isBrush ||
       (!magnetEnabled &&
@@ -4129,7 +4175,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       setDragAnchor(null);
       return;
     }
-    const isBrush = targetDrawing.tool === 'brush';
+    const isBrush = targetDrawing.tool === 'brush' || targetDrawing.tool === 'highlighter';
     const usePrecise =
       isBrush ||
       (!magnetEnabled &&
@@ -4246,7 +4292,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       setDragBoxResize(null);
       return;
     }
-    const isBrush = targetDrawing.tool === 'brush';
+    const isBrush = targetDrawing.tool === 'brush' || targetDrawing.tool === 'highlighter';
     const usePrecise = isBrush || !magnetEnabled;
 
     let rafId: number | null = null;
@@ -4330,7 +4376,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       return;
     }
     if (!isDrawingInteractive) return;
-    if (isBrushing && activeDrawingTool === 'brush') {
+    if (isBrushing && (activeDrawingTool === 'brush' || activeDrawingTool === 'highlighter')) {
       const hit = resolveCanvasPoint(e.clientX, e.clientY, true, true, true);
       if (hit) {
         const lastScr = brushLastScreenPtRef.current;
@@ -4454,9 +4500,10 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       brushRafRef.current = null;
     }
     const rawPts = brushDraftRef.current.length >= 2 ? brushDraftRef.current : draftPoints;
+    const strokeTool: DrawingToolType = activeDrawingTool === 'highlighter' ? 'highlighter' : 'brush';
     if (rawPts.length >= 2) {
       const simplified = simplifyBrushPoints(rawPts, controllerRef.current, 1.5);
-      const created = createDrawingForTool('brush', simplified);
+      const created = createDrawingForTool(strokeTool, simplified);
       addDrawing(created);
       setSelectedDrawingId(created.id);
       finishActiveDrawing();
@@ -4465,10 +4512,10 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
     brushLastScreenPtRef.current = null;
     setIsBrushing(false);
     setDraftPoints([]);
-  }, [addDrawing, createDrawingForTool, draftPoints, finishActiveDrawing, setSelectedDrawingId]);
+  }, [activeDrawingTool, addDrawing, createDrawingForTool, draftPoints, finishActiveDrawing, setSelectedDrawingId]);
 
   const handleSvgMouseUp = (e?: React.MouseEvent<SVGSVGElement>) => {
-    if (isBrushing && activeDrawingTool === 'brush') {
+    if (isBrushing && (activeDrawingTool === 'brush' || activeDrawingTool === 'highlighter')) {
       commitActiveBrushStroke();
       return;
     }
@@ -4485,6 +4532,11 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
         activeDrawingTool === 'frvdt' ||
         activeDrawingTool === 'trendline' ||
         activeDrawingTool === 'ray' ||
+        activeDrawingTool === 'arrow' ||
+        activeDrawingTool === 'arrowMarker' ||
+        activeDrawingTool === 'circle' ||
+        activeDrawingTool === 'curve' ||
+        activeDrawingTool === 'doubleCurve' ||
         activeDrawingTool === 'measure' ||
         activeDrawingTool === 'dateRange' ||
         activeDrawingTool === 'fibRetracement' ||
@@ -4535,7 +4587,14 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
             finishActiveDrawing();
             return;
           }
-          const newObj = createDrawingForTool(activeDrawingTool, [draftPoints[0], endPt]);
+          const isLog = controllerRef.current?.getPriceScaleState?.().scaleMode === 'logarithmic';
+          const dragPts =
+            activeDrawingTool === 'curve'
+              ? buildCurvePointsWithControl(draftPoints[0], endPt, isLog)
+              : activeDrawingTool === 'doubleCurve'
+                ? buildDoubleCurvePointsWithControls(draftPoints[0], endPt, isLog)
+                : [draftPoints[0], endPt];
+          const newObj = createDrawingForTool(activeDrawingTool, dragPts);
           addDrawing(newObj);
           setSelectedDrawingId(newObj.id);
           setDraftPoints([]);
@@ -4549,7 +4608,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
   useEffect(() => {
     if (!isBrushing && draftPoints.length === 0) return;
     const onWindowMouseUp = (e: MouseEvent) => {
-      if (isBrushing && activeDrawingTool === 'brush') {
+      if (isBrushing && (activeDrawingTool === 'brush' || activeDrawingTool === 'highlighter')) {
         commitActiveBrushStroke();
         return;
       }
@@ -4559,6 +4618,11 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
           activeDrawingTool === 'frvdt' ||
           activeDrawingTool === 'trendline' ||
           activeDrawingTool === 'ray' ||
+          activeDrawingTool === 'arrow' ||
+          activeDrawingTool === 'arrowMarker' ||
+          activeDrawingTool === 'circle' ||
+          activeDrawingTool === 'curve' ||
+          activeDrawingTool === 'doubleCurve' ||
           activeDrawingTool === 'measure' ||
           activeDrawingTool === 'dateRange' ||
           activeDrawingTool === 'fibRetracement' ||
@@ -4607,8 +4671,16 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
               finishActiveDrawing();
               return;
             }
-            const newObj = createDrawingForTool(activeDrawingTool, [draftPoints[0], endPt]);
+            const isLog = controllerRef.current?.getPriceScaleState?.().scaleMode === 'logarithmic';
+            const winDragPts =
+              activeDrawingTool === 'curve'
+                ? buildCurvePointsWithControl(draftPoints[0], endPt, isLog)
+                : activeDrawingTool === 'doubleCurve'
+                  ? buildDoubleCurvePointsWithControls(draftPoints[0], endPt, isLog)
+                  : [draftPoints[0], endPt];
+            const newObj = createDrawingForTool(activeDrawingTool, winDragPts);
             addDrawing(newObj);
+            setSelectedDrawingId(newObj.id);
             setDraftPoints([]);
             setHoverPoint(null);
             hoverPointRef.current = null;
@@ -6150,9 +6222,10 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
                   id: 'draft-preview',
                   tool: activeDrawingTool as ChartDrawingObject['tool'],
                   points:
-                    activeDrawingTool === 'brush'
+                    activeDrawingTool === 'brush' || activeDrawingTool === 'highlighter'
                       ? draftPoints
                       : activeDrawingTool === 'path' ||
+                          activeDrawingTool === 'polyline' ||
                           getFixedMultiPointCount(activeDrawingTool) !== null
                         ? hoverPoint
                           ? [...draftPoints, hoverPoint]

@@ -13,10 +13,23 @@ export type DrawingToolId =
   | 'vline'
   | 'ray'
   | 'brush'
+  | 'highlighter'
+  | 'arrowMarker'
+  | 'arrow'
+  | 'arrowMarkUp'
+  | 'arrowMarkDown'
   | 'text'
   | 'measure'
   | 'rectangle'
+  | 'rotatedRectangle'
   | 'path'
+  | 'circle'
+  | 'ellipse'
+  | 'polyline'
+  | 'triangle'
+  | 'arc'
+  | 'curve'
+  | 'doubleCurve'
   | 'hray'
   | 'dateRange'
   | 'longPosition'
@@ -516,12 +529,108 @@ export function isPatternWaveCycleTool(tool: DrawingToolId | string): boolean {
   return PATTERN_WAVE_CYCLE_TOOL_SET.has(tool as DrawingToolType);
 }
 
+export const SHAPE_ARROW_BRUSH_TOOL_SET = new Set<DrawingToolType>([
+  'highlighter',
+  'arrowMarker',
+  'arrow',
+  'arrowMarkUp',
+  'arrowMarkDown',
+  'rotatedRectangle',
+  'circle',
+  'ellipse',
+  'polyline',
+  'triangle',
+  'arc',
+  'curve',
+  'doubleCurve',
+]);
+
+export function isShapeArrowBrushTool(tool: DrawingToolId | string): boolean {
+  return SHAPE_ARROW_BRUSH_TOOL_SET.has(tool as DrawingToolType);
+}
+
+/**
+ * Computes default bend control point(s) for 2-click Curve (1 bend handle) and Double Curve (2 S-curve handles)
+ * in `(timeSec, price)` space so the curve immediately renders a clean bow / S-curve upon 2nd click.
+ * Uses geometric `ln(price)` offsets on Logarithmic charts so control prices stay strictly positive and visually symmetric.
+ */
+export function buildCurvePointsWithControl(
+  p0: ChartPoint,
+  p1: ChartPoint,
+  isLogScale = false,
+): [ChartPoint, ChartPoint, ChartPoint] {
+  const dt = p1.timeSec - p0.timeSec;
+  const midT = Math.round((p0.timeSec + p1.timeSec) * 0.5);
+  const dir = dt >= 0 ? 1 : -1;
+
+  if (isLogScale && p0.price > 0 && p1.price > 0) {
+    const ln0 = Math.log(p0.price);
+    const ln1 = Math.log(p1.price);
+    const lnSpan = Math.abs(ln1 - ln0);
+    const lnOffset = lnSpan > 1e-5 ? lnSpan * 0.28 : 0.004;
+    const midP = Math.exp((ln0 + ln1) * 0.5 + dir * lnOffset);
+    return [p0, p1, { timeSec: midT, price: Number.isFinite(midP) && midP > 0 ? midP : p0.price }];
+  }
+
+  const dp = p1.price - p0.price;
+  const priceOffset = Math.abs(dp) > 1e-6 ? Math.abs(dp) * 0.28 : Math.max(Math.abs(p0.price) * 0.004, 1e-4);
+  let midP = (p0.price + p1.price) * 0.5 + dir * priceOffset;
+  if (p0.price > 0 && p1.price > 0 && midP <= 0) {
+    midP = Math.min(p0.price, p1.price) * 0.5;
+  }
+  return [p0, p1, { timeSec: midT, price: midP }];
+}
+
+export function buildDoubleCurvePointsWithControls(
+  p0: ChartPoint,
+  p1: ChartPoint,
+  isLogScale = false,
+): [ChartPoint, ChartPoint, ChartPoint, ChartPoint] {
+  const t1 = Math.round(p0.timeSec + (p1.timeSec - p0.timeSec) * 0.33);
+  const t2 = Math.round(p0.timeSec + (p1.timeSec - p0.timeSec) * 0.67);
+
+  if (isLogScale && p0.price > 0 && p1.price > 0) {
+    const ln0 = Math.log(p0.price);
+    const ln1 = Math.log(p1.price);
+    const lnDelta = ln1 - ln0;
+    const lnOffset = Math.abs(lnDelta) > 1e-5 ? Math.abs(lnDelta) * 0.35 : 0.005;
+    const pr1 = Math.exp(ln0 + lnDelta * 0.33 + lnOffset);
+    const pr2 = Math.exp(ln0 + lnDelta * 0.67 - lnOffset);
+    return [
+      p0,
+      p1,
+      { timeSec: t1, price: Number.isFinite(pr1) && pr1 > 0 ? pr1 : p0.price },
+      { timeSec: t2, price: Number.isFinite(pr2) && pr2 > 0 ? pr2 : p1.price },
+    ];
+  }
+
+  const dp = p1.price - p0.price;
+  const priceOffset = Math.abs(dp) > 1e-6 ? Math.abs(dp) * 0.35 : Math.max(Math.abs(p0.price) * 0.005, 1e-4);
+  let pr1 = p0.price + dp * 0.33 + priceOffset;
+  let pr2 = p0.price + dp * 0.67 - priceOffset;
+  if (p0.price > 0 && p1.price > 0) {
+    const minFloor = Math.min(p0.price, p1.price) * 0.25;
+    if (pr1 <= 0) pr1 = minFloor;
+    if (pr2 <= 0) pr2 = minFloor;
+  }
+  return [p0, p1, { timeSec: t1, price: pr1 }, { timeSec: t2, price: pr2 }];
+}
+
 /**
  * Returns the exact required vertex count for fixed multi-point (3..7 point) tools,
- * or `null` for 1-point, 2-point, or free-length (`path` / `brush`) tools.
+ * or `null` for 1-point, 2-point, or free-length (`path` / `polyline` / `brush` / `highlighter`) tools.
  */
 export function getFixedMultiPointCount(tool: DrawingToolId | string): number | null {
-  if (tool === 'trendFibExtension' || tool === 'fibChannel') return 3;
+  if (
+    tool === 'trendFibExtension' ||
+    tool === 'fibChannel' ||
+    tool === 'rotatedRectangle' ||
+    tool === 'ellipse' ||
+    tool === 'triangle' ||
+    tool === 'arc'
+  ) {
+    return 3;
+  }
   if (tool === 'abcdPattern' || tool === 'trianglePattern' || tool === 'elliottCorrection') return 4;
   if (tool === 'xabcdPattern') return 5;
   if (tool === 'elliottImpulse') return 6;
@@ -548,6 +657,14 @@ export function getPatternPointLabels(tool: DrawingToolId | string): readonly st
   if (tool === 'elliottImpulse') return ['Wave 0', 'Wave 1', 'Wave 2', 'Wave 3', 'Wave 4', 'Wave 5'];
   if (tool === 'elliottCorrection') return ['Wave 0', 'Wave A', 'Wave B', 'Wave C'];
   if (tool === 'cyclicLines') return ['Cycle Start', 'Cycle Interval'];
+  if (tool === 'circle') return ['Center', 'Radius Edge'];
+  if (tool === 'ellipse') return ['Axis Point 1', 'Axis Point 2', 'Minor Radius'];
+  if (tool === 'rotatedRectangle') return ['Corner 1', 'Corner 2', 'Opposite Edge'];
+  if (tool === 'triangle') return ['Vertex A', 'Vertex B', 'Vertex C'];
+  if (tool === 'arc') return ['Start Point', 'End Point', 'Arc Apex'];
+  if (tool === 'curve') return ['Start Point', 'End Point', 'Curve Control'];
+  if (tool === 'doubleCurve') return ['Start Point', 'End Point', 'Control 1', 'Control 2'];
+  if (tool === 'arrow' || tool === 'arrowMarker') return ['Tail Point', 'Arrow Head'];
   return [];
 }
 
@@ -799,51 +916,92 @@ export function getDefaultDrawingStyleForTool(tool: DrawingToolType): Required<
     color:
       tool === 'brush'
         ? '#F59E0B'
-        : tool === 'rectangle' || tool === 'trianglePattern'
-          ? '#9C27B0'
-          : tool === 'frvdt' || tool === 'cyclicLines'
-            ? '#22D3EE'
-            : tool === 'headAndShoulders' || tool === 'abcdPattern'
-              ? '#089981'
-              : tool === 'elliottImpulse'
-                ? '#F59E0B'
-                : tool === 'elliottCorrection'
-                  ? '#38BDF8'
-                  : tool === 'longPosition' || tool === 'shortPosition'
-                    ? '#787B86'
-                    : '#2962FF',
-    opacity: 1,
-    lineWidth: (tool === 'longPosition' || tool === 'shortPosition' ? 1 : 2) as 1 | 2 | 3 | 4,
+        : tool === 'highlighter'
+          ? '#FACC15'
+          : tool === 'arrowMarkUp'
+            ? '#089981'
+            : tool === 'arrowMarkDown'
+              ? '#F23645'
+              : tool === 'arrowMarker'
+                ? '#22C55E'
+                : tool === 'rectangle' ||
+                    tool === 'rotatedRectangle' ||
+                    tool === 'trianglePattern' ||
+                    tool === 'triangle'
+                  ? '#9C27B0'
+                  : tool === 'circle' || tool === 'ellipse'
+                    ? '#38BDF8'
+                    : tool === 'arc' || tool === 'curve' || tool === 'doubleCurve' || tool === 'polyline'
+                      ? '#2962FF'
+                      : tool === 'frvdt' || tool === 'cyclicLines'
+                        ? '#22D3EE'
+                        : tool === 'headAndShoulders' || tool === 'abcdPattern'
+                          ? '#089981'
+                          : tool === 'elliottImpulse'
+                            ? '#F59E0B'
+                            : tool === 'elliottCorrection'
+                              ? '#38BDF8'
+                              : tool === 'longPosition' || tool === 'shortPosition'
+                                ? '#787B86'
+                                : '#2962FF',
+    opacity: tool === 'highlighter' ? 0.38 : 1,
+    lineWidth: (
+      tool === 'longPosition' || tool === 'shortPosition'
+        ? 1
+        : tool === 'highlighter' || tool === 'arrowMarker'
+          ? 3
+          : 2
+    ) as 1 | 2 | 3 | 4,
     lineStyle: 'solid' as DrawingLineStyle,
     fillColor:
-      tool === 'rectangle' || tool === 'trianglePattern'
+      tool === 'rectangle' ||
+      tool === 'rotatedRectangle' ||
+      tool === 'trianglePattern' ||
+      tool === 'triangle'
         ? '#9C27B0'
-        : tool === 'headAndShoulders' || tool === 'abcdPattern'
-          ? '#089981'
-          : tool === 'cyclicLines'
-            ? '#22D3EE'
-            : '#2962FF',
+        : tool === 'circle' || tool === 'ellipse'
+          ? '#38BDF8'
+          : tool === 'arrowMarker'
+            ? '#22C55E'
+            : tool === 'headAndShoulders' || tool === 'abcdPattern'
+              ? '#089981'
+              : tool === 'cyclicLines'
+                ? '#22D3EE'
+                : '#2962FF',
     fillOpacity:
       tool === 'measure' || tool === 'dateRange'
         ? 0.16
-        : tool === 'rectangle' || tool === 'trianglePattern'
+        : tool === 'rectangle' ||
+            tool === 'rotatedRectangle' ||
+            tool === 'circle' ||
+            tool === 'ellipse' ||
+            tool === 'triangle' ||
+            tool === 'trianglePattern' ||
+            tool === 'polyline'
           ? 0.2
-          : tool === 'xabcdPattern' || tool === 'headAndShoulders' || tool === 'abcdPattern'
-            ? 0.18
-            : tool === 'cyclicLines'
-              ? 0.08
-              : isFibOrGannTool(tool)
-                ? tool === 'gannFan' || tool === 'fibTimeZone'
-                  ? 0.1
-                  : 0.14
-                : tool === 'path'
-                  ? 0.14
-                  : 0.22,
+          : tool === 'arc' || tool === 'curve'
+            ? 0.14
+            : tool === 'xabcdPattern' || tool === 'headAndShoulders' || tool === 'abcdPattern'
+              ? 0.18
+              : tool === 'cyclicLines'
+                ? 0.08
+                : isFibOrGannTool(tool)
+                  ? tool === 'gannFan' || tool === 'fibTimeZone'
+                    ? 0.1
+                    : 0.14
+                  : tool === 'path'
+                    ? 0.14
+                    : 0.22,
     showFill:
       tool === 'measure' ||
       tool === 'dateRange' ||
       tool === 'text' ||
       tool === 'rectangle' ||
+      tool === 'rotatedRectangle' ||
+      tool === 'circle' ||
+      tool === 'ellipse' ||
+      tool === 'triangle' ||
+      tool === 'arc' ||
       tool === 'xabcdPattern' ||
       tool === 'headAndShoulders' ||
       tool === 'abcdPattern' ||
@@ -865,7 +1023,7 @@ export function getDefaultDrawingStyleForTool(tool: DrawingToolType): Required<
       tool === 'elliottImpulse' ||
       tool === 'elliottCorrection',
     arrowStart: false,
-    arrowEnd: tool === 'path',
+    arrowEnd: tool === 'path' || tool === 'arrow',
     showPriceLabel:
       tool === 'hline' ||
       tool === 'hray' ||
@@ -975,10 +1133,23 @@ export const DRAWING_TOOLS_META: ReadonlyArray<{
   { id: 'vline', label: 'Vertical Line', group: 'lines', pointsRequired: 1, description: 'Click bar time to place vertical marker' },
   { id: 'ray', label: 'Ray', group: 'lines', pointsRequired: 2, description: 'Click anchor & direction for infinite ray' },
   { id: 'brush', label: 'Brush', group: 'annotate', pointsRequired: 2, description: 'Freehand stroke anchored in time/price coordinates' },
+  { id: 'highlighter', label: 'Highlighter', group: 'annotate', pointsRequired: 2, description: 'Wide translucent freehand highlighter marker stroke' },
+  { id: 'arrowMarker', label: 'Arrow Marker', group: 'annotate', pointsRequired: 2, description: 'Bold tapered directional arrow marker with optional text label' },
+  { id: 'arrow', label: 'Arrow', group: 'annotate', pointsRequired: 2, description: 'Directional trend arrow with customizable arrowheads and extensions' },
+  { id: 'arrowMarkUp', label: 'Arrow Mark Up', group: 'annotate', pointsRequired: 1, description: 'Single-click bullish upward arrow marker with optional note' },
+  { id: 'arrowMarkDown', label: 'Arrow Mark Down', group: 'annotate', pointsRequired: 1, description: 'Single-click bearish downward arrow marker with optional note' },
   { id: 'text', label: 'Text Note', group: 'annotate', pointsRequired: 1, description: 'Click chart to place text annotation' },
   { id: 'measure', label: 'Price Range', group: 'annotate', pointsRequired: 2, description: 'Measure price range, percentage, bars, duration, and angle' },
   { id: 'rectangle', label: 'Rectangle', group: 'annotate', pointsRequired: 2, description: 'Draw resizable zone rectangle with optional label & middle line' },
+  { id: 'rotatedRectangle', label: 'Rotated Rectangle', group: 'annotate', pointsRequired: 3, description: '3-point tilted rectangular zone anchored along any trend angle' },
   { id: 'path', label: 'Path', group: 'annotate', pointsRequired: 2, description: 'Click multi-point path swings (double-click or Enter to finish)' },
+  { id: 'circle', label: 'Circle', group: 'annotate', pointsRequired: 2, description: '2-point circle from center to radius edge with shaded fill' },
+  { id: 'ellipse', label: 'Ellipse', group: 'annotate', pointsRequired: 3, description: '3-point tilted ellipse defined by major axis and minor radius' },
+  { id: 'polyline', label: 'Polyline', group: 'annotate', pointsRequired: 2, description: 'Multi-point polygon/polyline (click first point to close, or double-click / Enter)' },
+  { id: 'triangle', label: 'Triangle', group: 'annotate', pointsRequired: 3, description: '3-point geometric triangle with customizable fill and border' },
+  { id: 'arc', label: 'Arc', group: 'annotate', pointsRequired: 3, description: '3-point curved arc passing smoothly through its draggable apex' },
+  { id: 'curve', label: 'Curve', group: 'annotate', pointsRequired: 2, description: '2-click smooth quadratic Bezier curve with draggable bend handle' },
+  { id: 'doubleCurve', label: 'Double Curve', group: 'annotate', pointsRequired: 2, description: '2-click cubic Bezier S-curve with two draggable inflection handles' },
   { id: 'hray', label: 'Horizontal Ray', group: 'lines', pointsRequired: 1, description: 'Click anchor point for horizontal ray extending rightward' },
   { id: 'dateRange', label: 'Date Range', group: 'annotate', pointsRequired: 2, description: 'Measure bar count, time duration, distance, volume, and angle' },
   { id: 'longPosition', label: 'Long Position', group: 'annotate', pointsRequired: 1, description: 'Plan long trade entry, target, stop-loss, quantity, and risk/reward' },

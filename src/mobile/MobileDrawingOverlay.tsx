@@ -1,6 +1,8 @@
 import React, { memo, useEffect, useRef, useState } from 'react';
 import type { CandlestickChartController } from '../chart-engine/CandlestickChartController';
 import {
+  buildCurvePointsWithControl,
+  buildDoubleCurvePointsWithControls,
   clipLineSegmentToRect,
   clipRayToRect,
   cloneDefaultGannTimeLevels,
@@ -15,6 +17,7 @@ import {
   getDefaultDrawingStyleForTool,
   getFixedMultiPointCount,
   isPatternWaveCycleTool,
+  isShapeArrowBrushTool,
   type ChartDrawingObject,
   type ChartPoint,
   type DrawingToolId,
@@ -76,7 +79,7 @@ type ActiveDragState =
     };
 
 const FIB_RATIOS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
-const SINGLE_TAP_TOOLS = new Set<DrawingToolId>(['hline', 'vline', 'hray', 'text', 'avwap', 'avp', 'adp']);
+const SINGLE_TAP_TOOLS = new Set<DrawingToolId>(['hline', 'vline', 'hray', 'text', 'avwap', 'avp', 'adp', 'arrowMarkUp', 'arrowMarkDown']);
 const CANDLE_SNAP_TOOLS = new Set<string>(['vline', 'avwap', 'avp', 'adp', 'frvp', 'frdp', 'frvdt']);
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -671,8 +674,8 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
 
     const toolType = activeTool as DrawingToolType;
 
-    // Freehand Brush: press & drag, commit on pointerup
-    if (toolType === 'brush') {
+    // Freehand Brush / Highlighter: press & drag, commit on pointerup
+    if (toolType === 'brush' || toolType === 'highlighter') {
       isBrushDrawingRef.current = true;
       brushPointsRef.current = [pt];
       setDraftPoints([pt]);
@@ -685,7 +688,7 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
       return;
     }
 
-    // Single-tap tools (hline, vline, hray, text, avwap, avp, adp)
+    // Single-tap tools (hline, vline, hray, text, avwap, avp, adp, arrowMarkUp, arrowMarkDown)
     if (SINGLE_TAP_TOOLS.has(activeTool)) {
       if (toolType === 'text') {
         setPendingTextPoint(pt);
@@ -696,20 +699,28 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
       return;
     }
 
-    // Multi-point Path tool: tap vertices; tap near previous vertex (or 5th point) finishes
-    if (toolType === 'path') {
+    // Multi-point Path / Polyline tool: tap vertices; tap near start (polyline) or previous vertex (or 6th point) finishes
+    if (toolType === 'path' || toolType === 'polyline') {
+      if (toolType === 'polyline' && draftPoints.length >= 3 && controller) {
+        const firstPx = controller.pointToCoordinate(draftPoints[0].timeSec, draftPoints[0].price);
+        const curPx = controller.pointToCoordinate(pt.timeSec, pt.price);
+        if (firstPx && curPx && Math.hypot(curPx.x - firstPx.x, curPx.y - firstPx.y) < 20) {
+          commitDrawing('polyline', draftPoints, { showFill: true });
+          return;
+        }
+      }
       if (draftPoints.length >= 2 && controller) {
         const prev = draftPoints[draftPoints.length - 1];
         const prevPx = controller.pointToCoordinate(prev.timeSec, prev.price);
         const curPx = controller.pointToCoordinate(pt.timeSec, pt.price);
         if (prevPx && curPx && Math.hypot(curPx.x - prevPx.x, curPx.y - prevPx.y) < 18) {
-          commitDrawing('path', draftPoints);
+          commitDrawing(toolType, draftPoints);
           return;
         }
       }
       const next = [...draftPoints, pt];
-      if (next.length >= 5) {
-        commitDrawing('path', next);
+      if (next.length >= (toolType === 'polyline' ? 6 : 5)) {
+        commitDrawing(toolType, next);
       } else {
         setDraftPoints(next);
         setHoverPoint(pt);
@@ -759,12 +770,23 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
       return;
     }
 
+    if (toolType === 'curve') {
+      const isLog = controller?.getPriceScaleState?.().scaleMode === 'logarithmic';
+      commitDrawing(toolType, buildCurvePointsWithControl(draftPoints[0], pt, isLog));
+      return;
+    }
+    if (toolType === 'doubleCurve') {
+      const isLog = controller?.getPriceScaleState?.().scaleMode === 'logarithmic';
+      commitDrawing(toolType, buildDoubleCurvePointsWithControls(draftPoints[0], pt, isLog));
+      return;
+    }
+
     commitDrawing(toolType, [draftPoints[0], pt]);
   };
 
   const applyDraftMove = (clientX: number, clientY: number) => {
     if (isSelectMode || dragRef.current) return;
-    if (activeTool === 'brush' && isBrushDrawingRef.current) {
+    if ((activeTool === 'brush' || activeTool === 'highlighter') && isBrushDrawingRef.current) {
       const pt = toChartPoint(clientX, clientY, true);
       if (pt) {
         const arr = brushPointsRef.current;
@@ -808,12 +830,12 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
       finishActiveDrag(e.pointerId);
       return;
     }
-    if (activeTool === 'brush' && isBrushDrawingRef.current) {
+    if ((activeTool === 'brush' || activeTool === 'highlighter') && isBrushDrawingRef.current) {
       isBrushDrawingRef.current = false;
       const pts = brushPointsRef.current;
       brushPointsRef.current = [];
       if (pts.length >= 2) {
-        commitDrawing('brush', pts);
+        commitDrawing(activeTool === 'highlighter' ? 'highlighter' : 'brush', pts);
       } else {
         setDraftPoints([]);
       }
@@ -825,6 +847,7 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
       !isSelectMode &&
       !SINGLE_TAP_TOOLS.has(activeTool) &&
       activeTool !== 'path' &&
+      activeTool !== 'polyline' &&
       getFixedMultiPointCount(activeTool) === null &&
       draftPoints.length === 1 &&
       pressDraftStartPxRef.current
@@ -848,6 +871,12 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
               { timeSec: endPt.timeSec, price: isLong ? entry.price + minDelta : entry.price - minDelta },
               { timeSec: endPt.timeSec, price: isLong ? entry.price - minDelta * 0.5 : entry.price + minDelta * 0.5 },
             ]);
+          } else if (toolType === 'curve') {
+            const isLog = controller?.getPriceScaleState?.().scaleMode === 'logarithmic';
+            commitDrawing(toolType, buildCurvePointsWithControl(draftPoints[0], endPt, isLog));
+          } else if (toolType === 'doubleCurve') {
+            const isLog = controller?.getPriceScaleState?.().scaleMode === 'logarithmic';
+            commitDrawing(toolType, buildDoubleCurvePointsWithControls(draftPoints[0], endPt, isLog));
           } else {
             commitDrawing(toolType, [draftPoints[0], endPt]);
           }
@@ -1376,8 +1405,39 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
       return renderProfileOverlay(d, d.points[0].timeSec, null, d.tool === 'adp', isSelected);
     }
 
-    // 6. FREEHAND BRUSH & MULTI-POINT PATH (Movable + Resizable vertices on Path)
-    if (d.tool === 'brush' || d.tool === 'path') {
+    // 5b. ARROW MARK UP / ARROW MARK DOWN (1-Point Directional Badges)
+    if (d.tool === 'arrowMarkUp' || d.tool === 'arrowMarkDown') {
+      const pm = toSvgPoint(d.points[0].timeSec, d.points[0].price);
+      if (!pm) return null;
+      const isUp = d.tool === 'arrowMarkUp';
+      const sc = 0.85 + Math.max(1, Math.min(4, strokeWidth)) * 0.16;
+      const hw = 9.5 * sc;
+      const hh = 10 * sc;
+      const sw = 4.2 * sc;
+      const sh = 11 * sc;
+      const poly = isUp
+        ? `${pm.x},${pm.y} ${pm.x + hw},${pm.y + hh} ${pm.x + sw},${pm.y + hh} ${pm.x + sw},${pm.y + hh + sh} ${pm.x - sw},${pm.y + hh + sh} ${pm.x - sw},${pm.y + hh} ${pm.x - hw},${pm.y + hh}`
+        : `${pm.x},${pm.y} ${pm.x + hw},${pm.y - hh} ${pm.x + sw},${pm.y - hh} ${pm.x + sw},${pm.y - hh - sh} ${pm.x - sw},${pm.y - hh - sh} ${pm.x - sw},${pm.y - hh} ${pm.x - hw},${pm.y - hh}`;
+      return {
+        geom: (
+          <g key={d.id} opacity={opacity}>
+            <g onPointerDown={(e) => startBodyDrag(e, d)} style={{ pointerEvents: boxPointerStyle, touchAction: 'none', cursor: 'move' }}>
+              <circle cx={pm.x} cy={isUp ? pm.y + 10 : pm.y - 10} r={22} fill="transparent" />
+              <polygon points={poly} fill={color} stroke={isSelected ? '#FFFFFF' : 'rgba(11,14,20,0.65)'} strokeWidth={1.1} />
+              {d.text && d.showText !== false && (
+                <text x={pm.x} y={isUp ? pm.y + hh + sh + 12 : pm.y - hh - sh - 6} textAnchor="middle" fill={d.textColor || color} fontSize={d.fontSize ?? 11} fontWeight={700}>
+                  {d.text}
+                </text>
+              )}
+            </g>
+            {isSelected && renderHandle(d, 0, pm.x, pm.y, color)}
+          </g>
+        ),
+      };
+    }
+
+    // 6. FREEHAND BRUSH, HIGHLIGHTER & MULTI-POINT PATH / POLYLINE
+    if (d.tool === 'brush' || d.tool === 'highlighter' || d.tool === 'path' || d.tool === 'polyline') {
       const coords: Array<{ x: number; y: number; idx: number }> = [];
       d.points.forEach((pt, idx) => {
         const c = toSvgPoint(pt.timeSec, pt.price);
@@ -1385,25 +1445,46 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
       });
       if (coords.length < 2) return null;
       const polyStr = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
+      const isHl = d.tool === 'highlighter';
+      const isPolyClosed =
+        !isDraft &&
+        d.tool === 'polyline' &&
+        coords.length >= 3 &&
+        (Math.hypot(coords[coords.length - 1].x - coords[0].x, coords[coords.length - 1].y - coords[0].y) <= 18 ||
+          Boolean(d.showFill));
+      const effStrokeW = isHl ? Math.max(10, strokeWidth * 6) : isSelected ? strokeWidth + 1.5 : strokeWidth;
+      const effStrokeCol = isHl ? hexToRgba(color, Math.max(0.15, Math.min(0.85, opacity))) : color;
       return {
         geom: (
-          <g key={d.id} opacity={opacity}>
+          <g key={d.id} opacity={isHl ? 1 : opacity}>
             <g
               onPointerDown={(e) => startBodyDrag(e, d)}
-              style={{ pointerEvents: bodyPointerStyle, touchAction: 'none', cursor: 'move' }}
+              style={{ pointerEvents: isPolyClosed && isSelected && !d.locked ? 'all' : bodyPointerStyle, touchAction: 'none', cursor: 'move' }}
             >
-              <polyline points={polyStr} fill="none" stroke="transparent" strokeWidth={32} />
-              <polyline
-                points={polyStr}
-                fill="none"
-                stroke={color}
-                strokeWidth={isSelected ? strokeWidth + 1.5 : strokeWidth}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeDasharray={dashArray}
-              />
+              {isPolyClosed && d.showFill !== false && (
+                <polygon points={polyStr} fill={hexToRgba(d.fillColor || color, d.fillOpacity ?? 0.2)} stroke="none" />
+              )}
+              {isPolyClosed ? (
+                <>
+                  <polygon points={polyStr} fill="none" stroke="transparent" strokeWidth={32} />
+                  <polygon points={polyStr} fill="none" stroke={color} strokeWidth={effStrokeW} strokeLinejoin="round" strokeDasharray={dashArray} />
+                </>
+              ) : (
+                <>
+                  <polyline points={polyStr} fill="none" stroke="transparent" strokeWidth={32} />
+                  <polyline
+                    points={polyStr}
+                    fill="none"
+                    stroke={effStrokeCol}
+                    strokeWidth={effStrokeW}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeDasharray={isHl ? undefined : dashArray}
+                  />
+                </>
+              )}
             </g>
-            {d.tool === 'path' &&
+            {(d.tool === 'path' || d.tool === 'polyline') &&
               coords.map((c) =>
                 isSelected && !d.locked ? (
                   renderHandle(d, c.idx, c.x, c.y, color)
@@ -1411,7 +1492,7 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
                   <circle key={c.idx} cx={c.x} cy={c.y} r={3.2} fill={color} style={{ pointerEvents: 'none' }} />
                 ),
               )}
-            {d.tool === 'brush' && isSelected && coords.length >= 2 && (
+            {(d.tool === 'brush' || d.tool === 'highlighter') && isSelected && coords.length >= 2 && (
               <>
                 {renderHandle(d, 0, coords[0].x, coords[0].y, color)}
                 {renderHandle(d, coords[coords.length - 1].idx, coords[coords.length - 1].x, coords[coords.length - 1].y, color)}
@@ -2468,6 +2549,295 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
       };
     }
 
+    // 10d. ARROWS & GEOMETRIC SHAPES (Arrow, Arrow Marker, Circle, Rotated Rect, Ellipse, Triangle, Arc, Curve, Double Curve)
+    if (isShapeArrowBrushTool(d.tool)) {
+      const toolDef = getDefaultDrawingStyleForTool(d.tool);
+      const showBg = d.showFill ?? toolDef.showFill ?? true;
+      const fillRgba = showBg ? hexToRgba(d.fillColor || toolDef.fillColor || color, d.fillOpacity ?? toolDef.fillOpacity) : 'none';
+      const shpPtr = isSelectMode ? (isSelected && !d.locked ? 'all' : 'stroke') : 'none';
+      const buildArrowHead = (tx: number, ty: number, fx: number, fy: number, hl: number, hw: number) => {
+        const dx = tx - fx;
+        const dy = ty - fy;
+        const len = Math.hypot(dx, dy);
+        if (len < 1e-3) return null;
+        const ux = dx / len;
+        const uy = dy / len;
+        const nx = -uy;
+        const ny = ux;
+        const bx = tx - ux * hl;
+        const by = ty - uy * hl;
+        return `${tx},${ty} ${bx + nx * hw},${by + ny * hw} ${bx - nx * hw},${by - ny * hw}`;
+      };
+
+      if (d.tool === 'arrow') {
+        const seg = clipLineSegmentToRect(p1.x, p1.y, p2.x, p2.y, Boolean(d.extendLeft), Boolean(d.extendRight), bounds.left - 8, bounds.top - 8, rightAxisX + 8, bottomAxisY + 8);
+        if (!seg) return null;
+        const endH = d.arrowEnd !== false ? buildArrowHead(p2.x, p2.y, p1.x, p1.y, 12, 5.5) : null;
+        const startH = d.arrowStart ? buildArrowHead(p1.x, p1.y, p2.x, p2.y, 12, 5.5) : null;
+        return {
+          geom: (
+            <g key={d.id} opacity={opacity}>
+              <g onPointerDown={(e) => startBodyDrag(e, d)} style={{ pointerEvents: bodyPointerStyle, touchAction: 'none' }}>
+                <line x1={seg.sx} y1={seg.sy} x2={seg.ex} y2={seg.ey} stroke="transparent" strokeWidth={28} />
+                <line x1={seg.sx} y1={seg.sy} x2={seg.ex} y2={seg.ey} stroke={color} strokeWidth={strokeWidth} strokeDasharray={dashArray} strokeLinecap="round" />
+                {endH && <polygon points={endH} fill={color} />}
+                {startH && <polygon points={startH} fill={color} />}
+                {d.text && d.showText !== false && (
+                  <text x={(p1.x + p2.x) * 0.5} y={(p1.y + p2.y) * 0.5 - 6} textAnchor="middle" fill={d.textColor || color} fontSize={d.fontSize ?? 11} fontWeight={700}>
+                    {d.text}
+                  </text>
+                )}
+              </g>
+              {isSelected && (
+                <>
+                  {renderHandle(d, 0, p1.x, p1.y, color)}
+                  {renderHandle(d, 1, p2.x, p2.y, color)}
+                </>
+              )}
+            </g>
+          ),
+        };
+      }
+
+      if (d.tool === 'arrowMarker') {
+        const dx = p2.x - p1.x;
+        const dy = p2.y - p1.y;
+        const len = Math.hypot(dx, dy);
+        if (len < 1) return null;
+        const ux = dx / len;
+        const uy = dy / len;
+        const nx = -uy;
+        const ny = ux;
+        const hl = Math.min(len * 0.45, 18);
+        const hhw = 9;
+        const shw = 3.5;
+        const thw = 1.5;
+        const neckX = p2.x - ux * hl;
+        const neckY = p2.y - uy * hl;
+        const poly = `${p1.x + nx * thw},${p1.y + ny * thw} ${neckX + nx * shw},${neckY + ny * shw} ${neckX + nx * hhw},${neckY + ny * hhw} ${p2.x},${p2.y} ${neckX - nx * hhw},${neckY - ny * hhw} ${neckX - nx * shw},${neckY - ny * shw} ${p1.x - nx * thw},${p1.y - ny * thw}`;
+        return {
+          geom: (
+            <g key={d.id} opacity={opacity}>
+              <g onPointerDown={(e) => startBodyDrag(e, d)} style={{ pointerEvents: boxPointerStyle, touchAction: 'none' }}>
+                <line x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke="transparent" strokeWidth={28} />
+                <polygon points={poly} fill={color} stroke={isSelected ? '#FFFFFF' : color} strokeWidth={0.9} />
+                {d.text && d.showText !== false && (
+                  <text x={(p1.x + p2.x) * 0.5} y={(p1.y + p2.y) * 0.5 - 8} textAnchor="middle" fill={d.textColor || color} fontSize={d.fontSize ?? 11} fontWeight={700}>
+                    {d.text}
+                  </text>
+                )}
+              </g>
+              {isSelected && (
+                <>
+                  {renderHandle(d, 0, p1.x, p1.y, color)}
+                  {renderHandle(d, 1, p2.x, p2.y, color)}
+                </>
+              )}
+            </g>
+          ),
+        };
+      }
+
+      if (d.tool === 'circle') {
+        const r = Math.max(2, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+        return {
+          geom: (
+            <g key={d.id} opacity={opacity}>
+              <g onPointerDown={(e) => startBodyDrag(e, d)} style={{ pointerEvents: shpPtr, touchAction: 'none' }}>
+                <circle cx={p1.x} cy={p1.y} r={r} fill="none" stroke="transparent" strokeWidth={24} />
+                <circle cx={p1.x} cy={p1.y} r={r} fill={fillRgba} stroke={color} strokeWidth={strokeWidth} strokeDasharray={dashArray} />
+                {d.text && d.showText !== false && (
+                  <text x={p1.x} y={p1.y + 4} textAnchor="middle" fill={d.textColor || color} fontSize={d.fontSize ?? 11} fontWeight={700}>
+                    {d.text}
+                  </text>
+                )}
+              </g>
+              {isSelected && (
+                <>
+                  {renderHandle(d, 0, p1.x, p1.y, color)}
+                  {renderHandle(d, 1, p2.x, p2.y, color)}
+                </>
+              )}
+            </g>
+          ),
+        };
+      }
+
+      const p3 = d.points.length >= 3 ? toSvgPoint(d.points[2].timeSec, d.points[2].price) : null;
+      const p4 = d.points.length >= 4 ? toSvgPoint(d.points[3].timeSec, d.points[3].price) : null;
+
+      if (d.tool === 'rotatedRectangle') {
+        if (!p3) {
+          return { geom: <g key={d.id}><line x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke={color} strokeWidth={strokeWidth} strokeDasharray="4 4" /></g> };
+        }
+        const abX = p2.x - p1.x;
+        const abY = p2.y - p1.y;
+        const abLen = Math.hypot(abX, abY);
+        let vx = p3.x - p1.x;
+        let vy = p3.y - p1.y;
+        if (abLen > 1e-3) {
+          const nx = -abY / abLen;
+          const ny = abX / abLen;
+          const dist = vx * nx + vy * ny;
+          vx = nx * dist;
+          vy = ny * dist;
+        }
+        const poly = `${p1.x},${p1.y} ${p2.x},${p2.y} ${p2.x + vx},${p2.y + vy} ${p1.x + vx},${p1.y + vy}`;
+        const rcx = (p1.x + p2.x + p2.x + vx + p1.x + vx) * 0.25;
+        const rcy = (p1.y + p2.y + p2.y + vy + p1.y + vy) * 0.25;
+        return {
+          geom: (
+            <g key={d.id} opacity={opacity}>
+              <g onPointerDown={(e) => startBodyDrag(e, d)} style={{ pointerEvents: shpPtr, touchAction: 'none' }}>
+                <polygon points={poly} fill="none" stroke="transparent" strokeWidth={24} />
+                <polygon points={poly} fill={fillRgba} stroke={color} strokeWidth={strokeWidth} strokeDasharray={dashArray} />
+                {d.text && d.showText !== false && (
+                  <text x={rcx} y={rcy + 4} textAnchor="middle" fill={d.textColor || color} fontSize={d.fontSize ?? 11} fontWeight={700}>
+                    {d.text}
+                  </text>
+                )}
+              </g>
+              {isSelected && (
+                <>
+                  {renderHandle(d, 0, p1.x, p1.y, color)}
+                  {renderHandle(d, 1, p2.x, p2.y, color)}
+                  {renderHandle(d, 2, p3.x, p3.y, color)}
+                </>
+              )}
+            </g>
+          ),
+        };
+      }
+
+      if (d.tool === 'ellipse') {
+        const cx = (p1.x + p2.x) * 0.5;
+        const cy = (p1.y + p2.y) * 0.5;
+        const dx = p2.x - p1.x;
+        const dy = p2.y - p1.y;
+        const rx = Math.max(2, Math.hypot(dx, dy) * 0.5);
+        const ang = (Math.atan2(dy, dx) * 180) / Math.PI;
+        let ry = Math.max(2, rx * 0.45);
+        if (p3) {
+          const axisLen = Math.hypot(dx, dy);
+          ry = axisLen > 1e-3 ? Math.max(2, Math.abs((p3.x - cx) * (-dy / axisLen) + (p3.y - cy) * (dx / axisLen))) : Math.max(2, Math.hypot(p3.x - cx, p3.y - cy));
+        }
+        return {
+          geom: (
+            <g key={d.id} opacity={opacity}>
+              <g onPointerDown={(e) => startBodyDrag(e, d)} style={{ pointerEvents: shpPtr, touchAction: 'none' }}>
+                <ellipse cx={cx} cy={cy} rx={rx} ry={ry} transform={`rotate(${ang} ${cx} ${cy})`} fill="none" stroke="transparent" strokeWidth={24} />
+                <ellipse cx={cx} cy={cy} rx={rx} ry={ry} transform={`rotate(${ang} ${cx} ${cy})`} fill={fillRgba} stroke={color} strokeWidth={strokeWidth} strokeDasharray={dashArray} />
+                {d.text && d.showText !== false && (
+                  <text x={cx} y={cy + 4} textAnchor="middle" fill={d.textColor || color} fontSize={d.fontSize ?? 11} fontWeight={700}>
+                    {d.text}
+                  </text>
+                )}
+              </g>
+              {isSelected && (
+                <>
+                  {renderHandle(d, 0, p1.x, p1.y, color)}
+                  {renderHandle(d, 1, p2.x, p2.y, color)}
+                  {p3 && renderHandle(d, 2, p3.x, p3.y, color)}
+                </>
+              )}
+            </g>
+          ),
+        };
+      }
+
+      if (d.tool === 'triangle') {
+        if (!p3) {
+          return { geom: <g key={d.id}><line x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke={color} strokeWidth={strokeWidth} strokeDasharray="4 4" /></g> };
+        }
+        const poly = `${p1.x},${p1.y} ${p2.x},${p2.y} ${p3.x},${p3.y}`;
+        return {
+          geom: (
+            <g key={d.id} opacity={opacity}>
+              <g onPointerDown={(e) => startBodyDrag(e, d)} style={{ pointerEvents: shpPtr, touchAction: 'none' }}>
+                <polygon points={poly} fill="none" stroke="transparent" strokeWidth={24} />
+                <polygon points={poly} fill={fillRgba} stroke={color} strokeWidth={strokeWidth} strokeDasharray={dashArray} strokeLinejoin="round" />
+                {d.text && d.showText !== false && (
+                  <text x={(p1.x + p2.x + p3.x) / 3} y={(p1.y + p2.y + p3.y) / 3 + 4} textAnchor="middle" fill={d.textColor || color} fontSize={d.fontSize ?? 11} fontWeight={700}>
+                    {d.text}
+                  </text>
+                )}
+              </g>
+              {isSelected && (
+                <>
+                  {renderHandle(d, 0, p1.x, p1.y, color)}
+                  {renderHandle(d, 1, p2.x, p2.y, color)}
+                  {renderHandle(d, 2, p3.x, p3.y, color)}
+                </>
+              )}
+            </g>
+          ),
+        };
+      }
+
+      if (d.tool === 'arc' || d.tool === 'curve') {
+        const apex = p3 ?? { x: (p1.x + p2.x) * 0.5, y: (p1.y + p2.y) * 0.5 - 24 };
+        const qx = 2 * apex.x - 0.5 * (p1.x + p2.x);
+        const qy = 2 * apex.y - 0.5 * (p1.y + p2.y);
+        const pathD = `M ${p1.x} ${p1.y} Q ${qx} ${qy} ${p2.x} ${p2.y}`;
+        const endH = d.arrowEnd ? buildArrowHead(p2.x, p2.y, qx, qy, 11, 5) : null;
+        const startH = d.arrowStart ? buildArrowHead(p1.x, p1.y, qx, qy, 11, 5) : null;
+        return {
+          geom: (
+            <g key={d.id} opacity={opacity}>
+              <g onPointerDown={(e) => startBodyDrag(e, d)} style={{ pointerEvents: shpPtr, touchAction: 'none' }}>
+                {showBg && <path d={`${pathD} Z`} fill={fillRgba} stroke="none" />}
+                <path d={pathD} fill="none" stroke="transparent" strokeWidth={28} />
+                <path d={pathD} fill="none" stroke={color} strokeWidth={strokeWidth} strokeDasharray={dashArray} strokeLinecap="round" />
+                {endH && <polygon points={endH} fill={color} />}
+                {startH && <polygon points={startH} fill={color} />}
+              </g>
+              {isSelected && (
+                <>
+                  {renderHandle(d, 0, p1.x, p1.y, color)}
+                  {renderHandle(d, 1, p2.x, p2.y, color)}
+                  {p3 && renderHandle(d, 2, p3.x, p3.y, color)}
+                </>
+              )}
+            </g>
+          ),
+        };
+      }
+
+      if (d.tool === 'doubleCurve') {
+        const c1 = p3 ?? { x: p1.x + (p2.x - p1.x) * 0.33, y: p1.y - 24 };
+        const c2 = p4 ?? { x: p1.x + (p2.x - p1.x) * 0.67, y: p2.y + 24 };
+        const cubicD = `M ${p1.x} ${p1.y} C ${c1.x} ${c1.y} ${c2.x} ${c2.y} ${p2.x} ${p2.y}`;
+        const endH = d.arrowEnd ? buildArrowHead(p2.x, p2.y, c2.x, c2.y, 11, 5) : null;
+        const startH = d.arrowStart ? buildArrowHead(p1.x, p1.y, c1.x, c1.y, 11, 5) : null;
+        return {
+          geom: (
+            <g key={d.id} opacity={opacity}>
+              {isSelected && p3 && p4 && (
+                <>
+                  <line x1={p1.x} y1={p1.y} x2={c1.x} y2={c1.y} stroke={hexToRgba(color, 0.45)} strokeWidth={1} strokeDasharray="3 3" style={{ pointerEvents: 'none' }} />
+                  <line x1={p2.x} y1={p2.y} x2={c2.x} y2={c2.y} stroke={hexToRgba(color, 0.45)} strokeWidth={1} strokeDasharray="3 3" style={{ pointerEvents: 'none' }} />
+                </>
+              )}
+              <g onPointerDown={(e) => startBodyDrag(e, d)} style={{ pointerEvents: bodyPointerStyle, touchAction: 'none' }}>
+                <path d={cubicD} fill="none" stroke="transparent" strokeWidth={28} />
+                <path d={cubicD} fill="none" stroke={color} strokeWidth={strokeWidth} strokeDasharray={dashArray} strokeLinecap="round" />
+                {endH && <polygon points={endH} fill={color} />}
+                {startH && <polygon points={startH} fill={color} />}
+              </g>
+              {isSelected && (
+                <>
+                  {renderHandle(d, 0, p1.x, p1.y, color)}
+                  {renderHandle(d, 1, p2.x, p2.y, color)}
+                  {p3 && renderHandle(d, 2, p3.x, p3.y, color)}
+                  {p4 && renderHandle(d, 3, p4.x, p4.y, color)}
+                </>
+              )}
+            </g>
+          ),
+        };
+      }
+    }
+
     // 11. TRENDLINE & RAY (Movable body + 2 Endpoint Resize Handles + Extend Left/Right + Dash Styles)
     let x1 = p1.x;
     let y1 = p1.y;
@@ -2545,7 +2915,7 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
           instrumentId,
           tool: activeTool as DrawingToolType,
           points:
-            activeTool === 'brush'
+            activeTool === 'brush' || activeTool === 'highlighter'
               ? draftPoints
               : hoverPoint
                 ? [...draftPoints, hoverPoint]

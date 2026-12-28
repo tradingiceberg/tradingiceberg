@@ -425,6 +425,13 @@ export const DrawingToolSettingsModal: React.FC = () => {
     drawing.tool === 'dateRange' ||
     drawing.tool === 'text' ||
     drawing.tool === 'rectangle' ||
+    drawing.tool === 'rotatedRectangle' ||
+    drawing.tool === 'circle' ||
+    drawing.tool === 'ellipse' ||
+    drawing.tool === 'polyline' ||
+    drawing.tool === 'triangle' ||
+    drawing.tool === 'arc' ||
+    drawing.tool === 'curve' ||
     drawing.tool === 'path' ||
     drawing.tool === 'xabcdPattern' ||
     drawing.tool === 'headAndShoulders' ||
@@ -1205,7 +1212,7 @@ export const DrawingToolSettingsModal: React.FC = () => {
                   {drawing.tool === 'path' ? 'ARROW & EDGE' : 'EDGE & OPTIONS'}
                 </div>
 
-                {drawing.tool === 'path' && (
+                {(drawing.tool === 'path' || drawing.tool === 'arrow' || drawing.tool === 'arc' || drawing.tool === 'curve' || drawing.tool === 'doubleCurve') && (
                   <>
                     <div className="tv-setting-row">
                       <span>First Point Arrow</span>
@@ -1360,7 +1367,7 @@ export const DrawingToolSettingsModal: React.FC = () => {
                   </div>
                 )}
 
-                {(drawing.tool === 'trendline' || drawing.tool === 'ray' || drawing.tool === 'measure' || drawing.tool === 'rectangle' || drawing.tool === 'headAndShoulders') && (
+                {(drawing.tool === 'trendline' || drawing.tool === 'ray' || drawing.tool === 'arrow' || drawing.tool === 'measure' || drawing.tool === 'rectangle' || drawing.tool === 'headAndShoulders') && (
                   <>
                     <div className="tv-setting-row">
                       <span>{drawing.tool === 'headAndShoulders' ? 'Extend Neckline Left' : 'Extended Left'}</span>
@@ -1589,7 +1596,11 @@ export const DrawingToolSettingsModal: React.FC = () => {
                 </div>
               )}
 
-              {(drawing.tool === 'text' || drawing.tool === 'hray') && drawing.points[0] && (
+              {(drawing.tool === 'text' ||
+                drawing.tool === 'hray' ||
+                drawing.tool === 'arrowMarkUp' ||
+                drawing.tool === 'arrowMarkDown') &&
+                drawing.points[0] && (
                 <div className="dts-group">
                   <div className="dts-group-title">ANCHOR POINT</div>
                   <div className="tv-setting-row">
@@ -1623,6 +1634,8 @@ export const DrawingToolSettingsModal: React.FC = () => {
 
               {(drawing.tool === 'trendline' ||
                 drawing.tool === 'ray' ||
+                drawing.tool === 'arrow' ||
+                drawing.tool === 'arrowMarker' ||
                 drawing.tool === 'measure' ||
                 drawing.tool === 'dateRange' ||
                 drawing.tool === 'fibRetracement' ||
@@ -1633,11 +1646,22 @@ export const DrawingToolSettingsModal: React.FC = () => {
                 drawing.tool === 'gannFan' ||
                 isPatternTool ||
                 drawing.tool === 'rectangle' ||
+                drawing.tool === 'rotatedRectangle' ||
+                drawing.tool === 'circle' ||
+                drawing.tool === 'ellipse' ||
+                drawing.tool === 'triangle' ||
+                drawing.tool === 'arc' ||
+                drawing.tool === 'curve' ||
+                drawing.tool === 'doubleCurve' ||
+                drawing.tool === 'polyline' ||
                 drawing.tool === 'path') &&
                 (() => {
                   const fixedCnt = getFixedMultiPointCount(drawing.tool);
                   const ptsToRender =
-                    drawing.tool === 'path'
+                    drawing.tool === 'path' ||
+                    drawing.tool === 'polyline' ||
+                    drawing.tool === 'curve' ||
+                    drawing.tool === 'doubleCurve'
                       ? drawing.points
                       : fixedCnt !== null
                         ? drawing.points.slice(0, fixedCnt)
@@ -1754,7 +1778,7 @@ export const DrawingToolSettingsModal: React.FC = () => {
                 </>
               )}
 
-              {drawing.tool === 'brush' && drawing.points[0] && (
+              {(drawing.tool === 'brush' || drawing.tool === 'highlighter') && drawing.points[0] && (
                 <div className="dts-group">
                   <div className="dts-group-title">STROKE ORIGIN ({drawing.points.length} vertices)</div>
                   <div className="tv-setting-row">

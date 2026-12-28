@@ -220,6 +220,13 @@ export const DrawingQuickToolbar: React.FC<DrawingQuickToolbarProps> = ({
     drawing.tool === 'dateRange' ||
     drawing.tool === 'text' ||
     drawing.tool === 'rectangle' ||
+    drawing.tool === 'rotatedRectangle' ||
+    drawing.tool === 'circle' ||
+    drawing.tool === 'ellipse' ||
+    drawing.tool === 'polyline' ||
+    drawing.tool === 'triangle' ||
+    drawing.tool === 'arc' ||
+    drawing.tool === 'curve' ||
     drawing.tool === 'path' ||
     drawing.tool === 'xabcdPattern' ||
     drawing.tool === 'headAndShoulders' ||

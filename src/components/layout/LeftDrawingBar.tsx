@@ -1,16 +1,26 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArcToolIcon,
+  ArrowLineToolIcon,
+  ArrowMarkDownToolIcon,
+  ArrowMarkerToolIcon,
+  ArrowMarkUpToolIcon,
   BrushToolIcon,
+  CircleToolIcon,
   CrosshairToolIcon,
   CursorToolIcon,
+  CurveToolIcon,
   DateRangeToolIcon,
+  DoubleCurveToolIcon,
   DrawLockToolIcon,
+  EllipseToolIcon,
   FibBarsToolIcon,
   TrendFibExtToolIcon,
   FibChannelToolIcon,
   FibTimeZoneToolIcon,
   GannBoxToolIcon,
   GannFanToolIcon,
+  HighlighterToolIcon,
   XabcdPatternToolIcon,
   HeadAndShouldersToolIcon,
   AbcdPatternToolIcon,
@@ -30,14 +40,17 @@ import {
   MagnetToolIcon,
   MeasureRulerToolIcon,
   PathToolIcon,
+  PolylineToolIcon,
   PriceRangeToolIcon,
   RayToolIcon,
   RectangleToolIcon,
+  RotatedRectangleToolIcon,
   ShortPositionToolIcon,
   SmileyToolIcon,
   TextToolIcon,
   TrashToolIcon,
   TrendLineToolIcon,
+  TriangleShapeToolIcon,
   UnlockDrawingsToolIcon,
   VLineToolIcon,
   ZoomInToolIcon,
@@ -95,13 +108,20 @@ export const LeftDrawingBar: React.FC = () => {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (!e.altKey || e.ctrlKey || e.metaKey) return;
       const keyLower = e.key.toLowerCase();
-      if (keyLower !== 'l' && keyLower !== 'f') return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
         return;
       }
+      if (e.shiftKey && keyLower === 'r') {
+        e.preventDefault();
+        setLastShapeTool('rectangle');
+        useAppStore.getState().setActiveDrawingTool('rectangle');
+        return;
+      }
+      if (e.shiftKey) return;
+      if (keyLower !== 'l' && keyLower !== 'f') return;
       e.preventDefault();
       if (keyLower === 'l') {
         toggleLeftBarCollapsed();
@@ -132,6 +152,7 @@ export const LeftDrawingBar: React.FC = () => {
   const [lastPatternTool, setLastPatternTool] = useState<DrawingToolId>('xabcdPattern');
   const [lastPosTool, setLastPosTool] = useState<DrawingToolId>('longPosition');
   const [lastShapeTool, setLastShapeTool] = useState<DrawingToolId>('rectangle');
+  const [lastBrushTool, setLastBrushTool] = useState<DrawingToolId>('brush');
 
   const activeDrawingTool = useAppStore((s) => s.activeDrawingTool);
   const drawModeLocked = useAppStore((s) => s.drawModeLocked);
@@ -356,10 +377,18 @@ export const LeftDrawingBar: React.FC = () => {
     ) ?? chartPatternTools[0];
   const ActivePatternIcon = currentPatternTool.Icon;
 
-  // 4. Geometric Shapes
+  // 4. Geometric Shapes (Full TradingView Shapes Suite)
   const shapeTools: DrawingToolItemMeta[] = [
     { id: 'rectangle', label: 'Rectangle', Icon: RectangleToolIcon },
+    { id: 'rotatedRectangle', label: 'Rotated rectangle', Icon: RotatedRectangleToolIcon },
     { id: 'path', label: 'Path', Icon: PathToolIcon },
+    { id: 'circle', label: 'Circle', Icon: CircleToolIcon },
+    { id: 'ellipse', label: 'Ellipse', Icon: EllipseToolIcon },
+    { id: 'polyline', label: 'Polyline', Icon: PolylineToolIcon },
+    { id: 'triangle', label: 'Triangle', Icon: TriangleShapeToolIcon },
+    { id: 'arc', label: 'Arc', Icon: ArcToolIcon },
+    { id: 'curve', label: 'Curve', Icon: CurveToolIcon },
+    { id: 'doubleCurve', label: 'Double curve', Icon: DoubleCurveToolIcon },
   ];
   const isShapeActive = shapeTools.some((t) => t.id === activeDrawingTool);
   const currentShapeTool = shapeTools.find((t) => t.id === (isShapeActive ? activeDrawingTool : lastShapeTool)) ?? shapeTools[0];
@@ -384,12 +413,29 @@ export const LeftDrawingBar: React.FC = () => {
   const currentPosTool = posTools.find((t) => t.id === (isPosActive ? activeDrawingTool : lastPosTool)) ?? posTools[0];
   const ActivePosIcon = currentPosTool.Icon;
 
-  // 6. Brush & Text
-  const brushTextTools: DrawingToolItemMeta[] = [
+  // 6. Brushes, Arrows & Shapes (TradingView Unified Flyout)
+  const brushTools: DrawingToolItemMeta[] = [
     { id: 'brush', label: 'Brush', Icon: BrushToolIcon },
+    { id: 'highlighter', label: 'Highlighter', Icon: HighlighterToolIcon },
+  ];
+  const arrowTools: DrawingToolItemMeta[] = [
+    { id: 'arrowMarker', label: 'Arrow marker', Icon: ArrowMarkerToolIcon },
+    { id: 'arrow', label: 'Arrow', Icon: ArrowLineToolIcon },
+    { id: 'arrowMarkUp', label: 'Arrow mark up', Icon: ArrowMarkUpToolIcon },
+    { id: 'arrowMarkDown', label: 'Arrow mark down', Icon: ArrowMarkDownToolIcon },
+  ];
+  const brushMenuAllTools: DrawingToolItemMeta[] = [
+    ...brushTools,
+    ...arrowTools,
+  ];
+  const isBrushTextActive = brushMenuAllTools.some((t) => t.id === activeDrawingTool);
+  const currentBrushTool =
+    brushMenuAllTools.find((t) => t.id === (isBrushTextActive ? activeDrawingTool : lastBrushTool)) ??
+    brushTools[0];
+  const ActiveBrushIcon = currentBrushTool.Icon;
+  const brushTextAnnotationItems: DrawingToolItemMeta[] = [
     { id: 'text', label: 'Text', Icon: TextToolIcon },
   ];
-  const isBrushTextActive = activeDrawingTool === 'brush';
 
   // Flyout item renderer with favorite star
   const renderFlyoutList = (
@@ -729,9 +775,43 @@ export const LeftDrawingBar: React.FC = () => {
         </button>
 
         {shapesMenuOpen && (
-          <div className="drawing-flyout-menu" data-testid="drawing-shapes-menu">
-            <div className="popover-section-title">Geometric Shapes</div>
-            {renderFlyoutList(shapeTools, (id) => setLastShapeTool(id), 'drawing-shape-option', 'drawing-shape-fav')}
+          <div className="drawing-flyout-menu" data-testid="drawing-shapes-menu" style={{ minWidth: 236, maxHeight: 'min(74vh, 520px)', overflowY: 'auto' }}>
+            <div className="popover-section-title">SHAPES</div>
+            {shapeTools.map(({ id, label, Icon }) => {
+              const isFav = favoriteDrawingTools.includes(id);
+              const isSelected = activeDrawingTool === id;
+              return (
+                <div key={id} className={`flyout-item-row ${isSelected ? 'active' : ''}`}>
+                  <button
+                    type="button"
+                    className="flyout-item-main"
+                    data-testid={`drawing-shape-option-${id}`}
+                    onClick={() => {
+                      setLastShapeTool(id);
+                      setActiveDrawingTool(id);
+                      closeAllMenus();
+                    }}
+                  >
+                    <Icon size={17} strokeWidth={STROKE_WIDTH} />
+                    <span style={{ flex: 1, textAlign: 'left' }}>{label}</span>
+                    {id === 'rectangle' && (
+                      <span style={{ fontSize: 10.5, opacity: 0.55, marginLeft: 8, fontWeight: 500 }}>
+                        Alt + Shift + R
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className={`menu-star-btn ${isFav ? 'fav' : ''}`}
+                    data-testid={`drawing-shape-fav-${id}`}
+                    onClick={() => toggleFavoriteDrawingTool(id)}
+                    aria-label={`Favorite ${label}`}
+                  >
+                    <Star size={12} fill={isFav ? 'currentColor' : 'none'} />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
@@ -775,24 +855,24 @@ export const LeftDrawingBar: React.FC = () => {
         )}
       </div>
 
-      {/* 6. Brush */}
+      {/* 6. Brushes, Arrows & Geometric Shapes (TradingView Menu) */}
       <div className={`tool-btn-wrap has-submenu ${brushTextMenuOpen ? 'menu-open' : ''}`}>
         <button
           type="button"
           className={`tool-icon-btn ${isBrushTextActive ? 'active' : ''}`}
-          data-testid="drawing-tool-brush"
-          title="Brush"
-          aria-label="Brush"
-          onClick={() => setActiveDrawingTool('brush')}
+          data-testid={`drawing-tool-${currentBrushTool.id}`}
+          title={currentBrushTool.label}
+          aria-label={currentBrushTool.label}
+          onClick={() => setActiveDrawingTool(currentBrushTool.id)}
         >
-          <BrushToolIcon size={ICON_SIZE} strokeWidth={STROKE_WIDTH} />
+          <ActiveBrushIcon size={ICON_SIZE} strokeWidth={STROKE_WIDTH} />
         </button>
         <button
           type="button"
           className={`tool-corner-arrow tool-sub-caret ${brushTextMenuOpen ? 'open' : ''}`}
           data-testid="drawing-tool-brush-text-trigger"
-          title="More brush & text tools"
-          aria-label="More brush & text tools"
+          title="Brushes, Arrows & Shapes"
+          aria-label="Brushes, Arrows & Shapes"
           aria-expanded={brushTextMenuOpen}
           onClick={(e) => {
             e.stopPropagation();
@@ -807,9 +887,59 @@ export const LeftDrawingBar: React.FC = () => {
         </button>
 
         {brushTextMenuOpen && (
-          <div className="drawing-flyout-menu" data-testid="drawing-brush-text-menu">
-            <div className="popover-section-title">Brush & Text</div>
-            {renderFlyoutList(brushTextTools, () => {}, 'drawing-brush-text-option', 'drawing-brush-text-fav')}
+          <div
+            className="drawing-flyout-menu"
+            data-testid="drawing-brush-text-menu"
+            style={{ minWidth: 244, maxHeight: 'min(76vh, 560px)', overflowY: 'auto' }}
+          >
+            <div className="popover-section-title">BRUSHES</div>
+            {renderFlyoutList(brushTools, (id) => setLastBrushTool(id), 'drawing-brush-text-option', 'drawing-brush-text-fav')}
+            <div className="popover-section-title" style={{ marginTop: 6, paddingTop: 6, borderTop: '1px solid var(--border-color, #2a2e39)' }}>
+              ARROWS
+            </div>
+            {renderFlyoutList(arrowTools, (id) => setLastBrushTool(id), 'drawing-brush-text-option', 'drawing-brush-text-fav')}
+            <div className="popover-section-title" style={{ marginTop: 6, paddingTop: 6, borderTop: '1px solid var(--border-color, #2a2e39)' }}>
+              SHAPES
+            </div>
+            {shapeTools.map(({ id, label, Icon }) => {
+              const isFav = favoriteDrawingTools.includes(id);
+              const isSelected = activeDrawingTool === id;
+              return (
+                <div key={`bs-${id}`} className={`flyout-item-row ${isSelected ? 'active' : ''}`}>
+                  <button
+                    type="button"
+                    className="flyout-item-main"
+                    data-testid={`drawing-brush-text-option-${id}`}
+                    onClick={() => {
+                      setLastShapeTool(id);
+                      setActiveDrawingTool(id);
+                      closeAllMenus();
+                    }}
+                  >
+                    <Icon size={17} strokeWidth={STROKE_WIDTH} />
+                    <span style={{ flex: 1, textAlign: 'left' }}>{label}</span>
+                    {id === 'rectangle' && (
+                      <span style={{ fontSize: 10.5, opacity: 0.55, marginLeft: 8, fontWeight: 500 }}>
+                        Alt + Shift + R
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className={`menu-star-btn ${isFav ? 'fav' : ''}`}
+                    data-testid={`drawing-brush-text-fav-${id}`}
+                    onClick={() => toggleFavoriteDrawingTool(id)}
+                    aria-label={`Favorite ${label}`}
+                  >
+                    <Star size={12} fill={isFav ? 'currentColor' : 'none'} />
+                  </button>
+                </div>
+              );
+            })}
+            <div className="popover-section-title" style={{ marginTop: 6, paddingTop: 6, borderTop: '1px solid var(--border-color, #2a2e39)' }}>
+              ANNOTATION
+            </div>
+            {renderFlyoutList(brushTextAnnotationItems, () => {}, 'drawing-brush-text-option', 'drawing-brush-text-fav')}
           </div>
         )}
       </div>

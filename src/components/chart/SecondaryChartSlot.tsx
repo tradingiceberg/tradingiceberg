@@ -32,6 +32,7 @@ import {
   isDrawingVisibleAtReplayCutoff,
   isDrawingVisibleOnTimeframe,
   isPatternWaveCycleTool,
+  isShapeArrowBrushTool,
   type ElliottWaveDegree,
 } from '../../chart-engine/drawing-tools';
 import { tickAggregator } from '../../chart-engine/tick-aggregator';
@@ -2301,7 +2302,18 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
                   );
                 }
 
-                if ((d.tool === 'brush' || d.tool === 'path') && d.points.length >= 2) {
+                if (d.tool === 'arrowMarkUp' || d.tool === 'arrowMarkDown') {
+                  const x = resolveX(d.points[0].timeSec);
+                  const y = activeS.priceToCoordinate(d.points[0].price);
+                  if (x === null || y === null) return null;
+                  const isUp = d.tool === 'arrowMarkUp';
+                  const poly = isUp
+                    ? `${x},${y} ${x + 8},${y + 9} ${x + 3.5},${y + 9} ${x + 3.5},${y + 18} ${x - 3.5},${y + 18} ${x - 3.5},${y + 9} ${x - 8},${y + 9}`
+                    : `${x},${y} ${x + 8},${y - 9} ${x + 3.5},${y - 9} ${x + 3.5},${y - 18} ${x - 3.5},${y - 18} ${x - 3.5},${y - 9} ${x - 8},${y - 9}`;
+                  return <polygon key={d.id} points={poly} fill={col} fillOpacity={strokeOp} />;
+                }
+
+                if ((d.tool === 'brush' || d.tool === 'highlighter' || d.tool === 'path' || d.tool === 'polyline') && d.points.length >= 2) {
                   const coords: string[] = [];
                   for (const pt of d.points) {
                     const px = resolveX(pt.timeSec);
@@ -2311,15 +2323,32 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
                     }
                   }
                   if (coords.length < 2) return null;
+                  const isHl = d.tool === 'highlighter';
+                  const isClosed = d.tool === 'polyline' && coords.length >= 3 && Boolean(d.showFill);
+                  if (isClosed) {
+                    return (
+                      <polygon
+                        key={d.id}
+                        points={coords.join(' ')}
+                        fill={d.fillColor || col}
+                        fillOpacity={typeof d.fillOpacity === 'number' ? d.fillOpacity : 0.18}
+                        stroke={col}
+                        strokeOpacity={strokeOp}
+                        strokeWidth={lw}
+                        strokeDasharray={dash}
+                        strokeLinejoin="round"
+                      />
+                    );
+                  }
                   return (
                     <polyline
                       key={d.id}
                       points={coords.join(' ')}
                       fill="none"
                       stroke={col}
-                      strokeOpacity={strokeOp}
-                      strokeWidth={lw}
-                      strokeDasharray={dash}
+                      strokeOpacity={isHl ? Math.min(0.6, strokeOp) : strokeOp}
+                      strokeWidth={isHl ? Math.max(10, lw * 6) : lw}
+                      strokeDasharray={isHl ? undefined : dash}
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     />
@@ -2727,6 +2756,94 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
                         )}
                       </g>
                     );
+                  }
+
+                  if (isShapeArrowBrushTool(d.tool)) {
+                    const fillCol = d.fillColor || col;
+                    const fillOp = d.showFill === false ? 0 : typeof d.fillOpacity === 'number' ? d.fillOpacity : 0.18;
+                    if (d.tool === 'circle') {
+                      const r = Math.max(2, Math.hypot(x2 - x1, y2 - y1));
+                      return <circle key={d.id} cx={x1} cy={y1} r={r} fill={fillCol} fillOpacity={fillOp} stroke={col} strokeOpacity={strokeOp} strokeWidth={lw} strokeDasharray={dash} />;
+                    }
+                    if (d.tool === 'arrow' || d.tool === 'arrowMarker') {
+                      const dx = x2 - x1;
+                      const dy = y2 - y1;
+                      const len = Math.hypot(dx, dy);
+                      if (len < 1) return null;
+                      const ux = dx / len;
+                      const uy = dy / len;
+                      const nx = -uy;
+                      const ny = ux;
+                      const hl = d.tool === 'arrowMarker' ? 14 : 10;
+                      const hw = d.tool === 'arrowMarker' ? 7 : 4.5;
+                      const seg =
+                        d.tool === 'arrow'
+                          ? clipLineSegmentToRect(x1, y1, x2, y2, Boolean(d.extendLeft), Boolean(d.extendRight), -8, -8, plotW + 8, plotH + 8)
+                          : { sx: x1, sy: y1, ex: x2, ey: y2 };
+                      if (!seg) return null;
+                      const endHead =
+                        d.tool === 'arrowMarker' || d.arrowEnd !== false
+                          ? `${x2},${y2} ${x2 - ux * hl + nx * hw},${y2 - uy * hl + ny * hw} ${x2 - ux * hl - nx * hw},${y2 - uy * hl - ny * hw}`
+                          : null;
+                      const startHead =
+                        d.tool === 'arrow' && d.arrowStart
+                          ? `${x1},${y1} ${x1 + ux * hl + nx * hw},${y1 + uy * hl + ny * hw} ${x1 + ux * hl - nx * hw},${y1 + uy * hl - ny * hw}`
+                          : null;
+                      return (
+                        <g key={d.id}>
+                          <line x1={seg.sx} y1={seg.sy} x2={seg.ex} y2={seg.ey} stroke={col} strokeOpacity={strokeOp} strokeWidth={d.tool === 'arrowMarker' ? Math.max(3, lw + 1) : lw} strokeDasharray={dash} />
+                          {endHead && <polygon points={endHead} fill={col} fillOpacity={strokeOp} />}
+                          {startHead && <polygon points={startHead} fill={col} fillOpacity={strokeOp} />}
+                        </g>
+                      );
+                    }
+                    const x3 = d.points.length >= 3 ? resolveX(d.points[2].timeSec) : null;
+                    const y3 = d.points.length >= 3 ? activeS.priceToCoordinate(d.points[2].price) : null;
+                    const x4 = d.points.length >= 4 ? resolveX(d.points[3].timeSec) : null;
+                    const y4 = d.points.length >= 4 ? activeS.priceToCoordinate(d.points[3].price) : null;
+                    if (d.tool === 'rotatedRectangle' && x3 !== null && y3 !== null) {
+                      const abX = x2 - x1;
+                      const abY = y2 - y1;
+                      const abLen = Math.hypot(abX, abY);
+                      let vx = x3 - x1;
+                      let vy = y3 - y1;
+                      if (abLen > 1e-3) {
+                        const nx = -abY / abLen;
+                        const ny = abX / abLen;
+                        const dist = vx * nx + vy * ny;
+                        vx = nx * dist;
+                        vy = ny * dist;
+                      }
+                      return <polygon key={d.id} points={`${x1},${y1} ${x2},${y2} ${x2 + vx},${y2 + vy} ${x1 + vx},${y1 + vy}`} fill={fillCol} fillOpacity={fillOp} stroke={col} strokeOpacity={strokeOp} strokeWidth={lw} strokeDasharray={dash} />;
+                    }
+                    if (d.tool === 'ellipse' && x3 !== null && y3 !== null) {
+                      const cx = (x1 + x2) * 0.5;
+                      const cy = (y1 + y2) * 0.5;
+                      const dx = x2 - x1;
+                      const dy = y2 - y1;
+                      const rx = Math.max(2, Math.hypot(dx, dy) * 0.5);
+                      const ang = (Math.atan2(dy, dx) * 180) / Math.PI;
+                      const axisLen = Math.hypot(dx, dy);
+                      const ry = axisLen > 1e-3 ? Math.max(2, Math.abs((x3 - cx) * (-dy / axisLen) + (y3 - cy) * (dx / axisLen))) : rx * 0.5;
+                      return <ellipse key={d.id} cx={cx} cy={cy} rx={rx} ry={ry} transform={`rotate(${ang} ${cx} ${cy})`} fill={fillCol} fillOpacity={fillOp} stroke={col} strokeOpacity={strokeOp} strokeWidth={lw} strokeDasharray={dash} />;
+                    }
+                    if (d.tool === 'triangle' && x3 !== null && y3 !== null) {
+                      return <polygon key={d.id} points={`${x1},${y1} ${x2},${y2} ${x3},${y3}`} fill={fillCol} fillOpacity={fillOp} stroke={col} strokeOpacity={strokeOp} strokeWidth={lw} strokeDasharray={dash} />;
+                    }
+                    if ((d.tool === 'arc' || d.tool === 'curve') && x3 !== null && y3 !== null) {
+                      const qx = 2 * x3 - 0.5 * (x1 + x2);
+                      const qy = 2 * y3 - 0.5 * (y1 + y2);
+                      const dStr = `M ${x1} ${y1} Q ${qx} ${qy} ${x2} ${y2}`;
+                      return (
+                        <g key={d.id}>
+                          {fillOp > 0 && <path d={`${dStr} Z`} fill={fillCol} fillOpacity={fillOp} stroke="none" />}
+                          <path d={dStr} fill="none" stroke={col} strokeOpacity={strokeOp} strokeWidth={lw} strokeDasharray={dash} />
+                        </g>
+                      );
+                    }
+                    if (d.tool === 'doubleCurve' && x3 !== null && y3 !== null && x4 !== null && y4 !== null) {
+                      return <path key={d.id} d={`M ${x1} ${y1} C ${x3} ${y3} ${x4} ${y4} ${x2} ${y2}`} fill="none" stroke={col} strokeOpacity={strokeOp} strokeWidth={lw} strokeDasharray={dash} />;
+                    }
                   }
 
                   if (d.tool === 'longPosition' || d.tool === 'shortPosition') {

@@ -524,6 +524,111 @@ export const CyclicLinesToolIcon: React.FC<ToolIconProps> = ({ size = 20, stroke
   </svg>
 );
 
+/* BRUSHES, ARROWS & GEOMETRIC SHAPES (TRADINGVIEW SUITE) */
+export const HighlighterToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <path d="M16.8 5.2 L22.8 11.2 L12.4 21.6 L6.4 15.6 Z" stroke="currentColor" strokeWidth={strokeWidth} strokeLinejoin="round" />
+    <path d="M6.4 15.6 L4.5 22 L10.9 20.1" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" />
+    <line x1="13" y1="22.5" x2="23.5" y2="22.5" stroke="currentColor" strokeWidth={strokeWidth * 1.3} strokeLinecap="round" opacity="0.7" />
+  </svg>
+);
+
+export const ArrowMarkerToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <path d="M6 22 L17.5 10.5 M13 8.5 L21.5 6.5 L19.5 15 Z" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+export const ArrowLineToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <line x1="6.5" y1="21.5" x2="21.5" y2="6.5" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
+    <path d="M14.5 6.5 H21.5 V13.5" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" />
+    <circle cx="6.5" cy="21.5" r="1.7" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth} />
+  </svg>
+);
+
+export const ArrowMarkUpToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <path d="M14 5.5 L21.5 13.5 H17 V22.5 H11 V13.5 H6.5 Z" stroke="currentColor" strokeWidth={strokeWidth} strokeLinejoin="round" />
+  </svg>
+);
+
+export const ArrowMarkDownToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <path d="M14 22.5 L6.5 14.5 H11 V5.5 H17 V14.5 H21.5 Z" stroke="currentColor" strokeWidth={strokeWidth} strokeLinejoin="round" />
+  </svg>
+);
+
+export const RotatedRectangleToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <polygon points="5.5,14.5 15.5,6.5 22.5,13.5 12.5,21.5" stroke="currentColor" strokeWidth={strokeWidth} strokeLinejoin="round" />
+    <circle cx="5.5" cy="14.5" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <circle cx="15.5" cy="6.5" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <circle cx="12.5" cy="21.5" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+  </svg>
+);
+
+export const CircleToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <circle cx="14" cy="14" r="8.5" stroke="currentColor" strokeWidth={strokeWidth} />
+    <circle cx="14" cy="14" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <circle cx="20" cy="8" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+  </svg>
+);
+
+export const EllipseToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <ellipse cx="14" cy="14" rx="9.5" ry="5.5" transform="rotate(-18 14 14)" stroke="currentColor" strokeWidth={strokeWidth} />
+    <circle cx="5.2" cy="16.8" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <circle cx="22.8" cy="11.2" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+  </svg>
+);
+
+export const PolylineToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <path d="M6 20 L10 8 L17 13 L22 7 L20 21 Z" stroke="currentColor" strokeWidth={strokeWidth} strokeLinejoin="round" />
+    <circle cx="6" cy="20" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <circle cx="10" cy="8" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <circle cx="17" cy="13" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <circle cx="22" cy="7" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+  </svg>
+);
+
+export const TriangleShapeToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <polygon points="14,6 22.5,21 5.5,21" stroke="currentColor" strokeWidth={strokeWidth} strokeLinejoin="round" />
+    <circle cx="14" cy="6" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <circle cx="22.5" cy="21" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <circle cx="5.5" cy="21" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+  </svg>
+);
+
+export const ArcToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <path d="M5.5 20.5 Q14 5.5 22.5 20.5" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
+    <circle cx="5.5" cy="20.5" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <circle cx="14" cy="13" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <circle cx="22.5" cy="20.5" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+  </svg>
+);
+
+export const CurveToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <path d="M5.5 21 C7 9 16 7 22.5 11.5" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
+    <circle cx="5.5" cy="21" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <circle cx="22.5" cy="11.5" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+  </svg>
+);
+
+export const DoubleCurveToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <path d="M5 19.5 C9.5 6 18.5 22 23 8.5" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
+    <circle cx="5" cy="19.5" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <circle cx="14" cy="14" r="1.4" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <circle cx="23" cy="8.5" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+  </svg>
+);
+
 /* TOOL COLLECTIONS */
 export const PRIMARY_DRAWING_TOOLS: readonly DrawingToolItemMeta[] = [
   { id: 'crosshair', label: 'Crosshair', Icon: CrosshairToolIcon },
@@ -554,7 +659,28 @@ export const POSITION_DRAWING_TOOLS: readonly DrawingToolItemMeta[] = [
 
 export const BRUSH_TEXT_DRAWING_TOOLS: readonly DrawingToolItemMeta[] = [
   { id: 'brush', label: 'Brush', Icon: BrushToolIcon },
+  { id: 'highlighter', label: 'Highlighter', Icon: HighlighterToolIcon },
   { id: 'text', label: 'Text Annotation', Icon: TextToolIcon },
+];
+
+export const ARROW_DRAWING_TOOLS: readonly DrawingToolItemMeta[] = [
+  { id: 'arrowMarker', label: 'Arrow Marker', Icon: ArrowMarkerToolIcon },
+  { id: 'arrow', label: 'Arrow', Icon: ArrowLineToolIcon },
+  { id: 'arrowMarkUp', label: 'Arrow Mark Up', Icon: ArrowMarkUpToolIcon },
+  { id: 'arrowMarkDown', label: 'Arrow Mark Down', Icon: ArrowMarkDownToolIcon },
+];
+
+export const GEOMETRIC_SHAPE_DRAWING_TOOLS: readonly DrawingToolItemMeta[] = [
+  { id: 'rectangle', label: 'Rectangle', Icon: RectangleToolIcon },
+  { id: 'rotatedRectangle', label: 'Rotated Rectangle', Icon: RotatedRectangleToolIcon },
+  { id: 'path', label: 'Path', Icon: PathToolIcon },
+  { id: 'circle', label: 'Circle', Icon: CircleToolIcon },
+  { id: 'ellipse', label: 'Ellipse', Icon: EllipseToolIcon },
+  { id: 'polyline', label: 'Polyline', Icon: PolylineToolIcon },
+  { id: 'triangle', label: 'Triangle', Icon: TriangleShapeToolIcon },
+  { id: 'arc', label: 'Arc', Icon: ArcToolIcon },
+  { id: 'curve', label: 'Curve', Icon: CurveToolIcon },
+  { id: 'doubleCurve', label: 'Double Curve', Icon: DoubleCurveToolIcon },
 ];
 
 export const FIB_GANN_DRAWING_TOOLS: readonly DrawingToolItemMeta[] = [
@@ -579,7 +705,8 @@ export const PATTERN_WAVE_CYCLE_DRAWING_TOOLS: readonly DrawingToolItemMeta[] = 
 export const ANNOTATION_DRAWING_TOOLS: readonly DrawingToolItemMeta[] = [
   ...FIB_GANN_DRAWING_TOOLS,
   ...PATTERN_WAVE_CYCLE_DRAWING_TOOLS,
-  { id: 'rectangle', label: 'Rectangle', Icon: RectangleToolIcon },
+  ...ARROW_DRAWING_TOOLS,
+  ...GEOMETRIC_SHAPE_DRAWING_TOOLS,
 ];
 
 export const ALL_DRAWING_TOOLS_META_MAP = new Map<string, DrawingToolItemMeta>(

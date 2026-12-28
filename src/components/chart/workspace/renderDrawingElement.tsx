@@ -4,12 +4,14 @@ import {
   getDefaultDrawingStyleForTool,
   hexToRgba,
   isPatternWaveCycleTool,
+  isShapeArrowBrushTool,
   resolveDrawingFontStack,
 } from '../../../chart-engine';
 import type { DrawingRenderInput, DrawingRenderContext, DrawingRenderFrame } from './drawingRenderTypes';
 import { renderBasicDrawing } from './renderBasicDrawings';
 import { renderFibGannDrawing } from './renderFibGannDrawings';
 import { renderPatternWaveDrawing } from './renderPatternWaveDrawings';
+import { renderShapeArrowDrawing } from './renderShapeArrowDrawings';
 import { renderVolumeProfileDrawing } from './renderVolumeProfileDrawings';
 import { renderDeltaProfileDrawing } from './renderDeltaProfileDrawings';
 import { computeRangePriceBounds } from './chartWorkspaceHelpers';
@@ -304,7 +306,7 @@ export function renderDrawingElement(
             }
             setSelectedDrawingId(drawing.id);
             if (!isItemLocked) {
-              const isBrushDraw = drawing.tool === 'brush';
+              const isBrushDraw = drawing.tool === 'brush' || drawing.tool === 'highlighter';
               const usePreciseStart =
                 isBrushDraw ||
                 (!magnetEnabled &&
@@ -432,6 +434,9 @@ export function renderDrawingElement(
   }
   if (isPatternWaveCycleTool(drawing.tool)) {
     return renderPatternWaveDrawing(drawing, isDraft, ctx, frame);
+  }
+  if (isShapeArrowBrushTool(drawing.tool)) {
+    return renderShapeArrowDrawing(drawing, isDraft, ctx, frame);
   }
   return renderBasicDrawing(drawing, isDraft, ctx, frame);
 }

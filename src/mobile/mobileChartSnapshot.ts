@@ -25,6 +25,7 @@ import {
   formatElliottWaveLabel,
   formatGannFanRatioLabel,
   isPatternWaveCycleTool,
+  isShapeArrowBrushTool,
   type ChartDrawingObject,
   type ElliottWaveDegree,
 } from '../chart-engine/drawing-tools';
@@ -705,24 +706,66 @@ function renderDrawingsOnSnapshotCanvas(
       continue;
     }
 
-    // 6. FREEHAND BRUSH & MULTI-POINT PATH
-    if (d.tool === 'brush' || d.tool === 'path') {
-      const validPts = pts.filter((p): p is { x: number; y: number; timeSec: number; price: number } => p.x !== null && p.y !== null);
-      if (validPts.length < 2) continue;
+    // 5b. ARROW MARK UP / DOWN
+    if ((d.tool === 'arrowMarkUp' || d.tool === 'arrowMarkDown') && pts[0]?.x !== null && pts[0]?.y !== null) {
+      const mx = pts[0].x!;
+      const my = pts[0].y!;
+      const isUp = d.tool === 'arrowMarkUp';
       ctx.save();
       ctx.globalAlpha = opacity;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      if (isUp) {
+        ctx.moveTo(mx, my);
+        ctx.lineTo(mx + 8, my + 9);
+        ctx.lineTo(mx + 3.5, my + 9);
+        ctx.lineTo(mx + 3.5, my + 18);
+        ctx.lineTo(mx - 3.5, my + 18);
+        ctx.lineTo(mx - 3.5, my + 9);
+        ctx.lineTo(mx - 8, my + 9);
+      } else {
+        ctx.moveTo(mx, my);
+        ctx.lineTo(mx + 8, my - 9);
+        ctx.lineTo(mx + 3.5, my - 9);
+        ctx.lineTo(mx + 3.5, my - 18);
+        ctx.lineTo(mx - 3.5, my - 18);
+        ctx.lineTo(mx - 3.5, my - 9);
+        ctx.lineTo(mx - 8, my - 9);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+      rendered += 1;
+      continue;
+    }
+
+    // 6. FREEHAND BRUSH, HIGHLIGHTER & MULTI-POINT PATH / POLYLINE
+    if (d.tool === 'brush' || d.tool === 'highlighter' || d.tool === 'path' || d.tool === 'polyline') {
+      const validPts = pts.filter((p): p is { x: number; y: number; timeSec: number; price: number } => p.x !== null && p.y !== null);
+      if (validPts.length < 2) continue;
+      const isHl = d.tool === 'highlighter';
+      ctx.save();
+      ctx.globalAlpha = isHl ? Math.max(0.15, Math.min(0.65, opacity)) : opacity;
       ctx.strokeStyle = color;
-      ctx.lineWidth = lw;
+      ctx.lineWidth = isHl ? Math.max(10, lw * 6) : lw;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
-      setLineStyleDash(ctx, d.lineStyle);
+      setLineStyleDash(ctx, isHl ? 'solid' : d.lineStyle);
       ctx.beginPath();
       ctx.moveTo(validPts[0].x, validPts[0].y);
       for (let i = 1; i < validPts.length; i += 1) {
         ctx.lineTo(validPts[i].x, validPts[i].y);
       }
+      if (d.tool === 'polyline' && validPts.length >= 3 && Boolean(d.showFill)) {
+        ctx.closePath();
+        ctx.save();
+        ctx.fillStyle = d.fillColor || color;
+        ctx.globalAlpha = opacity * (typeof d.fillOpacity === 'number' ? d.fillOpacity : 0.18);
+        ctx.fill();
+        ctx.restore();
+      }
       ctx.stroke();
-      if (d.tool === 'path') {
+      if (d.tool === 'path' || d.tool === 'polyline') {
         ctx.fillStyle = color;
         for (const vp of validPts) {
           ctx.beginPath();
@@ -1219,6 +1262,161 @@ function renderDrawingsOnSnapshotCanvas(
       }
 
       ctx.restore();
+      continue;
+    }
+
+    // 9d. ARROWS & GEOMETRIC SHAPES (Arrow, Arrow Marker, Circle, Rotated Rect, Ellipse, Triangle, Arc, Curve, Double Curve)
+    if (isShapeArrowBrushTool(d.tool)) {
+      ctx.save();
+      ctx.globalAlpha = opacity;
+      ctx.strokeStyle = color;
+      ctx.fillStyle = d.fillColor || color;
+      ctx.lineWidth = lw;
+      setLineStyleDash(ctx, d.lineStyle);
+      const fillAlpha = d.showFill === false ? 0 : opacity * (typeof d.fillOpacity === 'number' ? d.fillOpacity : 0.18);
+
+      if (d.tool === 'circle') {
+        const r = Math.max(2, Math.hypot(p1.x! - p0.x!, p1.y! - p0.y!));
+        ctx.beginPath();
+        ctx.arc(p0.x!, p0.y!, r, 0, Math.PI * 2);
+        if (fillAlpha > 0) {
+          ctx.save();
+          ctx.globalAlpha = fillAlpha;
+          ctx.fill();
+          ctx.restore();
+        }
+        ctx.stroke();
+      } else if (d.tool === 'arrow' || d.tool === 'arrowMarker') {
+        const dx = p1.x! - p0.x!;
+        const dy = p1.y! - p0.y!;
+        const len = Math.hypot(dx, dy);
+        if (len >= 1) {
+          const ux = dx / len;
+          const uy = dy / len;
+          const nx = -uy;
+          const ny = ux;
+          const seg =
+            d.tool === 'arrow'
+              ? clipLineSegmentToRect(p0.x!, p0.y!, p1.x!, p1.y!, Boolean(d.extendLeft), Boolean(d.extendRight), plotLeft, plotTop, plotRight, plotBottom)
+              : { sx: p0.x!, sy: p0.y!, ex: p1.x!, ey: p1.y! };
+          if (seg) {
+            ctx.lineWidth = d.tool === 'arrowMarker' ? Math.max(3, lw + 1) : lw;
+            ctx.beginPath();
+            ctx.moveTo(seg.sx, seg.sy);
+            ctx.lineTo(seg.ex, seg.ey);
+            ctx.stroke();
+          }
+          const hl = d.tool === 'arrowMarker' ? 14 : 10;
+          const hw = d.tool === 'arrowMarker' ? 7 : 4.5;
+          ctx.fillStyle = color;
+          if (d.tool === 'arrowMarker' || d.arrowEnd !== false) {
+            ctx.beginPath();
+            ctx.moveTo(p1.x!, p1.y!);
+            ctx.lineTo(p1.x! - ux * hl + nx * hw, p1.y! - uy * hl + ny * hw);
+            ctx.lineTo(p1.x! - ux * hl - nx * hw, p1.y! - uy * hl - ny * hw);
+            ctx.closePath();
+            ctx.fill();
+          }
+          if (d.tool === 'arrow' && d.arrowStart) {
+            ctx.beginPath();
+            ctx.moveTo(p0.x!, p0.y!);
+            ctx.lineTo(p0.x! + ux * hl + nx * hw, p0.y! + uy * hl + ny * hw);
+            ctx.lineTo(p0.x! + ux * hl - nx * hw, p0.y! + uy * hl - ny * hw);
+            ctx.closePath();
+            ctx.fill();
+          }
+        }
+      } else if (d.points.length >= 3) {
+        const x2 = toX(d.points[2].timeSec);
+        const y2 = toY(d.points[2].price);
+        if (x2 !== null && y2 !== null) {
+          if (d.tool === 'triangle') {
+            ctx.beginPath();
+            ctx.moveTo(p0.x!, p0.y!);
+            ctx.lineTo(p1.x!, p1.y!);
+            ctx.lineTo(x2, y2);
+            ctx.closePath();
+            if (fillAlpha > 0) {
+              ctx.save();
+              ctx.globalAlpha = fillAlpha;
+              ctx.fill();
+              ctx.restore();
+            }
+            ctx.stroke();
+          } else if (d.tool === 'rotatedRectangle') {
+            const abX = p1.x! - p0.x!;
+            const abY = p1.y! - p0.y!;
+            const abLen = Math.hypot(abX, abY);
+            let vx = x2 - p0.x!;
+            let vy = y2 - p0.y!;
+            if (abLen > 1e-3) {
+              const nx = -abY / abLen;
+              const ny = abX / abLen;
+              const dist = vx * nx + vy * ny;
+              vx = nx * dist;
+              vy = ny * dist;
+            }
+            ctx.beginPath();
+            ctx.moveTo(p0.x!, p0.y!);
+            ctx.lineTo(p1.x!, p1.y!);
+            ctx.lineTo(p1.x! + vx, p1.y! + vy);
+            ctx.lineTo(p0.x! + vx, p0.y! + vy);
+            ctx.closePath();
+            if (fillAlpha > 0) {
+              ctx.save();
+              ctx.globalAlpha = fillAlpha;
+              ctx.fill();
+              ctx.restore();
+            }
+            ctx.stroke();
+          } else if (d.tool === 'ellipse' && typeof ctx.ellipse === 'function') {
+            const cx = (p0.x! + p1.x!) * 0.5;
+            const cy = (p0.y! + p1.y!) * 0.5;
+            const dx = p1.x! - p0.x!;
+            const dy = p1.y! - p0.y!;
+            const rx = Math.max(2, Math.hypot(dx, dy) * 0.5);
+            const axisLen = Math.hypot(dx, dy);
+            const ry = axisLen > 1e-3 ? Math.max(2, Math.abs((x2 - cx) * (-dy / axisLen) + (y2 - cy) * (dx / axisLen))) : rx * 0.5;
+            ctx.beginPath();
+            ctx.ellipse(cx, cy, rx, ry, Math.atan2(dy, dx), 0, Math.PI * 2);
+            if (fillAlpha > 0) {
+              ctx.save();
+              ctx.globalAlpha = fillAlpha;
+              ctx.fill();
+              ctx.restore();
+            }
+            ctx.stroke();
+          } else if (d.tool === 'arc' || d.tool === 'curve') {
+            const qx = 2 * x2 - 0.5 * (p0.x! + p1.x!);
+            const qy = 2 * y2 - 0.5 * (p0.y! + p1.y!);
+            ctx.beginPath();
+            ctx.moveTo(p0.x!, p0.y!);
+            ctx.quadraticCurveTo(qx, qy, p1.x!, p1.y!);
+            if (fillAlpha > 0) {
+              ctx.save();
+              ctx.globalAlpha = fillAlpha;
+              ctx.closePath();
+              ctx.fill();
+              ctx.restore();
+              ctx.beginPath();
+              ctx.moveTo(p0.x!, p0.y!);
+              ctx.quadraticCurveTo(qx, qy, p1.x!, p1.y!);
+            }
+            ctx.stroke();
+          } else if (d.tool === 'doubleCurve' && d.points.length >= 4) {
+            const x3 = toX(d.points[3].timeSec);
+            const y3 = toY(d.points[3].price);
+            if (x3 !== null && y3 !== null) {
+              ctx.beginPath();
+              ctx.moveTo(p0.x!, p0.y!);
+              ctx.bezierCurveTo(x2, y2, x3, y3, p1.x!, p1.y!);
+              ctx.stroke();
+            }
+          }
+        }
+      }
+      ctx.restore();
+      rendered += 1;
       continue;
     }
 
