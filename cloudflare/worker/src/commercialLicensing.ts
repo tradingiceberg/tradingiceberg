@@ -1652,6 +1652,241 @@ export async function adminGrantUserLicense(
 }
 
 /**
+ * Atomically activates or stacks a paid commercial plan (`PRO` | `INSTITUTIONAL` | `LIFETIME`)
+ * after a cryptographically verified Razorpay or Stripe payment succeeds.
+ * Preserves active higher tiers, stacks days on same-tier renewals, and writes an immutable audit log.
+ */
+export async function activatePaidEntitlementForUser(
+  env: WorkerEnv,
+  params: {
+    userId: string;
+    email: string;
+    provider: 'razorpay' | 'stripe';
+    orderId: string;
+    invoiceNumber: string;
+    planCode: string;
+    tier: Exclude<LicenseTier, 'FREE'>;
+    durationDays: number | null;
+    amountMinor: number;
+    currency: string;
+    providerPaymentId?: string | null;
+    nowMs?: number;
+  },
+): Promise<{
+  ok: boolean;
+  activated: boolean;
+  keptHigherTier?: boolean;
+  tier: LicenseTier;
+  expiresAtMs: number | null;
+  error?: string;
+}> {
+  await ensureLicenseSchema(env);
+  const nowMs = params.nowMs ?? Date.now();
+  const targetTier = params.tier;
+  const existing = await loadRawUserLicense(env, params.userId);
+
+  if (existing && String(existing.status).toUpperCase() === 'SUSPENDED') {
+    await appendLicenseAudit(env, {
+      userId: params.userId,
+      actorEmail: params.email,
+      eventType: 'PAYMENT_BLOCKED_SUSPENDED',
+      summary: `Payment ${params.invoiceNumber} received for suspended account; manual review required`,
+      metadata: {
+        orderId: params.orderId,
+        provider: params.provider,
+        planCode: params.planCode,
+        amountMinor: params.amountMinor,
+        currency: params.currency,
+      },
+      nowMs,
+    });
+    return {
+      ok: false,
+      activated: false,
+      tier: normalizeLicenseTier(existing.tier),
+      expiresAtMs: existing.expires_at_ms,
+      error: 'Account is suspended; payment flagged for manual review.',
+    };
+  }
+
+  const existingTier = existing ? normalizeLicenseTier(existing.tier) : 'FREE';
+  const existingActive = Boolean(
+    existing &&
+      existing.status === 'ACTIVE' &&
+      (existingTier === 'LIFETIME' || (existing.expires_at_ms !== null && existing.expires_at_ms > nowMs)),
+  );
+
+  // Never silently downgrade an active higher tier (e.g. LIFETIME or INSTITUTIONAL)
+  if (existingActive && TIER_RANK[existingTier] > TIER_RANK[targetTier]) {
+    await appendLicenseAudit(env, {
+      userId: params.userId,
+      actorEmail: params.email,
+      eventType: 'PAYMENT_HIGHER_TIER_KEPT',
+      summary: `Payment ${params.invoiceNumber} (${targetTier}) kept active higher tier ${existingTier}`,
+      metadata: {
+        orderId: params.orderId,
+        provider: params.provider,
+        planCode: params.planCode,
+        existingTier,
+        targetTier,
+      },
+      nowMs,
+    });
+    return {
+      ok: true,
+      activated: false,
+      keptHigherTier: true,
+      tier: existingTier,
+      expiresAtMs: existing?.expires_at_ms ?? null,
+    };
+  }
+
+  const durationDays =
+    targetTier === 'LIFETIME'
+      ? null
+      : typeof params.durationDays === 'number' && params.durationDays > 0
+        ? Math.floor(params.durationDays)
+        : 30;
+
+  let nextExpiresAtMs: number | null = null;
+  if (targetTier !== 'LIFETIME' && durationDays !== null) {
+    const baseMs =
+      existingActive && existingTier === targetTier && existing?.expires_at_ms && existing.expires_at_ms > nowMs
+        ? existing.expires_at_ms
+        : nowMs;
+    nextExpiresAtMs = baseMs + durationDays * DAY_MS;
+  }
+
+  const resolvedLimits = getTierLimits(targetTier, null);
+  const nextMaxDevices =
+    existingActive &&
+    existingTier === targetTier &&
+    typeof existing?.max_devices === 'number' &&
+    existing.max_devices > resolvedLimits.maxDevices
+      ? existing.max_devices
+      : resolvedLimits.maxDevices;
+  const nextStartedAtMs =
+    existingActive && existingTier === targetTier && existing?.started_at_ms
+      ? existing.started_at_ms
+      : nowMs;
+  const sourceLabel = params.provider === 'razorpay' ? 'RAZORPAY' : 'STRIPE';
+  const notes = `${sourceLabel} ${params.invoiceNumber} (${params.planCode})`;
+
+  await env.DB.prepare(
+    `INSERT INTO user_licenses (user_id, tier, status, source, max_devices, started_at_ms, expires_at_ms, last_key_id, notes, updated_at_ms)
+     VALUES (?, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET
+       tier = excluded.tier,
+       status = 'ACTIVE',
+       source = excluded.source,
+       max_devices = excluded.max_devices,
+       started_at_ms = excluded.started_at_ms,
+       expires_at_ms = excluded.expires_at_ms,
+       last_key_id = excluded.last_key_id,
+       notes = excluded.notes,
+       updated_at_ms = excluded.updated_at_ms`,
+  )
+    .bind(
+      params.userId,
+      targetTier,
+      sourceLabel,
+      nextMaxDevices,
+      nextStartedAtMs,
+      nextExpiresAtMs,
+      params.orderId,
+      notes,
+      nowMs,
+    )
+    .run();
+
+  await appendLicenseAudit(env, {
+    userId: params.userId,
+    actorEmail: params.email,
+    eventType: 'PAYMENT_ACTIVATED',
+    summary: `Activated ${targetTier}${durationDays ? ` (${durationDays}d)` : ' (Lifetime)'} via ${sourceLabel} ${params.invoiceNumber}`,
+    metadata: {
+      orderId: params.orderId,
+      invoiceNumber: params.invoiceNumber,
+      provider: params.provider,
+      providerPaymentId: params.providerPaymentId || null,
+      planCode: params.planCode,
+      tier: targetTier,
+      durationDays,
+      amountMinor: params.amountMinor,
+      currency: params.currency,
+      expiresAtMs: nextExpiresAtMs,
+    },
+    nowMs,
+  });
+
+  return {
+    ok: true,
+    activated: true,
+    tier: targetTier,
+    expiresAtMs: nextExpiresAtMs,
+  };
+}
+
+/**
+ * Safely handles a full refund or chargeback dispute on a paid billing order.
+ * Only downgrades `user_licenses` if the user's current active entitlement came from this exact order.
+ */
+export async function revokeEntitlementForRefundedOrder(
+  env: WorkerEnv,
+  params: {
+    userId: string;
+    email: string;
+    provider: 'razorpay' | 'stripe';
+    orderId: string;
+    invoiceNumber: string;
+    reason: string;
+    eventType: 'PAYMENT_REFUNDED' | 'PAYMENT_DISPUTED';
+    nowMs?: number;
+  },
+): Promise<{ downgraded: boolean }> {
+  await ensureLicenseSchema(env);
+  const nowMs = params.nowMs ?? Date.now();
+  const existing = await loadRawUserLicense(env, params.userId);
+  let downgraded = false;
+
+  if (existing && existing.last_key_id === params.orderId) {
+    const freeLimits = getTierLimits('FREE');
+    await env.DB.prepare(
+      `UPDATE user_licenses
+       SET tier = 'FREE', status = 'REVOKED', max_devices = ?, expires_at_ms = ?, notes = ?, updated_at_ms = ?
+       WHERE user_id = ? AND last_key_id = ?`,
+    )
+      .bind(
+        freeLimits.maxDevices,
+        nowMs,
+        `${params.eventType}: ${params.invoiceNumber} (${params.reason})`.slice(0, 200),
+        nowMs,
+        params.userId,
+        params.orderId,
+      )
+      .run();
+    downgraded = true;
+  }
+
+  await appendLicenseAudit(env, {
+    userId: params.userId,
+    actorEmail: params.email,
+    eventType: params.eventType,
+    summary: `${params.eventType} for ${params.invoiceNumber} (${params.provider})${downgraded ? ' — entitlement revoked' : ' — newer plan preserved'}`,
+    metadata: {
+      orderId: params.orderId,
+      invoiceNumber: params.invoiceNumber,
+      provider: params.provider,
+      reason: params.reason,
+      downgraded,
+    },
+    nowMs,
+  });
+
+  return { downgraded };
+}
+
+/**
  * Scheduled 6-hour maintenance cleanup for commercial licensing tables:
  *  - Expires stale idle device seats (> 14 days without heartbeat)
  *  - Deletes old revoked device lease tombstones (> 30 days)

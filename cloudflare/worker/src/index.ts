@@ -116,6 +116,16 @@ import {
   sanitizeLicenseDeviceId,
 } from './commercialLicensing';
 import {
+  createBillingCheckout,
+  getBillingCatalogForClient,
+  handleRazorpayWebhook,
+  handleStripeWebhook,
+  listUserBillingOrders,
+  pruneBillingWebhookEvents,
+  renderBillingReturnHtml,
+  syncBillingOrderStatus,
+} from './commercialBilling';
+import {
   INDIAN_BROKER_CATALOG,
   buildBrokerDirectLoginUrl,
   connectUserBroker,
@@ -5454,6 +5464,207 @@ export async function handleWorkerRequest(
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Commercial Billing & Automated Payment Checkout (Razorpay INR + Stripe USD)
+  // ---------------------------------------------------------------------------
+  if (pathname === '/api/billing/catalog' && request.method === 'GET') {
+    return jsonResponse(getBillingCatalogForClient(env), 200, cors, { 'Cache-Control': 'no-store' });
+  }
+
+  if (pathname === '/api/billing/checkout' && request.method === 'POST') {
+    const claims = await authenticateRequest(request, env);
+    if (!claims) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `billing:checkout:${claims.sub}`,
+      maxAttempts: 15,
+      windowMs: 15 * 60 * 1000,
+      blockMs: 15 * 60 * 1000,
+      failClosed: true,
+    });
+    if (!rl.allowed) {
+      return jsonResponse({ ok: false, error: 'Too many checkout requests. Please wait a few minutes.' }, 429, cors, {
+        'Retry-After': String(rl.retryAfterSec),
+        'Cache-Control': 'no-store',
+      });
+    }
+    const body = await readJsonBody<{ provider?: string; planCode?: string }>(request);
+    try {
+      const res = await createBillingCheckout(
+        env,
+        {
+          userId: claims.sub,
+          email: claims.email,
+          displayName: claims.email.split('@')[0] || 'Insiderview Trader',
+          isAdmin: isCentralHubAdmin(env, claims),
+          provider: body?.provider,
+          planCode: body?.planCode,
+          workerOrigin: url.origin,
+        },
+        fetchFn as typeof fetch,
+      );
+      return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+    } catch (err) {
+      return jsonResponse(
+        { ok: false, error: err instanceof Error ? err.message : 'Checkout initialization failed.' },
+        500,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+  }
+
+  if (pathname === '/api/billing/orders' && request.method === 'GET') {
+    const claims = await authenticateRequest(request, env);
+    if (!claims) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `billing:orders:${claims.sub}`,
+      maxAttempts: 60,
+      windowMs: 15 * 60 * 1000,
+      blockMs: 5 * 60 * 1000,
+    });
+    if (!rl.allowed) {
+      return jsonResponse({ ok: false, error: 'Order history rate limit reached.' }, 429, cors, {
+        'Retry-After': String(rl.retryAfterSec),
+        'Cache-Control': 'no-store',
+      });
+    }
+    try {
+      const res = await listUserBillingOrders(env, claims.sub, Number(url.searchParams.get('limit') || '25'));
+      return jsonResponse(res, 200, cors, { 'Cache-Control': 'no-store' });
+    } catch (err) {
+      return jsonResponse(
+        { ok: false, error: err instanceof Error ? err.message : 'Failed to load orders.' },
+        500,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+  }
+
+  if (pathname.startsWith('/api/billing/orders/') && pathname.endsWith('/sync') && request.method === 'POST') {
+    const claims = await authenticateRequest(request, env);
+    if (!claims) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `billing:sync:${claims.sub}`,
+      maxAttempts: 40,
+      windowMs: 10 * 60 * 1000,
+      blockMs: 5 * 60 * 1000,
+    });
+    if (!rl.allowed) {
+      return jsonResponse({ ok: false, error: 'Too many status sync checks. Please wait briefly.' }, 429, cors, {
+        'Retry-After': String(rl.retryAfterSec),
+        'Cache-Control': 'no-store',
+      });
+    }
+    const rawOrderId = pathname.slice('/api/billing/orders/'.length, -'/sync'.length);
+    let orderId = '';
+    try {
+      orderId = decodeURIComponent(rawOrderId);
+    } catch {
+      return jsonResponse({ ok: false, error: 'Malformed orderId.' }, 400, cors, { 'Cache-Control': 'no-store' });
+    }
+    const body = await readJsonBody<{ deviceId?: string }>(request);
+    try {
+      const res = await syncBillingOrderStatus(
+        env,
+        {
+          userId: claims.sub,
+          email: claims.email,
+          isAdmin: isCentralHubAdmin(env, claims),
+          orderId,
+          deviceId: body?.deviceId,
+        },
+        fetchFn as typeof fetch,
+      );
+      return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+    } catch (err) {
+      return jsonResponse(
+        { ok: false, error: err instanceof Error ? err.message : 'Order status sync failed.' },
+        500,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+  }
+
+  if (pathname === '/api/billing/return' && request.method === 'GET') {
+    const provider = url.searchParams.get('provider') || 'billing';
+    const orderId = url.searchParams.get('orderId') || '';
+    const canceled = url.searchParams.get('canceled') === '1';
+    const webAppOrigin = (env.WEB_APP_ORIGIN || 'https://insiderview-web.pages.dev').trim();
+    return new Response(
+      renderBillingReturnHtml({ provider, orderId, canceled, webAppOrigin }),
+      {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Frame-Options': 'DENY',
+          'X-Content-Type-Options': 'nosniff',
+          'Referrer-Policy': 'no-referrer',
+          'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
+        },
+      },
+    );
+  }
+
+  if (pathname === '/api/billing/webhooks/razorpay' && request.method === 'POST') {
+    const rawBody = await request.text();
+    if (rawBody.length > 256 * 1024) {
+      return jsonResponse({ ok: false, error: 'Webhook payload too large.' }, 413, cors, { 'Cache-Control': 'no-store' });
+    }
+    try {
+      const res = await handleRazorpayWebhook(
+        env,
+        {
+          rawBody,
+          signatureHeader: request.headers.get('X-Razorpay-Signature'),
+          eventIdHeader: request.headers.get('x-razorpay-event-id'),
+        },
+        fetchFn as typeof fetch,
+      );
+      return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+    } catch (err) {
+      return jsonResponse(
+        { ok: false, error: err instanceof Error ? err.message : 'Razorpay webhook processing failed.' },
+        500,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+  }
+
+  if (pathname === '/api/billing/webhooks/stripe' && request.method === 'POST') {
+    const rawBody = await request.text();
+    if (rawBody.length > 256 * 1024) {
+      return jsonResponse({ ok: false, error: 'Webhook payload too large.' }, 413, cors, { 'Cache-Control': 'no-store' });
+    }
+    try {
+      const res = await handleStripeWebhook(
+        env,
+        {
+          rawBody,
+          signatureHeader: request.headers.get('Stripe-Signature'),
+        },
+        fetchFn as typeof fetch,
+      );
+      return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+    } catch (err) {
+      return jsonResponse(
+        { ok: false, error: err instanceof Error ? err.message : 'Stripe webhook processing failed.' },
+        500,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+  }
+
   return jsonResponse({ ok: false, error: `Route not found: ${pathname}` }, 404, cors);
 }
 
@@ -5578,6 +5789,7 @@ export default {
         pruneSecurityTables(env),
         pruneExpiredAiQuotaRows(env.DB),
         pruneCommercialLicensingTables(env.DB),
+        pruneBillingWebhookEvents(env.DB),
       );
     }
     const task = Promise.allSettled(tasks).then((results) => {

@@ -20,10 +20,24 @@ import {
 import {
   LICENSE_FEATURE_CATALOG,
   LICENSE_TIER_CATALOG,
+  LICENSE_TIER_RANK,
   formatLicenseKeyDraft,
   isValidLicenseKeyClientFormat,
   type LicenseFeatureId,
+  type LicenseTier,
 } from '../services/licensePolicy';
+import {
+  DEFAULT_CLIENT_BILLING_PLANS,
+  createBillingCheckoutSession,
+  detectDefaultBillingProvider,
+  fetchBillingCatalog,
+  formatBillingPrice,
+  openHostedCheckoutUrl,
+  resolvePlanCodeForTier,
+  syncBillingOrderPayment,
+  type BillingCatalogResponse,
+  type BillingProviderId,
+} from '../services/billingClient';
 
 export interface MobileLicenseModalProps {
   open: boolean;
@@ -44,11 +58,47 @@ export const MobileLicenseModal: React.FC<MobileLicenseModalProps> = ({
   const [keyInput, setKeyInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [billingCycle, setBillingCycle] = useState<'monthly' | 'yearly'>('monthly');
+  const [billingProvider, setBillingProvider] = useState<BillingProviderId>(() =>
+    detectDefaultBillingProvider(),
+  );
+  const [billingCatalog, setBillingCatalog] = useState<BillingCatalogResponse>({
+    ok: true,
+    plans: [...DEFAULT_CLIENT_BILLING_PLANS],
+    providers: {
+      razorpay: {
+        id: 'razorpay',
+        label: 'Razorpay (India · UPI, Cards, NetBanking)',
+        currency: 'INR',
+        configured: false,
+      },
+      stripe: {
+        id: 'stripe',
+        label: 'Stripe (Global · Cards, Apple Pay, Google Pay)',
+        currency: 'USD',
+        configured: false,
+      },
+    },
+  });
+  const [pendingOrder, setPendingOrder] = useState<{
+    orderId: string;
+    invoiceNumber: string;
+    provider: BillingProviderId;
+    checkoutUrl: string;
+  } | null>(null);
 
   useEffect(() => {
     if (!open) return;
+    let cancelled = false;
     setFeedback(null);
     void sharedLicenseManager.refreshAndBindDevice();
+    void fetchBillingCatalog().then((cat) => {
+      if (cancelled) return;
+      setBillingCatalog(cat);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [open]);
 
   useEffect(() => {
@@ -460,37 +510,235 @@ export const MobileLicenseModal: React.FC<MobileLicenseModalProps> = ({
             )}
           </div>
 
-          {/* Tier Perks */}
+          {/* Tier Perks & Direct Upgrade Checkout */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {LICENSE_TIER_CATALOG.map((t) => (
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'space-between' }}>
+              <div style={{ display: 'inline-flex', gap: 4 }}>
+                <button
+                  type="button"
+                  data-testid="mobile-billing-cycle-monthly"
+                  onClick={() => setBillingCycle('monthly')}
+                  style={{
+                    padding: '5px 10px',
+                    borderRadius: 6,
+                    border: `1px solid ${border}`,
+                    background: billingCycle === 'monthly' ? '#2962FF' : cardBg,
+                    color: billingCycle === 'monthly' ? '#FFFFFF' : muted,
+                    fontSize: 11,
+                    fontWeight: 700,
+                  }}
+                >
+                  Monthly
+                </button>
+                <button
+                  type="button"
+                  data-testid="mobile-billing-cycle-yearly"
+                  onClick={() => setBillingCycle('yearly')}
+                  style={{
+                    padding: '5px 10px',
+                    borderRadius: 6,
+                    border: `1px solid ${border}`,
+                    background: billingCycle === 'yearly' ? '#2962FF' : cardBg,
+                    color: billingCycle === 'yearly' ? '#FFFFFF' : muted,
+                    fontSize: 11,
+                    fontWeight: 700,
+                  }}
+                >
+                  Yearly -22%
+                </button>
+              </div>
+              <div style={{ display: 'inline-flex', gap: 4 }}>
+                <button
+                  type="button"
+                  data-testid="mobile-billing-provider-razorpay"
+                  onClick={() => setBillingProvider('razorpay')}
+                  style={{
+                    padding: '5px 9px',
+                    borderRadius: 6,
+                    border: `1px solid ${border}`,
+                    background: billingProvider === 'razorpay' ? '#059669' : cardBg,
+                    color: billingProvider === 'razorpay' ? '#FFFFFF' : muted,
+                    fontSize: 11,
+                    fontWeight: 700,
+                  }}
+                >
+                  ₹ UPI/Card
+                </button>
+                <button
+                  type="button"
+                  data-testid="mobile-billing-provider-stripe"
+                  onClick={() => setBillingProvider('stripe')}
+                  style={{
+                    padding: '5px 9px',
+                    borderRadius: 6,
+                    border: `1px solid ${border}`,
+                    background: billingProvider === 'stripe' ? '#635BFF' : cardBg,
+                    color: billingProvider === 'stripe' ? '#FFFFFF' : muted,
+                    fontSize: 11,
+                    fontWeight: 700,
+                  }}
+                >
+                  $ Stripe
+                </button>
+              </div>
+            </div>
+
+            {pendingOrder && (
               <div
-                key={t.tier}
                 style={{
-                  padding: 12,
+                  padding: 10,
                   borderRadius: 10,
-                  background: cardBg,
-                  border:
-                    snapshot.effectiveTier === t.tier
-                      ? `1.5px solid ${t.accentColor}`
-                      : `1px solid ${border}`,
+                  border: '1px solid rgba(16, 185, 129, 0.45)',
+                  background: 'rgba(16, 185, 129, 0.12)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
                 }}
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ fontSize: 13, fontWeight: 700, color: t.accentColor }}>{t.label}</span>
-                  {snapshot.effectiveTier === t.tier && (
-                    <span style={{ fontSize: 10, fontWeight: 700, color: t.accentColor }}>ACTIVE</span>
+                <div style={{ fontSize: 11.5, fontWeight: 700 }}>
+                  Awaiting {pendingOrder.provider === 'razorpay' ? 'Razorpay' : 'Stripe'} payment ({pendingOrder.invoiceNumber})
+                </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      const res = await syncBillingOrderPayment(pendingOrder.orderId);
+                      setFeedback({ ok: Boolean(res.paid || res.ok), text: res.message });
+                      if (res.paid || res.order?.status === 'CANCELED') {
+                        setPendingOrder(null);
+                      }
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  style={{
+                    height: 36,
+                    borderRadius: 8,
+                    border: 'none',
+                    background: '#10B981',
+                    color: '#FFFFFF',
+                    fontSize: 12,
+                    fontWeight: 700,
+                  }}
+                >
+                  Verify Payment Now
+                </button>
+              </div>
+            )}
+
+            {LICENSE_TIER_CATALOG.map((t) => {
+              const isPaidTier = t.tier !== 'FREE';
+              const skuCode = isPaidTier
+                ? resolvePlanCodeForTier(t.tier as Exclude<LicenseTier, 'FREE'>, billingCycle)
+                : null;
+              const sku = skuCode
+                ? billingCatalog.plans.find((p) => p.code === skuCode) ?? null
+                : null;
+              const currency: 'INR' | 'USD' = billingProvider === 'razorpay' ? 'INR' : 'USD';
+              const priceLabel = sku
+                ? formatBillingPrice(
+                    currency === 'INR' ? sku.amountInrPaise : sku.amountUsdCents,
+                    currency,
+                  )
+                : 'Free';
+              const isHigherActive =
+                snapshot.status === 'ACTIVE' &&
+                LICENSE_TIER_RANK[snapshot.effectiveTier] > LICENSE_TIER_RANK[t.tier];
+              const isLifetimeOwned = snapshot.effectiveTier === 'LIFETIME';
+              const upgradeDisabled = busy || isHigherActive || isLifetimeOwned;
+              return (
+                <div
+                  key={t.tier}
+                  style={{
+                    padding: 12,
+                    borderRadius: 10,
+                    background: cardBg,
+                    border:
+                      snapshot.effectiveTier === t.tier
+                        ? `1.5px solid ${t.accentColor}`
+                        : `1px solid ${border}`,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontSize: 13, fontWeight: 700, color: t.accentColor }}>{t.label}</span>
+                    <span style={{ fontSize: 13, fontWeight: 800 }}>
+                      {priceLabel}
+                      {t.tier === 'LIFETIME' ? '' : isPaidTier ? (billingCycle === 'yearly' ? '/yr' : '/mo') : ''}
+                    </span>
+                  </div>
+                  <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 3 }}>
+                    {t.highlights.map((hl) => (
+                      <div key={hl} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5 }}>
+                        <Check size={12} color={t.accentColor} />
+                        <span>{hl}</span>
+                      </div>
+                    ))}
+                  </div>
+                  {isPaidTier && (
+                    <button
+                      type="button"
+                      data-testid={`mobile-license-upgrade-${t.tier}`}
+                      disabled={upgradeDisabled}
+                      onClick={async () => {
+                        setBusy(true);
+                        setFeedback(null);
+                        try {
+                          const planCode = resolvePlanCodeForTier(
+                            t.tier as Exclude<LicenseTier, 'FREE'>,
+                            billingCycle,
+                          );
+                          const res = await createBillingCheckoutSession({
+                            provider: billingProvider,
+                            planCode,
+                          });
+                          if (!res.ok || !res.checkoutUrl || !res.orderId) {
+                            setFeedback({ ok: false, text: res.error || 'Could not start checkout.' });
+                            return;
+                          }
+                          setPendingOrder({
+                            orderId: res.orderId,
+                            invoiceNumber: res.invoiceNumber || res.orderId,
+                            provider: billingProvider,
+                            checkoutUrl: res.checkoutUrl,
+                          });
+                          await openHostedCheckoutUrl(res.checkoutUrl);
+                          setFeedback({
+                            ok: true,
+                            text: 'Checkout opened in browser. Complete payment and tap Verify Payment Now.',
+                          });
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      style={{
+                        marginTop: 8,
+                        width: '100%',
+                        height: 36,
+                        borderRadius: 8,
+                        border: 'none',
+                        background: upgradeDisabled
+                          ? border
+                          : billingProvider === 'razorpay'
+                            ? '#059669'
+                            : '#635BFF',
+                        color: upgradeDisabled ? muted : '#FFFFFF',
+                        fontSize: 12,
+                        fontWeight: 700,
+                        opacity: upgradeDisabled ? 0.6 : 1,
+                      }}
+                    >
+                      {isLifetimeOwned
+                        ? 'Lifetime Active'
+                        : isHigherActive
+                          ? 'Included in Plan'
+                          : `Upgrade via ${billingProvider === 'razorpay' ? 'Razorpay (UPI/Card)' : 'Stripe'}`}
+                    </button>
                   )}
                 </div>
-                <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 3 }}>
-                  {t.highlights.map((hl) => (
-                    <div key={hl} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5 }}>
-                      <Check size={12} color={t.accentColor} />
-                      <span>{hl}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       </div>

@@ -33,7 +33,8 @@ interface TrackedOAuthBrowserSession {
 let activeOAuthBrowserSession: TrackedOAuthBrowserSession | null = null;
 
 /**
- * Validates that a URL is an allowed HTTPS OAuth endpoint (Google Accounts or pinned Insiderview Worker).
+ * Validates that a URL is an allowed HTTPS OAuth or hosted payment checkout endpoint
+ * (Google Accounts, pinned Insiderview Worker, Razorpay hosted checkout, or Stripe Checkout).
  */
 export function isAllowedOAuthUrl(rawUrl: string): URL | null {
   try {
@@ -41,9 +42,17 @@ export function isAllowedOAuthUrl(rawUrl: string): URL | null {
     if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
       return null;
     }
-    const isGoogleAuth = parsed.hostname === 'accounts.google.com';
+    const host = parsed.hostname.toLowerCase();
+    const isGoogleAuth = host === 'accounts.google.com';
     const isPinnedWorker = getPinnedWorkerOrigins().includes(parsed.origin);
-    if (isGoogleAuth || isPinnedWorker) {
+    const isHostedCheckout =
+      host === 'checkout.stripe.com' ||
+      host === 'billing.stripe.com' ||
+      host === 'rzp.io' ||
+      host === 'pages.razorpay.com' ||
+      host === 'links.razorpay.com' ||
+      host === 'api.razorpay.com';
+    if (isGoogleAuth || isPinnedWorker || isHostedCheckout) {
       return parsed;
     }
   } catch {

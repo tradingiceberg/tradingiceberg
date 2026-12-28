@@ -87,6 +87,15 @@ export interface WorkerEnv {
   CTRADER_REDIRECT_URI?: string;
   /** Optional sender address for 24/7 Cloud Alert emails (defaults to OTP_FROM_EMAIL) */
   ALERT_FROM_EMAIL?: string;
+  /** Commercial Billing: Razorpay (India UPI / Cards INR) API & Webhook secrets */
+  RAZORPAY_KEY_ID?: string;
+  RAZORPAY_KEY_SECRET?: string;
+  RAZORPAY_WEBHOOK_SECRET?: string;
+  /** Commercial Billing: Stripe (Global Cards USD) API & Webhook secrets */
+  STRIPE_SECRET_KEY?: string;
+  STRIPE_WEBHOOK_SECRET?: string;
+  /** Optional JSON override for plan pricing in minor units (paise/cents), e.g. {"PRO_MONTHLY":{"INR":149900,"USD":1900}} */
+  BILLING_PRICE_OVERRIDES_JSON?: string;
   /** Per-user SQLite Durable Object namespace powering 24/7 sub-minute real-time cloud alerts */
   USER_ALERT_ENGINE?: UserAlertEngineNamespaceLike;
 }
