@@ -19,9 +19,12 @@ import {
 } from 'lucide-react';
 import { DEFAULT_CHART_SETTINGS } from '../chart-engine/chart-settings';
 import {
+  ELLIOTT_DEGREE_OPTIONS,
   isFibOrGannTool,
+  isPatternWaveCycleTool,
   type ChartDrawingObject,
   type DrawingLineStyle,
+  type ElliottWaveDegree,
 } from '../chart-engine/drawing-tools';
 import { ALERT_SOUND_OPTIONS, alertAudioManager, normalizeAlertSoundType } from '../utils/alert-audio';
 import type {
@@ -166,17 +169,25 @@ export const MobileDrawingSettingsModal: React.FC<{
   const opacity = drawing.opacity ?? 1;
 
   const isFibTool = isFibOrGannTool(drawing.tool);
+  const isPatternTool = isPatternWaveCycleTool(drawing.tool);
+  const isElliottTool = drawing.tool === 'elliottImpulse' || drawing.tool === 'elliottCorrection';
   const isZoneTool =
     drawing.tool === 'rectangle' ||
     drawing.tool === 'measure' ||
     drawing.tool === 'dateRange' ||
     drawing.tool === 'longPosition' ||
     drawing.tool === 'shortPosition' ||
+    drawing.tool === 'xabcdPattern' ||
+    drawing.tool === 'headAndShoulders' ||
+    drawing.tool === 'abcdPattern' ||
+    drawing.tool === 'trianglePattern' ||
+    drawing.tool === 'cyclicLines' ||
     isFibTool;
   const isExtendTool =
     drawing.tool === 'trendline' ||
     drawing.tool === 'ray' ||
     drawing.tool === 'hray' ||
+    drawing.tool === 'headAndShoulders' ||
     drawing.tool === 'fibRetracement' ||
     drawing.tool === 'trendFibExtension' ||
     drawing.tool === 'fibChannel' ||
@@ -774,6 +785,103 @@ export const MobileDrawingSettingsModal: React.FC<{
                 style={{ width: 26, height: 22, padding: 0, border: 'none', background: 'transparent', cursor: 'pointer' }}
               />
             </div>
+          </div>
+        )}
+
+        {/* Pattern, Elliott Wave & Cycle Controls */}
+        {isPatternTool && (
+          <div
+            data-testid="mobile-pattern-wave-controls"
+            style={{
+              padding: '8px 10px',
+              borderRadius: 9,
+              backgroundColor: P.inputBg,
+              border: `1px solid ${P.border}`,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}
+          >
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              <button
+                type="button"
+                data-testid="mobile-pattern-labels-btn"
+                onClick={() => patch({ showStats: drawing.showStats === false })}
+                style={{
+                  padding: '5px 9px',
+                  borderRadius: 7,
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  border: `1px solid ${drawing.showStats !== false ? P.accent : P.borderStrong}`,
+                  backgroundColor: drawing.showStats !== false ? P.accentSoft : P.surfaceAlt,
+                  color: drawing.showStats !== false ? P.accentText : P.text,
+                  cursor: 'pointer',
+                }}
+              >
+                Labels &amp; Ratios
+              </button>
+              {drawing.tool === 'headAndShoulders' && (
+                <button
+                  type="button"
+                  data-testid="mobile-hs-neckline-btn"
+                  onClick={() => patch({ showMiddleLine: drawing.showMiddleLine === false })}
+                  style={{
+                    padding: '5px 9px',
+                    borderRadius: 7,
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    border: `1px solid ${drawing.showMiddleLine !== false ? P.accent : P.borderStrong}`,
+                    backgroundColor: drawing.showMiddleLine !== false ? P.accentSoft : P.surfaceAlt,
+                    color: drawing.showMiddleLine !== false ? P.accentText : P.text,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Neckline
+                </button>
+              )}
+              {isElliottTool && (
+                <button
+                  type="button"
+                  data-testid="mobile-elliott-lines-btn"
+                  onClick={() => patch({ showMiddleLine: drawing.showMiddleLine === false })}
+                  style={{
+                    padding: '5px 9px',
+                    borderRadius: 7,
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    border: `1px solid ${drawing.showMiddleLine !== false ? P.accent : P.borderStrong}`,
+                    backgroundColor: drawing.showMiddleLine !== false ? P.accentSoft : P.surfaceAlt,
+                    color: drawing.showMiddleLine !== false ? P.accentText : P.text,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Wave Lines
+                </button>
+              )}
+            </div>
+            {isElliottTool && (
+              <select
+                data-testid="mobile-elliott-degree-select"
+                aria-label="Elliott Wave Degree"
+                value={drawing.elliottDegree ?? 'primary'}
+                onChange={(e) => patch({ elliottDegree: e.target.value as ElliottWaveDegree })}
+                style={{
+                  width: '100%',
+                  backgroundColor: P.surfaceAlt,
+                  border: `1px solid ${P.borderStrong}`,
+                  borderRadius: 7,
+                  padding: '6px 9px',
+                  color: P.textStrong,
+                  fontSize: 12,
+                }}
+              >
+                {ELLIOTT_DEGREE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
         )}
 

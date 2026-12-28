@@ -27,6 +27,13 @@ export type DrawingToolId =
   | 'gannBox'
   | 'fibTimeZone'
   | 'gannFan'
+  | 'xabcdPattern'
+  | 'headAndShoulders'
+  | 'abcdPattern'
+  | 'trianglePattern'
+  | 'elliottImpulse'
+  | 'elliottCorrection'
+  | 'cyclicLines'
   | 'frvp'
   | 'avp'
   | 'avwap'
@@ -475,6 +482,133 @@ export function clipLineSegmentToRect(
   };
 }
 
+export type ElliottWaveDegree =
+  | 'primary'
+  | 'intermediate'
+  | 'minor'
+  | 'minute'
+  | 'supercycle'
+  | 'subminuette';
+
+export const ELLIOTT_DEGREE_OPTIONS: ReadonlyArray<{
+  value: ElliottWaveDegree;
+  label: string;
+}> = [
+  { value: 'primary', label: 'Primary (1-2-3-4-5 / A-B-C)' },
+  { value: 'intermediate', label: 'Intermediate ((1)-(5) / (A)-(C))' },
+  { value: 'minor', label: 'Minor ([1]-[5] / [A]-[C])' },
+  { value: 'minute', label: 'Minute (①-⑤ / ⓐ-ⓒ)' },
+  { value: 'supercycle', label: 'Supercycle (I-II-III-IV-V / (a)-(c))' },
+  { value: 'subminuette', label: 'Subminuette (i-ii-iii-iv-v / a-b-c)' },
+];
+
+export const PATTERN_WAVE_CYCLE_TOOL_SET = new Set<DrawingToolType>([
+  'xabcdPattern',
+  'headAndShoulders',
+  'abcdPattern',
+  'trianglePattern',
+  'elliottImpulse',
+  'elliottCorrection',
+  'cyclicLines',
+]);
+
+export function isPatternWaveCycleTool(tool: DrawingToolId | string): boolean {
+  return PATTERN_WAVE_CYCLE_TOOL_SET.has(tool as DrawingToolType);
+}
+
+/**
+ * Returns the exact required vertex count for fixed multi-point (3..7 point) tools,
+ * or `null` for 1-point, 2-point, or free-length (`path` / `brush`) tools.
+ */
+export function getFixedMultiPointCount(tool: DrawingToolId | string): number | null {
+  if (tool === 'trendFibExtension' || tool === 'fibChannel') return 3;
+  if (tool === 'abcdPattern' || tool === 'trianglePattern' || tool === 'elliottCorrection') return 4;
+  if (tool === 'xabcdPattern') return 5;
+  if (tool === 'elliottImpulse') return 6;
+  if (tool === 'headAndShoulders') return 7;
+  return null;
+}
+
+export function getPatternPointLabels(tool: DrawingToolId | string): readonly string[] {
+  if (tool === 'xabcdPattern') return ['Point X', 'Point A', 'Point B', 'Point C', 'Point D'];
+  if (tool === 'headAndShoulders') {
+    return [
+      'Left Base',
+      'Left Shoulder',
+      'Left Neckline',
+      'Head',
+      'Right Neckline',
+      'Right Shoulder',
+      'Right Base',
+    ];
+  }
+  if (tool === 'abcdPattern' || tool === 'trianglePattern') {
+    return ['Point A', 'Point B', 'Point C', 'Point D'];
+  }
+  if (tool === 'elliottImpulse') return ['Wave 0', 'Wave 1', 'Wave 2', 'Wave 3', 'Wave 4', 'Wave 5'];
+  if (tool === 'elliottCorrection') return ['Wave 0', 'Wave A', 'Wave B', 'Wave C'];
+  if (tool === 'cyclicLines') return ['Cycle Start', 'Cycle Interval'];
+  return [];
+}
+
+export function formatElliottWaveLabel(
+  tool: 'elliottImpulse' | 'elliottCorrection',
+  pointIndex: number,
+  degree: ElliottWaveDegree = 'primary',
+): string {
+  if (tool === 'elliottImpulse') {
+    const sets: Record<ElliottWaveDegree, readonly string[]> = {
+      primary: ['(0)', '1', '2', '3', '4', '5'],
+      intermediate: ['(0)', '(1)', '(2)', '(3)', '(4)', '(5)'],
+      minor: ['[0]', '[1]', '[2]', '[3]', '[4]', '[5]'],
+      minute: ['⓪', '①', '②', '③', '④', '⑤'],
+      supercycle: ['0', 'I', 'II', 'III', 'IV', 'V'],
+      subminuette: ['0', 'i', 'ii', 'iii', 'iv', 'v'],
+    };
+    return sets[degree]?.[pointIndex] ?? String(pointIndex);
+  }
+  const corrSets: Record<ElliottWaveDegree, readonly string[]> = {
+    primary: ['(0)', 'A', 'B', 'C'],
+    intermediate: ['(0)', '(A)', '(B)', '(C)'],
+    minor: ['[0]', '[A]', '[B]', '[C]'],
+    minute: ['⓪', 'ⓐ', 'ⓑ', 'ⓒ'],
+    supercycle: ['0', '(a)', '(b)', '(c)'],
+    subminuette: ['0', 'a', 'b', 'c'],
+  };
+  return corrSets[degree]?.[pointIndex] ?? String(pointIndex);
+}
+
+/**
+ * Computes the harmonic retracement/extension ratio `|p2 - p1| / |refEnd - refStart|`.
+ * Uses log-price deltas on Logarithmic charts for TradingView parity.
+ */
+export function computeHarmonicLegRatio(
+  refStart: number,
+  refEnd: number,
+  legStart: number,
+  legEnd: number,
+  isLogScale = false,
+): number | null {
+  if (
+    !Number.isFinite(refStart) ||
+    !Number.isFinite(refEnd) ||
+    !Number.isFinite(legStart) ||
+    !Number.isFinite(legEnd)
+  ) {
+    return null;
+  }
+  if (isLogScale && refStart > 0 && refEnd > 0 && legStart > 0 && legEnd > 0) {
+    const base = Math.abs(Math.log(refEnd) - Math.log(refStart));
+    if (base < 1e-9) return null;
+    const ratio = Math.abs(Math.log(legEnd) - Math.log(legStart)) / base;
+    return Number.isFinite(ratio) ? ratio : null;
+  }
+  const base = Math.abs(refEnd - refStart);
+  if (base < 1e-9) return null;
+  const ratio = Math.abs(legEnd - legStart) / base;
+  return Number.isFinite(ratio) ? ratio : null;
+}
+
 export interface DrawingStyleSettings {
   color: string;
   opacity?: number;
@@ -520,6 +654,7 @@ export interface DrawingStyleSettings {
   avwapBand1Enabled?: boolean;
   avwapBand2Enabled?: boolean;
   avwapBand3Enabled?: boolean;
+  elliottDegree?: ElliottWaveDegree;
   text?: string;
   showText?: boolean;
   showInterval?: boolean;
@@ -645,6 +780,7 @@ export function getDefaultDrawingStyleForTool(tool: DrawingToolType): Required<
     | 'avwapBand1Enabled'
     | 'avwapBand2Enabled'
     | 'avwapBand3Enabled'
+    | 'elliottDegree'
     | 'showText'
     | 'showInterval'
     | 'textColor'
@@ -663,34 +799,55 @@ export function getDefaultDrawingStyleForTool(tool: DrawingToolType): Required<
     color:
       tool === 'brush'
         ? '#F59E0B'
-        : tool === 'rectangle'
+        : tool === 'rectangle' || tool === 'trianglePattern'
           ? '#9C27B0'
-          : tool === 'frvdt'
+          : tool === 'frvdt' || tool === 'cyclicLines'
             ? '#22D3EE'
-            : tool === 'longPosition' || tool === 'shortPosition'
-              ? '#787B86'
-              : '#2962FF',
+            : tool === 'headAndShoulders' || tool === 'abcdPattern'
+              ? '#089981'
+              : tool === 'elliottImpulse'
+                ? '#F59E0B'
+                : tool === 'elliottCorrection'
+                  ? '#38BDF8'
+                  : tool === 'longPosition' || tool === 'shortPosition'
+                    ? '#787B86'
+                    : '#2962FF',
     opacity: 1,
     lineWidth: (tool === 'longPosition' || tool === 'shortPosition' ? 1 : 2) as 1 | 2 | 3 | 4,
     lineStyle: 'solid' as DrawingLineStyle,
-    fillColor: tool === 'rectangle' ? '#9C27B0' : '#2962FF',
+    fillColor:
+      tool === 'rectangle' || tool === 'trianglePattern'
+        ? '#9C27B0'
+        : tool === 'headAndShoulders' || tool === 'abcdPattern'
+          ? '#089981'
+          : tool === 'cyclicLines'
+            ? '#22D3EE'
+            : '#2962FF',
     fillOpacity:
       tool === 'measure' || tool === 'dateRange'
         ? 0.16
-        : tool === 'rectangle'
+        : tool === 'rectangle' || tool === 'trianglePattern'
           ? 0.2
-          : isFibOrGannTool(tool)
-            ? tool === 'gannFan' || tool === 'fibTimeZone'
-              ? 0.1
-              : 0.14
-            : tool === 'path'
-              ? 0.14
-              : 0.22,
+          : tool === 'xabcdPattern' || tool === 'headAndShoulders' || tool === 'abcdPattern'
+            ? 0.18
+            : tool === 'cyclicLines'
+              ? 0.08
+              : isFibOrGannTool(tool)
+                ? tool === 'gannFan' || tool === 'fibTimeZone'
+                  ? 0.1
+                  : 0.14
+                : tool === 'path'
+                  ? 0.14
+                  : 0.22,
     showFill:
       tool === 'measure' ||
       tool === 'dateRange' ||
       tool === 'text' ||
       tool === 'rectangle' ||
+      tool === 'xabcdPattern' ||
+      tool === 'headAndShoulders' ||
+      tool === 'abcdPattern' ||
+      tool === 'trianglePattern' ||
       isFibOrGannTool(tool) ||
       tool === 'longPosition' ||
       tool === 'shortPosition',
@@ -702,7 +859,11 @@ export function getDefaultDrawingStyleForTool(tool: DrawingToolType): Required<
     extendAll: false,
     extendTop: false,
     extendBottom: false,
-    showMiddleLine: tool === 'gannBox',
+    showMiddleLine:
+      tool === 'gannBox' ||
+      tool === 'headAndShoulders' ||
+      tool === 'elliottImpulse' ||
+      tool === 'elliottCorrection',
     arrowStart: false,
     arrowEnd: tool === 'path',
     showPriceLabel:
@@ -715,7 +876,8 @@ export function getDefaultDrawingStyleForTool(tool: DrawingToolType): Required<
       tool === 'measure' ||
       tool === 'dateRange' ||
       tool === 'longPosition' ||
-      tool === 'shortPosition',
+      tool === 'shortPosition' ||
+      isPatternWaveCycleTool(tool),
     alwaysShowStats: false,
     accountSize: 1000,
     riskValue: 0.25,
@@ -739,6 +901,7 @@ export function getDefaultDrawingStyleForTool(tool: DrawingToolType): Required<
     avwapBand1Enabled: true,
     avwapBand2Enabled: true,
     avwapBand3Enabled: false,
+    elliottDegree: 'primary' as ElliottWaveDegree,
     showText: tool === 'text' || tool === 'rectangle',
     showInterval: false,
     textColor: tool === 'text' ? '#E2E8F0' : tool === 'rectangle' ? '#CE93D8' : '#FFFFFF',
@@ -802,7 +965,7 @@ export const DRAWING_TOOLS_META: ReadonlyArray<{
   id: DrawingToolId;
   label: string;
   group: 'pointer' | 'lines' | 'annotate';
-  pointsRequired: 0 | 1 | 2 | 3;
+  pointsRequired: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
   description: string;
 }> = [
   { id: 'cursor', label: 'Cursor', group: 'pointer', pointsRequired: 0, description: 'Pan & pointer navigation (crosshair hidden)' },
@@ -826,6 +989,13 @@ export const DRAWING_TOOLS_META: ReadonlyArray<{
   { id: 'gannBox', label: 'Gann Box', group: 'annotate', pointsRequired: 2, description: 'Price and time quadrant box with customizable Gann ratios, diagonals, and shading' },
   { id: 'fibTimeZone', label: 'Fib Time Zone', group: 'annotate', pointsRequired: 2, description: 'Vertical Fibonacci time sequence intervals (1, 2, 3, 5, 8, 13, 21, 34, 55...)' },
   { id: 'gannFan', label: 'Gann Fan', group: 'annotate', pointsRequired: 2, description: 'Classic Gann angular rays (1/8 to 8/1) anchored to a 1x1 trendline vector' },
+  { id: 'xabcdPattern', label: 'XABCD Pattern', group: 'annotate', pointsRequired: 5, description: '5-point harmonic chart pattern (Gartley, Bat, Butterfly, Crab, Shark) with live Fib leg ratios' },
+  { id: 'headAndShoulders', label: 'Head and Shoulders', group: 'annotate', pointsRequired: 7, description: '7-point reversal pattern marking Left Shoulder, Head, Right Shoulder, and automatic Neckline' },
+  { id: 'abcdPattern', label: 'ABCD Pattern', group: 'annotate', pointsRequired: 4, description: '4-point classic AB=CD harmonic pattern with automatic BC/AB and CD/BC ratios' },
+  { id: 'trianglePattern', label: 'Triangle Pattern', group: 'annotate', pointsRequired: 4, description: '4-point consolidation triangle (A-B-C-D) with shaded convergence zone' },
+  { id: 'elliottImpulse', label: 'Elliott Impulse Wave (12345)', group: 'annotate', pointsRequired: 6, description: '6-point Elliott 5-wave motive impulse count with customizable wave degrees' },
+  { id: 'elliottCorrection', label: 'Elliott Correction Wave (ABC)', group: 'annotate', pointsRequired: 4, description: '4-point Elliott A-B-C corrective wave with customizable wave degrees' },
+  { id: 'cyclicLines', label: 'Cyclic Lines', group: 'annotate', pointsRequired: 2, description: 'Equally spaced repeating vertical time-cycle lines across the chart' },
   { id: 'frvp', label: 'Fixed Range Volume Profile', group: 'annotate', pointsRequired: 2, description: 'Analyze traded order flow volume profile over fixed bar range' },
   { id: 'avp', label: 'Anchored Volume Profile', group: 'annotate', pointsRequired: 1, description: 'Analyze traded volume profile anchored from a specific bar to the latest bar' },
   { id: 'avwap', label: 'Anchored VWAP', group: 'annotate', pointsRequired: 1, description: 'Volume-weighted average price anchored to a bar with optional ±σ bands' },
@@ -1020,6 +1190,7 @@ export function extractDrawingStylePayload(d: ChartDrawingObject): Partial<Drawi
     avwapBand1Enabled: d.avwapBand1Enabled,
     avwapBand2Enabled: d.avwapBand2Enabled,
     avwapBand3Enabled: d.avwapBand3Enabled,
+    elliottDegree: d.elliottDegree,
     fibLevels: d.fibLevels ? d.fibLevels.map((lvl) => ({ ...lvl })) : undefined,
     gannTimeLevels: d.gannTimeLevels ? d.gannTimeLevels.map((lvl) => ({ ...lvl })) : undefined,
     fibShowLevels: d.fibShowLevels,

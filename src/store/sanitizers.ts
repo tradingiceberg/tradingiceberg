@@ -1909,6 +1909,13 @@ export const ALLOWED_DRAWING_TOOLS = new Set<ChartDrawingObject['tool']>([
   'gannBox',
   'fibTimeZone',
   'gannFan',
+  'xabcdPattern',
+  'headAndShoulders',
+  'abcdPattern',
+  'trianglePattern',
+  'elliottImpulse',
+  'elliottCorrection',
+  'cyclicLines',
   'frvp',
   'avp',
   'avwap',
@@ -2010,6 +2017,15 @@ export function sanitizeDrawingStyleSettings(
       typeof item.avwapBand3Enabled === 'boolean'
         ? item.avwapBand3Enabled
         : defaults.avwapBand3Enabled,
+    elliottDegree:
+      item.elliottDegree === 'primary' ||
+      item.elliottDegree === 'intermediate' ||
+      item.elliottDegree === 'minor' ||
+      item.elliottDegree === 'minute' ||
+      item.elliottDegree === 'supercycle' ||
+      item.elliottDegree === 'subminuette'
+        ? item.elliottDegree
+        : defaults.elliottDegree,
     ...(Array.isArray(item.fibLevels)
       ? {
           fibLevels: item.fibLevels

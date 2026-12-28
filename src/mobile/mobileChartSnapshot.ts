@@ -20,9 +20,13 @@ import {
   cloneDefaultLevelsForTool,
   computeFibChannelPrices,
   computeFibLevelPrice,
+  computeHarmonicLegRatio,
   computeTrendFibExtPrice,
+  formatElliottWaveLabel,
   formatGannFanRatioLabel,
+  isPatternWaveCycleTool,
   type ChartDrawingObject,
+  type ElliottWaveDegree,
 } from '../chart-engine/drawing-tools';
 import { isSameInstrumentId, matchesInstrumentDrawing } from '../services/cloudSyncClient';
 import { formatPaperCurrency } from '../services/trading/DualPaperAccounts';
@@ -731,11 +735,17 @@ function renderDrawingsOnSnapshotCanvas(
       continue;
     }
 
-    if (pts.length < 2 || pts[0].x === null || pts[0].y === null || pts[1].x === null || pts[1].y === null) {
+    const isSnapVertTime = d.tool === 'fibTimeZone' || d.tool === 'cyclicLines';
+    if (
+      pts.length < 2 ||
+      pts[0].x === null ||
+      pts[1].x === null ||
+      (!isSnapVertTime && (pts[0].y === null || pts[1].y === null))
+    ) {
       continue;
     }
-    const p0 = pts[0];
-    const p1 = pts[1];
+    const p0 = { ...pts[0], y: pts[0].y ?? (plotTop + plotBottom) * 0.5 };
+    const p1 = { ...pts[1], y: pts[1].y ?? (plotTop + plotBottom) * 0.5 };
 
     // 7. LONG / SHORT POSITION RISK-REWARD TOOL
     if (d.tool === 'longPosition' || d.tool === 'shortPosition') {
@@ -1051,6 +1061,158 @@ function renderDrawingsOnSnapshotCanvas(
           if (d.fibShowLevels !== false) {
             ctx.fillStyle = c;
             ctx.fillText(formatGannFanRatioLabel(lv.ratio), seg.sx + (seg.ex - seg.sx) * 0.78, seg.sy + (seg.ey - seg.sy) * 0.78 - 3);
+          }
+        }
+        rendered += 1;
+      }
+
+      ctx.restore();
+      continue;
+    }
+
+    // 9c. PATTERNS, ELLIOTT WAVES & CYCLES
+    if (isPatternWaveCycleTool(d.tool)) {
+      ctx.save();
+      ctx.globalAlpha = opacity;
+      ctx.font = '700 9.5px "Inter", "Segoe UI", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+
+      if (d.tool === 'cyclicLines') {
+        const stepPx = Math.max(6, Math.abs(p1.x! - p0.x!));
+        const anchorX = Math.min(p0.x!, p1.x!);
+        const kStart = Math.ceil((plotLeft - anchorX) / stepPx);
+        const kEnd = Math.floor((plotRight - anchorX) / stepPx);
+        const stride = kEnd - kStart + 1 > 120 ? Math.ceil((kEnd - kStart + 1) / 120) : 1;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = lw;
+        setLineStyleDash(ctx, d.lineStyle);
+        for (let k = kStart; k <= kEnd; k += stride) {
+          const lx = anchorX + k * stepPx;
+          if (lx < plotLeft - 2 || lx > plotRight + 2) continue;
+          ctx.beginPath();
+          ctx.moveTo(lx, plotTop);
+          ctx.lineTo(lx, plotBottom);
+          ctx.stroke();
+        }
+        ctx.restore();
+        rendered += 1;
+        continue;
+      }
+
+      const ptsXY: Array<{ x: number; y: number }> = [];
+      let allMapped = true;
+      for (let i = 0; i < d.points.length; i += 1) {
+        const px = toX(d.points[i].timeSec);
+        const py = toY(d.points[i].price);
+        if (px === null || py === null) {
+          allMapped = false;
+          break;
+        }
+        ptsXY.push({ x: px, y: py });
+      }
+      if (allMapped && ptsXY.length >= 2) {
+        if (d.showFill !== false && ptsXY.length >= 3 && (d.tool === 'xabcdPattern' || d.tool === 'headAndShoulders' || d.tool === 'abcdPattern' || d.tool === 'trianglePattern')) {
+          ctx.save();
+          ctx.fillStyle = d.fillColor || color;
+          ctx.globalAlpha = opacity * (typeof d.fillOpacity === 'number' ? d.fillOpacity : 0.18);
+          const drawTri = (a: { x: number; y: number }, b: { x: number; y: number }, c: { x: number; y: number }) => {
+            ctx.beginPath();
+            ctx.moveTo(a.x, a.y);
+            ctx.lineTo(b.x, b.y);
+            ctx.lineTo(c.x, c.y);
+            ctx.closePath();
+            ctx.fill();
+          };
+          drawTri(ptsXY[0], ptsXY[1], ptsXY[2]);
+          if ((d.tool === 'abcdPattern' || d.tool === 'trianglePattern') && ptsXY.length >= 4) drawTri(ptsXY[1], ptsXY[2], ptsXY[3]);
+          if (d.tool === 'xabcdPattern' && ptsXY.length >= 5) drawTri(ptsXY[2], ptsXY[3], ptsXY[4]);
+          if (d.tool === 'headAndShoulders' && ptsXY.length >= 5) drawTri(ptsXY[2], ptsXY[3], ptsXY[4]);
+          if (d.tool === 'headAndShoulders' && ptsXY.length >= 7) drawTri(ptsXY[4], ptsXY[5], ptsXY[6]);
+          ctx.restore();
+        }
+        if (d.tool === 'headAndShoulders' && d.showMiddleLine !== false && ptsXY.length >= 5) {
+          const nL = ptsXY[2];
+          const nR = ptsXY[4];
+          const dxN = nR.x - nL.x;
+          if (Math.abs(dxN) > 0.5) {
+            const sl = (nR.y - nL.y) / dxN;
+            const sx0 = Math.min(ptsXY[0].x, nL.x, ptsXY[ptsXY.length - 1].x) - 8;
+            const ex0 = Math.max(ptsXY[0].x, nR.x, ptsXY[ptsXY.length - 1].x) + 8;
+            const seg = clipLineSegmentToRect(sx0, nL.y + sl * (sx0 - nL.x), ex0, nL.y + sl * (ex0 - nL.x), Boolean(d.extendLeft), Boolean(d.extendRight), plotLeft, plotTop, plotRight, plotBottom);
+            if (seg) {
+              ctx.strokeStyle = color;
+              ctx.lineWidth = Math.max(1.4, lw);
+              ctx.setLineDash([5, 3]);
+              ctx.beginPath();
+              ctx.moveTo(seg.sx, seg.sy);
+              ctx.lineTo(seg.ex, seg.ey);
+              ctx.stroke();
+              ctx.setLineDash([]);
+            }
+          }
+        }
+        if (d.tool === 'trianglePattern' && ptsXY.length >= 3) {
+          ctx.strokeStyle = color;
+          ctx.lineWidth = lw;
+          setLineStyleDash(ctx, d.lineStyle);
+          ctx.beginPath();
+          ctx.moveTo(ptsXY[0].x, ptsXY[0].y);
+          ctx.lineTo(ptsXY[2].x, ptsXY[2].y);
+          if (ptsXY.length >= 4) {
+            ctx.moveTo(ptsXY[1].x, ptsXY[1].y);
+            ctx.lineTo(ptsXY[3].x, ptsXY[3].y);
+          }
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        if ((d.tool === 'xabcdPattern' || d.tool === 'abcdPattern') && ptsXY.length >= 3) {
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(ptsXY[0].x, ptsXY[0].y);
+          ctx.lineTo(ptsXY[2].x, ptsXY[2].y);
+          if (ptsXY.length >= 4) {
+            ctx.moveTo(ptsXY[1].x, ptsXY[1].y);
+            ctx.lineTo(ptsXY[3].x, ptsXY[3].y);
+          }
+          if (d.tool === 'xabcdPattern' && ptsXY.length >= 5) {
+            ctx.moveTo(ptsXY[2].x, ptsXY[2].y);
+            ctx.lineTo(ptsXY[4].x, ptsXY[4].y);
+            ctx.moveTo(ptsXY[0].x, ptsXY[0].y);
+            ctx.lineTo(ptsXY[4].x, ptsXY[4].y);
+          }
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        if (!((d.tool === 'elliottImpulse' || d.tool === 'elliottCorrection') && d.showMiddleLine === false)) {
+          ctx.strokeStyle = color;
+          ctx.lineWidth = lw;
+          setLineStyleDash(ctx, d.tool === 'trianglePattern' ? 'dashed' : d.lineStyle);
+          ctx.beginPath();
+          ctx.moveTo(ptsXY[0].x, ptsXY[0].y);
+          for (let i = 1; i < ptsXY.length; i += 1) ctx.lineTo(ptsXY[i].x, ptsXY[i].y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        if (d.showStats !== false) {
+          const deg: ElliottWaveDegree = d.elliottDegree || 'primary';
+          const lbls =
+            d.tool === 'xabcdPattern'
+              ? ['X', 'A', 'B', 'C', 'D']
+              : d.tool === 'abcdPattern' || d.tool === 'trianglePattern'
+                ? ['A', 'B', 'C', 'D']
+                : d.tool === 'headAndShoulders'
+                  ? ['', 'LS', '', 'Head', '', 'RS', '']
+                  : ptsXY.map((_, idx) => formatElliottWaveLabel(d.tool as 'elliottImpulse' | 'elliottCorrection', idx, deg));
+          ctx.fillStyle = d.textColor || color;
+          for (let i = 0; i < ptsXY.length; i += 1) {
+            if (lbls[i]) ctx.fillText(lbls[i], ptsXY[i].x, ptsXY[i].y - 5);
+          }
+          if (d.tool === 'xabcdPattern' && d.points.length >= 3) {
+            const r = computeHarmonicLegRatio(d.points[0].price, d.points[1].price, d.points[1].price, d.points[2].price, isSnapLogScale);
+            if (r !== null) ctx.fillText(r.toFixed(3), (ptsXY[0].x + ptsXY[2].x) * 0.5, (ptsXY[0].y + ptsXY[2].y) * 0.5);
           }
         }
         rendered += 1;

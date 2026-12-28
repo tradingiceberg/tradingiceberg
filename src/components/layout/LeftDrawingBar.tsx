@@ -11,6 +11,13 @@ import {
   FibTimeZoneToolIcon,
   GannBoxToolIcon,
   GannFanToolIcon,
+  XabcdPatternToolIcon,
+  HeadAndShouldersToolIcon,
+  AbcdPatternToolIcon,
+  TrianglePatternToolIcon,
+  ElliottImpulseToolIcon,
+  ElliottCorrectionToolIcon,
+  CyclicLinesToolIcon,
   FRVPToolIcon,
   FRVDTToolIcon,
   AVPToolIcon,
@@ -111,6 +118,7 @@ export const LeftDrawingBar: React.FC = () => {
   const [crosshairMenuOpen, setCrosshairMenuOpen] = useState(false);
   const [linesMenuOpen, setLinesMenuOpen] = useState(false);
   const [fibMenuOpen, setFibMenuOpen] = useState(false);
+  const [patternsMenuOpen, setPatternsMenuOpen] = useState(false);
   const [shapesMenuOpen, setShapesMenuOpen] = useState(false);
   const [posMenuOpen, setPosMenuOpen] = useState(false);
   const [brushTextMenuOpen, setBrushTextMenuOpen] = useState(false);
@@ -121,6 +129,7 @@ export const LeftDrawingBar: React.FC = () => {
   const [lastCursorTool, setLastCursorTool] = useState<DrawingToolId>('crosshair');
   const [lastLineTool, setLastLineTool] = useState<DrawingToolId>('trendline');
   const [lastFibTool, setLastFibTool] = useState<DrawingToolId>('fibRetracement');
+  const [lastPatternTool, setLastPatternTool] = useState<DrawingToolId>('xabcdPattern');
   const [lastPosTool, setLastPosTool] = useState<DrawingToolId>('longPosition');
   const [lastShapeTool, setLastShapeTool] = useState<DrawingToolId>('rectangle');
 
@@ -247,6 +256,7 @@ export const LeftDrawingBar: React.FC = () => {
     setCrosshairMenuOpen(false);
     setLinesMenuOpen(false);
     setFibMenuOpen(false);
+    setPatternsMenuOpen(false);
     setShapesMenuOpen(false);
     setPosMenuOpen(false);
     setBrushTextMenuOpen(false);
@@ -319,6 +329,32 @@ export const LeftDrawingBar: React.FC = () => {
     allFibGannTools.find((t) => t.id === (isFibActive ? activeDrawingTool : lastFibTool)) ??
     fibTools[0];
   const ActiveFibIcon = currentFibTool.Icon;
+
+  // 3b. Patterns, Elliott Waves & Cycles (Top 7 TradingView Flyout)
+  const chartPatternTools: DrawingToolItemMeta[] = [
+    { id: 'xabcdPattern', label: 'XABCD Pattern', Icon: XabcdPatternToolIcon },
+    { id: 'headAndShoulders', label: 'Head and Shoulders', Icon: HeadAndShouldersToolIcon },
+    { id: 'abcdPattern', label: 'ABCD Pattern', Icon: AbcdPatternToolIcon },
+    { id: 'trianglePattern', label: 'Triangle Pattern', Icon: TrianglePatternToolIcon },
+  ];
+  const elliottWaveTools: DrawingToolItemMeta[] = [
+    { id: 'elliottImpulse', label: 'Elliott Impulse Wave (12345)', Icon: ElliottImpulseToolIcon },
+    { id: 'elliottCorrection', label: 'Elliott Correction Wave (ABC)', Icon: ElliottCorrectionToolIcon },
+  ];
+  const cycleTools: DrawingToolItemMeta[] = [
+    { id: 'cyclicLines', label: 'Cyclic Lines', Icon: CyclicLinesToolIcon },
+  ];
+  const allPatternWaveCycleTools: DrawingToolItemMeta[] = [
+    ...chartPatternTools,
+    ...elliottWaveTools,
+    ...cycleTools,
+  ];
+  const isPatternActive = allPatternWaveCycleTools.some((t) => t.id === activeDrawingTool);
+  const currentPatternTool =
+    allPatternWaveCycleTools.find(
+      (t) => t.id === (isPatternActive ? activeDrawingTool : lastPatternTool),
+    ) ?? chartPatternTools[0];
+  const ActivePatternIcon = currentPatternTool.Icon;
 
   // 4. Geometric Shapes
   const shapeTools: DrawingToolItemMeta[] = [
@@ -610,6 +646,53 @@ export const LeftDrawingBar: React.FC = () => {
               GANN
             </div>
             {renderFlyoutList(gannTools, (id) => setLastFibTool(id), 'drawing-fib-option', 'drawing-fib-fav')}
+          </div>
+        )}
+      </div>
+
+      {/* 3b. Patterns, Elliott Waves & Cycles (Top 7 TradingView-Style Flyout) */}
+      <div className={`tool-btn-wrap has-submenu ${patternsMenuOpen ? 'menu-open' : ''}`}>
+        <button
+          type="button"
+          className={`tool-icon-btn ${isPatternActive ? 'active' : ''}`}
+          data-testid={`drawing-tool-${currentPatternTool.id}`}
+          title={currentPatternTool.label}
+          aria-label={currentPatternTool.label}
+          onClick={() => setActiveDrawingTool(currentPatternTool.id)}
+        >
+          <ActivePatternIcon size={ICON_SIZE} strokeWidth={STROKE_WIDTH} />
+        </button>
+        <button
+          type="button"
+          className={`tool-corner-arrow tool-sub-caret ${patternsMenuOpen ? 'open' : ''}`}
+          data-testid="drawing-tool-patterns-trigger"
+          title="Patterns, Elliott Waves & Cycles"
+          aria-label="Patterns, Elliott Waves & Cycles"
+          aria-expanded={patternsMenuOpen}
+          onClick={(e) => {
+            e.stopPropagation();
+            const next = !patternsMenuOpen;
+            closeAllMenus();
+            setPatternsMenuOpen(next);
+          }}
+        >
+          <svg width="8" height="8" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+            <path d="M3.2 2 L6.8 5 L3.2 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+
+        {patternsMenuOpen && (
+          <div className="drawing-flyout-menu" data-testid="drawing-patterns-menu" style={{ minWidth: 248 }}>
+            <div className="popover-section-title">CHART PATTERNS</div>
+            {renderFlyoutList(chartPatternTools, (id) => setLastPatternTool(id), 'drawing-pattern-option', 'drawing-pattern-fav')}
+            <div className="popover-section-title" style={{ marginTop: 6, paddingTop: 6, borderTop: '1px solid var(--border-color, #2a2e39)' }}>
+              ELLIOTT WAVES
+            </div>
+            {renderFlyoutList(elliottWaveTools, (id) => setLastPatternTool(id), 'drawing-pattern-option', 'drawing-pattern-fav')}
+            <div className="popover-section-title" style={{ marginTop: 6, paddingTop: 6, borderTop: '1px solid var(--border-color, #2a2e39)' }}>
+              CYCLES
+            </div>
+            {renderFlyoutList(cycleTools, (id) => setLastPatternTool(id), 'drawing-pattern-option', 'drawing-pattern-fav')}
           </div>
         )}
       </div>

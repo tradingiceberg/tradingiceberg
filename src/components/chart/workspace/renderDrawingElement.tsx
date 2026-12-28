@@ -3,11 +3,13 @@ import {
   computeStrokeDashArray,
   getDefaultDrawingStyleForTool,
   hexToRgba,
+  isPatternWaveCycleTool,
   resolveDrawingFontStack,
 } from '../../../chart-engine';
 import type { DrawingRenderInput, DrawingRenderContext, DrawingRenderFrame } from './drawingRenderTypes';
 import { renderBasicDrawing } from './renderBasicDrawings';
 import { renderFibGannDrawing } from './renderFibGannDrawings';
+import { renderPatternWaveDrawing } from './renderPatternWaveDrawings';
 import { renderVolumeProfileDrawing } from './renderVolumeProfileDrawings';
 import { renderDeltaProfileDrawing } from './renderDeltaProfileDrawings';
 import { computeRangePriceBounds } from './chartWorkspaceHelpers';
@@ -211,7 +213,11 @@ export function renderDrawingElement(
       if (x0 !== null && Number.isFinite(x0)) {
         if (y0 !== null && Number.isFinite(y0)) {
           p0 = { x: x0, y: y0 };
-        } else if (drawing.tool === 'vline' || drawing.tool === 'fibTimeZone') {
+        } else if (
+          drawing.tool === 'vline' ||
+          drawing.tool === 'fibTimeZone' ||
+          drawing.tool === 'cyclicLines'
+        ) {
           p0 = { x: x0, y: 0 };
         }
       }
@@ -423,6 +429,9 @@ export function renderDrawingElement(
     drawing.tool === 'gannFan'
   ) {
     return renderFibGannDrawing(drawing, isDraft, ctx, frame);
+  }
+  if (isPatternWaveCycleTool(drawing.tool)) {
+    return renderPatternWaveDrawing(drawing, isDraft, ctx, frame);
   }
   return renderBasicDrawing(drawing, isDraft, ctx, frame);
 }

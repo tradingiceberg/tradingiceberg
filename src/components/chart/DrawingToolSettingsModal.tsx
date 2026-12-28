@@ -17,10 +17,14 @@ import {
   DRAWING_FONT_OPTIONS,
   DRAWING_TOOLS_META,
   DRAWING_VISIBILITY_LIMITS,
+  ELLIOTT_DEGREE_OPTIONS,
   createDefaultDrawingVisibility,
   formatGannFanRatioLabel,
   getDefaultDrawingStyleForTool,
+  getFixedMultiPointCount,
+  getPatternPointLabels,
   isFibOrGannTool,
+  isPatternWaveCycleTool,
   resolveDrawingFontStack,
   sanitizeDrawingVisibility,
   type ChartDrawingObject,
@@ -30,6 +34,7 @@ import {
   type DrawingTextAlignH,
   type DrawingTextAlignV,
   type DrawingTimeframeVisibility,
+  type ElliottWaveDegree,
   type FibLevelConfig,
 } from '../../chart-engine';
 import { backendClient } from '../../services/backend-client';
@@ -75,6 +80,7 @@ function extractStylePayload(d: ChartDrawingObject): Partial<DrawingStyleSetting
     avwapBand1Enabled: d.avwapBand1Enabled,
     avwapBand2Enabled: d.avwapBand2Enabled,
     avwapBand3Enabled: d.avwapBand3Enabled,
+    elliottDegree: d.elliottDegree,
     fibLevels: d.fibLevels ? d.fibLevels.map((lvl) => ({ ...lvl })) : undefined,
     gannTimeLevels: d.gannTimeLevels ? d.gannTimeLevels.map((lvl) => ({ ...lvl })) : undefined,
     fibShowLevels: d.fibShowLevels,
@@ -276,6 +282,7 @@ export const DrawingToolSettingsModal: React.FC = () => {
   const fibReverse = drawing.fibReverse ?? defaults.fibReverse ?? false;
   const fibUnicolor = drawing.fibUnicolor ?? defaults.fibUnicolor ?? false;
   const fibUnicolorColor = drawing.fibUnicolorColor ?? defaults.fibUnicolorColor ?? '#2962FF';
+  const elliottDegree: ElliottWaveDegree = drawing.elliottDegree ?? defaults.elliottDegree ?? 'primary';
   const showText = drawing.tool === 'text' ? true : (drawing.showText ?? defaults.showText);
   const showInterval = drawing.showInterval ?? defaults.showInterval;
   const textColor = drawing.textColor ?? defaults.textColor;
@@ -404,6 +411,8 @@ export const DrawingToolSettingsModal: React.FC = () => {
 
   const isPositionTool = drawing.tool === 'longPosition' || drawing.tool === 'shortPosition';
   const isFibTool = isFibOrGannTool(drawing.tool);
+  const isPatternTool = isPatternWaveCycleTool(drawing.tool);
+  const isElliottTool = drawing.tool === 'elliottImpulse' || drawing.tool === 'elliottCorrection';
   const isPriceLevelFibTool =
     drawing.tool === 'fibRetracement' ||
     drawing.tool === 'trendFibExtension' ||
@@ -417,6 +426,11 @@ export const DrawingToolSettingsModal: React.FC = () => {
     drawing.tool === 'text' ||
     drawing.tool === 'rectangle' ||
     drawing.tool === 'path' ||
+    drawing.tool === 'xabcdPattern' ||
+    drawing.tool === 'headAndShoulders' ||
+    drawing.tool === 'abcdPattern' ||
+    drawing.tool === 'trianglePattern' ||
+    drawing.tool === 'cyclicLines' ||
     isPositionTool;
 
   return (
@@ -930,7 +944,7 @@ export const DrawingToolSettingsModal: React.FC = () => {
               {/* TEXT & LABEL */}
               <div className="dts-group">
                 <div className="dts-group-title">TEXT</div>
-                {drawing.tool !== 'text' && !isFibTool && (
+                {drawing.tool !== 'text' && !isFibTool && !isPatternTool && (
                   <div className="tv-setting-row">
                     <label className="tv-setting-check-label">
                       <input
@@ -944,7 +958,7 @@ export const DrawingToolSettingsModal: React.FC = () => {
                   </div>
                 )}
 
-                {(showText || isFibTool) && (
+                {(showText || isFibTool || isPatternTool) && (
                   <>
                     <div className="dts-inline-controls">
                       <TradingViewColorPicker
@@ -1025,7 +1039,7 @@ export const DrawingToolSettingsModal: React.FC = () => {
                       )}
                     </div>
 
-                    {!isFibTool && (
+                    {!isFibTool && !isPatternTool && (
                       <>
                         <div className="tv-setting-row">
                           <span>Show Interval</span>
@@ -1346,10 +1360,10 @@ export const DrawingToolSettingsModal: React.FC = () => {
                   </div>
                 )}
 
-                {(drawing.tool === 'trendline' || drawing.tool === 'ray' || drawing.tool === 'measure' || drawing.tool === 'rectangle') && (
+                {(drawing.tool === 'trendline' || drawing.tool === 'ray' || drawing.tool === 'measure' || drawing.tool === 'rectangle' || drawing.tool === 'headAndShoulders') && (
                   <>
                     <div className="tv-setting-row">
-                      <span>Extended Left</span>
+                      <span>{drawing.tool === 'headAndShoulders' ? 'Extend Neckline Left' : 'Extended Left'}</span>
                       <input
                         type="checkbox"
                         data-testid="drawing-option-extend-left"
@@ -1358,7 +1372,7 @@ export const DrawingToolSettingsModal: React.FC = () => {
                       />
                     </div>
                     <div className="tv-setting-row">
-                      <span>{drawing.tool === 'ray' ? 'Type' : 'Extended Right'}</span>
+                      <span>{drawing.tool === 'ray' ? 'Type' : drawing.tool === 'headAndShoulders' ? 'Extend Neckline Right' : 'Extended Right'}</span>
                       {drawing.tool === 'ray' ? (
                         <select
                           className="tv-setting-select"
@@ -1439,15 +1453,58 @@ export const DrawingToolSettingsModal: React.FC = () => {
                   </div>
                 )}
 
+                {isElliottTool && (
+                  <>
+                    <div className="tv-setting-row">
+                      <span>Wave Degree</span>
+                      <select
+                        className="tv-setting-select"
+                        style={{ minWidth: 168 }}
+                        data-testid="drawing-elliott-degree"
+                        value={elliottDegree}
+                        onChange={(e) => patch({ elliottDegree: e.target.value as ElliottWaveDegree })}
+                      >
+                        {ELLIOTT_DEGREE_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="tv-setting-row">
+                      <span>Show Wave Lines</span>
+                      <input
+                        type="checkbox"
+                        data-testid="drawing-option-middle-line"
+                        checked={showMiddleLine}
+                        onChange={(e) => patch({ showMiddleLine: e.target.checked })}
+                      />
+                    </div>
+                  </>
+                )}
+
+                {drawing.tool === 'headAndShoulders' && (
+                  <div className="tv-setting-row">
+                    <span>Show Neckline</span>
+                    <input
+                      type="checkbox"
+                      data-testid="drawing-option-middle-line"
+                      checked={showMiddleLine}
+                      onChange={(e) => patch({ showMiddleLine: e.target.checked })}
+                    />
+                  </div>
+                )}
+
                 {(drawing.tool === 'trendline' ||
                   drawing.tool === 'ray' ||
                   drawing.tool === 'hray' ||
                   drawing.tool === 'measure' ||
                   drawing.tool === 'dateRange' ||
                   drawing.tool === 'fibRetracement' ||
-                  drawing.tool === 'path') && (
+                  drawing.tool === 'path' ||
+                  isPatternTool) && (
                   <div className="tv-setting-row">
-                    <span>Information</span>
+                    <span>{isPatternTool ? 'Show Labels & Ratios' : 'Information'}</span>
                     <input
                       type="checkbox"
                       data-testid="drawing-option-stats"
@@ -1574,44 +1631,52 @@ export const DrawingToolSettingsModal: React.FC = () => {
                 drawing.tool === 'gannBox' ||
                 drawing.tool === 'fibTimeZone' ||
                 drawing.tool === 'gannFan' ||
+                isPatternTool ||
                 drawing.tool === 'rectangle' ||
                 drawing.tool === 'path') &&
-                (drawing.tool === 'path'
-                  ? drawing.points
-                  : drawing.tool === 'trendFibExtension' || drawing.tool === 'fibChannel'
-                    ? drawing.points.slice(0, 3)
-                    : drawing.points.slice(0, 2)
-                ).map((pt, idx) => (
-                  <div key={`shape-pt-${idx}`} className="dts-group">
-                    <div className="dts-group-title">POINT {idx + 1}</div>
-                    <div className="tv-setting-row">
-                      <span>X (Bar)</span>
-                      <input
-                        type="number"
-                        step={1}
-                        className="tv-setting-input"
-                        data-testid={`drawing-shape-p${idx}-bar`}
-                        value={findNearestBarIndex(pt.timeSec)}
-                        onChange={(e) =>
-                          updatePointCoordinate(idx, Number(e.target.value), undefined)
-                        }
-                      />
+                (() => {
+                  const fixedCnt = getFixedMultiPointCount(drawing.tool);
+                  const ptsToRender =
+                    drawing.tool === 'path'
+                      ? drawing.points
+                      : fixedCnt !== null
+                        ? drawing.points.slice(0, fixedCnt)
+                        : drawing.points.slice(0, 2);
+                  const customPtLabels = getPatternPointLabels(drawing.tool);
+                  return ptsToRender.map((pt, idx) => (
+                    <div key={`shape-pt-${idx}`} className="dts-group">
+                      <div className="dts-group-title">
+                        {(customPtLabels[idx] || `POINT ${idx + 1}`).toUpperCase()}
+                      </div>
+                      <div className="tv-setting-row">
+                        <span>X (Bar)</span>
+                        <input
+                          type="number"
+                          step={1}
+                          className="tv-setting-input"
+                          data-testid={`drawing-shape-p${idx}-bar`}
+                          value={findNearestBarIndex(pt.timeSec)}
+                          onChange={(e) =>
+                            updatePointCoordinate(idx, Number(e.target.value), undefined)
+                          }
+                        />
+                      </div>
+                      <div className="tv-setting-row">
+                        <span>Y (Price)</span>
+                        <input
+                          type="number"
+                          step="any"
+                          className="tv-setting-input"
+                          data-testid={`drawing-shape-p${idx}-price`}
+                          value={Number(pt.price.toFixed(6))}
+                          onChange={(e) =>
+                            updatePointCoordinate(idx, undefined, Number(e.target.value))
+                          }
+                        />
+                      </div>
                     </div>
-                    <div className="tv-setting-row">
-                      <span>Y (Price)</span>
-                      <input
-                        type="number"
-                        step="any"
-                        className="tv-setting-input"
-                        data-testid={`drawing-shape-p${idx}-price`}
-                        value={Number(pt.price.toFixed(6))}
-                        onChange={(e) =>
-                          updatePointCoordinate(idx, undefined, Number(e.target.value))
-                        }
-                      />
-                    </div>
-                  </div>
-                ))}
+                  ));
+                })()}
 
               {isPositionTool && drawing.points.length >= 3 && (
                 <>

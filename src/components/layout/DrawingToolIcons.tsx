@@ -447,6 +447,83 @@ export const FRVDTToolIcon: React.FC<ToolIconProps> = ({ size = 24, strokeWidth 
   </svg>
 );
 
+/* PATTERNS, ELLIOTT WAVES & CYCLES (TOP 7 TRADINGVIEW SUITE) */
+export const XabcdPatternToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <path d="M5 19.5 L9.5 8.5 L14 15.5 L18.5 7 L23 18.5" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M5 19.5 L14 15.5 M9.5 8.5 L18.5 7 M14 15.5 L23 18.5" stroke="currentColor" strokeWidth={strokeWidth * 0.72} strokeDasharray="2 2" opacity="0.72" />
+    <circle cx="5" cy="19.5" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <circle cx="9.5" cy="8.5" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <circle cx="14" cy="15.5" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <circle cx="18.5" cy="7" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <circle cx="23" cy="18.5" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+  </svg>
+);
+
+export const HeadAndShouldersToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <path d="M4 21 L7.5 13 L10.5 18 L14 7 L17.5 18 L20.5 13 L24 21" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" />
+    <line x1="6" y1="18" x2="22" y2="18" stroke="currentColor" strokeWidth={strokeWidth * 0.85} strokeDasharray="2.2 2" opacity="0.8" />
+    <circle cx="7.5" cy="13" r="1.4" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.85} />
+    <circle cx="14" cy="7" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.85} />
+    <circle cx="20.5" cy="13" r="1.4" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.85} />
+  </svg>
+);
+
+export const AbcdPatternToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <path d="M5.5 20.5 L11.5 9.5 L16.5 16.5 L22.5 7.5" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M5.5 20.5 L16.5 16.5 M11.5 9.5 L22.5 7.5" stroke="currentColor" strokeWidth={strokeWidth * 0.72} strokeDasharray="2 2" opacity="0.72" />
+    <circle cx="5.5" cy="20.5" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <circle cx="11.5" cy="9.5" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <circle cx="16.5" cy="16.5" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+    <circle cx="22.5" cy="7.5" r="1.5" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.9} />
+  </svg>
+);
+
+export const TrianglePatternToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <path d="M6 20 L11.5 7.5 L17 18.5 L22.5 12" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M6 20 L17 18.5 M11.5 7.5 L22.5 12" stroke="currentColor" strokeWidth={strokeWidth * 0.9} strokeLinecap="round" opacity="0.82" />
+    <circle cx="6" cy="20" r="1.4" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.85} />
+    <circle cx="11.5" cy="7.5" r="1.4" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.85} />
+    <circle cx="17" cy="18.5" r="1.4" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.85} />
+    <circle cx="22.5" cy="12" r="1.4" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.85} />
+  </svg>
+);
+
+export const ElliottImpulseToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <path d="M4.5 21.5 L9 14 L12 17.5 L16.5 9.5 L19.5 13.5 L23.5 6.5" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" />
+    <circle cx="9" cy="14" r="1.3" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.85} />
+    <circle cx="16.5" cy="9.5" r="1.3" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.85} />
+    <circle cx="23.5" cy="6.5" r="1.3" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.85} />
+    <text x="7.5" y="10.5" fill="currentColor" fontSize="6.5" fontWeight="700" fontFamily="sans-serif">1</text>
+    <text x="19" y="21.5" fill="currentColor" fontSize="6.5" fontWeight="700" fontFamily="sans-serif">5</text>
+  </svg>
+);
+
+export const ElliottCorrectionToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <path d="M5 10 L11.5 19.5 L17 12.5 L23 20.5" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" />
+    <circle cx="11.5" cy="19.5" r="1.4" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.85} />
+    <circle cx="17" cy="12.5" r="1.4" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.85} />
+    <circle cx="23" cy="20.5" r="1.4" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth * 0.85} />
+    <text x="6.5" y="9" fill="currentColor" fontSize="6.5" fontWeight="700" fontFamily="sans-serif">A</text>
+    <text x="19.5" y="11" fill="currentColor" fontSize="6.5" fontWeight="700" fontFamily="sans-serif">C</text>
+  </svg>
+);
+
+export const CyclicLinesToolIcon: React.FC<ToolIconProps> = ({ size = 20, strokeWidth = 1.5, className }) => (
+  <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <line x1="6.5" y1="5" x2="6.5" y2="23" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
+    <line x1="14" y1="5" x2="14" y2="23" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
+    <line x1="21.5" y1="5" x2="21.5" y2="23" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />
+    <circle cx="6.5" cy="17.5" r="1.7" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth} />
+    <circle cx="14" cy="11.5" r="1.7" fill="var(--bg-sidebar, #131722)" stroke="currentColor" strokeWidth={strokeWidth} />
+  </svg>
+);
+
 /* TOOL COLLECTIONS */
 export const PRIMARY_DRAWING_TOOLS: readonly DrawingToolItemMeta[] = [
   { id: 'crosshair', label: 'Crosshair', Icon: CrosshairToolIcon },
@@ -489,8 +566,19 @@ export const FIB_GANN_DRAWING_TOOLS: readonly DrawingToolItemMeta[] = [
   { id: 'gannFan', label: 'Gann Fan', Icon: GannFanToolIcon },
 ];
 
+export const PATTERN_WAVE_CYCLE_DRAWING_TOOLS: readonly DrawingToolItemMeta[] = [
+  { id: 'xabcdPattern', label: 'XABCD Pattern', Icon: XabcdPatternToolIcon },
+  { id: 'headAndShoulders', label: 'Head and Shoulders', Icon: HeadAndShouldersToolIcon },
+  { id: 'abcdPattern', label: 'ABCD Pattern', Icon: AbcdPatternToolIcon },
+  { id: 'trianglePattern', label: 'Triangle Pattern', Icon: TrianglePatternToolIcon },
+  { id: 'elliottImpulse', label: 'Elliott Impulse Wave (12345)', Icon: ElliottImpulseToolIcon },
+  { id: 'elliottCorrection', label: 'Elliott Correction Wave (ABC)', Icon: ElliottCorrectionToolIcon },
+  { id: 'cyclicLines', label: 'Cyclic Lines', Icon: CyclicLinesToolIcon },
+];
+
 export const ANNOTATION_DRAWING_TOOLS: readonly DrawingToolItemMeta[] = [
   ...FIB_GANN_DRAWING_TOOLS,
+  ...PATTERN_WAVE_CYCLE_DRAWING_TOOLS,
   { id: 'rectangle', label: 'Rectangle', Icon: RectangleToolIcon },
 ];
 

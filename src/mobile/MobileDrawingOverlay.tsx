@@ -7,14 +7,19 @@ import {
   cloneDefaultLevelsForTool,
   computeFibChannelPrices,
   computeFibLevelPrice,
+  computeHarmonicLegRatio,
   computeStrokeDashArray,
   computeTrendFibExtPrice,
+  formatElliottWaveLabel,
   formatGannFanRatioLabel,
   getDefaultDrawingStyleForTool,
+  getFixedMultiPointCount,
+  isPatternWaveCycleTool,
   type ChartDrawingObject,
   type ChartPoint,
   type DrawingToolId,
   type DrawingToolType,
+  type ElliottWaveDegree,
 } from '../chart-engine/drawing-tools';
 import { hexToRgba } from '../chart-engine';
 import {
@@ -712,13 +717,14 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
       return;
     }
 
-    // 3-Point Fibonacci tools (Trend-Based Fib Extension, Fib Channel): tap A -> B -> C
-    if (toolType === 'trendFibExtension' || toolType === 'fibChannel') {
-      if (draftPoints.length < 2) {
+    // Fixed Multi-Point tools (3..7 taps: Trend Fib Ext, Fib Channel, ABCD, Triangle, XABCD, Elliott, Head & Shoulders)
+    const fixedCount = getFixedMultiPointCount(toolType);
+    if (fixedCount !== null) {
+      if (draftPoints.length < fixedCount - 1) {
         setDraftPoints([...draftPoints, pt]);
         setHoverPoint(pt);
       } else {
-        commitDrawing(toolType, [draftPoints[0], draftPoints[1], pt]);
+        commitDrawing(toolType, [...draftPoints.slice(0, fixedCount - 1), pt]);
       }
       return;
     }
@@ -814,13 +820,12 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
       return;
     }
 
-    // Smooth Press-Drag-Release support for 2-point tools (skip 3-point Fib tools)
+    // Smooth Press-Drag-Release support for 2-point tools (skip multi-point 3..7 tools)
     if (
       !isSelectMode &&
       !SINGLE_TAP_TOOLS.has(activeTool) &&
       activeTool !== 'path' &&
-      activeTool !== 'trendFibExtension' &&
-      activeTool !== 'fibChannel' &&
+      getFixedMultiPointCount(activeTool) === null &&
       draftPoints.length === 1 &&
       pressDraftStartPxRef.current
     ) {
@@ -1418,8 +1423,19 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
     }
 
     if (d.points.length < 2) return null;
-    const p1 = toSvgPoint(d.points[0].timeSec, d.points[0].price);
-    const p2 = toSvgPoint(d.points[1].timeSec, d.points[1].price);
+    const isVerticalTimeOnlyTool = d.tool === 'fibTimeZone' || d.tool === 'cyclicLines';
+    let p1 = toSvgPoint(d.points[0].timeSec, d.points[0].price);
+    let p2 = toSvgPoint(d.points[1].timeSec, d.points[1].price);
+    if (isVerticalTimeOnlyTool) {
+      if (!p1) {
+        const x1Fallback = toSvgX(d.points[0].timeSec);
+        if (x1Fallback !== null) p1 = { x: x1Fallback, y: bounds.top + bounds.height * 0.5 };
+      }
+      if (!p2) {
+        const x2Fallback = toSvgX(d.points[1].timeSec);
+        if (x2Fallback !== null) p2 = { x: x2Fallback, y: p1?.y ?? bounds.top + bounds.height * 0.5 };
+      }
+    }
     if (!p1 || !p2) return null;
 
     if (d.tool === 'frvp' || d.tool === 'frdp' || d.tool === 'frvdt') {
@@ -2192,6 +2208,264 @@ export const MobileDrawingOverlay: React.FC<MobileDrawingOverlayProps> = memo(({
           ),
         };
       }
+    }
+
+    // 10c. PATTERNS, ELLIOTT WAVES & CYCLES (XABCD, Head & Shoulders, ABCD, Triangle, Elliott 1-5/ABC, Cyclic Lines)
+    if (isPatternWaveCycleTool(d.tool)) {
+      const toolDefaults = getDefaultDrawingStyleForTool(d.tool);
+      const showBg = d.showFill ?? toolDefaults.showFill ?? false;
+      const fCol = d.fillColor || toolDefaults.fillColor || color;
+      const fOp = typeof d.fillOpacity === 'number' ? d.fillOpacity : toolDefaults.fillOpacity;
+      const showLbl = d.showStats ?? toolDefaults.showStats ?? true;
+      const patternPointerEvents = isSelectMode ? (isSelected && !d.locked ? 'all' : 'stroke') : 'none';
+
+      if (d.tool === 'cyclicLines') {
+        const rawStep = Math.abs(p2.x - p1.x);
+        const stepPx = rawStep < 6 ? 6 : rawStep;
+        const anchorX = Math.min(p1.x, p2.x);
+        const kStart = Math.ceil((bounds.left - anchorX) / stepPx);
+        const kEnd = Math.floor((rightAxisX - anchorX) / stepPx);
+        const count = kEnd - kStart + 1;
+        const stride = count > 140 ? Math.ceil(count / 140) : 1;
+        const xs: Array<{ k: number; x: number }> = [];
+        for (let k = kStart; k <= kEnd; k += stride) {
+          const lx = anchorX + k * stepPx;
+          if (lx >= bounds.left - 2 && lx <= rightAxisX + 2) xs.push({ k, x: lx });
+        }
+        const mBands: Array<{ k: number; left: number; width: number }> = [];
+        if (showBg) {
+          const bandStep = stepPx * stride;
+          for (let k = kStart - stride; k <= kEnd; k += stride) {
+            const pIdx = Math.round(k / stride);
+            if (((pIdx % 2) + 2) % 2 !== 0) continue;
+            const left = Math.max(bounds.left, anchorX + k * stepPx);
+            const right = Math.min(rightAxisX, anchorX + k * stepPx + bandStep);
+            if (right > left + 0.5) mBands.push({ k, left, width: right - left });
+          }
+        }
+        return {
+          geom: (
+            <g key={d.id} opacity={opacity}>
+              <g onPointerDown={(e) => startBodyDrag(e, d)} style={{ pointerEvents: isSelectMode ? 'stroke' : 'none', touchAction: 'none' }}>
+                {mBands.map((b) => (
+                  <rect key={`mcyc-b-${b.k}`} x={b.left} y={bounds.top} width={b.width} height={bounds.height} fill={hexToRgba(fCol, fOp)} stroke="none" />
+                ))}
+                {xs.map(({ k, x }) => (
+                  <g key={`mcyc-${k}`}>
+                    <line x1={x} y1={bounds.top} x2={x} y2={bottomAxisY} stroke="transparent" strokeWidth={22} />
+                    <line x1={x} y1={bounds.top} x2={x} y2={bottomAxisY} stroke={color} strokeWidth={k === 0 || k === 1 ? strokeWidth : Math.max(1, strokeWidth - 0.5)} strokeDasharray={dashArray} />
+                  </g>
+                ))}
+              </g>
+              {isSelected && (
+                <>
+                  {renderHandle(d, 0, p1.x, p1.y, color)}
+                  {renderHandle(d, 1, p2.x, p2.y, color)}
+                </>
+              )}
+            </g>
+          ),
+        };
+      }
+
+      const mCoords: Array<{ x: number; y: number }> = [];
+      for (let i = 0; i < d.points.length; i += 1) {
+        const c = toSvgPoint(d.points[i].timeSec, d.points[i].price);
+        if (!c) return null;
+        mCoords.push(c);
+      }
+      if (mCoords.length < 2) return null;
+      const polyPts = mCoords.map((c) => `${c.x},${c.y}`).join(' ');
+      const deg: ElliottWaveDegree = d.elliottDegree || 'primary';
+
+      let hsNeck: { sx: number; sy: number; ex: number; ey: number } | null = null;
+      if (d.tool === 'headAndShoulders' && d.showMiddleLine !== false && mCoords.length >= 5) {
+        const nL = mCoords[2];
+        const nR = mCoords[4];
+        const dxN = nR.x - nL.x;
+        if (Math.abs(dxN) > 0.5) {
+          const sl = (nR.y - nL.y) / dxN;
+          const sx0 = Math.min(mCoords[0].x, nL.x, mCoords[mCoords.length - 1].x) - 10;
+          const ex0 = Math.max(mCoords[0].x, nR.x, mCoords[mCoords.length - 1].x) + 10;
+          hsNeck = clipLineSegmentToRect(
+            sx0,
+            nL.y + sl * (sx0 - nL.x),
+            ex0,
+            nL.y + sl * (ex0 - nL.x),
+            Boolean(d.extendLeft),
+            Boolean(d.extendRight),
+            bounds.left - 4,
+            bounds.top - 4,
+            rightAxisX + 4,
+            bottomAxisY + 4,
+          );
+        }
+      }
+
+      const vertexLabels: string[] =
+        d.tool === 'xabcdPattern'
+          ? ['X', 'A', 'B', 'C', 'D']
+          : d.tool === 'abcdPattern' || d.tool === 'trianglePattern'
+            ? ['A', 'B', 'C', 'D']
+            : d.tool === 'headAndShoulders'
+              ? ['', 'LS', '', 'Head', '', 'RS', '']
+              : mCoords.map((_, idx) =>
+                  formatElliottWaveLabel(d.tool as 'elliottImpulse' | 'elliottCorrection', idx, deg),
+                );
+
+      const abXa =
+        d.tool === 'xabcdPattern' && d.points.length >= 3
+          ? computeHarmonicLegRatio(d.points[0].price, d.points[1].price, d.points[1].price, d.points[2].price, isLogScale)
+          : null;
+      const bcAbX =
+        d.tool === 'xabcdPattern' && d.points.length >= 4
+          ? computeHarmonicLegRatio(d.points[1].price, d.points[2].price, d.points[2].price, d.points[3].price, isLogScale)
+          : null;
+      const cdBcX =
+        d.tool === 'xabcdPattern' && d.points.length >= 5
+          ? computeHarmonicLegRatio(d.points[2].price, d.points[3].price, d.points[3].price, d.points[4].price, isLogScale)
+          : null;
+      const adXa =
+        d.tool === 'xabcdPattern' && d.points.length >= 5
+          ? computeHarmonicLegRatio(d.points[0].price, d.points[1].price, d.points[1].price, d.points[4].price, isLogScale)
+          : null;
+      const bcAb =
+        d.tool === 'abcdPattern' && d.points.length >= 3
+          ? computeHarmonicLegRatio(d.points[0].price, d.points[1].price, d.points[1].price, d.points[2].price, isLogScale)
+          : null;
+      const cdBcA =
+        d.tool === 'abcdPattern' && d.points.length >= 4
+          ? computeHarmonicLegRatio(d.points[1].price, d.points[2].price, d.points[2].price, d.points[3].price, isLogScale)
+          : null;
+      const cdAbA =
+        d.tool === 'abcdPattern' && d.points.length >= 4
+          ? computeHarmonicLegRatio(d.points[0].price, d.points[1].price, d.points[2].price, d.points[3].price, isLogScale)
+          : null;
+
+      const vertexOffsetY = (idx: number) => {
+        const curr = mCoords[idx];
+        const prev = idx > 0 ? mCoords[idx - 1] : null;
+        const next = idx + 1 < mCoords.length ? mCoords[idx + 1] : null;
+        if (prev && next) return curr.y <= (prev.y + next.y) * 0.5 ? -8 : 13;
+        if (prev) return curr.y <= prev.y ? -8 : 13;
+        if (next) return curr.y <= next.y ? -8 : 13;
+        return -8;
+      };
+
+      return {
+        geom: (
+          <g key={d.id} opacity={opacity}>
+            <g onPointerDown={(e) => startBodyDrag(e, d)} style={{ pointerEvents: patternPointerEvents, touchAction: 'none' }}>
+              {showBg && (d.tool === 'xabcdPattern' || d.tool === 'headAndShoulders' || d.tool === 'abcdPattern' || d.tool === 'trianglePattern') && (
+                <>
+                  {mCoords.length >= 3 && (
+                    <polygon points={`${mCoords[0].x},${mCoords[0].y} ${mCoords[1].x},${mCoords[1].y} ${mCoords[2].x},${mCoords[2].y}`} fill={hexToRgba(fCol, fOp)} stroke="none" />
+                  )}
+                  {(d.tool === 'abcdPattern' || d.tool === 'trianglePattern') && mCoords.length >= 4 && (
+                    <polygon points={`${mCoords[1].x},${mCoords[1].y} ${mCoords[2].x},${mCoords[2].y} ${mCoords[3].x},${mCoords[3].y}`} fill={hexToRgba(fCol, fOp)} stroke="none" />
+                  )}
+                  {d.tool === 'xabcdPattern' && mCoords.length >= 5 && (
+                    <polygon points={`${mCoords[2].x},${mCoords[2].y} ${mCoords[3].x},${mCoords[3].y} ${mCoords[4].x},${mCoords[4].y}`} fill={hexToRgba(fCol, fOp)} stroke="none" />
+                  )}
+                  {d.tool === 'headAndShoulders' && mCoords.length >= 5 && (
+                    <polygon points={`${mCoords[2].x},${mCoords[2].y} ${mCoords[3].x},${mCoords[3].y} ${mCoords[4].x},${mCoords[4].y}`} fill={hexToRgba(fCol, Math.min(0.6, fOp * 1.2))} stroke="none" />
+                  )}
+                  {d.tool === 'headAndShoulders' && mCoords.length >= 7 && (
+                    <polygon points={`${mCoords[4].x},${mCoords[4].y} ${mCoords[5].x},${mCoords[5].y} ${mCoords[6].x},${mCoords[6].y}`} fill={hexToRgba(fCol, fOp)} stroke="none" />
+                  )}
+                </>
+              )}
+              {(d.tool === 'xabcdPattern' || d.tool === 'abcdPattern') && mCoords.length >= 3 && (
+                <line x1={mCoords[0].x} y1={mCoords[0].y} x2={mCoords[2].x} y2={mCoords[2].y} stroke={hexToRgba(color, 0.72)} strokeWidth={1.1} strokeDasharray="4 3" />
+              )}
+              {(d.tool === 'xabcdPattern' || d.tool === 'abcdPattern') && mCoords.length >= 4 && (
+                <line x1={mCoords[1].x} y1={mCoords[1].y} x2={mCoords[3].x} y2={mCoords[3].y} stroke={hexToRgba(color, 0.72)} strokeWidth={1.1} strokeDasharray="4 3" />
+              )}
+              {d.tool === 'xabcdPattern' && mCoords.length >= 5 && (
+                <>
+                  <line x1={mCoords[2].x} y1={mCoords[2].y} x2={mCoords[4].x} y2={mCoords[4].y} stroke={hexToRgba(color, 0.72)} strokeWidth={1.1} strokeDasharray="4 3" />
+                  <line x1={mCoords[0].x} y1={mCoords[0].y} x2={mCoords[4].x} y2={mCoords[4].y} stroke={hexToRgba(color, 0.78)} strokeWidth={1.15} strokeDasharray="4 3" />
+                </>
+              )}
+              {d.tool === 'trianglePattern' && mCoords.length >= 3 && (
+                <>
+                  <line x1={mCoords[0].x} y1={mCoords[0].y} x2={mCoords[2].x} y2={mCoords[2].y} stroke="transparent" strokeWidth={22} />
+                  <line x1={mCoords[0].x} y1={mCoords[0].y} x2={mCoords[2].x} y2={mCoords[2].y} stroke={color} strokeWidth={strokeWidth} strokeDasharray={dashArray} />
+                </>
+              )}
+              {d.tool === 'trianglePattern' && mCoords.length >= 4 && (
+                <>
+                  <line x1={mCoords[1].x} y1={mCoords[1].y} x2={mCoords[3].x} y2={mCoords[3].y} stroke="transparent" strokeWidth={22} />
+                  <line x1={mCoords[1].x} y1={mCoords[1].y} x2={mCoords[3].x} y2={mCoords[3].y} stroke={color} strokeWidth={strokeWidth} strokeDasharray={dashArray} />
+                </>
+              )}
+              {hsNeck && (
+                <>
+                  <line x1={hsNeck.sx} y1={hsNeck.sy} x2={hsNeck.ex} y2={hsNeck.ey} stroke="transparent" strokeWidth={22} />
+                  <line x1={hsNeck.sx} y1={hsNeck.sy} x2={hsNeck.ex} y2={hsNeck.ey} stroke={color} strokeWidth={Math.max(1.5, strokeWidth)} strokeDasharray="5 3" />
+                </>
+              )}
+              <polyline points={polyPts} fill="none" stroke="transparent" strokeWidth={24} />
+              {!(
+                (d.tool === 'elliottImpulse' || d.tool === 'elliottCorrection') &&
+                d.showMiddleLine === false
+              ) && (
+                <polyline
+                  points={polyPts}
+                  fill="none"
+                  stroke={color}
+                  strokeWidth={isSelected ? strokeWidth + 0.8 : strokeWidth}
+                  strokeDasharray={d.tool === 'trianglePattern' ? '4 3' : dashArray}
+                  strokeLinejoin="round"
+                />
+              )}
+              {showLbl &&
+                mCoords.map((c, idx) => {
+                  const lbl = vertexLabels[idx];
+                  if (!lbl || c.x < bounds.left - 16 || c.x > rightAxisX + 16 || c.y < bounds.top - 16 || c.y > bottomAxisY + 16) {
+                    return null;
+                  }
+                  return (
+                    <text key={`mlbl-${idx}`} x={c.x} y={c.y + vertexOffsetY(idx)} textAnchor="middle" fill={d.textColor || '#FFFFFF'} fontSize={9.5} fontWeight={700}>
+                      {lbl}
+                    </text>
+                  );
+                })}
+              {showLbl && abXa !== null && mCoords.length >= 3 && (
+                <text x={(mCoords[0].x + mCoords[2].x) * 0.5} y={(mCoords[0].y + mCoords[2].y) * 0.5} textAnchor="middle" fill="#E2E8F0" fontSize={8.5} fontWeight={600}>
+                  {abXa.toFixed(3)}
+                </text>
+              )}
+              {showLbl && bcAbX !== null && mCoords.length >= 4 && (
+                <text x={(mCoords[1].x + mCoords[3].x) * 0.5} y={(mCoords[1].y + mCoords[3].y) * 0.5} textAnchor="middle" fill="#E2E8F0" fontSize={8.5} fontWeight={600}>
+                  {bcAbX.toFixed(3)}
+                </text>
+              )}
+              {showLbl && cdBcX !== null && mCoords.length >= 5 && (
+                <text x={(mCoords[2].x + mCoords[4].x) * 0.5} y={(mCoords[2].y + mCoords[4].y) * 0.5} textAnchor="middle" fill="#E2E8F0" fontSize={8.5} fontWeight={600}>
+                  {cdBcX.toFixed(3)}
+                </text>
+              )}
+              {showLbl && adXa !== null && mCoords.length >= 5 && (
+                <text x={(mCoords[0].x + mCoords[4].x) * 0.5} y={(mCoords[0].y + mCoords[4].y) * 0.5} textAnchor="middle" fill="#E2E8F0" fontSize={8.5} fontWeight={600}>
+                  {adXa.toFixed(3)}
+                </text>
+              )}
+              {showLbl && bcAb !== null && mCoords.length >= 3 && (
+                <text x={(mCoords[0].x + mCoords[2].x) * 0.5} y={(mCoords[0].y + mCoords[2].y) * 0.5} textAnchor="middle" fill="#E2E8F0" fontSize={8.5} fontWeight={600}>
+                  {bcAb.toFixed(3)}
+                </text>
+              )}
+              {showLbl && cdBcA !== null && mCoords.length >= 4 && (
+                <text x={(mCoords[1].x + mCoords[3].x) * 0.5} y={(mCoords[1].y + mCoords[3].y) * 0.5} textAnchor="middle" fill="#E2E8F0" fontSize={8.5} fontWeight={600}>
+                  {cdAbA !== null ? `${cdBcA.toFixed(3)} (${cdAbA.toFixed(2)}×AB)` : cdBcA.toFixed(3)}
+                </text>
+              )}
+            </g>
+            {isSelected && mCoords.map((c, idx) => renderHandle(d, idx, c.x, c.y, color))}
+          </g>
+        ),
+      };
     }
 
     // 11. TRENDLINE & RAY (Movable body + 2 Endpoint Resize Handles + Extend Left/Right + Dash Styles)

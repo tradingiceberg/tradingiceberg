@@ -25,10 +25,14 @@ import {
   cloneDefaultLevelsForTool,
   computeFibChannelPrices,
   computeFibLevelPrice,
+  computeHarmonicLegRatio,
   computeTrendFibExtPrice,
+  formatElliottWaveLabel,
   formatGannFanRatioLabel,
   isDrawingVisibleAtReplayCutoff,
   isDrawingVisibleOnTimeframe,
+  isPatternWaveCycleTool,
+  type ElliottWaveDegree,
 } from '../../chart-engine/drawing-tools';
 import { tickAggregator } from '../../chart-engine/tick-aggregator';
 import { isValidCanonicalCandle } from '../../chart-engine';
@@ -2323,10 +2327,13 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
                 }
 
                 if (d.points.length >= 2) {
+                  const isVertTimeTool = d.tool === 'fibTimeZone' || d.tool === 'cyclicLines';
                   const x1 = resolveX(d.points[0].timeSec);
-                  const y1 = activeS.priceToCoordinate(d.points[0].price);
+                  const y1Raw = activeS.priceToCoordinate(d.points[0].price);
                   const x2 = resolveX(d.points[1].timeSec);
-                  const y2 = activeS.priceToCoordinate(d.points[1].price);
+                  const y2Raw = activeS.priceToCoordinate(d.points[1].price);
+                  const y1 = y1Raw ?? (isVertTimeTool ? plotH * 0.5 : null);
+                  const y2 = y2Raw ?? (isVertTimeTool ? plotH * 0.5 : null);
                   if (x1 === null || y1 === null || x2 === null || y2 === null) return null;
 
                   if (d.tool === 'rectangle' || d.tool === 'measure' || d.tool === 'dateRange') {
@@ -2622,6 +2629,104 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
                         </g>
                       );
                     }
+                  }
+
+                  if (isPatternWaveCycleTool(d.tool)) {
+                    const isLogS = activeS.priceScale().options().mode === PriceScaleMode.Logarithmic;
+                    const fillCol = d.fillColor || col;
+                    const fillOp = d.showFill === false ? 0 : typeof d.fillOpacity === 'number' ? d.fillOpacity : 0.16;
+
+                    if (d.tool === 'cyclicLines') {
+                      const rawStep = Math.abs(x2 - x1);
+                      const stepPx = rawStep < 6 ? 6 : rawStep;
+                      const anchorX = Math.min(x1, x2);
+                      const kStart = Math.ceil((0 - anchorX) / stepPx);
+                      const kEnd = Math.floor((plotW - anchorX) / stepPx);
+                      const count = kEnd - kStart + 1;
+                      const stride = count > 120 ? Math.ceil(count / 120) : 1;
+                      const lines: number[] = [];
+                      for (let k = kStart; k <= kEnd; k += stride) {
+                        const lx = anchorX + k * stepPx;
+                        if (lx >= -2 && lx <= plotW + 2) lines.push(lx);
+                      }
+                      return (
+                        <g key={d.id}>
+                          {lines.map((lx, idx) => (
+                            <line key={idx} x1={lx} x2={lx} y1={0} y2={plotH} stroke={col} strokeOpacity={strokeOp * 0.85} strokeWidth={lw} strokeDasharray={dash} />
+                          ))}
+                        </g>
+                      );
+                    }
+
+                    const ptsXY: Array<{ x: number; y: number }> = [];
+                    for (let i = 0; i < d.points.length; i += 1) {
+                      const px = resolveX(d.points[i].timeSec);
+                      const py = activeS.priceToCoordinate(d.points[i].price);
+                      if (px === null || py === null) return null;
+                      ptsXY.push({ x: px, y: py });
+                    }
+                    const poly = ptsXY.map((p) => `${p.x},${p.y}`).join(' ');
+                    const deg: ElliottWaveDegree = d.elliottDegree || 'primary';
+                    let neck: { sx: number; sy: number; ex: number; ey: number } | null = null;
+                    if (d.tool === 'headAndShoulders' && d.showMiddleLine !== false && ptsXY.length >= 5) {
+                      const nL = ptsXY[2];
+                      const nR = ptsXY[4];
+                      const dxN = nR.x - nL.x;
+                      if (Math.abs(dxN) > 0.5) {
+                        const sl = (nR.y - nL.y) / dxN;
+                        const sx0 = Math.min(ptsXY[0].x, nL.x, ptsXY[ptsXY.length - 1].x) - 8;
+                        const ex0 = Math.max(ptsXY[0].x, nR.x, ptsXY[ptsXY.length - 1].x) + 8;
+                        neck = clipLineSegmentToRect(sx0, nL.y + sl * (sx0 - nL.x), ex0, nL.y + sl * (ex0 - nL.x), Boolean(d.extendLeft), Boolean(d.extendRight), -4, -4, plotW + 4, plotH + 4);
+                      }
+                    }
+                    const lbls =
+                      d.tool === 'xabcdPattern'
+                        ? ['X', 'A', 'B', 'C', 'D']
+                        : d.tool === 'abcdPattern' || d.tool === 'trianglePattern'
+                          ? ['A', 'B', 'C', 'D']
+                          : d.tool === 'headAndShoulders'
+                            ? ['', 'LS', '', 'Head', '', 'RS', '']
+                            : ptsXY.map((_, idx) => formatElliottWaveLabel(d.tool as 'elliottImpulse' | 'elliottCorrection', idx, deg));
+                    const abXa =
+                      d.tool === 'xabcdPattern' && d.points.length >= 3
+                        ? computeHarmonicLegRatio(d.points[0].price, d.points[1].price, d.points[1].price, d.points[2].price, isLogS)
+                        : null;
+                    return (
+                      <g key={d.id}>
+                        {fillOp > 0 && ptsXY.length >= 3 && (d.tool === 'xabcdPattern' || d.tool === 'headAndShoulders' || d.tool === 'abcdPattern' || d.tool === 'trianglePattern') && (
+                          <polygon points={`${ptsXY[0].x},${ptsXY[0].y} ${ptsXY[1].x},${ptsXY[1].y} ${ptsXY[2].x},${ptsXY[2].y}`} fill={fillCol} fillOpacity={fillOp} stroke="none" />
+                        )}
+                        {fillOp > 0 && ptsXY.length >= 5 && (d.tool === 'xabcdPattern' || d.tool === 'headAndShoulders') && (
+                          <polygon points={`${ptsXY[2].x},${ptsXY[2].y} ${ptsXY[3].x},${ptsXY[3].y} ${ptsXY[4].x},${ptsXY[4].y}`} fill={fillCol} fillOpacity={fillOp} stroke="none" />
+                        )}
+                        {fillOp > 0 && ptsXY.length >= 4 && (d.tool === 'abcdPattern' || d.tool === 'trianglePattern') && (
+                          <polygon points={`${ptsXY[1].x},${ptsXY[1].y} ${ptsXY[2].x},${ptsXY[2].y} ${ptsXY[3].x},${ptsXY[3].y}`} fill={fillCol} fillOpacity={fillOp} stroke="none" />
+                        )}
+                        {d.tool === 'trianglePattern' && ptsXY.length >= 3 && (
+                          <line x1={ptsXY[0].x} y1={ptsXY[0].y} x2={ptsXY[2].x} y2={ptsXY[2].y} stroke={col} strokeOpacity={strokeOp} strokeWidth={lw} />
+                        )}
+                        {d.tool === 'trianglePattern' && ptsXY.length >= 4 && (
+                          <line x1={ptsXY[1].x} y1={ptsXY[1].y} x2={ptsXY[3].x} y2={ptsXY[3].y} stroke={col} strokeOpacity={strokeOp} strokeWidth={lw} />
+                        )}
+                        {neck && <line x1={neck.sx} y1={neck.sy} x2={neck.ex} y2={neck.ey} stroke={col} strokeOpacity={strokeOp} strokeWidth={Math.max(1.4, lw)} strokeDasharray="5 3" />}
+                        {!((d.tool === 'elliottImpulse' || d.tool === 'elliottCorrection') && d.showMiddleLine === false) && (
+                          <polyline points={poly} fill="none" stroke={col} strokeOpacity={strokeOp} strokeWidth={lw} strokeDasharray={dash} />
+                        )}
+                        {d.showStats !== false &&
+                          ptsXY.map((p, idx) =>
+                            lbls[idx] && p.x >= -14 && p.x <= plotW + 14 && p.y >= -14 && p.y <= plotH + 14 ? (
+                              <text key={idx} x={p.x} y={p.y - 6} textAnchor="middle" fill={d.textColor || col} fontSize={9.5} fontWeight={700}>
+                                {lbls[idx]}
+                              </text>
+                            ) : null,
+                          )}
+                        {d.showStats !== false && abXa !== null && ptsXY.length >= 3 && (
+                          <text x={(ptsXY[0].x + ptsXY[2].x) * 0.5} y={(ptsXY[0].y + ptsXY[2].y) * 0.5} textAnchor="middle" fill={col} fontSize={8.5} fontWeight={600}>
+                            {abXa.toFixed(3)}
+                          </text>
+                        )}
+                      </g>
+                    );
                   }
 
                   if (d.tool === 'longPosition' || d.tool === 'shortPosition') {

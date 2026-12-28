@@ -23,6 +23,7 @@ import {
   type PeriodMarketContext,
   computeIndicatorSeries,
   getDefaultDrawingStyleForTool,
+  getFixedMultiPointCount,
   isDrawingVisibleAtReplayCutoff,
   isDrawingVisibleOnTimeframe,
   isValidCanonicalCandle,
@@ -3413,17 +3414,14 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       return;
     }
 
-    if (
-      activeDrawingTool === 'trendFibExtension' ||
-      activeDrawingTool === 'fibChannel'
-    ) {
-      if (draftPoints.length < 2) {
+    const fixedMultiCount = getFixedMultiPointCount(activeDrawingTool);
+    if (fixedMultiCount !== null) {
+      if (draftPoints.length < fixedMultiCount - 1) {
         setDraftPoints([...draftPoints, hit.pt]);
         setHoverPoint(hit.pt);
       } else {
-        const newObj = createDrawingForTool(activeDrawingTool, [
-          draftPoints[0],
-          draftPoints[1],
+        const newObj = createDrawingForTool(activeDrawingTool as DrawingToolType, [
+          ...draftPoints.slice(0, fixedMultiCount - 1),
           hit.pt,
         ]);
         addDrawing(newObj);
@@ -3445,6 +3443,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       activeDrawingTool === 'gannBox' ||
       activeDrawingTool === 'fibTimeZone' ||
       activeDrawingTool === 'gannFan' ||
+      activeDrawingTool === 'cyclicLines' ||
       activeDrawingTool === 'rectangle' ||
       activeDrawingTool === 'frvp' ||
       activeDrawingTool === 'frdp' ||
@@ -4492,6 +4491,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
         activeDrawingTool === 'gannBox' ||
         activeDrawingTool === 'fibTimeZone' ||
         activeDrawingTool === 'gannFan' ||
+        activeDrawingTool === 'cyclicLines' ||
         activeDrawingTool === 'rectangle') &&
       draftPoints.length === 1 &&
       draftDragStartRef.current
@@ -4565,6 +4565,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
           activeDrawingTool === 'gannBox' ||
           activeDrawingTool === 'fibTimeZone' ||
           activeDrawingTool === 'gannFan' ||
+          activeDrawingTool === 'cyclicLines' ||
           activeDrawingTool === 'rectangle') &&
         draftPoints.length === 1 &&
         draftDragStartRef.current
@@ -6152,8 +6153,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
                     activeDrawingTool === 'brush'
                       ? draftPoints
                       : activeDrawingTool === 'path' ||
-                          activeDrawingTool === 'trendFibExtension' ||
-                          activeDrawingTool === 'fibChannel'
+                          getFixedMultiPointCount(activeDrawingTool) !== null
                         ? hoverPoint
                           ? [...draftPoints, hoverPoint]
                           : draftPoints
