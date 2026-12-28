@@ -103,6 +103,19 @@ import {
   renderWebAccountDeletionHtml,
 } from './accountCompliance';
 import {
+  adminGenerateLicenseKeys,
+  adminGrantUserLicense,
+  adminListLicenseKeys,
+  adminRevokeLicenseKey,
+  getEffectiveUserEntitlement,
+  getUserLicenseStatus,
+  handleLicenseHeartbeat,
+  pruneCommercialLicensingTables,
+  redeemLicenseKeyForUser,
+  revokeUserDeviceLease,
+  sanitizeLicenseDeviceId,
+} from './commercialLicensing';
+import {
   INDIAN_BROKER_CATALOG,
   buildBrokerDirectLoginUrl,
   connectUserBroker,
@@ -680,14 +693,24 @@ export async function handleWorkerRequest(
     const rawRefresh = String(body?.refreshToken || '').trim();
     const rawToken = extractBearerToken(request);
     const reqDeviceId = (request.headers.get('X-Device-Id') || '').trim();
-    const cleanupDevicePushToken = async (uid: string | null) => {
-      if (!uid || !reqDeviceId) return;
+    const cleanupDeviceSessionArtifacts = async (uid: string | null, explicitDeviceId?: string | null) => {
+      const targetDevice = sanitizeLicenseDeviceId(explicitDeviceId ?? reqDeviceId);
+      if (!uid || !targetDevice) return;
       try {
         await env.DB.prepare('DELETE FROM push_device_tokens WHERE user_id = ? AND device_id = ?')
-          .bind(uid, reqDeviceId)
+          .bind(uid, targetDevice)
           .run();
       } catch {
         // Best-effort push token cleanup on sign-out
+      }
+      try {
+        await env.DB.prepare(
+          'UPDATE license_device_leases SET revoked_at_ms = ? WHERE user_id = ? AND device_id = ? AND revoked_at_ms IS NULL',
+        )
+          .bind(Date.now(), uid, targetDevice)
+          .run();
+      } catch {
+        // Best-effort license seat release on sign-out
       }
     };
     const claims = await authenticateRequest(request, env);
@@ -709,7 +732,8 @@ export async function handleWorkerRequest(
         try {
           const res = await revokeRefreshTokenByPossession(env, rawRefresh);
           if (res.revoked && res.userId) {
-            await cleanupDevicePushToken(res.userId);
+            // Only release the device bound to the proven refresh token (never trust arbitrary X-Device-Id)
+            await cleanupDeviceSessionArtifacts(res.userId, res.deviceId);
           }
           return jsonResponse({ ok: true, revoked: 'refresh_token' }, 200, cors, { 'Cache-Control': 'no-store' });
         } catch {
@@ -720,7 +744,7 @@ export async function handleWorkerRequest(
     }
     try {
       await revokeSingleSession(env, claims, rawRefresh || null, rawToken);
-      await cleanupDevicePushToken(claims.sub);
+      await cleanupDeviceSessionArtifacts(claims.sub, reqDeviceId);
       return jsonResponse({ ok: true, revoked: 'current_session' }, 200, cors, { 'Cache-Control': 'no-store' });
     } catch {
       return jsonResponse({ ok: false, error: 'Unable to revoke session right now.' }, 503, cors, { 'Cache-Control': 'no-store' });
@@ -1089,9 +1113,15 @@ export async function handleWorkerRequest(
     }
 
     if (pushedAlertEntity && env.USER_ALERT_ENGINE) {
-      const armTask = armUserAlertEngineIfBound(env, claims.sub);
-      if (waitUntilFn) waitUntilFn(armTask);
-      else await armTask;
+      const ent = await getEffectiveUserEntitlement(env, {
+        userId: claims.sub,
+        isAdmin: isCentralHubAdmin(env, claims),
+      });
+      if (ent.features.cloudAlerts) {
+        const armTask = armUserAlertEngineIfBound(env, claims.sub);
+        if (waitUntilFn) waitUntilFn(armTask);
+        else await armTask;
+      }
     }
 
     return jsonResponse(
@@ -1705,6 +1735,23 @@ export async function handleWorkerRequest(
     if (!session) {
       return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
     }
+    const ent = await getEffectiveUserEntitlement(env, {
+      userId: session.sub,
+      isAdmin: isCentralHubAdmin(env, session),
+    });
+    if (!ent.features.cloudAlerts) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'LICENSE_REQUIRED',
+          requiredTier: 'PRO',
+          error: '24/7 Cloud Alerts require a Pro or Institutional license.',
+        },
+        403,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
     const rl = await checkSlidingWindowRateLimit(env, {
       bucketKey: `alerts:cloud:cfg:${session.sub}`,
       maxAttempts: 30,
@@ -1744,6 +1791,23 @@ export async function handleWorkerRequest(
     if (!session) {
       return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
     }
+    const ent = await getEffectiveUserEntitlement(env, {
+      userId: session.sub,
+      isAdmin: isCentralHubAdmin(env, session),
+    });
+    if (!ent.features.cloudAlerts) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'LICENSE_REQUIRED',
+          requiredTier: 'PRO',
+          error: '24/7 Cloud Alerts require a Pro or Institutional license.',
+        },
+        403,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
     const rl = await checkSlidingWindowRateLimit(env, {
       bucketKey: `alerts:cloud:test:${session.sub}`,
       maxAttempts: 15,
@@ -1768,6 +1832,23 @@ export async function handleWorkerRequest(
     const session = await authenticateRequest(request, env);
     if (!session) {
       return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const ent = await getEffectiveUserEntitlement(env, {
+      userId: session.sub,
+      isAdmin: isCentralHubAdmin(env, session),
+    });
+    if (!ent.features.cloudAlerts) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'LICENSE_REQUIRED',
+          requiredTier: 'PRO',
+          error: '24/7 Cloud Alerts require a Pro or Institutional license.',
+        },
+        403,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
     }
     const rl = await checkSlidingWindowRateLimit(env, {
       bucketKey: `alerts:cloud:run:${session.sub}`,
@@ -1819,6 +1900,23 @@ export async function handleWorkerRequest(
     const session = await authenticateRequest(request, env);
     if (!session) {
       return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const ent = await getEffectiveUserEntitlement(env, {
+      userId: session.sub,
+      isAdmin: isCentralHubAdmin(env, session),
+    });
+    if (!ent.features.cloudAlerts) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'LICENSE_REQUIRED',
+          requiredTier: 'PRO',
+          error: '24/7 Cloud Alert Push requires a Pro or Institutional license.',
+        },
+        403,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
     }
     if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
       return jsonResponse({ ok: false, error: 'WebSocket Upgrade header required.' }, 426, cors, {
@@ -4967,6 +5065,395 @@ export async function handleWorkerRequest(
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Commercial Hybrid Licensing (Account Entitlements + Redeemable Keys + Device Seats)
+  // ---------------------------------------------------------------------------
+  if (pathname === '/api/license/status' && request.method === 'GET') {
+    const claims = await authenticateRequest(request, env);
+    if (!claims) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `license:status:${claims.sub}`,
+      maxAttempts: 120,
+      windowMs: 15 * 60 * 1000,
+      blockMs: 5 * 60 * 1000,
+    });
+    if (!rl.allowed) {
+      return jsonResponse({ ok: false, error: 'License status rate limit reached.' }, 429, cors, {
+        'Retry-After': String(rl.retryAfterSec),
+        'Cache-Control': 'no-store',
+      });
+    }
+    const deviceId =
+      (url.searchParams.get('deviceId') || request.headers.get('X-Device-Id') || '').trim() || null;
+    try {
+      const status = await getUserLicenseStatus(env, {
+        userId: claims.sub,
+        email: claims.email,
+        isAdmin: isCentralHubAdmin(env, claims),
+        deviceId,
+      });
+      return jsonResponse(status, 200, cors, { 'Cache-Control': 'no-store' });
+    } catch (err) {
+      return jsonResponse(
+        { ok: false, error: err instanceof Error ? err.message : 'Unable to fetch license status.' },
+        500,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+  }
+
+  if (pathname === '/api/license/heartbeat' && request.method === 'POST') {
+    const claims = await authenticateRequest(request, env);
+    if (!claims) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `license:hb:${claims.sub}`,
+      maxAttempts: 60,
+      windowMs: 15 * 60 * 1000,
+      blockMs: 5 * 60 * 1000,
+    });
+    if (!rl.allowed) {
+      return jsonResponse({ ok: false, error: 'License heartbeat rate limit reached.' }, 429, cors, {
+        'Retry-After': String(rl.retryAfterSec),
+        'Cache-Control': 'no-store',
+      });
+    }
+    const body = await readJsonBody<{
+      deviceId?: string;
+      platform?: string;
+      deviceLabel?: string;
+      appVersion?: string;
+      takeOverOldest?: boolean;
+    }>(request);
+    try {
+      const res = await handleLicenseHeartbeat(env, {
+        userId: claims.sub,
+        email: claims.email,
+        isAdmin: isCentralHubAdmin(env, claims),
+        deviceId: body?.deviceId || request.headers.get('X-Device-Id'),
+        platform: body?.platform || request.headers.get('X-Client-Platform'),
+        deviceLabel: body?.deviceLabel,
+        appVersion: body?.appVersion,
+        takeOverOldest: Boolean(body?.takeOverOldest),
+      });
+      return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+    } catch (err) {
+      return jsonResponse(
+        { ok: false, error: err instanceof Error ? err.message : 'License heartbeat failed.' },
+        500,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+  }
+
+  if (pathname === '/api/license/redeem' && request.method === 'POST') {
+    const claims = await authenticateRequest(request, env);
+    if (!claims) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const ipHash = await getHashedClientIp(request);
+    const [rlUser, rlIp] = await Promise.all([
+      checkSlidingWindowRateLimit(env, {
+        bucketKey: `license:redeem:u:${claims.sub}`,
+        maxAttempts: 10,
+        windowMs: 15 * 60 * 1000,
+        blockMs: 15 * 60 * 1000,
+        failClosed: true,
+      }),
+      checkSlidingWindowRateLimit(env, {
+        bucketKey: `license:redeem:ip:${ipHash}`,
+        maxAttempts: 15,
+        windowMs: 15 * 60 * 1000,
+        blockMs: 15 * 60 * 1000,
+        failClosed: true,
+      }),
+    ]);
+    if (!rlUser.allowed || !rlIp.allowed) {
+      const retryAfter = Math.max(rlUser.retryAfterSec, rlIp.retryAfterSec);
+      return jsonResponse(
+        { ok: false, error: 'Too many license redemption attempts. Please wait 15 minutes and try again.' },
+        429,
+        cors,
+        { 'Retry-After': String(retryAfter), 'Cache-Control': 'no-store' },
+      );
+    }
+    const body = await readJsonBody<{ key?: string; deviceId?: string }>(request);
+    try {
+      const res = await redeemLicenseKeyForUser(env, {
+        userId: claims.sub,
+        email: claims.email,
+        isAdmin: isCentralHubAdmin(env, claims),
+        rawKey: String(body?.key || ''),
+        deviceId: body?.deviceId || request.headers.get('X-Device-Id'),
+      });
+      return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+    } catch (err) {
+      return jsonResponse(
+        { ok: false, error: err instanceof Error ? err.message : 'License key redemption failed.' },
+        500,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+  }
+
+  if (
+    (pathname === '/api/license/devices/revoke' && request.method === 'POST') ||
+    (pathname.startsWith('/api/license/devices/') && request.method === 'DELETE')
+  ) {
+    const claims = await authenticateRequest(request, env);
+    if (!claims) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `license:devrev:${claims.sub}`,
+      maxAttempts: 30,
+      windowMs: 15 * 60 * 1000,
+      blockMs: 15 * 60 * 1000,
+    });
+    if (!rl.allowed) {
+      return jsonResponse({ ok: false, error: 'Too many device revocation requests.' }, 429, cors, {
+        'Retry-After': String(rl.retryAfterSec),
+        'Cache-Control': 'no-store',
+      });
+    }
+    const body =
+      request.method === 'POST'
+        ? await readJsonBody<{ deviceId?: string }>(request)
+        : null;
+    let targetDeviceId = '';
+    if (request.method === 'DELETE') {
+      try {
+        targetDeviceId = decodeURIComponent(pathname.slice('/api/license/devices/'.length));
+      } catch {
+        return jsonResponse({ ok: false, error: 'Malformed deviceId URI encoding.' }, 400, cors, {
+          'Cache-Control': 'no-store',
+        });
+      }
+    } else {
+      targetDeviceId = String(body?.deviceId || '');
+    }
+    try {
+      const res = await revokeUserDeviceLease(env, {
+        userId: claims.sub,
+        email: claims.email,
+        isAdmin: isCentralHubAdmin(env, claims),
+        targetDeviceId,
+        currentDeviceId: request.headers.get('X-Device-Id'),
+      });
+      return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+    } catch (err) {
+      return jsonResponse(
+        { ok: false, error: err instanceof Error ? err.message : 'Unable to deactivate device seat.' },
+        500,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+  }
+
+  if (pathname === '/api/admin/license/keys/generate' && request.method === 'POST') {
+    const claims = await authenticateRequest(request, env);
+    if (!claims) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    if (!isCentralHubAdmin(env, claims)) {
+      return jsonResponse({ ok: false, error: 'Forbidden: admin access required.' }, 403, cors, {
+        'Cache-Control': 'no-store',
+      });
+    }
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `admin:lic:gen:${claims.sub}`,
+      maxAttempts: 30,
+      windowMs: 15 * 60 * 1000,
+      blockMs: 15 * 60 * 1000,
+      failClosed: true,
+    });
+    if (!rl.allowed) {
+      return jsonResponse({ ok: false, error: 'Admin key generation rate limit reached.' }, 429, cors, {
+        'Retry-After': String(rl.retryAfterSec),
+        'Cache-Control': 'no-store',
+      });
+    }
+    const body = await readJsonBody<{
+      tier?: string;
+      durationDays?: number;
+      count?: number;
+      maxDevices?: number;
+      batchLabel?: string;
+      validForDays?: number;
+    }>(request);
+    try {
+      const res = await adminGenerateLicenseKeys(env, {
+        adminUserId: claims.sub,
+        adminEmail: claims.email,
+        tier: body?.tier,
+        durationDays: body?.durationDays,
+        count: body?.count,
+        maxDevices: body?.maxDevices,
+        batchLabel: body?.batchLabel,
+        validForDays: body?.validForDays,
+      });
+      return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+    } catch (err) {
+      return jsonResponse(
+        { ok: false, error: err instanceof Error ? err.message : 'Failed to generate license keys.' },
+        500,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+  }
+
+  if (pathname === '/api/admin/license/keys' && request.method === 'GET') {
+    const claims = await authenticateRequest(request, env);
+    if (!claims) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    if (!isCentralHubAdmin(env, claims)) {
+      return jsonResponse({ ok: false, error: 'Forbidden: admin access required.' }, 403, cors, {
+        'Cache-Control': 'no-store',
+      });
+    }
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `admin:lic:list:${claims.sub}`,
+      maxAttempts: 60,
+      windowMs: 15 * 60 * 1000,
+      blockMs: 5 * 60 * 1000,
+    });
+    if (!rl.allowed) {
+      return jsonResponse({ ok: false, error: 'Admin key list rate limit reached.' }, 429, cors, {
+        'Retry-After': String(rl.retryAfterSec),
+        'Cache-Control': 'no-store',
+      });
+    }
+    try {
+      const res = await adminListLicenseKeys(env, {
+        status: url.searchParams.get('status'),
+        batchLabel: url.searchParams.get('batch'),
+        limit: Number(url.searchParams.get('limit') || '100'),
+        offset: Number(url.searchParams.get('offset') || '0'),
+      });
+      return jsonResponse(res, 200, cors, { 'Cache-Control': 'no-store' });
+    } catch (err) {
+      return jsonResponse(
+        { ok: false, error: err instanceof Error ? err.message : 'Failed to list license keys.' },
+        500,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+  }
+
+  if (pathname === '/api/admin/license/keys/revoke' && request.method === 'POST') {
+    const claims = await authenticateRequest(request, env);
+    if (!claims) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    if (!isCentralHubAdmin(env, claims)) {
+      return jsonResponse({ ok: false, error: 'Forbidden: admin access required.' }, 403, cors, {
+        'Cache-Control': 'no-store',
+      });
+    }
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `admin:lic:rev:${claims.sub}`,
+      maxAttempts: 30,
+      windowMs: 15 * 60 * 1000,
+      blockMs: 15 * 60 * 1000,
+      failClosed: true,
+    });
+    if (!rl.allowed) {
+      return jsonResponse({ ok: false, error: 'Admin key revoke rate limit reached.' }, 429, cors, {
+        'Retry-After': String(rl.retryAfterSec),
+        'Cache-Control': 'no-store',
+      });
+    }
+    const body = await readJsonBody<{
+      keyId?: string;
+      reason?: string;
+      revokeUserEntitlement?: boolean;
+    }>(request);
+    try {
+      const res = await adminRevokeLicenseKey(env, {
+        adminUserId: claims.sub,
+        adminEmail: claims.email,
+        keyId: String(body?.keyId || ''),
+        reason: body?.reason,
+        revokeUserEntitlement: Boolean(body?.revokeUserEntitlement),
+      });
+      if (res.downgradedUserId) {
+        await disarmUserAlertEngineIfBound(env, res.downgradedUserId);
+      }
+      return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+    } catch (err) {
+      return jsonResponse(
+        { ok: false, error: err instanceof Error ? err.message : 'Failed to revoke license key.' },
+        500,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+  }
+
+  if (pathname === '/api/admin/license/grant' && request.method === 'POST') {
+    const claims = await authenticateRequest(request, env);
+    if (!claims) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    if (!isCentralHubAdmin(env, claims)) {
+      return jsonResponse({ ok: false, error: 'Forbidden: admin access required.' }, 403, cors, {
+        'Cache-Control': 'no-store',
+      });
+    }
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `admin:lic:grant:${claims.sub}`,
+      maxAttempts: 30,
+      windowMs: 15 * 60 * 1000,
+      blockMs: 15 * 60 * 1000,
+      failClosed: true,
+    });
+    if (!rl.allowed) {
+      return jsonResponse({ ok: false, error: 'Admin grant rate limit reached.' }, 429, cors, {
+        'Retry-After': String(rl.retryAfterSec),
+        'Cache-Control': 'no-store',
+      });
+    }
+    const body = await readJsonBody<{
+      email?: string;
+      tier?: string;
+      durationDays?: number;
+      maxDevices?: number;
+      notes?: string;
+    }>(request);
+    try {
+      const res = await adminGrantUserLicense(env, {
+        adminUserId: claims.sub,
+        adminEmail: claims.email,
+        email: String(body?.email || ''),
+        tier: body?.tier,
+        durationDays: body?.durationDays,
+        maxDevices: body?.maxDevices,
+        notes: body?.notes,
+      });
+      if (res.status === 200 && res.body.tier === 'FREE' && typeof res.body.userId === 'string') {
+        await disarmUserAlertEngineIfBound(env, res.body.userId);
+      }
+      return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+    } catch (err) {
+      return jsonResponse(
+        { ok: false, error: err instanceof Error ? err.message : 'Failed to grant license.' },
+        500,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+  }
+
   return jsonResponse({ ok: false, error: `Route not found: ${pathname}` }, 404, cors);
 }
 
@@ -5090,6 +5577,7 @@ export default {
         pruneExpiredCloudAlertDeliveries(env.DB),
         pruneSecurityTables(env),
         pruneExpiredAiQuotaRows(env.DB),
+        pruneCommercialLicensingTables(env.DB),
       );
     }
     const task = Promise.allSettled(tasks).then((results) => {

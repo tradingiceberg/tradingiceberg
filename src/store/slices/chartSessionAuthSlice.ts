@@ -4,6 +4,7 @@ import {
   mergeIndicatorTemplatesLww,
   sharedCloudSyncClient,
 } from '../../services/cloudSyncClient';
+import { sharedLicenseManager } from '../../services/licenseManager';
 import { resolveExchangeIanaTimezone, toChartTimezoneId, toV2TimezoneSelection } from '../../utils/timezones';
 import { isCandleMatchingChart, resolveActiveInstrument } from '../../utils/live-price';
 import { evaluateAnchoredOptionPrice, isOptionSymbolLike } from '../../services/trading/OptionPricingEngine';
@@ -293,6 +294,8 @@ export type ChartSessionAuthSlice = Pick<
   | 'setOptionChainProvider'
   | 'setExnessSettingsModalOpen'
   | 'setFyersSettingsModalOpen'
+  | 'openLicenseModal'
+  | 'closeLicenseModal'
   | 'setUpdateModalOpen'
   | 'setUpdaterState'
   | 'dismissUpdateBanner'
@@ -759,6 +762,12 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
     }),
   setActiveChartType: (activeChartType) =>
     set((prev) => {
+      if (
+        activeChartType === 'footprint' &&
+        !sharedLicenseManager.checkFeatureAccess('footprint').allowed
+      ) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'footprint' };
+      }
       const updatedTabs = prev.chartTabs.map((t) =>
         t.id === prev.activeTabId && !isSpecialWorkspaceTab(t)
           ? {
@@ -818,6 +827,9 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
   // Historical Bar Replay actions
   startReplaySelect: () =>
     set((prev) => {
+      if (!sharedLicenseManager.checkFeatureAccess('barReplay').allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'barReplay' };
+      }
       replayEvalSeq += 1;
       const fullCandles = prev.replayFullCandles.length > 0 ? prev.replayFullCandles : prev.candles;
       const initialCut = Math.max(0, fullCandles.length - 1);
@@ -1600,9 +1612,18 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
       };
     }),
   updateMarketProfileSettings: (partial) =>
-    set((prev) => ({
-      marketProfileSettings: { ...prev.marketProfileSettings, ...partial },
-    })),
+    set((prev) => {
+      if (
+        partial.enabled === true &&
+        !prev.marketProfileSettings.enabled &&
+        !sharedLicenseManager.checkFeatureAccess('marketProfile').allowed
+      ) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'marketProfile' };
+      }
+      return {
+        marketProfileSettings: { ...prev.marketProfileSettings, ...partial },
+      };
+    }),
   resetMarketProfileSettings: () =>
     set({
       marketProfileSettings: { ...DEFAULT_MARKET_PROFILE_SETTINGS },
@@ -1610,6 +1631,9 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
   toggleMarketProfile: () =>
     set((prev) => {
       const nextActive = !prev.isMarketProfileActive;
+      if (nextActive && !sharedLicenseManager.checkFeatureAccess('marketProfile').allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'marketProfile' };
+      }
       return {
         isMarketProfileActive: nextActive,
         marketProfileSettings: {
@@ -1621,33 +1645,57 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
   openMarketProfileSettingsModal: () => set({ isMarketProfileSettingsOpen: true }),
   closeMarketProfileSettingsModal: () => set({ isMarketProfileSettingsOpen: false }),
   updateVdtProfileSettings: (partial) =>
-    set((prev) => ({
-      vdtProfileSettings: sanitizeVdtTripleProfileSettings(
-        { ...prev.vdtProfileSettings, ...partial },
-        prev.vdtProfileSettings,
-      ),
-    })),
+    set((prev) => {
+      if (
+        partial.enabled === true &&
+        !prev.vdtProfileSettings.enabled &&
+        !sharedLicenseManager.checkFeatureAccess('marketProfile').allowed
+      ) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'marketProfile' };
+      }
+      return {
+        vdtProfileSettings: sanitizeVdtTripleProfileSettings(
+          { ...prev.vdtProfileSettings, ...partial },
+          prev.vdtProfileSettings,
+        ),
+      };
+    }),
   resetVdtProfileSettings: () =>
     set((prev) => ({
       vdtProfileSettings: { ...DEFAULT_VDT_TRIPLE_PROFILE_SETTINGS, enabled: prev.vdtProfileSettings.enabled },
     })),
   toggleVdtProfile: () =>
-    set((prev) => ({
-      vdtProfileSettings: {
-        ...prev.vdtProfileSettings,
-        enabled: !prev.vdtProfileSettings.enabled,
-        hidden: false,
-      },
-    })),
+    set((prev) => {
+      const nextEnabled = !prev.vdtProfileSettings.enabled;
+      if (nextEnabled && !sharedLicenseManager.checkFeatureAccess('marketProfile').allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'marketProfile' };
+      }
+      return {
+        vdtProfileSettings: {
+          ...prev.vdtProfileSettings,
+          enabled: nextEnabled,
+          hidden: false,
+        },
+      };
+    }),
   openVdtProfileSettingsModal: () => set({ isVdtProfileSettingsOpen: true }),
   closeVdtProfileSettingsModal: () => set({ isVdtProfileSettingsOpen: false }),
   updateLiquidityRadarSettings: (partial) =>
-    set((prev) => ({
-      liquidityRadarSettings: sanitizeLiquidityRadarSettings(
-        { ...prev.liquidityRadarSettings, ...partial },
-        prev.liquidityRadarSettings,
-      ),
-    })),
+    set((prev) => {
+      if (
+        partial.enabled === true &&
+        !prev.liquidityRadarSettings.enabled &&
+        !sharedLicenseManager.checkFeatureAccess('liquidityRadar').allowed
+      ) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'liquidityRadar' };
+      }
+      return {
+        liquidityRadarSettings: sanitizeLiquidityRadarSettings(
+          { ...prev.liquidityRadarSettings, ...partial },
+          prev.liquidityRadarSettings,
+        ),
+      };
+    }),
   resetLiquidityRadarSettings: () =>
     set((prev) => ({
       liquidityRadarSettings: {
@@ -1656,13 +1704,19 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
       },
     })),
   toggleLiquidityRadar: () =>
-    set((prev) => ({
-      liquidityRadarSettings: {
-        ...prev.liquidityRadarSettings,
-        enabled: !prev.liquidityRadarSettings.enabled,
-        hidden: false,
-      },
-    })),
+    set((prev) => {
+      const nextEnabled = !prev.liquidityRadarSettings.enabled;
+      if (nextEnabled && !sharedLicenseManager.checkFeatureAccess('liquidityRadar').allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'liquidityRadar' };
+      }
+      return {
+        liquidityRadarSettings: {
+          ...prev.liquidityRadarSettings,
+          enabled: nextEnabled,
+          hidden: false,
+        },
+      };
+    }),
   openLiquidityRadarSettingsModal: () => set({ isLiquidityRadarSettingsOpen: true }),
   closeLiquidityRadarSettingsModal: () => set({ isLiquidityRadarSettingsOpen: false }),
   updateFiftyTwoWeekSettings: (partial) =>
@@ -2116,35 +2170,75 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
           crosshairData: null,
         };
       }
+      if (!sharedLicenseManager.checkFeatureAccess('footprint').allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'footprint' };
+      }
       return {
         activeChartType: 'footprint',
         crosshairData: null,
       };
     }),
   updateVolumeProfileSettings: (partial) =>
-    set((prev) => ({
-      volumeProfileSettings: { ...prev.volumeProfileSettings, ...partial },
-    })),
+    set((prev) => {
+      if (
+        partial.enabled === true &&
+        !prev.volumeProfileSettings.enabled &&
+        !sharedLicenseManager.checkFeatureAccess('volumeProfile').allowed
+      ) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'volumeProfile' };
+      }
+      return {
+        volumeProfileSettings: { ...prev.volumeProfileSettings, ...partial },
+      };
+    }),
   toggleVolumeProfile: () =>
-    set((prev) => ({
-      volumeProfileSettings: {
-        ...prev.volumeProfileSettings,
-        enabled: !prev.volumeProfileSettings.enabled,
-      },
-    })),
+    set((prev) => {
+      const nextEnabled = !prev.volumeProfileSettings.enabled;
+      if (nextEnabled && !sharedLicenseManager.checkFeatureAccess('volumeProfile').allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'volumeProfile' };
+      }
+      return {
+        volumeProfileSettings: {
+          ...prev.volumeProfileSettings,
+          enabled: nextEnabled,
+        },
+      };
+    }),
   updateFRVPSettings: (partial) =>
-    set((prev) => ({
-      frvpSettings: { ...prev.frvpSettings, ...partial },
-    })),
+    set((prev) => {
+      if (
+        partial.enabled === true &&
+        !prev.frvpSettings.enabled &&
+        !sharedLicenseManager.checkFeatureAccess('volumeProfile').allowed
+      ) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'volumeProfile' };
+      }
+      return {
+        frvpSettings: { ...prev.frvpSettings, ...partial },
+      };
+    }),
   toggleFRVP: () =>
-    set((prev) => ({
-      frvpSettings: {
-        ...prev.frvpSettings,
-        enabled: !prev.frvpSettings.enabled,
-      },
-    })),
+    set((prev) => {
+      const nextEnabled = !prev.frvpSettings.enabled;
+      if (nextEnabled && !sharedLicenseManager.checkFeatureAccess('volumeProfile').allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'volumeProfile' };
+      }
+      return {
+        frvpSettings: {
+          ...prev.frvpSettings,
+          enabled: nextEnabled,
+        },
+      };
+    }),
   updateSVPSettings: (partial) =>
     set((prev) => {
+      if (
+        partial.enabled === true &&
+        !prev.svpSettings.enabled &&
+        !sharedLicenseManager.checkFeatureAccess('volumeProfile').allowed
+      ) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'volumeProfile' };
+      }
       const next = { ...prev.svpSettings, ...partial };
       return {
         svpSettings: next,
@@ -2156,6 +2250,9 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
   toggleSVP: () =>
     set((prev) => {
       const nextEnabled = !prev.svpSettings.enabled;
+      if (nextEnabled && !sharedLicenseManager.checkFeatureAccess('volumeProfile').allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'volumeProfile' };
+      }
       return {
         svpSettings: {
           ...prev.svpSettings,
@@ -2168,6 +2265,13 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
     }),
   updatePVPSettings: (partial) =>
     set((prev) => {
+      if (
+        partial.enabled === true &&
+        !prev.pvpSettings.enabled &&
+        !sharedLicenseManager.checkFeatureAccess('volumeProfile').allowed
+      ) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'volumeProfile' };
+      }
       const next = { ...prev.pvpSettings, ...partial };
       return {
         pvpSettings: next,
@@ -2179,6 +2283,9 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
   togglePVP: () =>
     set((prev) => {
       const nextEnabled = !prev.pvpSettings.enabled;
+      if (nextEnabled && !sharedLicenseManager.checkFeatureAccess('volumeProfile').allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'volumeProfile' };
+      }
       return {
         pvpSettings: {
           ...prev.pvpSettings,
@@ -2190,21 +2297,36 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
       };
     }),
   updateVolumeBubbleSettings: (partial) =>
-    set((prev) => ({
-      volumeBubbleSettings: sanitizeVolumeBubbleSettings({
-        ...prev.volumeBubbleSettings,
-        ...partial,
-      }),
-      chartOverlaysUpdatedAtMs: Date.now(),
-    })),
+    set((prev) => {
+      if (
+        partial.enabled === true &&
+        !prev.volumeBubbleSettings.enabled &&
+        !sharedLicenseManager.checkFeatureAccess('orderflowMarkers').allowed
+      ) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'orderflowMarkers' };
+      }
+      return {
+        volumeBubbleSettings: sanitizeVolumeBubbleSettings({
+          ...prev.volumeBubbleSettings,
+          ...partial,
+        }),
+        chartOverlaysUpdatedAtMs: Date.now(),
+      };
+    }),
   toggleVolumeBubbles: () =>
-    set((prev) => ({
-      volumeBubbleSettings: {
-        ...prev.volumeBubbleSettings,
-        enabled: !prev.volumeBubbleSettings.enabled,
-      },
-      chartOverlaysUpdatedAtMs: Date.now(),
-    })),
+    set((prev) => {
+      const nextEnabled = !prev.volumeBubbleSettings.enabled;
+      if (nextEnabled && !sharedLicenseManager.checkFeatureAccess('orderflowMarkers').allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'orderflowMarkers' };
+      }
+      return {
+        volumeBubbleSettings: {
+          ...prev.volumeBubbleSettings,
+          enabled: nextEnabled,
+        },
+        chartOverlaysUpdatedAtMs: Date.now(),
+      };
+    }),
   resetVolumeBubbleSettings: () =>
     set((prev) => ({
       volumeBubbleSettings: {
@@ -2217,16 +2339,31 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
   setVolumeBubbleSettingsModalOpen: (isVolumeBubbleSettingsModalOpen) =>
     set({ isVolumeBubbleSettingsModalOpen }),
   updateAVPSettings: (partial) =>
-    set((prev) => ({
-      avpSettings: { ...prev.avpSettings, ...partial },
-    })),
+    set((prev) => {
+      if (
+        partial.enabled === true &&
+        !prev.avpSettings.enabled &&
+        !sharedLicenseManager.checkFeatureAccess('volumeProfile').allowed
+      ) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'volumeProfile' };
+      }
+      return {
+        avpSettings: { ...prev.avpSettings, ...partial },
+      };
+    }),
   toggleAVP: () =>
-    set((prev) => ({
-      avpSettings: {
-        ...prev.avpSettings,
-        enabled: !prev.avpSettings.enabled,
-      },
-    })),
+    set((prev) => {
+      const nextEnabled = !prev.avpSettings.enabled;
+      if (nextEnabled && !sharedLicenseManager.checkFeatureAccess('volumeProfile').allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'volumeProfile' };
+      }
+      return {
+        avpSettings: {
+          ...prev.avpSettings,
+          enabled: nextEnabled,
+        },
+      };
+    }),
   updateADPSettings: (partial) =>
     set((prev) => ({
       adpSettings: { ...prev.adpSettings, ...partial },
@@ -2236,16 +2373,31 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
       frdpSettings: { ...prev.frdpSettings, ...partial },
     })),
   updateVDPSettings: (partial) =>
-    set((prev) => ({
-      vdpSettings: { ...prev.vdpSettings, ...partial },
-    })),
+    set((prev) => {
+      if (
+        partial.enabled === true &&
+        !prev.vdpSettings.enabled &&
+        !sharedLicenseManager.checkFeatureAccess('deltaProfile').allowed
+      ) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'deltaProfile' };
+      }
+      return {
+        vdpSettings: { ...prev.vdpSettings, ...partial },
+      };
+    }),
   toggleVDP: () =>
-    set((prev) => ({
-      vdpSettings: {
-        ...prev.vdpSettings,
-        enabled: !prev.vdpSettings.enabled,
-      },
-    })),
+    set((prev) => {
+      const nextEnabled = !prev.vdpSettings.enabled;
+      if (nextEnabled && !sharedLicenseManager.checkFeatureAccess('deltaProfile').allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'deltaProfile' };
+      }
+      return {
+        vdpSettings: {
+          ...prev.vdpSettings,
+          enabled: nextEnabled,
+        },
+      };
+    }),
   openDeltaProfileSettingsModal: (target = 'adp', drawingId = null) =>
     set({
       isDeltaProfileSettingsModalOpen: true,
@@ -2475,7 +2627,13 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
         prev.chartSettings,
       );
       const nowMs = Date.now();
-      const restoredIndicators = found.indicators.map((ind) => ({
+      const canVolProfile = sharedLicenseManager.checkFeatureAccess('volumeProfile').allowed;
+      const canDeltaProfile = sharedLicenseManager.checkFeatureAccess('deltaProfile').allowed;
+      const canMarketProfile = sharedLicenseManager.checkFeatureAccess('marketProfile').allowed;
+      const canOrderflowMarkers = sharedLicenseManager.checkFeatureAccess('orderflowMarkers').allowed;
+      const canFootprint = sharedLicenseManager.checkFeatureAccess('footprint').allowed;
+      const indMaxAllowed = sharedLicenseManager.checkIndicatorLimit(0).maxAllowed;
+      const restoredIndicators = found.indicators.slice(0, indMaxAllowed).map((ind) => ({
         ...ind,
         params: { ...(ind.params ?? {}) },
         ...(ind.lineStyles
@@ -2508,35 +2666,35 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
         chartOverlaysUpdatedAtMs: nowMs,
         volumeProfileSettings: {
           ...prev.volumeProfileSettings,
-          enabled: Boolean(ov.volumeProfileEnabled),
+          enabled: Boolean(ov.volumeProfileEnabled) && canVolProfile,
           hidden: false,
         },
         svpSettings: {
           ...prev.svpSettings,
-          enabled: Boolean(ov.svpEnabled),
+          enabled: Boolean(ov.svpEnabled) && canVolProfile,
           hidden: false,
         },
         pvpSettings: {
           ...prev.pvpSettings,
-          enabled: Boolean(ov.pvpEnabled),
+          enabled: Boolean(ov.pvpEnabled) && canVolProfile,
           hidden: false,
           ...(ov.pvpPeriod ? { period: ov.pvpPeriod } : {}),
           ...(ov.pvpPeriodMultiplier ? { periodMultiplier: ov.pvpPeriodMultiplier } : {}),
         },
         vdpSettings: {
           ...prev.vdpSettings,
-          enabled: Boolean(ov.vdpEnabled),
+          enabled: Boolean(ov.vdpEnabled) && canDeltaProfile,
           hidden: false,
         },
-        isMarketProfileActive: Boolean(ov.marketProfileEnabled),
+        isMarketProfileActive: Boolean(ov.marketProfileEnabled) && canMarketProfile,
         vdtProfileSettings: {
           ...prev.vdtProfileSettings,
-          enabled: Boolean(ov.vdtProfileEnabled),
+          enabled: Boolean(ov.vdtProfileEnabled) && canMarketProfile,
           hidden: false,
         },
         volumeBubbleSettings: {
           ...prev.volumeBubbleSettings,
-          enabled: Boolean(ov.volumeBubblesEnabled),
+          enabled: Boolean(ov.volumeBubblesEnabled) && canOrderflowMarkers,
           hidden: false,
           ...(ov.volumeBubbleMode ? { mode: ov.volumeBubbleMode } : {}),
         },
@@ -2651,13 +2809,13 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
         orderflowMarkersSettings: (() => {
           const nextOfm = {
             ...prev.orderflowMarkersSettings,
-            hvnProfileEnabled: Boolean(ov.hvnProfileEnabled),
+            hvnProfileEnabled: Boolean(ov.hvnProfileEnabled) && canOrderflowMarkers,
             hvnProfileHidden: false,
-            imbalanceLevelsEnabled: Boolean(ov.imbalanceLevelsEnabled),
+            imbalanceLevelsEnabled: Boolean(ov.imbalanceLevelsEnabled) && canOrderflowMarkers,
             imbalanceLevelsHidden: false,
-            heavyAbsorptionEnabled: Boolean(ov.heavyAbsorptionEnabled),
+            heavyAbsorptionEnabled: Boolean(ov.heavyAbsorptionEnabled) && canOrderflowMarkers,
             heavyAbsorptionHidden: false,
-            divergenceMarkersEnabled: Boolean(ov.divergenceMarkersEnabled),
+            divergenceMarkersEnabled: Boolean(ov.divergenceMarkersEnabled) && canOrderflowMarkers,
             divergenceMarkersHidden: false,
           };
           try {
@@ -2677,7 +2835,11 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
                 : {}),
             }
           : {}),
-        ...(found.rememberChartType && found.chartType ? { activeChartType: found.chartType } : {}),
+        ...(found.rememberChartType &&
+        found.chartType &&
+        (found.chartType !== 'footprint' || canFootprint)
+          ? { activeChartType: found.chartType }
+          : {}),
         activeIndicatorTemplateId: found.id,
       };
     });
@@ -2817,6 +2979,9 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
   setIndicatorsModalOpen: (isIndicatorsModalOpen) => set({ isIndicatorsModalOpen }),
   openOptionChain: (underlying = 'BTC', provider?: string) =>
     set((prev) => {
+      if (!sharedLicenseManager.checkFeatureAccess('optionChainPro').allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'optionChainPro' };
+      }
       const nextProv = provider
         ? normalizeStoredOptionProvider(provider)
         : normalizeStoredOptionProvider(prev.optionChainProvider);
@@ -2835,32 +3000,45 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
     set({ optionChainProvider: normalizeStoredOptionProvider(provider) }),
   setExnessSettingsModalOpen: (isExnessSettingsModalOpen) => set({ isExnessSettingsModalOpen }),
   setFyersSettingsModalOpen: (isFyersSettingsModalOpen) => set({ isFyersSettingsModalOpen }),
+  openLicenseModal: (featureHint = null) =>
+    set({ isLicenseModalOpen: true, licenseModalFeatureHint: featureHint ?? null }),
+  closeLicenseModal: () => set({ isLicenseModalOpen: false, licenseModalFeatureHint: null }),
   setUpdateModalOpen: (isUpdateModalOpen) => set({ isUpdateModalOpen }),
   setUpdaterState: (updaterState) => set({ updaterState }),
   dismissUpdateBanner: (version) => set({ dismissedUpdateVersion: version }),
   setAboutModalOpen: (isAboutModalOpen) => set({ isAboutModalOpen }),
   setUserManualModalOpen: (isUserManualModalOpen) => set({ isUserManualModalOpen }),
   setPythonStudioOpen: (isPythonStudioOpen, mode) =>
-    set((prev) => ({
-      isPythonStudioOpen,
-      pythonStudioInitialMode: mode ?? prev.pythonStudioInitialMode,
-      ...(isPythonStudioOpen
-        ? {
-            isAiAssistantOpen: false,
-            workspaceLayout: { ...prev.workspaceLayout, watchlistCollapsed: true },
-          }
-        : {}),
-      ...(isPythonStudioOpen && prev.activeWorkspace !== 'chart' ? { activeWorkspace: 'chart' as const } : {}),
-    })),
+    set((prev) => {
+      if (isPythonStudioOpen && !sharedLicenseManager.checkFeatureAccess('pythonStudio').allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'pythonStudio' };
+      }
+      return {
+        isPythonStudioOpen,
+        pythonStudioInitialMode: mode ?? prev.pythonStudioInitialMode,
+        ...(isPythonStudioOpen
+          ? {
+              isAiAssistantOpen: false,
+              workspaceLayout: { ...prev.workspaceLayout, watchlistCollapsed: true },
+            }
+          : {}),
+        ...(isPythonStudioOpen && prev.activeWorkspace !== 'chart' ? { activeWorkspace: 'chart' as const } : {}),
+      };
+    }),
   openPythonStudioWithDraft: (draft) =>
-    set((prev) => ({
-      isAiAssistantOpen: false,
-      isPythonStudioOpen: true,
-      workspaceLayout: { ...prev.workspaceLayout, watchlistCollapsed: true },
-      ...(prev.activeWorkspace !== 'chart' ? { activeWorkspace: 'chart' as const } : {}),
-      pythonStudioInitialMode: draft.mode,
-      pythonStudioDraft: { ...draft, nonce: Date.now() },
-    })),
+    set((prev) => {
+      if (!sharedLicenseManager.checkFeatureAccess('pythonStudio').allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'pythonStudio' };
+      }
+      return {
+        isAiAssistantOpen: false,
+        isPythonStudioOpen: true,
+        workspaceLayout: { ...prev.workspaceLayout, watchlistCollapsed: true },
+        ...(prev.activeWorkspace !== 'chart' ? { activeWorkspace: 'chart' as const } : {}),
+        pythonStudioInitialMode: draft.mode,
+        pythonStudioDraft: { ...draft, nonce: Date.now() },
+      };
+    }),
   setCustomScriptPanelWidth: (width) =>
     set({
       customScriptPanelWidth: Math.max(340, Math.min(860, Math.round(Number(width) || 500))),
@@ -3250,6 +3428,9 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
     }),
   setMultiChartLayout: (layout) => {
     set((prev) => {
+      if (!sharedLicenseManager.checkMultiChartLayoutAccess(layout).allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'multiChart' };
+      }
       let nextTabs = [...prev.chartTabs];
       const regularTabs = () => nextTabs.filter((t) => !isSpecialWorkspaceTab(t));
       const existingRegular = regularTabs();
@@ -3888,6 +4069,8 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
       isIndicatorsModalOpen: false,
       isExnessSettingsModalOpen: false,
       isFyersSettingsModalOpen: false,
+      isLicenseModalOpen: false,
+      licenseModalFeatureHint: null,
       isUpdateModalOpen: false,
       isAboutModalOpen: false,
       isUserManualModalOpen: false,

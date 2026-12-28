@@ -18,6 +18,7 @@ import {
   setSimulationModeActive,
   sharedSimulationFeedEngine,
 } from '../../services/simulationFeedEngine';
+import { sharedLicenseManager } from '../../services/licenseManager';
 import { liveMarketBus } from '../../services/live-market-bus';
 import {
   getBrokerSpecification,
@@ -196,6 +197,9 @@ export const createLiveBrokerAndJournalSlice = (set: StoreSet, get: StoreGet): L
     set((prev) => {
       if (mode === 'python') {
         const nextOpen = !prev.isPythonStudioOpen;
+        if (nextOpen && !sharedLicenseManager.checkFeatureAccess('pythonStudio').allowed) {
+          return { isLicenseModalOpen: true, licenseModalFeatureHint: 'pythonStudio' };
+        }
         return {
           isPythonStudioOpen: nextOpen,
           ...(nextOpen
@@ -419,8 +423,19 @@ export const createLiveBrokerAndJournalSlice = (set: StoreSet, get: StoreGet): L
     }),
   updateOrderflowMarkersSettings: (patch) =>
     set((prev) => {
+      const cur = prev.orderflowMarkersSettings;
+      const enablingAny =
+        (patch.divergenceMarkersEnabled === true && !cur.divergenceMarkersEnabled) ||
+        (patch.hvnProfileEnabled === true && !cur.hvnProfileEnabled) ||
+        (patch.imbalanceLevelsEnabled === true && !cur.imbalanceLevelsEnabled) ||
+        (patch.heavyAbsorptionEnabled === true && !cur.heavyAbsorptionEnabled) ||
+        (patch.sweepMarkersEnabled === true && !cur.sweepMarkersEnabled) ||
+        (patch.speedBurstEnabled === true && !cur.speedBurstEnabled);
+      if (enablingAny && !sharedLicenseManager.checkFeatureAccess('orderflowMarkers').allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'orderflowMarkers' };
+      }
       const next: OrderflowMarkersSettings = sanitizeOrderflowMarkersSettings({
-        ...prev.orderflowMarkersSettings,
+        ...cur,
         ...patch,
       });
       try {
@@ -439,6 +454,7 @@ export const createLiveBrokerAndJournalSlice = (set: StoreSet, get: StoreGet): L
     set((prev) => {
       const cur = prev.orderflowMarkersSettings;
       let patch: Partial<OrderflowMarkersSettings>;
+      let isEnabling = false;
       if (layer === 'dynamicLevels') {
         patch = { dynamicLevelsEnabled: false, dynamicLevelsHidden: false };
       } else if (layer === 'absorption' || layer === 'iceberg') {
@@ -448,11 +464,17 @@ export const createLiveBrokerAndJournalSlice = (set: StoreSet, get: StoreGet): L
           icebergMarkersEnabled: false,
         };
       } else if (layer === 'sweep') {
-        patch = { sweepMarkersEnabled: !cur.sweepMarkersEnabled };
+        isEnabling = !cur.sweepMarkersEnabled;
+        patch = { sweepMarkersEnabled: isEnabling };
       } else if (layer === 'divergence') {
-        patch = { divergenceMarkersEnabled: !cur.divergenceMarkersEnabled };
+        isEnabling = !cur.divergenceMarkersEnabled;
+        patch = { divergenceMarkersEnabled: isEnabling };
       } else {
-        patch = { speedBurstEnabled: !cur.speedBurstEnabled };
+        isEnabling = !cur.speedBurstEnabled;
+        patch = { speedBurstEnabled: isEnabling };
+      }
+      if (isEnabling && !sharedLicenseManager.checkFeatureAccess('orderflowMarkers').allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'orderflowMarkers' };
       }
       const next: OrderflowMarkersSettings = { ...cur, ...patch };
       try {
@@ -488,8 +510,21 @@ export const createLiveBrokerAndJournalSlice = (set: StoreSet, get: StoreGet): L
         : [],
     })),
   toggleDepthHeatmap: () =>
-    set((prev) => ({ depthHeatmapEnabled: !prev.depthHeatmapEnabled })),
-  setDepthHeatmapEnabled: (enabled) => set({ depthHeatmapEnabled: Boolean(enabled) }),
+    set((prev) => {
+      const nextEnabled = !prev.depthHeatmapEnabled;
+      if (nextEnabled && !sharedLicenseManager.checkFeatureAccess('liquidityRadar').allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'liquidityRadar' };
+      }
+      return { depthHeatmapEnabled: nextEnabled };
+    }),
+  setDepthHeatmapEnabled: (enabled) =>
+    set(() => {
+      const nextEnabled = Boolean(enabled);
+      if (nextEnabled && !sharedLicenseManager.checkFeatureAccess('liquidityRadar').allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'liquidityRadar' };
+      }
+      return { depthHeatmapEnabled: nextEnabled };
+    }),
   setOrderflowMarkersSettingsModalOpen: (open) =>
     set({ isOrderflowMarkersSettingsModalOpen: Boolean(open) }),
   updateCompareOverlayConfig: (patch) =>

@@ -1,0 +1,1482 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  Crown,
+  Download,
+  FlaskConical,
+  Globe,
+  KeyRound,
+  Laptop,
+  Lock,
+  RefreshCw,
+  ShieldCheck,
+  Smartphone,
+  Trash2,
+  UserPlus,
+  X,
+} from 'lucide-react';
+import { useDraggableModal } from '../../hooks/useDraggableModal';
+import { sharedCloudSyncClient } from '../../services/cloudSyncClient';
+import {
+  sharedLicenseManager,
+  useLicenseSnapshot,
+  type AdminLicenseKeyRecord,
+  type GeneratedLicenseKeyRecord,
+} from '../../services/licenseManager';
+import {
+  LICENSE_FEATURE_CATALOG,
+  LICENSE_TIER_CATALOG,
+  formatLicenseKeyDraft,
+  isValidLicenseKeyClientFormat,
+  type LicenseTier,
+} from '../../services/licensePolicy';
+import { enterSimulationMode } from '../../services/simulationModeController';
+import { useAppStore } from '../../store/useAppStore';
+
+type LicenseTabId = 'plan' | 'devices' | 'admin';
+
+function formatRelativeSeen(tsMs: number): string {
+  if (!Number.isFinite(tsMs) || tsMs <= 0) return 'Unknown';
+  const diffSec = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
+  if (diffSec < 60) return 'Just now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  return `${diffDay}d ago`;
+}
+
+function formatDateShort(tsMs: number | null): string {
+  if (!tsMs || !Number.isFinite(tsMs) || tsMs <= 0) return 'Never';
+  try {
+    return new Date(tsMs).toLocaleDateString('en-US', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+    });
+  } catch {
+    return new Date(tsMs).toISOString().slice(0, 10);
+  }
+}
+
+export const LicenseManagerModal: React.FC = () => {
+  const isOpen = useAppStore((s) => s.isLicenseModalOpen);
+  const featureHint = useAppStore((s) => s.licenseModalFeatureHint);
+  const closeLicenseModal = useAppStore((s) => s.closeLicenseModal);
+  const appTheme = useAppStore((s) => s.appTheme);
+  const currentUser = useAppStore((s) => s.currentUser);
+  const isLight = appTheme === 'light';
+
+  const { cardRef, dragStyle, headerDragProps } = useDraggableModal(isOpen);
+
+  const snapshot = useLicenseSnapshot();
+  const [cloudConnected, setCloudConnected] = useState<boolean>(() =>
+    sharedCloudSyncClient.hasActiveSession(),
+  );
+  const [activeTab, setActiveTab] = useState<LicenseTabId>('plan');
+  const [keyInput, setKeyInput] = useState('');
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Admin Key Studio state
+  const [genTier, setGenTier] = useState<Exclude<LicenseTier, 'FREE'>>('PRO');
+  const [genDurationDays, setGenDurationDays] = useState<number>(30);
+  const [genCount, setGenCount] = useState<number>(5);
+  const [genBatchLabel, setGenBatchLabel] = useState<string>('');
+  const [generatedKeys, setGeneratedKeys] = useState<GeneratedLicenseKeyRecord[]>([]);
+  const [copiedAll, setCopiedAll] = useState(false);
+
+  const [grantEmail, setGrantEmail] = useState('');
+  const [grantTier, setGrantTier] = useState<LicenseTier>('PRO');
+  const [grantDays, setGrantDays] = useState<number>(30);
+  const [grantNotes, setGrantNotes] = useState('');
+
+  const [adminKeys, setAdminKeys] = useState<AdminLicenseKeyRecord[]>([]);
+  const [adminStatusFilter, setAdminStatusFilter] = useState<string>('ALL');
+  const [revokeAlsoDowngrade, setRevokeAlsoDowngrade] = useState<boolean>(true);
+  const [revokeReasonInput, setRevokeReasonInput] = useState<string>('');
+  const [adminSummary, setAdminSummary] = useState({
+    total: 0,
+    unused: 0,
+    redeemed: 0,
+    revoked: 0,
+  });
+
+  useEffect(() => {
+    setCloudConnected(sharedCloudSyncClient.hasActiveSession());
+    return sharedCloudSyncClient.subscribe((cs) => {
+      setCloudConnected(Boolean(cs.token && cs.user));
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    setFeedback(null);
+    if (sharedLicenseManager.getSnapshot().seatLimitExceeded && !featureHint) {
+      setActiveTab('devices');
+    } else {
+      setActiveTab('plan');
+    }
+    void sharedLicenseManager.refreshAndBindDevice().then((next) => {
+      if (!cancelled && next.seatLimitExceeded && !featureHint) {
+        setActiveTab('devices');
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, featureHint]);
+
+  const loadAdminKeys = useCallback(
+    async (statusFilter = adminStatusFilter) => {
+      if (!snapshot.isAdmin) return;
+      setBusyAction('admin_list');
+      try {
+        const res = await sharedLicenseManager.listAdminKeys({
+          status: statusFilter,
+          limit: 100,
+        });
+        if (res.ok) {
+          setAdminKeys(res.keys);
+          setAdminSummary(res.summary);
+        }
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [snapshot.isAdmin, adminStatusFilter],
+  );
+
+  useEffect(() => {
+    if (isOpen && activeTab === 'admin' && snapshot.isAdmin) {
+      void loadAdminKeys(adminStatusFilter);
+    }
+  }, [isOpen, activeTab, snapshot.isAdmin, adminStatusFilter, loadAdminKeys]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        closeLicenseModal();
+      }
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [isOpen, closeLicenseModal]);
+
+  const activeTierMeta = useMemo(
+    () =>
+      LICENSE_TIER_CATALOG.find((t) => t.tier === snapshot.effectiveTier) ??
+      LICENSE_TIER_CATALOG[0],
+    [snapshot.effectiveTier],
+  );
+
+  const hintedFeatureMeta = featureHint ? LICENSE_FEATURE_CATALOG[featureHint] : null;
+
+  if (!isOpen) return null;
+
+  const handleRedeem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = keyInput.trim().toUpperCase();
+    if (!isValidLicenseKeyClientFormat(cleaned)) {
+      setFeedback({
+        ok: false,
+        text: 'Enter a valid license key in format INSV-PRO-XXXX-XXXX-XXXX (or INST / LIFE).',
+      });
+      return;
+    }
+    setBusyAction('redeem');
+    setFeedback(null);
+    try {
+      const res = await sharedLicenseManager.redeemLicenseKey(cleaned);
+      setFeedback({ ok: res.ok, text: res.message });
+      if (res.ok) {
+        setKeyInput('');
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleTakeOverSeat = async () => {
+    setBusyAction('takeover');
+    setFeedback(null);
+    try {
+      const next = await sharedLicenseManager.refreshAndBindDevice({ takeOverOldest: true });
+      if (!next.seatLimitExceeded && next.currentDeviceBound) {
+        setFeedback({ ok: true, text: 'Seat transferred to this device cleanly.' });
+      } else {
+        setFeedback({ ok: false, text: 'Could not transfer seat. Try deactivating a device below.' });
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRevokeDevice = async (deviceId: string) => {
+    setBusyAction(`revoke:${deviceId}`);
+    setFeedback(null);
+    try {
+      const res = await sharedLicenseManager.revokeDeviceSeat(deviceId);
+      setFeedback({ ok: res.ok, text: res.message });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleGenerateKeys = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusyAction('admin_generate');
+    setFeedback(null);
+    setCopiedAll(false);
+    try {
+      const res = await sharedLicenseManager.generateAdminKeys({
+        tier: genTier,
+        durationDays: genTier === 'LIFETIME' ? undefined : genDurationDays,
+        count: genCount,
+        batchLabel: genBatchLabel.trim() || undefined,
+      });
+      setFeedback({ ok: res.ok, text: res.message });
+      if (res.ok) {
+        setGeneratedKeys(res.keys);
+        void loadAdminKeys(adminStatusFilter);
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleCopyGeneratedKeys = async () => {
+    if (generatedKeys.length === 0) return;
+    const text = generatedKeys.map((k) => k.key).join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedAll(true);
+      setTimeout(() => setCopiedAll(false), 2000);
+    } catch {
+      setFeedback({ ok: false, text: 'Clipboard permission unavailable.' });
+    }
+  };
+
+  const handleDownloadCsv = () => {
+    if (generatedKeys.length === 0) return;
+    const rows = [
+      'key,tier,duration_days,batch_label,created_at',
+      ...generatedKeys.map((k) =>
+        [
+          k.key,
+          k.tier,
+          k.durationDays ?? 'LIFETIME',
+          `"${(k.batchLabel || '').replace(/"/g, '""')}"`,
+          new Date(k.createdAtMs).toISOString(),
+        ].join(','),
+      ),
+    ];
+    const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `insiderview-keys-${genTier.toLowerCase()}-${Date.now()}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleAdminGrant = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!grantEmail.trim().includes('@')) {
+      setFeedback({ ok: false, text: 'Enter a valid registered customer email.' });
+      return;
+    }
+    setBusyAction('admin_grant');
+    setFeedback(null);
+    try {
+      const res = await sharedLicenseManager.grantAdminUserPlan({
+        email: grantEmail.trim(),
+        tier: grantTier,
+        durationDays: grantTier === 'FREE' || grantTier === 'LIFETIME' ? undefined : grantDays,
+        notes: grantNotes.trim() || undefined,
+      });
+      setFeedback({ ok: res.ok, text: res.message });
+      if (res.ok) {
+        setGrantEmail('');
+        setGrantNotes('');
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleAdminRevokeKey = async (keyId: string, keyStatus: string) => {
+    setBusyAction(`admin_revoke:${keyId}`);
+    setFeedback(null);
+    try {
+      const reason = revokeReasonInput.trim() || 'Revoked via Admin Key Studio';
+      const shouldDowngrade = keyStatus === 'REDEEMED' && revokeAlsoDowngrade;
+      const res = await sharedLicenseManager.revokeAdminKey(keyId, reason, shouldDowngrade);
+      setFeedback({ ok: res.ok, text: res.message });
+      if (res.ok) {
+        void loadAdminKeys(adminStatusFilter);
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const panelBg = isLight ? '#FFFFFF' : '#151924';
+  const surfaceBg = isLight ? '#F8FAFC' : '#1C2230';
+  const borderCol = isLight ? 'rgba(15, 23, 42, 0.12)' : 'rgba(255, 255, 255, 0.09)';
+  const textPrimary = isLight ? '#0F172A' : '#F1F5F9';
+  const textSecondary = isLight ? '#475569' : '#94A3B8';
+
+  return (
+    <div
+      data-testid="license-manager-modal-backdrop"
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 1200,
+        background: 'rgba(6, 10, 18, 0.68)',
+        backdropFilter: 'blur(4px)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: 16,
+      }}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) closeLicenseModal();
+      }}
+    >
+      <div
+        ref={cardRef}
+        data-testid="license-manager-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="license-modal-title"
+        style={{
+          ...dragStyle,
+          width: 'min(860px, calc(100vw - 32px))',
+          maxHeight: 'min(88vh, 760px)',
+          background: panelBg,
+          border: `1px solid ${borderCol}`,
+          borderRadius: 12,
+          boxShadow: '0 24px 64px rgba(0, 0, 0, 0.55)',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
+          color: textPrimary,
+          fontFamily: 'var(--font-ui)',
+        }}
+      >
+        {/* Draggable Modal Header */}
+        <div
+          {...headerDragProps}
+          style={{
+            ...headerDragProps.style,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '12px 16px',
+            borderBottom: `1px solid ${borderCol}`,
+            background: surfaceBg,
+            userSelect: 'none',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <div
+              style={{
+                width: 30,
+                height: 30,
+                borderRadius: 8,
+                background: activeTierMeta.badgeBg,
+                display: 'grid',
+                placeItems: 'center',
+                color: activeTierMeta.accentColor,
+              }}
+            >
+              <Crown size={16} />
+            </div>
+            <div>
+              <div style={{ fontSize: 14, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span id="license-modal-title">Insiderview License &amp; Plan</span>
+                <span
+                  data-testid="license-active-tier-pill"
+                  style={{
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    padding: '2px 8px',
+                    borderRadius: 999,
+                    background: activeTierMeta.badgeBg,
+                    color: activeTierMeta.accentColor,
+                    letterSpacing: '0.04em',
+                  }}
+                >
+                  {activeTierMeta.shortLabel}
+                </span>
+                {snapshot.offlineGraceActive && (
+                  <span
+                    style={{
+                      fontSize: 10,
+                      padding: '2px 7px',
+                      borderRadius: 999,
+                      background: 'rgba(245, 158, 11, 0.16)',
+                      color: '#F59E0B',
+                      fontWeight: 600,
+                    }}
+                  >
+                    72h Offline Grace
+                  </span>
+                )}
+              </div>
+              <div style={{ fontSize: 11, color: textSecondary }}>
+                {currentUser?.email || 'Sign in to sync your commercial entitlements across Desktop, Web & Mobile'}
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button
+              type="button"
+              data-testid="license-refresh-btn"
+              title="Refresh license status"
+              onClick={() => void sharedLicenseManager.refreshAndBindDevice()}
+              style={{
+                width: 28,
+                height: 28,
+                borderRadius: 6,
+                border: `1px solid ${borderCol}`,
+                background: 'transparent',
+                color: textSecondary,
+                display: 'grid',
+                placeItems: 'center',
+                cursor: 'pointer',
+              }}
+            >
+              <RefreshCw size={13} />
+            </button>
+            <button
+              type="button"
+              data-testid="license-modal-close-btn"
+              aria-label="Close License Manager"
+              onClick={closeLicenseModal}
+              style={{
+                width: 28,
+                height: 28,
+                borderRadius: 6,
+                border: `1px solid ${borderCol}`,
+                background: 'transparent',
+                color: textSecondary,
+                display: 'grid',
+                placeItems: 'center',
+                cursor: 'pointer',
+              }}
+            >
+              <X size={15} />
+            </button>
+          </div>
+        </div>
+
+        {/* Tabs */}
+        <div
+          role="tablist"
+          aria-label="License manager sections"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 4,
+            padding: '8px 16px 0',
+            borderBottom: `1px solid ${borderCol}`,
+            background: panelBg,
+          }}
+        >
+          {(
+            [
+              { id: 'plan', label: 'Plan & Redeem Key', icon: KeyRound },
+              {
+                id: 'devices',
+                label: `Active Devices (${snapshot.activeDevicesCount}/${snapshot.maxDevices})`,
+                icon: Laptop,
+              },
+              ...(snapshot.isAdmin
+                ? [{ id: 'admin', label: 'Admin Key Studio', icon: ShieldCheck }]
+                : []),
+            ] as Array<{ id: LicenseTabId; label: string; icon: React.ComponentType<{ size?: number }> }>
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                data-testid={`license-tab-${tab.id}`}
+                onClick={() => setActiveTab(tab.id)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '8px 12px',
+                  fontSize: 12,
+                  fontWeight: active ? 700 : 500,
+                  color: active ? '#2962FF' : textSecondary,
+                  background: 'transparent',
+                  border: 'none',
+                  borderBottom: active ? '2px solid #2962FF' : '2px solid transparent',
+                  cursor: 'pointer',
+                }}
+              >
+                <Icon size={13} />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Scrollable Body */}
+        <div style={{ flex: 1, overflowY: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {/* Feature Lock Callout Banner */}
+          {hintedFeatureMeta && !snapshot.features[hintedFeatureMeta.id] && (
+            <div
+              data-testid="license-feature-gate-banner"
+              style={{
+                padding: '12px 14px',
+                borderRadius: 9,
+                border: '1px solid rgba(59, 130, 246, 0.45)',
+                background: isLight ? 'rgba(59, 130, 246, 0.08)' : 'rgba(59, 130, 246, 0.12)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10, flex: 1, minWidth: 220 }}>
+                <Lock size={16} color="#3B82F6" style={{ marginTop: 2, flexShrink: 0 }} />
+                <div>
+                  <div style={{ fontSize: 12.5, fontWeight: 700 }}>
+                    {hintedFeatureMeta.title} requires {hintedFeatureMeta.requiredTier}
+                  </div>
+                  <div style={{ fontSize: 11.5, color: textSecondary, marginTop: 2 }}>
+                    {hintedFeatureMeta.description} Redeem a license key below to unlock live broker usage, or test it free in Simulation Mode.
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                data-testid="license-try-sim-preview-btn"
+                onClick={() => {
+                  closeLicenseModal();
+                  enterSimulationMode();
+                }}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '6px 12px',
+                  borderRadius: 6,
+                  border: '1px solid rgba(245, 158, 11, 0.55)',
+                  background: 'rgba(245, 158, 11, 0.14)',
+                  color: isLight ? '#92400E' : '#FCD34D',
+                  fontSize: 11.5,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                <FlaskConical size={13} />
+                <span>Preview in Simulation Mode</span>
+              </button>
+            </div>
+          )}
+
+          {/* Concurrent Device Seat Limit Banner */}
+          {snapshot.seatLimitExceeded && (
+            <div
+              data-testid="license-seat-limit-banner"
+              style={{
+                padding: '12px 14px',
+                borderRadius: 9,
+                border: '1px solid rgba(239, 68, 68, 0.48)',
+                background: 'rgba(239, 68, 68, 0.12)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10, flex: 1 }}>
+                <AlertTriangle size={16} color="#EF4444" style={{ marginTop: 2, flexShrink: 0 }} />
+                <div>
+                  <div style={{ fontSize: 12.5, fontWeight: 700, color: isLight ? '#991B1B' : '#FCA5A5' }}>
+                    Concurrent Device Limit Reached ({snapshot.activeDevicesCount}/{snapshot.maxDevices} Seats Active)
+                  </div>
+                  <div style={{ fontSize: 11.5, color: textSecondary, marginTop: 2 }}>
+                    Transfer your active seat to this device or deactivate an older session from the Active Devices tab.
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                data-testid="license-takeover-seat-btn"
+                disabled={busyAction === 'takeover'}
+                onClick={() => void handleTakeOverSeat()}
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: 6,
+                  border: 'none',
+                  background: '#EF4444',
+                  color: '#FFFFFF',
+                  fontSize: 11.5,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                {busyAction === 'takeover' ? 'Switching…' : 'Switch Seat to This Device'}
+              </button>
+            </div>
+          )}
+
+          {feedback && (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="license-feedback-banner"
+              style={{
+                padding: '9px 12px',
+                borderRadius: 8,
+                fontSize: 12,
+                fontWeight: 600,
+                border: `1px solid ${feedback.ok ? 'rgba(16, 185, 129, 0.45)' : 'rgba(239, 68, 68, 0.45)'}`,
+                background: feedback.ok ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.12)',
+                color: feedback.ok
+                  ? isLight
+                    ? '#065F46'
+                    : '#6EE7B7'
+                  : isLight
+                    ? '#991B1B'
+                    : '#FCA5A5',
+              }}
+            >
+              {feedback.text}
+            </div>
+          )}
+
+          {/* TAB 1: PLAN & REDEEM KEY */}
+          {activeTab === 'plan' && (
+            <>
+              {!cloudConnected && !snapshot.offlineGraceActive && (
+                <div
+                  data-testid="license-cloud-connect-notice"
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 8,
+                    border: '1px solid rgba(59, 130, 246, 0.35)',
+                    background: isLight ? 'rgba(59, 130, 246, 0.06)' : 'rgba(59, 130, 246, 0.1)',
+                    fontSize: 11.5,
+                    color: textSecondary,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <span>
+                    Sign in to <strong>Cloud Sync</strong> (Profile / Cloud panel) to activate license keys and sync your entitlements across Desktop, Web &amp; Mobile.
+                  </span>
+                </div>
+              )}
+              {/* Active Entitlement Summary + Key Redemption Card */}
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
+                  gap: 12,
+                }}
+              >
+                <div
+                  style={{
+                    padding: 14,
+                    borderRadius: 10,
+                    background: surfaceBg,
+                    border: `1px solid ${borderCol}`,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ fontSize: 11, fontWeight: 700, color: textSecondary, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                    Current Account Entitlement
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span style={{ fontSize: 18, fontWeight: 800, color: activeTierMeta.accentColor }}>
+                      {activeTierMeta.label}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                        padding: '2px 7px',
+                        borderRadius: 999,
+                        background:
+                          snapshot.status === 'ACTIVE'
+                            ? 'rgba(16, 185, 129, 0.16)'
+                            : 'rgba(239, 68, 68, 0.16)',
+                        color: snapshot.status === 'ACTIVE' ? '#10B981' : '#EF4444',
+                      }}
+                    >
+                      {snapshot.status}
+                    </span>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, fontSize: 11.5, marginTop: 2 }}>
+                    <div>
+                      <div style={{ color: textSecondary, fontSize: 10.5 }}>Expires</div>
+                      <div style={{ fontWeight: 600 }}>
+                        {snapshot.effectiveTier === 'LIFETIME'
+                          ? 'Never (Lifetime)'
+                          : snapshot.expiresAtMs
+                            ? `${formatDateShort(snapshot.expiresAtMs)} (${snapshot.daysRemaining ?? 0}d left)`
+                            : 'Free Forever'}
+                      </div>
+                    </div>
+                    <div>
+                      <div style={{ color: textSecondary, fontSize: 10.5 }}>Concurrent Devices</div>
+                      <div style={{ fontWeight: 600 }}>
+                        {snapshot.activeDevicesCount} / {snapshot.maxDevices} active
+                      </div>
+                    </div>
+                    <div>
+                      <div style={{ color: textSecondary, fontSize: 10.5 }}>Multi-Chart Limit</div>
+                      <div style={{ fontWeight: 600 }}>
+                        Up to {snapshot.limits.maxMultiChartPanes} pane{snapshot.limits.maxMultiChartPanes > 1 ? 's' : ''}
+                      </div>
+                    </div>
+                    <div>
+                      <div style={{ color: textSecondary, fontSize: 10.5 }}>Offline Grace</div>
+                      <div style={{ fontWeight: 600 }}>
+                        {snapshot.signedLease ? '72h Signed Lease Ready' : 'Online Verify'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <form
+                  onSubmit={(e) => void handleRedeem(e)}
+                  style={{
+                    padding: 14,
+                    borderRadius: 10,
+                    background: surfaceBg,
+                    border: `1px solid ${borderCol}`,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: 11, fontWeight: 700, color: textSecondary, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                      Redeem License Key
+                    </div>
+                    <div style={{ fontSize: 11.5, color: textSecondary, marginTop: 4 }}>
+                      Have an activation key from Insiderview or an authorized reseller? Paste it below to unlock immediately across Desktop, Web &amp; Mobile.
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <input
+                      type="text"
+                      data-testid="license-key-input"
+                      value={keyInput}
+                      onChange={(e) => setKeyInput(formatLicenseKeyDraft(e.target.value))}
+                      placeholder="INSV-PRO-XXXX-XXXX-XXXX"
+                      spellCheck={false}
+                      autoComplete="off"
+                      style={{
+                        flex: 1,
+                        height: 36,
+                        padding: '0 10px',
+                        borderRadius: 6,
+                        border: `1px solid ${borderCol}`,
+                        background: panelBg,
+                        color: textPrimary,
+                        fontSize: 12.5,
+                        fontFamily: 'var(--font-mono, monospace)',
+                        letterSpacing: '0.04em',
+                      }}
+                    />
+                    <button
+                      type="submit"
+                      data-testid="license-redeem-submit-btn"
+                      disabled={busyAction === 'redeem' || !keyInput.trim()}
+                      style={{
+                        height: 36,
+                        padding: '0 14px',
+                        borderRadius: 6,
+                        border: 'none',
+                        background: '#2962FF',
+                        color: '#FFFFFF',
+                        fontSize: 12,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        opacity: busyAction === 'redeem' || !keyInput.trim() ? 0.55 : 1,
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {busyAction === 'redeem' ? 'Activating…' : 'Redeem Key'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+
+              {/* 4-Tier Commercial Comparison Cards */}
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(185px, 1fr))',
+                  gap: 10,
+                }}
+              >
+                {LICENSE_TIER_CATALOG.map((tierCard) => {
+                  const isCurrent = snapshot.effectiveTier === tierCard.tier;
+                  return (
+                    <div
+                      key={tierCard.tier}
+                      data-testid={`license-tier-card-${tierCard.tier}`}
+                      style={{
+                        padding: 12,
+                        borderRadius: 10,
+                        background: surfaceBg,
+                        border: isCurrent
+                          ? `1.5px solid ${tierCard.accentColor}`
+                          : `1px solid ${borderCol}`,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                        <span style={{ fontSize: 13, fontWeight: 700, color: tierCard.accentColor }}>
+                          {tierCard.label}
+                        </span>
+                        {isCurrent && (
+                          <span
+                            style={{
+                              fontSize: 9.5,
+                              fontWeight: 700,
+                              padding: '2px 6px',
+                              borderRadius: 999,
+                              background: tierCard.badgeBg,
+                              color: tierCard.accentColor,
+                            }}
+                          >
+                            ACTIVE
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: 11, color: textSecondary, lineHeight: 1.4 }}>
+                        {tierCard.tagline}
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 2 }}>
+                        {tierCard.highlights.map((hl) => (
+                          <div
+                            key={hl}
+                            style={{ display: 'flex', alignItems: 'flex-start', gap: 6, fontSize: 11 }}
+                          >
+                            <Check
+                              size={12}
+                              color={tierCard.accentColor}
+                              style={{ marginTop: 2, flexShrink: 0 }}
+                            />
+                            <span>{hl}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+
+          {/* TAB 2: ACTIVE DEVICE SEATS */}
+          {activeTab === 'devices' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ fontSize: 12, color: textSecondary }}>
+                Your <strong>{activeTierMeta.label}</strong> license allows up to{' '}
+                <strong>{snapshot.maxDevices}</strong> concurrent active device seat
+                {snapshot.maxDevices > 1 ? 's' : ''}. Deactivating an old device immediately frees its seat.
+              </div>
+              {snapshot.devices.length === 0 ? (
+                <div
+                  style={{
+                    padding: 20,
+                    borderRadius: 10,
+                    background: surfaceBg,
+                    border: `1px solid ${borderCol}`,
+                    textAlign: 'center',
+                    fontSize: 12,
+                    color: textSecondary,
+                  }}
+                >
+                  No bound device seats synced yet. Click Refresh above after signing into Cloud Sync.
+                </div>
+              ) : (
+                snapshot.devices.map((dev) => {
+                  const Icon =
+                    dev.platform === 'android' || dev.platform === 'ios'
+                      ? Smartphone
+                      : dev.platform === 'web'
+                        ? Globe
+                        : Laptop;
+                  return (
+                    <div
+                      key={dev.deviceId}
+                      data-testid={`license-device-row-${dev.deviceId}`}
+                      style={{
+                        padding: '10px 12px',
+                        borderRadius: 8,
+                        background: surfaceBg,
+                        border: `1px solid ${dev.isCurrentDevice ? 'rgba(41, 98, 255, 0.45)' : borderCol}`,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                        <Icon size={16} color={dev.isCurrentDevice ? '#3B82F6' : textSecondary} />
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 12.5, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <span>{dev.deviceLabel}</span>
+                            {dev.isCurrentDevice && (
+                              <span
+                                style={{
+                                  fontSize: 9.5,
+                                  padding: '1px 6px',
+                                  borderRadius: 999,
+                                  background: 'rgba(41, 98, 255, 0.18)',
+                                  color: '#60A5FA',
+                                }}
+                              >
+                                THIS DEVICE
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ fontSize: 11, color: textSecondary }}>
+                            Last active: {formatRelativeSeen(dev.lastHeartbeatAtMs)} · ID: {dev.deviceId.slice(0, 18)}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid={`license-revoke-device-${dev.deviceId}`}
+                        disabled={busyAction === `revoke:${dev.deviceId}`}
+                        onClick={() => void handleRevokeDevice(dev.deviceId)}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                          padding: '5px 10px',
+                          borderRadius: 6,
+                          border: '1px solid rgba(239, 68, 68, 0.4)',
+                          background: 'rgba(239, 68, 68, 0.1)',
+                          color: isLight ? '#B91C1C' : '#FCA5A5',
+                          fontSize: 11,
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <Trash2 size={12} />
+                        <span>Deactivate</span>
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+
+          {/* TAB 3: ADMIN KEY STUDIO */}
+          {activeTab === 'admin' && snapshot.isAdmin && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
+                  gap: 12,
+                }}
+              >
+                {/* Bulk Key Generator */}
+                <form
+                  onSubmit={(e) => void handleGenerateKeys(e)}
+                  style={{
+                    padding: 14,
+                    borderRadius: 10,
+                    background: surfaceBg,
+                    border: `1px solid ${borderCol}`,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 10,
+                  }}
+                >
+                  <div style={{ fontSize: 12.5, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <KeyRound size={14} color="#3B82F6" />
+                    <span>Bulk License Key Generator</span>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                    <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11 }}>
+                      <span style={{ color: textSecondary }}>Tier</span>
+                      <select
+                        data-testid="admin-gen-tier-select"
+                        value={genTier}
+                        onChange={(e) => setGenTier(e.target.value as Exclude<LicenseTier, 'FREE'>)}
+                        style={{
+                          height: 32,
+                          borderRadius: 6,
+                          border: `1px solid ${borderCol}`,
+                          background: panelBg,
+                          color: textPrimary,
+                          padding: '0 8px',
+                          fontSize: 12,
+                        }}
+                      >
+                        <option value="PRO">PRO (2 Devices)</option>
+                        <option value="INSTITUTIONAL">INSTITUTIONAL (3 Devices)</option>
+                        <option value="LIFETIME">LIFETIME (Never Expires)</option>
+                      </select>
+                    </label>
+                    <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11 }}>
+                      <span style={{ color: textSecondary }}>Duration</span>
+                      <select
+                        data-testid="admin-gen-duration-select"
+                        value={genTier === 'LIFETIME' ? 0 : genDurationDays}
+                        disabled={genTier === 'LIFETIME'}
+                        onChange={(e) => setGenDurationDays(Number(e.target.value))}
+                        style={{
+                          height: 32,
+                          borderRadius: 6,
+                          border: `1px solid ${borderCol}`,
+                          background: panelBg,
+                          color: textPrimary,
+                          padding: '0 8px',
+                          fontSize: 12,
+                        }}
+                      >
+                        {genTier === 'LIFETIME' ? (
+                          <option value={0}>Perpetual</option>
+                        ) : (
+                          <>
+                            <option value={7}>7 Days (Trial)</option>
+                            <option value={30}>30 Days (Monthly)</option>
+                            <option value={90}>90 Days (Quarterly)</option>
+                            <option value={365}>365 Days (Annual)</option>
+                          </>
+                        )}
+                      </select>
+                    </label>
+                    <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11 }}>
+                      <span style={{ color: textSecondary }}>Quantity (1–50)</span>
+                      <input
+                        type="number"
+                        data-testid="admin-gen-count-input"
+                        min={1}
+                        max={50}
+                        value={genCount}
+                        onChange={(e) => setGenCount(Math.max(1, Math.min(50, Number(e.target.value) || 1)))}
+                        style={{
+                          height: 32,
+                          borderRadius: 6,
+                          border: `1px solid ${borderCol}`,
+                          background: panelBg,
+                          color: textPrimary,
+                          padding: '0 8px',
+                          fontSize: 12,
+                        }}
+                      />
+                    </label>
+                    <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11 }}>
+                      <span style={{ color: textSecondary }}>Batch Tag</span>
+                      <input
+                        type="text"
+                        data-testid="admin-gen-batch-input"
+                        value={genBatchLabel}
+                        onChange={(e) => setGenBatchLabel(e.target.value)}
+                        placeholder="e.g. Launch-Jan2027"
+                        style={{
+                          height: 32,
+                          borderRadius: 6,
+                          border: `1px solid ${borderCol}`,
+                          background: panelBg,
+                          color: textPrimary,
+                          padding: '0 8px',
+                          fontSize: 12,
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <button
+                    type="submit"
+                    data-testid="admin-gen-submit-btn"
+                    disabled={busyAction === 'admin_generate'}
+                    style={{
+                      height: 34,
+                      borderRadius: 6,
+                      border: 'none',
+                      background: '#2962FF',
+                      color: '#FFFFFF',
+                      fontSize: 12,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {busyAction === 'admin_generate' ? 'Generating…' : `Generate ${genCount} ${genTier} Key(s)`}
+                  </button>
+                </form>
+
+                {/* Direct User Plan Grant */}
+                <form
+                  onSubmit={(e) => void handleAdminGrant(e)}
+                  style={{
+                    padding: 14,
+                    borderRadius: 10,
+                    background: surfaceBg,
+                    border: `1px solid ${borderCol}`,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 10,
+                  }}
+                >
+                  <div style={{ fontSize: 12.5, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <UserPlus size={14} color="#10B981" />
+                    <span>Direct Account Grant (by Email)</span>
+                  </div>
+                  <input
+                    type="email"
+                    data-testid="admin-grant-email-input"
+                    value={grantEmail}
+                    onChange={(e) => setGrantEmail(e.target.value)}
+                    placeholder="customer@example.com"
+                    style={{
+                      height: 32,
+                      borderRadius: 6,
+                      border: `1px solid ${borderCol}`,
+                      background: panelBg,
+                      color: textPrimary,
+                      padding: '0 8px',
+                      fontSize: 12,
+                    }}
+                  />
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                    <select
+                      data-testid="admin-grant-tier-select"
+                      value={grantTier}
+                      onChange={(e) => setGrantTier(e.target.value as LicenseTier)}
+                      style={{
+                        height: 32,
+                        borderRadius: 6,
+                        border: `1px solid ${borderCol}`,
+                        background: panelBg,
+                        color: textPrimary,
+                        padding: '0 8px',
+                        fontSize: 12,
+                      }}
+                    >
+                      <option value="FREE">FREE</option>
+                      <option value="PRO">PRO</option>
+                      <option value="INSTITUTIONAL">INSTITUTIONAL</option>
+                      <option value="LIFETIME">LIFETIME</option>
+                    </select>
+                    <input
+                      type="number"
+                      min={1}
+                      max={3650}
+                      disabled={grantTier === 'FREE' || grantTier === 'LIFETIME'}
+                      value={grantTier === 'FREE' || grantTier === 'LIFETIME' ? '' : grantDays}
+                      placeholder={grantTier === 'LIFETIME' ? 'Never expires' : 'Days'}
+                      onChange={(e) => setGrantDays(Math.max(1, Number(e.target.value) || 30))}
+                      style={{
+                        height: 32,
+                        borderRadius: 6,
+                        border: `1px solid ${borderCol}`,
+                        background: panelBg,
+                        color: textPrimary,
+                        padding: '0 8px',
+                        fontSize: 12,
+                      }}
+                    />
+                  </div>
+                  <input
+                    type="text"
+                    value={grantNotes}
+                    onChange={(e) => setGrantNotes(e.target.value)}
+                    placeholder="Order ID / UPI Ref / Support note (optional)"
+                    style={{
+                      height: 32,
+                      borderRadius: 6,
+                      border: `1px solid ${borderCol}`,
+                      background: panelBg,
+                      color: textPrimary,
+                      padding: '0 8px',
+                      fontSize: 12,
+                    }}
+                  />
+                  <button
+                    type="submit"
+                    data-testid="admin-grant-submit-btn"
+                    disabled={busyAction === 'admin_grant'}
+                    style={{
+                      height: 34,
+                      borderRadius: 6,
+                      border: 'none',
+                      background: '#089981',
+                      color: '#FFFFFF',
+                      fontSize: 12,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {busyAction === 'admin_grant' ? 'Updating…' : 'Grant / Update Account Plan'}
+                  </button>
+                </form>
+              </div>
+
+              {/* Newly Generated One-Time Keys Output */}
+              {generatedKeys.length > 0 && (
+                <div
+                  data-testid="admin-generated-keys-box"
+                  style={{
+                    padding: 12,
+                    borderRadius: 10,
+                    background: isLight ? 'rgba(16, 185, 129, 0.08)' : 'rgba(16, 185, 129, 0.1)',
+                    border: '1px solid rgba(16, 185, 129, 0.4)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                    <div style={{ fontSize: 12, fontWeight: 700 }}>
+                      Generated Keys (Shown Once — Copy or Export CSV Now!)
+                    </div>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        type="button"
+                        data-testid="admin-copy-keys-btn"
+                        onClick={() => void handleCopyGeneratedKeys()}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                          padding: '4px 10px',
+                          borderRadius: 6,
+                          border: `1px solid ${borderCol}`,
+                          background: panelBg,
+                          color: textPrimary,
+                          fontSize: 11,
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {copiedAll ? <Check size={12} color="#10B981" /> : <Copy size={12} />}
+                        <span>{copiedAll ? 'Copied!' : 'Copy All'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="admin-export-csv-btn"
+                        onClick={handleDownloadCsv}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                          padding: '4px 10px',
+                          borderRadius: 6,
+                          border: `1px solid ${borderCol}`,
+                          background: panelBg,
+                          color: textPrimary,
+                          fontSize: 11,
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <Download size={12} />
+                        <span>Export CSV</span>
+                      </button>
+                    </div>
+                  </div>
+                  <textarea
+                    readOnly
+                    rows={Math.min(6, generatedKeys.length + 1)}
+                    value={generatedKeys.map((k) => k.key).join('\n')}
+                    style={{
+                      width: '100%',
+                      padding: 8,
+                      borderRadius: 6,
+                      border: `1px solid ${borderCol}`,
+                      background: panelBg,
+                      color: textPrimary,
+                      fontFamily: 'var(--font-mono, monospace)',
+                      fontSize: 12,
+                      resize: 'vertical',
+                    }}
+                  />
+                </div>
+              )}
+
+              {/* Issued Keys Audit Table */}
+              <div
+                style={{
+                  padding: 12,
+                  borderRadius: 10,
+                  background: surfaceBg,
+                  border: `1px solid ${borderCol}`,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                  <div style={{ fontSize: 12, fontWeight: 700 }}>
+                    Issued Keys ({adminSummary.total} total · {adminSummary.unused} unused · {adminSummary.redeemed} redeemed)
+                  </div>
+                  <select
+                    value={adminStatusFilter}
+                    onChange={(e) => setAdminStatusFilter(e.target.value)}
+                    style={{
+                      height: 28,
+                      borderRadius: 6,
+                      border: `1px solid ${borderCol}`,
+                      background: panelBg,
+                      color: textPrimary,
+                      padding: '0 8px',
+                      fontSize: 11,
+                    }}
+                  >
+                    <option value="ALL">All Statuses</option>
+                    <option value="UNUSED">Unused</option>
+                    <option value="REDEEMED">Redeemed</option>
+                    <option value="REVOKED">Revoked</option>
+                  </select>
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    flexWrap: 'wrap',
+                    padding: '6px 8px',
+                    borderRadius: 6,
+                    background: panelBg,
+                    border: `1px solid ${borderCol}`,
+                  }}
+                >
+                  <label
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      fontSize: 11,
+                      color: textPrimary,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      data-testid="admin-revoke-downgrade-checkbox"
+                      checked={revokeAlsoDowngrade}
+                      onChange={(e) => setRevokeAlsoDowngrade(e.target.checked)}
+                    />
+                    <span>Also downgrade redeemed holder to FREE on revoke</span>
+                  </label>
+                  <input
+                    type="text"
+                    data-testid="admin-revoke-reason-input"
+                    value={revokeReasonInput}
+                    onChange={(e) => setRevokeReasonInput(e.target.value)}
+                    placeholder="Optional revoke reason (e.g. Refund / Chargeback)"
+                    style={{
+                      flex: 1,
+                      minWidth: 200,
+                      height: 26,
+                      borderRadius: 5,
+                      border: `1px solid ${borderCol}`,
+                      background: surfaceBg,
+                      color: textPrimary,
+                      padding: '0 8px',
+                      fontSize: 11,
+                    }}
+                  />
+                </div>
+
+                <div style={{ maxHeight: 200, overflowY: 'auto' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
+                    <thead>
+                      <tr style={{ textAlign: 'left', color: textSecondary, borderBottom: `1px solid ${borderCol}` }}>
+                        <th style={{ padding: '5px 6px' }}>Key</th>
+                        <th style={{ padding: '5px 6px' }}>Tier</th>
+                        <th style={{ padding: '5px 6px' }}>Status</th>
+                        <th style={{ padding: '5px 6px' }}>Batch / Redeemed By</th>
+                        <th style={{ padding: '5px 6px', textAlign: 'right' }}>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {adminKeys.map((k) => (
+                        <tr key={k.id} style={{ borderBottom: `1px solid ${borderCol}` }}>
+                          <td style={{ padding: '6px', fontFamily: 'var(--font-mono, monospace)' }}>
+                            {k.keyPrefix}
+                          </td>
+                          <td style={{ padding: '6px', fontWeight: 700 }}>
+                            {k.tier}
+                            {k.durationDays ? ` (${k.durationDays}d)` : ''}
+                          </td>
+                          <td style={{ padding: '6px' }}>{k.status}</td>
+                          <td style={{ padding: '6px', color: textSecondary }}>
+                            {k.redeemedByEmail || k.batchLabel || '—'}
+                          </td>
+                          <td style={{ padding: '6px', textAlign: 'right' }}>
+                            {k.status !== 'REVOKED' && (
+                              <button
+                                type="button"
+                                data-testid={`admin-revoke-key-${k.id}`}
+                                disabled={busyAction === `admin_revoke:${k.id}`}
+                                onClick={() => void handleAdminRevokeKey(k.id, k.status)}
+                                style={{
+                                  padding: '2px 7px',
+                                  borderRadius: 4,
+                                  border: '1px solid rgba(239, 68, 68, 0.4)',
+                                  background: 'rgba(239, 68, 68, 0.1)',
+                                  color: isLight ? '#B91C1C' : '#FCA5A5',
+                                  fontSize: 10.5,
+                                  fontWeight: 600,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                Revoke
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                      {adminKeys.length === 0 && (
+                        <tr>
+                          <td colSpan={5} style={{ padding: 14, textAlign: 'center', color: textSecondary }}>
+                            No keys found for this filter.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

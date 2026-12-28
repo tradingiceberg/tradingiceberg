@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Crown,
   EyeOff,
   FileText,
   Fingerprint,
@@ -52,6 +53,8 @@ import {
   type MobilePositionLiveValuation,
 } from '../services/trading/MobilePaperBrokerEngine';
 import { APP_VERSION } from '../utils/appVersion';
+import { useLicenseSnapshot } from '../services/licenseManager';
+import { LICENSE_TIER_CATALOG } from '../services/licensePolicy';
 import type { MobileUpdateCheckResult } from './mobileAppUpdater';
 import type { MobileSymbolEntry, WatchlistQuoteItem } from './mobileMarketFeed';
 import {
@@ -2542,6 +2545,7 @@ export const MobileMenuScreen: React.FC<{
   onSensitiveModalChange?: (open: boolean) => void;
   autoOpenBrokerHub?: boolean;
   onBrokerHubAutoOpened?: () => void;
+  onOpenLicenseModal?: () => void;
 }> = memo(({
   palette: P,
   cloudState,
@@ -2584,7 +2588,11 @@ export const MobileMenuScreen: React.FC<{
   onSensitiveModalChange,
   autoOpenBrokerHub = false,
   onBrokerHubAutoOpened,
+  onOpenLicenseModal,
 }) => {
+  const licenseSnap = useLicenseSnapshot();
+  const licenseTierMeta =
+    LICENSE_TIER_CATALOG.find((t) => t.tier === licenseSnap.effectiveTier) ?? LICENSE_TIER_CATALOG[0];
   const workerUrl = (cloudState.serverUrl || DEFAULT_CLOUD_SYNC_URL).trim();
   const [brokerConnections, setBrokerConnections] = useState<UserBrokerConnectionItem[]>([]);
   const [cloudPushStatus, setCloudPushStatus] = useState<CloudPushStatusResult | null>(null);
@@ -2909,6 +2917,53 @@ export const MobileMenuScreen: React.FC<{
             </span>
           )}
         </div>
+
+        {onOpenLicenseModal && (
+          <button
+            type="button"
+            data-testid="mobile-menu-open-license-btn"
+            onClick={onOpenLicenseModal}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              padding: '10px 12px',
+              borderRadius: 10,
+              backgroundColor: licenseTierMeta.badgeBg,
+              border: `1px solid ${licenseTierMeta.accentColor}`,
+              color: P.textStrong,
+              cursor: 'pointer',
+              textAlign: 'left',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+              <Crown size={16} color={licenseTierMeta.accentColor} style={{ flexShrink: 0 }} />
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 12.5, fontWeight: 700 }}>
+                  License &amp; Plan · {licenseTierMeta.label}
+                </div>
+                <div style={{ fontSize: 10.5, color: P.muted }}>
+                  {licenseSnap.activeDevicesCount}/{licenseSnap.maxDevices} active device seats · Tap to redeem key
+                </div>
+              </div>
+            </div>
+            <span
+              data-testid="mobile-menu-license-tier-badge"
+              style={{
+                fontSize: 10,
+                fontWeight: 800,
+                padding: '2px 8px',
+                borderRadius: 999,
+                backgroundColor: P.surface,
+                color: licenseTierMeta.accentColor,
+                flexShrink: 0,
+              }}
+            >
+              {licenseTierMeta.shortLabel}
+            </span>
+          </button>
+        )}
       </div>
 
       {/* 2. App Update Alert Banner (Only when a newer version is ready) */}

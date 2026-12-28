@@ -413,6 +413,10 @@ export interface AppState {
   isExnessSettingsModalOpen: boolean;
   isFyersSettingsModalOpen: boolean;
   setFyersSettingsModalOpen: (open: boolean) => void;
+  isLicenseModalOpen: boolean;
+  licenseModalFeatureHint: import('../services/licensePolicy').LicenseFeatureId | null;
+  openLicenseModal: (featureHint?: import('../services/licensePolicy').LicenseFeatureId | null) => void;
+  closeLicenseModal: () => void;
   isUpdateModalOpen: boolean;
   setUpdateModalOpen: (open: boolean) => void;
   updaterState: AppUpdaterState | null;

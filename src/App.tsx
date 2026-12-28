@@ -8,6 +8,9 @@ import { lazyWithRetry } from './utils/lazyWithRetry';
 import { backendClient } from './services/backend-client';
 import { setDesktopBrokerAuthSnapshot, subscribeByoAuthPolicy } from './services/byoFeedPolicy';
 import { sharedCloudBrokerSyncManager } from './services/trading/cloudBrokerSyncManager';
+import { sharedCloudSyncClient } from './services/cloudSyncClient';
+import { sharedLicenseManager } from './services/licenseManager';
+import { enforceLicenseEntitlementsOnWorkspace } from './services/licenseWorkspaceGuard';
 import { isSimulationModeActive } from './services/simulationFeedEngine';
 import { historicalDataManager } from './services/historical-data-manager';
 import { rendererFrameCapController } from './utils/frameRateLimiter';
@@ -36,6 +39,7 @@ const CreateAlertDialog = lazyWithRetry(() => import('./components/alerts/Create
 const TriggeredAlertModal = lazyWithRetry(() => import('./components/alerts/TriggeredAlertModal').then((module) => ({ default: module.TriggeredAlertModal })), { name: 'TriggeredAlertModal' });
 const FyersSettingsModal = lazyWithRetry(() => import('./components/settings/FyersSettingsModal').then((module) => ({ default: module.FyersSettingsModal })), { name: 'FyersSettingsModal' });
 const ExnessSettingsModal = lazyWithRetry(() => import('./components/settings/ExnessSettingsModal').then((module) => ({ default: module.ExnessSettingsModal })), { name: 'ExnessSettingsModal' });
+const LicenseManagerModal = lazyWithRetry(() => import('./components/settings/LicenseManagerModal').then((module) => ({ default: module.LicenseManagerModal })), { name: 'LicenseManagerModal' });
 const AppUpdateModal = lazyWithRetry(() => import('./components/settings/AppUpdateModal').then((module) => ({ default: module.AppUpdateModal })), { name: 'AppUpdateModal' });
 const AboutModal = lazyWithRetry(() => import('./components/help/AboutModal').then((module) => ({ default: module.AboutModal })), { name: 'AboutModal' });
 const UserManualModal = lazyWithRetry(() => import('./components/help/UserManualModal').then((module) => ({ default: module.UserManualModal })), { name: 'UserManualModal' });
@@ -362,6 +366,7 @@ const AppContent: React.FC = () => {
   );
   const isExnessSettingsModalOpen = useAppStore((s) => s.isExnessSettingsModalOpen);
   const isFyersSettingsModalOpen = useAppStore((s) => s.isFyersSettingsModalOpen);
+  const isLicenseModalOpen = useAppStore((s) => s.isLicenseModalOpen);
   const isUpdateModalOpen = useAppStore((s) => s.isUpdateModalOpen);
   const isAboutModalOpen = useAppStore((s) => s.isAboutModalOpen);
   const isUserManualModalOpen = useAppStore((s) => s.isUserManualModalOpen);
@@ -512,6 +517,47 @@ const AppContent: React.FC = () => {
 
   const providerConfigVersion = useAppStore((s) => s.providerConfigVersion);
   const tradingBrokerVaultVersion = useAppStore((s) => s.tradingBrokerVaultVersion);
+
+  // Commercial Hybrid Licensing lifecycle (decoupled from broker-config bumps)
+  useEffect(() => {
+    if (authState !== 'AUTHENTICATED') {
+      sharedLicenseManager.reset();
+      return;
+    }
+    const isTestEnv =
+      typeof process !== 'undefined' &&
+      (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test');
+    if (isTestEnv) return;
+
+    const cs = sharedCloudSyncClient.getState();
+    const cloudUserId = cs.user?.id || '';
+    if (cloudUserId && sharedLicenseManager.getSnapshot().syncedAtMs === 0) {
+      sharedLicenseManager.restoreOfflineLeaseIfValid(cloudUserId);
+    }
+    const unsubLicense = sharedLicenseManager.subscribe((snap) => {
+      if (snap.syncedAtMs > 0 || !sharedCloudSyncClient.hasActiveSession()) {
+        enforceLicenseEntitlementsOnWorkspace();
+      }
+    });
+    if (!sharedCloudSyncClient.hasActiveSession()) {
+      enforceLicenseEntitlementsOnWorkspace();
+    }
+    void sharedLicenseManager.refreshAndBindDevice();
+    sharedLicenseManager.startAutoHeartbeat();
+
+    const handleOnline = () => {
+      void sharedLicenseManager.refreshAndBindDevice();
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', handleOnline);
+    }
+    return () => {
+      unsubLicense();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', handleOnline);
+      }
+    };
+  }, [authState]);
 
   // Hydrate Desktop Electron + Cloud personal broker connection state into BYO Feed Policy
   useEffect(() => {
@@ -1917,6 +1963,13 @@ const AppContent: React.FC = () => {
           <PanelErrorBoundary panelName="FYERS Settings" variant="modal" onDismiss={() => useAppStore.getState().setFyersSettingsModalOpen(false)}>
             <Suspense fallback={null}>
               <FyersSettingsModal />
+            </Suspense>
+          </PanelErrorBoundary>
+        )}
+        {isLicenseModalOpen && (
+          <PanelErrorBoundary panelName="License Manager" variant="modal" onDismiss={() => useAppStore.getState().closeLicenseModal()}>
+            <Suspense fallback={null}>
+              <LicenseManagerModal />
             </Suspense>
           </PanelErrorBoundary>
         )}

@@ -376,16 +376,16 @@ export async function revokeRefreshTokenByPossession(
   env: WorkerEnv,
   rawRefreshToken: string,
   nowMs = Date.now(),
-): Promise<{ revoked: boolean; userId: string | null }> {
+): Promise<{ revoked: boolean; userId: string | null; deviceId: string | null }> {
   const clean = String(rawRefreshToken || '').trim();
-  if (!clean.startsWith('ivrt_') || clean.length < 24) return { revoked: false, userId: null };
+  if (!clean.startsWith('ivrt_') || clean.length < 24) return { revoked: false, userId: null, deviceId: null };
   await ensureSecuritySchema(env);
   const hash = await sha256Hex(clean);
   const row = await env.DB.prepare(
-    `SELECT user_id FROM user_refresh_tokens WHERE token_hash = ? LIMIT 1`,
+    `SELECT user_id, device_id FROM user_refresh_tokens WHERE token_hash = ? LIMIT 1`,
   )
     .bind(hash)
-    .first<{ user_id?: string }>();
+    .first<{ user_id?: string; device_id?: string | null }>();
   const res = await env.DB.prepare(
     `UPDATE user_refresh_tokens
      SET revoked_at_ms = ?, revoked_reason = 'logout'
@@ -396,6 +396,7 @@ export async function revokeRefreshTokenByPossession(
   return {
     revoked: Number(res.meta?.changes ?? 0) > 0,
     userId: row?.user_id ? String(row.user_id) : null,
+    deviceId: row?.device_id ? String(row.device_id) : null,
   };
 }
 
@@ -445,6 +446,19 @@ export async function revokeAllUserSessions(
       .run();
   } catch (err) {
     if (!isSchemaUnavailableError(err)) throw err;
+  }
+
+  // Also release all commercial license device seats on emergency sign-out-all
+  try {
+    await env.DB.prepare(
+      `UPDATE license_device_leases
+       SET revoked_at_ms = ?
+       WHERE user_id = ? AND revoked_at_ms IS NULL`,
+    )
+      .bind(nowMs, userId)
+      .run();
+  } catch {
+    // Best-effort seat release (minimal mocks may not have license_device_leases)
   }
 
   // Revoke all registered FCM push tokens for this user so lost/revoked devices stop receiving private alerts

@@ -58,6 +58,7 @@ import {
   isSimulationModeActive,
   subscribeSimulationMode,
 } from '../../services/simulationFeedEngine';
+import { sharedLicenseManager } from '../../services/licenseManager';
 import { exitSimulationMode } from '../../services/simulationModeController';
 
 interface TimeframeGroupDef {
@@ -1378,7 +1379,13 @@ export const TopToolbar: React.FC = () => {
                 className={`tf-btn quick icon-only tv-chart-type-btn ${activeChartType === ct.id ? 'active' : ''}`}
                 title={`${ct.label} (Favorite)`}
                 aria-label={ct.label}
-                onClick={() => setActiveChartType(ct.id)}
+                onClick={() => {
+                  if (ct.id === 'footprint' && !sharedLicenseManager.checkFeatureAccess('footprint').allowed) {
+                    useAppStore.getState().openLicenseModal('footprint');
+                    return;
+                  }
+                  setActiveChartType(ct.id);
+                }}
               >
                 <ChartTypeIcon type={ct.id} size={26} />
               </button>
@@ -1440,6 +1447,11 @@ export const TopToolbar: React.FC = () => {
                       className="menu-option-main"
                       data-testid={`chart-type-menu-option-${ct.id}`}
                       onClick={() => {
+                        if (ct.id === 'footprint' && !sharedLicenseManager.checkFeatureAccess('footprint').allowed) {
+                          setOpenMenu(null);
+                          useAppStore.getState().openLicenseModal('footprint');
+                          return;
+                        }
                         setActiveChartType(ct.id);
                         setOpenMenu(null);
                       }}
@@ -1844,6 +1856,10 @@ export const TopToolbar: React.FC = () => {
             if (isReplayActive) {
               exitReplay();
             } else {
+              if (!sharedLicenseManager.checkFeatureAccess('barReplay').allowed) {
+                useAppStore.getState().openLicenseModal('barReplay');
+                return;
+              }
               startReplaySelect();
             }
           }}
@@ -1984,6 +2000,12 @@ export const TopToolbar: React.FC = () => {
                     data-testid={`layout-btn-${opt.id}`}
                     className={`multichart-layout-option ${isSelected ? 'active' : ''}`}
                     onClick={() => {
+                      const mcAccess = sharedLicenseManager.checkMultiChartLayoutAccess(opt.id);
+                      if (!mcAccess.allowed) {
+                        setOpenMenu(null);
+                        useAppStore.getState().openLicenseModal('multiChart');
+                        return;
+                      }
                       setMultiChartLayout(opt.id);
                       setOpenMenu(null);
                     }}

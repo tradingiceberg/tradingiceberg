@@ -16,6 +16,7 @@ import { sharedCTraderChartStream } from './ctrader/ctraderChartStream';
 import { historicalDataManager } from './historical-data-manager';
 import { sharedIndianCloudChartStream } from './indian/indianCloudChartStream';
 import { liveMarketBus } from './live-market-bus';
+import { enforceLicenseEntitlementsOnWorkspace } from './licenseWorkspaceGuard';
 import { sharedMt5ChartStream } from './mt5/mt5ChartStream';
 import {
   isSimulationModeActive,
@@ -91,6 +92,8 @@ export function exitSimulationMode(): void {
     streamChannel: null,
     streamError: null,
   });
+  // Disable any Pro/Institutional tools previewed in Simulation Mode if current live tier doesn't authorize them
+  enforceLicenseEntitlementsOnWorkspace();
   store.bumpProviderConfigVersion();
 }
 

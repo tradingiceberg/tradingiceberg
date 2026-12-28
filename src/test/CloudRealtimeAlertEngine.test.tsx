@@ -168,6 +168,20 @@ function createAlertEngineMockDb() {
           if (q.includes('FROM user_alert_channels WHERE user_id = ?')) {
             return (channels.get(String(args[0])) as T | undefined) ?? null;
           }
+          if (q.includes('FROM user_licenses WHERE user_id = ?')) {
+            return {
+              user_id: String(args[0]),
+              tier: 'PRO',
+              status: 'ACTIVE',
+              source: 'LICENSE_KEY',
+              max_devices: 2,
+              started_at_ms: 1,
+              expires_at_ms: null,
+              last_key_id: null,
+              notes: 'Test PRO account',
+              updated_at_ms: 1,
+            } as T;
+          }
           if (q.includes('FROM users WHERE id = ?')) {
             return { email: `${args[0]}@insiderview.in` } as T;
           }
@@ -614,6 +628,7 @@ describe('24/7 Cloud Real-Time Alert Engine (Per-User SQLite DO + Multi-Channel 
       DB: db,
       JWT_SECRET: 'route-test-jwt-secret-2026',
       VAULT_MASTER_KEY: 'route-test-vmk-2026',
+      ADMIN_USER_EMAILS: 'u@test.com',
       USER_ALERT_ENGINE: {
         getByName: () => ({
           fetch: async () => Response.json({ ok: true }),
@@ -875,6 +890,7 @@ describe('24/7 Cloud Real-Time Alert Engine (Per-User SQLite DO + Multi-Channel 
     });
     const cronEnv: WorkerEnv = {
       ...env,
+      ADMIN_USER_EMAILS: 'c@test.com',
       USER_ALERT_ENGINE: {
         getByName: () => ({
           fetch: async () => Response.json({ ok: true }),

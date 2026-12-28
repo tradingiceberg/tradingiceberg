@@ -6,6 +6,7 @@ import {
   Check,
   ChevronRight,
   Copy,
+  Crown,
   Download,
   Globe,
   Info,
@@ -20,6 +21,8 @@ import {
   User as UserIcon,
 } from 'lucide-react';
 import { backendClient } from '../../services/backend-client';
+import { useLicenseSnapshot } from '../../services/licenseManager';
+import { LICENSE_TIER_CATALOG } from '../../services/licensePolicy';
 import { useAppStore } from '../../store/useAppStore';
 import type { AppThemeId } from '../../types/market';
 import { triggerChartScreenshotAction } from '../../utils/chart-screenshot';
@@ -51,6 +54,14 @@ export const UserProfileMenu: React.FC = () => {
   const setWorkspaceLayout = useAppStore((s) => s.setWorkspaceLayout);
   const setExnessSettingsModalOpen = useAppStore((s) => s.setExnessSettingsModalOpen);
   const setFyersSettingsModalOpen = useAppStore((s) => s.setFyersSettingsModalOpen);
+  const openLicenseModal = useAppStore((s) => s.openLicenseModal);
+  const licenseSnapshot = useLicenseSnapshot();
+  const licenseTier = licenseSnapshot.effectiveTier;
+
+  const activeTierMeta = useMemo(
+    () => LICENSE_TIER_CATALOG.find((t) => t.tier === licenseTier) ?? LICENSE_TIER_CATALOG[0],
+    [licenseTier],
+  );
   const setUpdateModalOpen = useAppStore((s) => s.setUpdateModalOpen);
   const setAboutModalOpen = useAppStore((s) => s.setAboutModalOpen);
   const setUserManualModalOpen = useAppStore((s) => s.setUserManualModalOpen);
@@ -184,7 +195,7 @@ export const UserProfileMenu: React.FC = () => {
             </div>
           )}
 
-          {/* Group 1: Account & Broker Connections */}
+          {/* Group 1: Account, License & Broker Connections */}
           <button
             type="button"
             className="profile-menu-item"
@@ -194,6 +205,33 @@ export const UserProfileMenu: React.FC = () => {
           >
             <UserIcon size={15} color="var(--text-secondary)" />
             <span>Profile / Account</span>
+          </button>
+
+          <button
+            type="button"
+            className="profile-menu-item"
+            data-testid="menu-license-plan-btn"
+            onMouseEnter={() => setActiveSub(null)}
+            onClick={() => {
+              setIsOpen(false);
+              openLicenseModal();
+            }}
+          >
+            <Crown size={15} color={activeTierMeta.accentColor} />
+            <span style={{ flex: 1 }}>License &amp; Plan</span>
+            <span
+              data-testid="menu-license-tier-badge"
+              style={{
+                fontSize: 9.5,
+                fontWeight: 700,
+                padding: '1px 6px',
+                borderRadius: 999,
+                background: activeTierMeta.badgeBg,
+                color: activeTierMeta.accentColor,
+              }}
+            >
+              {activeTierMeta.shortLabel}
+            </span>
           </button>
 
           <div

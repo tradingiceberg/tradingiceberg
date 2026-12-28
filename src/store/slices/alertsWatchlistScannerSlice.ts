@@ -1,5 +1,6 @@
 import { backendClient } from '../../services/backend-client';
 import { sharedCloudSyncClient } from '../../services/cloudSyncClient';
+import { sharedLicenseManager } from '../../services/licenseManager';
 import { getCategoryTabsForExchange } from '../../utils/instrument-discovery';
 import { alertAudioManager } from '../../utils/alert-audio';
 import { resolveExchangeIanaTimezone, toV2TimezoneSelection } from '../../utils/timezones';
@@ -109,8 +110,16 @@ export type AlertsWatchlistScannerSlice = Pick<
 export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet): AlertsWatchlistScannerSlice => ({
   setAppTheme: (appTheme) => set({ appTheme }),
   setRightDockTab: (rightDockTab) =>
-    set({
-      rightDockTab: VALID_RIGHT_DOCK_TABS.has(rightDockTab) ? rightDockTab : 'watchlist',
+    set(() => {
+      if (
+        rightDockTab === 'pulse' &&
+        !sharedLicenseManager.checkFeatureAccess('insiderPulse').allowed
+      ) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'insiderPulse' };
+      }
+      return {
+        rightDockTab: VALID_RIGHT_DOCK_TABS.has(rightDockTab) ? rightDockTab : 'watchlist',
+      };
     }),
   setSelectedExchange: (selectedExchange) =>
     set((prev) => {
@@ -314,7 +323,28 @@ export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet):
     }),
   toggleShowFavoriteBar: () => set((prev) => ({ showFavoriteBar: !prev.showFavoriteBar })),
   setShowFavoriteBar: (showFavoriteBar) => set({ showFavoriteBar }),
-  setActiveDrawingTool: (activeDrawingTool) => set({ activeDrawingTool }),
+  setActiveDrawingTool: (activeDrawingTool) =>
+    set(() => {
+      if (
+        (activeDrawingTool === 'frvp' || activeDrawingTool === 'avp') &&
+        !sharedLicenseManager.checkFeatureAccess('volumeProfile').allowed
+      ) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'volumeProfile' };
+      }
+      if (
+        (activeDrawingTool === 'frdp' || activeDrawingTool === 'adp') &&
+        !sharedLicenseManager.checkFeatureAccess('deltaProfile').allowed
+      ) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'deltaProfile' };
+      }
+      if (
+        activeDrawingTool === 'frvdt' &&
+        !sharedLicenseManager.checkFeatureAccess('marketProfile').allowed
+      ) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'marketProfile' };
+      }
+      return { activeDrawingTool };
+    }),
   toggleDrawModeLocked: () => set((prev) => ({ drawModeLocked: !prev.drawModeLocked })),
   setDrawModeLocked: (drawModeLocked) => set({ drawModeLocked }),
   setActiveSticker: (activeSticker) => set({ activeSticker }),
@@ -482,6 +512,9 @@ export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet):
 
   openOptionChainTab: (underlying, provider) => {
     set((prev) => {
+      if (!sharedLicenseManager.checkFeatureAccess('optionChainPro').allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'optionChainPro' };
+      }
       const activeTab = prev.chartTabs.find((t) => t.id === prev.activeTabId);
       const rawUnd = underlying || prev.optionChainUnderlying || activeTab?.symbol || 'BTC';
       const targetUnderlying = rawUnd.replace(/USDT|USD|B-|_/g, '').toUpperCase() || 'BTC';
@@ -925,6 +958,19 @@ export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet):
       soundType: alertInput.soundType || 'thin',
     };
 
+    if (newAlert.status === 'ACTIVE') {
+      const activeCount = get().alerts.filter((a) => a.status === 'ACTIVE').length;
+      if (!sharedLicenseManager.checkAlertLimit(activeCount).allowed) {
+        set({
+          isCreateAlertModalOpen: false,
+          createAlertTarget: null,
+          isLicenseModalOpen: true,
+          licenseModalFeatureHint: 'cloudAlerts',
+        });
+        return newAlert;
+      }
+    }
+
     set((prev) => {
       const updated = capPriceAlerts([newAlert, ...prev.alerts]);
       pruneAlertEvalBaselines(updated);
@@ -1010,6 +1056,13 @@ export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet):
     alertEvalBaselineMap.delete(id);
     const nowMs = Date.now();
     set((prev) => {
+      const target = prev.alerts.find((a) => a.id === id);
+      if (target && target.status !== 'ACTIVE') {
+        const activeCount = prev.alerts.filter((a) => a.status === 'ACTIVE').length;
+        if (!sharedLicenseManager.checkAlertLimit(activeCount).allowed) {
+          return { isLicenseModalOpen: true, licenseModalFeatureHint: 'cloudAlerts' };
+        }
+      }
       const updated: PriceAlertItem[] = prev.alerts.map((a) => {
         if (a.id !== id) return a;
         const nextStatus: 'ACTIVE' | 'DISABLED' = a.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE';
@@ -1347,6 +1400,12 @@ export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet):
 
   setActiveWorkspace: (activeWorkspace) =>
     set((prev) => {
+      if (
+        activeWorkspace === 'options' &&
+        !sharedLicenseManager.checkFeatureAccess('optionChainPro').allowed
+      ) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'optionChainPro' };
+      }
       if (activeWorkspace === 'options') {
         const activeInst = prev.instruments.find((i) => i.id === prev.selectedInstrumentId);
         const instProv = (activeInst?.dataProvider || '').toUpperCase();

@@ -1,5 +1,7 @@
 import React from 'react';
-import { CheckCircle2, CloudOff, LogOut } from 'lucide-react';
+import { CheckCircle2, CloudOff, Crown, LogOut } from 'lucide-react';
+import { sharedLicenseManager } from '../../services/licenseManager';
+import { LICENSE_TIER_CATALOG } from '../../services/licensePolicy';
 import type { MobileAppViewContext } from './mobileAppViewTypes';
 
 export function renderMobileCloudSyncBody(ctx: MobileAppViewContext): React.ReactNode {
@@ -28,7 +30,12 @@ export function renderMobileCloudSyncBody(ctx: MobileAppViewContext): React.Reac
     handleSignOut,
     handleCloudAuth,
     handleMobileGoogleLogin,
+    setLicenseModalOpen,
+    openLicenseModal,
+    licenseSnapshot,
   } = ctx;
+  const licenseSnap = licenseSnapshot ?? sharedLicenseManager.getSnapshot();
+  const tierMeta = LICENSE_TIER_CATALOG.find((t) => t.tier === licenseSnap.effectiveTier) ?? LICENSE_TIER_CATALOG[0];
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <input
@@ -200,63 +207,108 @@ export function renderMobileCloudSyncBody(ctx: MobileAppViewContext): React.Reac
           </button>
         </form>
       ) : (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 8,
-            padding: '10px 12px',
-            borderRadius: 8,
-            backgroundColor: isLight ? '#ECFDF5' : 'rgba(16, 185, 129, 0.1)',
-            border: `1px solid ${isLight ? '#6EE7B7' : 'rgba(16, 185, 129, 0.35)'}`,
-          }}
-        >
-          <div style={{ fontSize: 12 }}>
-            <div style={{ color: isLight ? '#047857' : '#34D399', fontWeight: 700 }}>{cloudState.user.email}</div>
-            <div style={{ fontSize: 11, color: P.muted }}>
-              {drawings.length} drawings · {indicators.length} indicators · {alerts.length} alerts
+        <>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              padding: '10px 12px',
+              borderRadius: 8,
+              backgroundColor: isLight ? '#ECFDF5' : 'rgba(16, 185, 129, 0.1)',
+              border: `1px solid ${isLight ? '#6EE7B7' : 'rgba(16, 185, 129, 0.35)'}`,
+            }}
+          >
+            <div style={{ fontSize: 12 }}>
+              <div style={{ color: isLight ? '#047857' : '#34D399', fontWeight: 700 }}>{cloudState.user.email}</div>
+              <div style={{ fontSize: 11, color: P.muted }}>
+                {drawings.length} drawings · {indicators.length} indicators · {alerts.length} alerts
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  padding: '5px 9px',
+                  borderRadius: 999,
+                  border: '1px solid rgba(16,185,129,0.4)',
+                  backgroundColor: 'rgba(16,185,129,0.14)',
+                  color: isLight ? '#047857' : '#34D399',
+                  fontSize: 11,
+                  fontWeight: 700,
+                }}
+              >
+                <CheckCircle2 size={12} />
+                Auto-Sync ON
+              </span>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                title="Sign Out"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  padding: '6px 9px',
+                  borderRadius: 6,
+                  border: '1px solid rgba(239,68,68,0.45)',
+                  backgroundColor: 'rgba(239,68,68,0.12)',
+                  color: '#FCA5A5',
+                  fontSize: 11.5,
+                  cursor: 'pointer',
+                }}
+              >
+                <LogOut size={12} />
+              </button>
             </div>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+
+          <button
+            type="button"
+            data-testid="mobile-open-license-btn"
+            onClick={() => (openLicenseModal ? openLicenseModal(null) : setLicenseModalOpen?.(true))}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              padding: '10px 12px',
+              borderRadius: 8,
+              backgroundColor: tierMeta.badgeBg,
+              border: `1px solid ${tierMeta.accentColor}`,
+              color: P.textStrong,
+              cursor: 'pointer',
+              textAlign: 'left',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Crown size={15} color={tierMeta.accentColor} />
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 700 }}>
+                  License: {tierMeta.label}
+                </div>
+                <div style={{ fontSize: 10.5, color: P.muted }}>
+                  {licenseSnap.activeDevicesCount}/{licenseSnap.maxDevices} devices · Tap to redeem key or manage seats
+                </div>
+              </div>
+            </div>
             <span
               style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 4,
-                padding: '5px 9px',
-                borderRadius: 999,
-                border: '1px solid rgba(16,185,129,0.4)',
-                backgroundColor: 'rgba(16,185,129,0.14)',
-                color: isLight ? '#047857' : '#34D399',
-                fontSize: 11,
+                fontSize: 10,
                 fontWeight: 700,
+                padding: '2px 7px',
+                borderRadius: 999,
+                backgroundColor: P.surface,
+                color: tierMeta.accentColor,
               }}
             >
-              <CheckCircle2 size={12} />
-              Auto-Sync ON
+              {tierMeta.shortLabel}
             </span>
-            <button
-              type="button"
-              onClick={handleSignOut}
-              title="Sign Out"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 4,
-                padding: '6px 9px',
-                borderRadius: 6,
-                border: '1px solid rgba(239,68,68,0.45)',
-                backgroundColor: 'rgba(239,68,68,0.12)',
-                color: '#FCA5A5',
-                fontSize: 11.5,
-                cursor: 'pointer',
-              }}
-            >
-              <LogOut size={12} />
-            </button>
-          </div>
-        </div>
+          </button>
+        </>
       )}
 
       {syncMsg && (

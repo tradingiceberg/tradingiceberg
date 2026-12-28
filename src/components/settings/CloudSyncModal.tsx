@@ -43,6 +43,8 @@ import {
   type PaperAccountWallet,
 } from '../../services/trading/DualPaperAccounts';
 import { useAppStore } from '../../store/useAppStore';
+import { sharedLicenseManager } from '../../services/licenseManager';
+import { enforceLicenseEntitlementsOnWorkspace } from '../../services/licenseWorkspaceGuard';
 import { buildQrSvgPath } from '../../utils/qrCodeSvg';
 
 export const WEB_COMPANION_URL = 'https://insiderview-web.pages.dev';
@@ -529,6 +531,12 @@ export function applyMergedCloudSnapshotToDesktopStore(merged: CloudSyncLocalSna
   });
   } finally {
     applyingRemoteCloudSyncDepth = Math.max(0, applyingRemoteCloudSyncDepth - 1);
+  }
+  if (
+    didMutate &&
+    (sharedLicenseManager.getSnapshot().syncedAtMs > 0 || !sharedCloudSyncClient.hasActiveSession())
+  ) {
+    enforceLicenseEntitlementsOnWorkspace();
   }
   return didMutate;
 }

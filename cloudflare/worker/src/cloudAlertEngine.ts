@@ -19,6 +19,7 @@
  */
 
 import { isValidEmail, normalizeEmail } from './auth';
+import { getEffectiveUserEntitlement } from './commercialLicensing';
 import type { FetchLike } from './marketProxy';
 import {
   checkBackgroundAlertHit,
@@ -1430,6 +1431,38 @@ export async function evaluateUserCloudAlerts(
     };
   }
   await ensureCloudAlertEngineSchema(env.DB);
+  // Enforce commercial cloudAlerts entitlement in background DO/cron ticks so expired/revoked plans self-disarm cleanly
+  try {
+    const userRow = await env.DB.prepare('SELECT email FROM users WHERE id = ? LIMIT 1')
+      .bind(userId)
+      .first<{ email?: string }>();
+    const licRow = await env.DB.prepare('SELECT tier, status, expires_at_ms FROM user_licenses WHERE user_id = ? LIMIT 1')
+      .bind(userId)
+      .first<{ tier?: string; status?: string; expires_at_ms?: number | null }>();
+    if (userRow || licRow) {
+      const adminEmails = String(env.ADMIN_USER_EMAILS || '')
+        .split(',')
+        .map((e) => e.trim().toLowerCase())
+        .filter(Boolean);
+      const isAdmin = Boolean(userRow?.email && adminEmails.includes(userRow.email.trim().toLowerCase()));
+      const ent = await getEffectiveUserEntitlement(env, { userId, isAdmin, nowMs });
+      if (!ent.features.cloudAlerts) {
+        return {
+          userId,
+          evaluatedAtMs: nowMs,
+          activeAlerts: 0,
+          checkedPriceAlerts: 0,
+          checkedIndicatorAlerts: 0,
+          triggered: 0,
+          deliveriesSucceeded: 0,
+          nextRecommendedDelayMs: null,
+          triggeredEvents: [],
+        };
+      }
+    }
+  } catch {
+    // Allow isolated alert-only unit test mocks without users/user_licenses tables
+  }
   const channelRow = await loadRawChannelRow(env, userId);
   const channelsCfg = rowToChannelConfig(channelRow);
   const alerts = await loadActiveCloudAlertsForUser(env, userId);

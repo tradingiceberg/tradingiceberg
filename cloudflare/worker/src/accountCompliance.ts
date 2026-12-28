@@ -83,6 +83,30 @@ export async function permanentlyDeleteUserAccount(
   await tryDelete('user_alert_channels', 'DELETE FROM user_alert_channels WHERE user_id = ?', false, cleanUserId);
   await tryDelete('cloud_alert_deliveries', 'DELETE FROM cloud_alert_deliveries WHERE user_id = ?', false, cleanUserId);
   await tryDelete('user_broker_purposes', 'DELETE FROM user_broker_purposes WHERE user_id = ?', false, cleanUserId);
+  await tryDelete('license_device_leases', 'DELETE FROM license_device_leases WHERE user_id = ?', false, cleanUserId);
+  await tryDelete('user_licenses', 'DELETE FROM user_licenses WHERE user_id = ?', false, cleanUserId);
+  await tryDelete('license_audit_events', 'DELETE FROM license_audit_events WHERE user_id = ?', false, cleanUserId);
+  // Anonymize redeemed keys (preserving burned key hashes for anti-fraud while erasing user PII per GDPR Art. 17)
+  await tryDelete(
+    'license_keys_anonymize',
+    "UPDATE license_keys SET redeemed_by_user_id = NULL, redeemed_by_email = '[deleted]' WHERE redeemed_by_user_id = ?",
+    false,
+    cleanUserId,
+  );
+  if (resolvedEmail) {
+    await tryDelete(
+      'license_audit_events_email',
+      'DELETE FROM license_audit_events WHERE lower(actor_email) = ?',
+      false,
+      resolvedEmail.toLowerCase(),
+    );
+    await tryDelete(
+      'license_keys_anonymize_email',
+      "UPDATE license_keys SET redeemed_by_email = '[deleted]' WHERE lower(redeemed_by_email) = ?",
+      false,
+      resolvedEmail.toLowerCase(),
+    );
+  }
   try {
     if (env.USER_ALERT_ENGINE) {
       const stub =
@@ -291,6 +315,51 @@ export async function exportUserAccountData(
     cleanUserId,
   );
 
+  const licenseRow = (
+    await safeAll<{
+      tier: string;
+      status: string;
+      source: string;
+      max_devices: number;
+      started_at_ms: number;
+      expires_at_ms: number | null;
+      updated_at_ms: number;
+    }>(
+      'SELECT tier, status, source, max_devices, started_at_ms, expires_at_ms, updated_at_ms FROM user_licenses WHERE user_id = ? LIMIT 1',
+      cleanUserId,
+    )
+  )[0] ?? null;
+
+  const licenseDevices = await safeAll<{
+    device_id: string;
+    platform: string;
+    device_label: string;
+    first_seen_at_ms: number;
+    last_heartbeat_at_ms: number;
+  }>(
+    'SELECT device_id, platform, device_label, first_seen_at_ms, last_heartbeat_at_ms FROM license_device_leases WHERE user_id = ? AND revoked_at_ms IS NULL',
+    cleanUserId,
+  );
+
+  const redeemedKeys = await safeAll<{
+    key_prefix: string;
+    tier: string;
+    duration_days: number | null;
+    redeemed_at_ms: number | null;
+  }>(
+    'SELECT key_prefix, tier, duration_days, redeemed_at_ms FROM license_keys WHERE redeemed_by_user_id = ? ORDER BY redeemed_at_ms DESC LIMIT 50',
+    cleanUserId,
+  );
+
+  const licenseAuditEvents = await safeAll<{
+    event_type: string;
+    summary: string;
+    created_at_ms: number;
+  }>(
+    'SELECT event_type, summary, created_at_ms FROM license_audit_events WHERE user_id = ? ORDER BY created_at_ms DESC LIMIT 100',
+    cleanUserId,
+  );
+
   return {
     status: 200,
     body: {
@@ -304,6 +373,34 @@ export async function exportUserAccountData(
             createdAtMs: Number(profile.created_at_ms) || null,
           }
         : { id: cleanUserId },
+      license: licenseRow
+        ? {
+            tier: licenseRow.tier,
+            status: licenseRow.status,
+            source: licenseRow.source,
+            maxDevices: Number(licenseRow.max_devices) || 1,
+            startedAtMs: Number(licenseRow.started_at_ms) || 0,
+            expiresAtMs: licenseRow.expires_at_ms ?? null,
+          }
+        : { tier: 'FREE', status: 'ACTIVE', source: 'DEFAULT', maxDevices: 1 },
+      licenseDevices: licenseDevices.map((d) => ({
+        deviceId: d.device_id,
+        platform: d.platform,
+        deviceLabel: d.device_label,
+        firstSeenAtMs: Number(d.first_seen_at_ms) || 0,
+        lastHeartbeatAtMs: Number(d.last_heartbeat_at_ms) || 0,
+      })),
+      redeemedKeys: redeemedKeys.map((k) => ({
+        keyPrefix: k.key_prefix,
+        tier: k.tier,
+        durationDays: k.duration_days ?? null,
+        redeemedAtMs: k.redeemed_at_ms ?? null,
+      })),
+      licenseAuditEvents: licenseAuditEvents.map((ev) => ({
+        eventType: ev.event_type,
+        summary: ev.summary,
+        createdAtMs: Number(ev.created_at_ms) || 0,
+      })),
       syncEntities: syncEntities.map((r) => ({
         entityType: r.entity_type,
         entityKey: r.entity_key,

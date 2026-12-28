@@ -172,6 +172,9 @@ import {
 } from './MobileScreens';
 import { MobileBrokerHubModal } from './MobileBrokerHubModal';
 import { MobileBrokerConnectModal } from './MobileBrokerConnectModal';
+import { MobileLicenseModal } from './MobileLicenseModal';
+import { sharedLicenseManager, useLicenseSnapshot } from '../services/licenseManager';
+import type { LicenseFeatureId } from '../services/licensePolicy';
 import {
   authenticateNativeBiometric,
   buildPlayIntegrityAttestationHeaders,
@@ -300,7 +303,32 @@ export const MobileApp: React.FC = () => {
   const [customTfInput, setCustomTfInput] = useState('');
   const [customTfUnit, setCustomTfUnit] = useState<TimeframeUnit>('m');
   const [customTfError, setCustomTfError] = useState<string | null>(null);
-  const [chartType, setChartType] = useState<ChartType>(initial.chartType);
+  const [chartType, setChartTypeRaw] = useState<ChartType>(initial.chartType);
+  const [licenseModalOpen, setLicenseModalOpen] = useState(false);
+  const [licenseFeatureHint, setLicenseFeatureHint] = useState<LicenseFeatureId | null>(null);
+  const licenseSnapshot = useLicenseSnapshot();
+  const openLicenseModal = useCallback((hint?: LicenseFeatureId | null) => {
+    setLicenseFeatureHint(hint ?? null);
+    setLicenseModalOpen(true);
+  }, []);
+  const setChartType = useCallback<React.Dispatch<React.SetStateAction<ChartType>>>(
+    (updater) => {
+      setChartTypeRaw((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        if (
+          next === 'footprint' &&
+          prev !== 'footprint' &&
+          !sharedLicenseManager.checkFeatureAccess('footprint').allowed
+        ) {
+          setLicenseFeatureHint('footprint');
+          setLicenseModalOpen(true);
+          return prev;
+        }
+        return next;
+      });
+    },
+    [],
+  );
   const [appTheme, setAppTheme] = useState<WebTheme>(initial.theme);
   const [drawings, setDrawings] = useState<ChartDrawingObject[]>(initial.drawings);
   const [drawingTemplates, setDrawingTemplates] = useState<DrawingToolTemplate[]>(
@@ -368,7 +396,25 @@ export const MobileApp: React.FC = () => {
   const [customOptionSymbols, setCustomOptionSymbols] = useState<MobileSymbolEntry[]>(initial.customOptionSymbols);
   const [chartDepthSheetOpen, setChartDepthSheetOpen] = useState<boolean>(false);
   const [paperQtyInput, setPaperQtyInput] = useState('0.1');
-  const [mobilePrimaryTab, setMobilePrimaryTab] = useState<MobilePrimaryTab>('chart');
+  const [mobilePrimaryTab, setMobilePrimaryTabRaw] = useState<MobilePrimaryTab>('chart');
+  const setMobilePrimaryTab = useCallback<React.Dispatch<React.SetStateAction<MobilePrimaryTab>>>(
+    (updater) => {
+      setMobilePrimaryTabRaw((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        if (
+          next === 'options' &&
+          prev !== 'options' &&
+          !sharedLicenseManager.checkFeatureAccess('optionChainPro').allowed
+        ) {
+          setLicenseFeatureHint('optionChainPro');
+          setLicenseModalOpen(true);
+          return prev;
+        }
+        return next;
+      });
+    },
+    [],
+  );
   const [scannerInitialTab, setScannerInitialTab] = useState<MobileScannerTab>('sector');
   const mobilePrimaryTabRef = useRef<MobilePrimaryTab>(mobilePrimaryTab);
   mobilePrimaryTabRef.current = mobilePrimaryTab;
@@ -382,8 +428,51 @@ export const MobileApp: React.FC = () => {
         | MobileVolumeProfileConfig
         | ((prev: MobileVolumeProfileConfig) => MobileVolumeProfileConfig),
     ) => {
+      let blockedFeature: LicenseFeatureId | null = null;
       setVpConfigState((prev) => {
-        const next = typeof updater === 'function' ? updater(prev) : updater;
+        const rawNext = typeof updater === 'function' ? updater(prev) : updater;
+        const next = { ...rawNext };
+        const canVolProfile = sharedLicenseManager.checkFeatureAccess('volumeProfile').allowed;
+        const canDeltaProfile = sharedLicenseManager.checkFeatureAccess('deltaProfile').allowed;
+        const canMarketProfile = sharedLicenseManager.checkFeatureAccess('marketProfile').allowed;
+        const canFootprint = sharedLicenseManager.checkFeatureAccess('footprint').allowed;
+        const canOrderflow = sharedLicenseManager.checkFeatureAccess('orderflowMarkers').allowed;
+        if (next.vrvp && !prev.vrvp && !canVolProfile) {
+          next.vrvp = false;
+          blockedFeature = blockedFeature ?? 'volumeProfile';
+        }
+        if (next.svp && !prev.svp && !canVolProfile) {
+          next.svp = false;
+          blockedFeature = blockedFeature ?? 'volumeProfile';
+        }
+        if (next.pvp && !prev.pvp && !canVolProfile) {
+          next.pvp = false;
+          blockedFeature = blockedFeature ?? 'volumeProfile';
+        }
+        if (next.vdp && !prev.vdp && !canDeltaProfile) {
+          next.vdp = false;
+          blockedFeature = blockedFeature ?? 'deltaProfile';
+        }
+        if (next.tpo && !prev.tpo && !canMarketProfile) {
+          next.tpo = false;
+          blockedFeature = blockedFeature ?? 'marketProfile';
+        }
+        if (next.footprint && !prev.footprint && !canFootprint) {
+          next.footprint = false;
+          blockedFeature = blockedFeature ?? 'footprint';
+        }
+        if (next.hvnProfile && !prev.hvnProfile && !canOrderflow) {
+          next.hvnProfile = false;
+          blockedFeature = blockedFeature ?? 'orderflowMarkers';
+        }
+        if (next.imbalanceLevels && !prev.imbalanceLevels && !canOrderflow) {
+          next.imbalanceLevels = false;
+          blockedFeature = blockedFeature ?? 'orderflowMarkers';
+        }
+        if (next.heavyAbsorption && !prev.heavyAbsorption && !canOrderflow) {
+          next.heavyAbsorption = false;
+          blockedFeature = blockedFeature ?? 'orderflowMarkers';
+        }
         const atasChanged =
           Boolean(prev.hvnProfile) !== Boolean(next.hvnProfile) ||
           Boolean(prev.imbalanceLevels) !== Boolean(next.imbalanceLevels) ||
@@ -394,6 +483,10 @@ export const MobileApp: React.FC = () => {
         }
         return next;
       });
+      if (blockedFeature) {
+        setLicenseFeatureHint(blockedFeature);
+        setLicenseModalOpen(true);
+      }
     },
     [],
   );
@@ -527,7 +620,16 @@ export const MobileApp: React.FC = () => {
 
   const updateVolumeBubbleSettings = useCallback(
     (partial: Partial<InstitutionalVolumeBubbleSettings>) => {
+      let blocked = false;
       setVolumeBubbleSettings((prev) => {
+        if (
+          partial.enabled === true &&
+          !prev.enabled &&
+          !sharedLicenseManager.checkFeatureAccess('orderflowMarkers').allowed
+        ) {
+          blocked = true;
+          return prev;
+        }
         const next = sanitizeVolumeBubbleSettings({ ...prev, ...partial });
         if (JSON.stringify(prev) !== JSON.stringify(next)) {
           chartOverlaysUpdatedAtRef.current = Date.now();
@@ -535,6 +637,10 @@ export const MobileApp: React.FC = () => {
         }
         return next;
       });
+      if (blocked) {
+        setLicenseFeatureHint('orderflowMarkers');
+        setLicenseModalOpen(true);
+      }
     },
     [],
   );
@@ -583,6 +689,39 @@ export const MobileApp: React.FC = () => {
   // Cloud Sync state
   const [cloudState, setCloudState] = useState<CloudSyncState>(() => sharedCloudSyncClient.getState());
   const [vaultReady, setVaultReady] = useState<boolean>(() => !isNativeSecureVaultAvailable());
+
+  // Hydrate Bookmap-style Commercial License + Device Seat lease on Mobile sign-in
+  useEffect(() => {
+    const isTestEnv =
+      typeof process !== 'undefined' &&
+      (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test');
+    if (!cloudState.token || !cloudState.user?.id) {
+      sharedLicenseManager.reset();
+      return;
+    }
+    if (isTestEnv) return;
+    if (sharedLicenseManager.getSnapshot().syncedAtMs === 0) {
+      sharedLicenseManager.restoreOfflineLeaseIfValid(cloudState.user.id);
+    }
+    void sharedLicenseManager.refreshAndBindDevice({
+      workerUrl: cloudState.serverUrl || DEFAULT_CLOUD_SYNC_URL,
+    });
+    sharedLicenseManager.startAutoHeartbeat();
+    const handleOnline = () => {
+      void sharedLicenseManager.refreshAndBindDevice({
+        workerUrl: cloudState.serverUrl || DEFAULT_CLOUD_SYNC_URL,
+      });
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', handleOnline);
+    }
+    return () => {
+      sharedLicenseManager.stopAutoHeartbeat();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', handleOnline);
+      }
+    };
+  }, [cloudState.token, cloudState.user?.id, cloudState.serverUrl]);
   const [biometricStatus, setBiometricStatus] = useState<NativeBiometricStatus>({
     available: false,
     enrolled: false,
@@ -1292,6 +1431,53 @@ export const MobileApp: React.FC = () => {
       }
     });
   }, []);
+
+  // Reconcile Mobile paid overlays/tools whenever Simulation Mode exits or license tier/seat changes
+  useEffect(() => {
+    if (
+      sharedLicenseManager.getEffectiveEnforcementMode() === 'permissive' ||
+      simModeActive ||
+      (licenseSnapshot.syncedAtMs === 0 && Boolean(cloudState.token))
+    ) {
+      return;
+    }
+    const canFootprint = sharedLicenseManager.checkFeatureAccess('footprint').allowed;
+    const canVolProfile = sharedLicenseManager.checkFeatureAccess('volumeProfile').allowed;
+    const canDeltaProfile = sharedLicenseManager.checkFeatureAccess('deltaProfile').allowed;
+    const canMarketProfile = sharedLicenseManager.checkFeatureAccess('marketProfile').allowed;
+    const canOrderflow = sharedLicenseManager.checkFeatureAccess('orderflowMarkers').allowed;
+    const canOptions = sharedLicenseManager.checkFeatureAccess('optionChainPro').allowed;
+    const indLimit = sharedLicenseManager.checkIndicatorLimit(0).maxAllowed;
+
+    if (!canFootprint && chartType === 'footprint') {
+      setChartTypeRaw('candlestick');
+    }
+    if (!canOptions && mobilePrimaryTab === 'options') {
+      setMobilePrimaryTabRaw('chart');
+    }
+    setVpConfigState((prev) => {
+      const next = { ...prev };
+      let dirty = false;
+      if (!canVolProfile) {
+        if (next.vrvp) { next.vrvp = false; dirty = true; }
+        if (next.svp) { next.svp = false; dirty = true; }
+        if (next.pvp) { next.pvp = false; dirty = true; }
+      }
+      if (!canDeltaProfile && next.vdp) { next.vdp = false; dirty = true; }
+      if (!canMarketProfile && next.tpo) { next.tpo = false; dirty = true; }
+      if (!canFootprint && next.footprint) { next.footprint = false; dirty = true; }
+      if (!canOrderflow) {
+        if (next.hvnProfile) { next.hvnProfile = false; dirty = true; }
+        if (next.imbalanceLevels) { next.imbalanceLevels = false; dirty = true; }
+        if (next.heavyAbsorption) { next.heavyAbsorption = false; dirty = true; }
+      }
+      return dirty ? next : prev;
+    });
+    if (!canOrderflow) {
+      setVolumeBubbleSettings((prev) => (prev.enabled ? { ...prev, enabled: false } : prev));
+    }
+    setIndicators((prev) => (prev.length > indLimit ? prev.slice(0, indLimit) : prev));
+  }, [licenseSnapshot, simModeActive, cloudState.token, chartType, mobilePrimaryTab]);
 
   useEffect(() => {
     const isTestEnv =
@@ -3210,6 +3396,10 @@ export const MobileApp: React.FC = () => {
   };
 
   const handleAddIndicator = (tpl: (typeof MOBILE_INDICATOR_TEMPLATES)[number]) => {
+    if (!sharedLicenseManager.checkIndicatorLimit(indicatorsRef.current.length).allowed) {
+      openLicenseModal('volumeProfile');
+      return;
+    }
     const nowMs = Date.now();
     const next: IndicatorConfig = {
       id: `ind_${tpl.typeId}_${nowMs.toString(36)}`,
@@ -3322,8 +3512,15 @@ export const MobileApp: React.FC = () => {
       const found = indicatorTemplatesRef.current.find((t) => t.id === templateId);
       if (!found) return;
       const nowMs = Date.now();
+      const canVolProfile = sharedLicenseManager.checkFeatureAccess('volumeProfile').allowed;
+      const canDeltaProfile = sharedLicenseManager.checkFeatureAccess('deltaProfile').allowed;
+      const canMarketProfile = sharedLicenseManager.checkFeatureAccess('marketProfile').allowed;
+      const canFootprint = sharedLicenseManager.checkFeatureAccess('footprint').allowed;
+      const canOrderflow = sharedLicenseManager.checkFeatureAccess('orderflowMarkers').allowed;
+      const indMaxAllowed = sharedLicenseManager.checkIndicatorLimit(0).maxAllowed;
       const restoredIndicators = found.indicators
         .filter((ind) => !MOBILE_UNSUPPORTED_INDICATOR_IDS.has(String(ind.typeId)))
+        .slice(0, indMaxAllowed)
         .map((ind) => ({
           ...ind,
           params: { ...(ind.params ?? {}) },
@@ -3346,29 +3543,32 @@ export const MobileApp: React.FC = () => {
       if (found.rememberTimeframe && found.timeframe) {
         setTimeframe(found.timeframe);
       }
-      if (found.rememberChartType && found.chartType) {
-        setChartType(found.chartType);
+      if (found.rememberChartType && found.chartType && (found.chartType !== 'footprint' || canFootprint)) {
+        setChartTypeRaw(found.chartType);
       }
 
       const ov = found.overlays;
-      setVpConfig((prev) => ({
+      setVpConfigState((prev) => ({
         ...prev,
-        vrvp: Boolean(ov.volumeProfileEnabled),
-        svp: Boolean(ov.svpEnabled),
-        pvp: Boolean(ov.pvpEnabled),
-        vdp: Boolean(ov.vdpEnabled),
-        tpo: Boolean(ov.marketProfileEnabled),
-        footprint: Boolean(ov.footprintEnabled),
-        hvnProfile: Boolean(ov.hvnProfileEnabled),
-        imbalanceLevels: Boolean(ov.imbalanceLevelsEnabled),
-        heavyAbsorption: Boolean(ov.heavyAbsorptionEnabled),
+        vrvp: Boolean(ov.volumeProfileEnabled) && canVolProfile,
+        svp: Boolean(ov.svpEnabled) && canVolProfile,
+        pvp: Boolean(ov.pvpEnabled) && canVolProfile,
+        vdp: Boolean(ov.vdpEnabled) && canDeltaProfile,
+        tpo: Boolean(ov.marketProfileEnabled) && canMarketProfile,
+        footprint: Boolean(ov.footprintEnabled) && canFootprint,
+        hvnProfile: Boolean(ov.hvnProfileEnabled) && canOrderflow,
+        imbalanceLevels: Boolean(ov.imbalanceLevelsEnabled) && canOrderflow,
+        heavyAbsorption: Boolean(ov.heavyAbsorptionEnabled) && canOrderflow,
       }));
 
-      updateVolumeBubbleSettings({
-        enabled: Boolean(ov.volumeBubblesEnabled),
-        hidden: false,
-        ...(ov.volumeBubbleMode ? { mode: ov.volumeBubbleMode } : {}),
-      });
+      setVolumeBubbleSettings((prev) =>
+        sanitizeVolumeBubbleSettings({
+          ...prev,
+          enabled: Boolean(ov.volumeBubblesEnabled) && canOrderflow,
+          hidden: false,
+          ...(ov.volumeBubbleMode ? { mode: ov.volumeBubbleMode } : {}),
+        }),
+      );
 
       updateChartSettings({
         showVolume: Boolean(ov.showVolume),
@@ -3435,6 +3635,11 @@ export const MobileApp: React.FC = () => {
 
   const handleCreateAlert = (e: React.FormEvent) => {
     e.preventDefault();
+    const activeAlertsCount = alertsRef.current.filter((a) => a.status === 'ACTIVE').length;
+    if (!sharedLicenseManager.checkAlertLimit(activeAlertsCount).allowed) {
+      openLicenseModal('cloudAlerts');
+      return;
+    }
     const kind = normalizeAlertSourceKind(alertSourceKind);
     const target = Number(alertTargetPrice);
     const threshold = Number(alertThreshold);
@@ -6265,6 +6470,9 @@ export const MobileApp: React.FC = () => {
     setIndicatorSearch,
     cloudModalOpen,
     setCloudModalOpen,
+    setLicenseModalOpen,
+    openLicenseModal,
+    licenseSnapshot,
     paperDrawerOpen,
     setPaperDrawerOpen,
     paperWallets,
@@ -6940,6 +7148,7 @@ export const MobileApp: React.FC = () => {
             onManualRetrySync={() => {
               void runCloudSync({ fullPull: true });
             }}
+            onOpenLicenseModal={() => openLicenseModal(null)}
           />
         )}
 
@@ -7887,6 +8096,22 @@ export const MobileApp: React.FC = () => {
           onClose={handleCloseCoinDcxLeveragePicker}
         />
       )}
+
+      {/* ==================== MOBILE COMMERCIAL LICENSE & KEY REDEMPTION MODAL ==================== */}
+      <MobileLicenseModal
+        open={licenseModalOpen}
+        onClose={() => {
+          setLicenseModalOpen(false);
+          setLicenseFeatureHint(null);
+        }}
+        isLightTheme={isLight}
+        featureHint={licenseFeatureHint}
+        onEnterSimulationMode={() => {
+          setLicenseModalOpen(false);
+          setLicenseFeatureHint(null);
+          setSimulationModeActive(true);
+        }}
+      />
 
       {/* ==================== DESKTOP-WEB BROKER HUB & DIRECT BROKER CONNECT MODALS ==================== */}
       {isDesktopWeb && desktopWebBrokerHubOpen && (

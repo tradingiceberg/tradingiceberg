@@ -2,6 +2,8 @@ import React from 'react';
 import { CandlestickChartController } from '../../chart-engine/CandlestickChartController';
 import type { ChartDrawingObject, DrawingToolId, DrawingToolTemplate } from '../../chart-engine/drawing-tools';
 import type { CloudSyncState } from '../../services/cloudSyncClient';
+import type { LicenseSnapshot } from '../../services/licenseManager';
+import type { LicenseFeatureId } from '../../services/licensePolicy';
 import type { TimeframeUnit } from '../../utils/timeframe';
 import type {
   AlertSoundType,
@@ -87,6 +89,9 @@ export interface MobileAppViewContext {
   setIndicatorSearch: React.Dispatch<React.SetStateAction<string>>;
   cloudModalOpen: boolean;
   setCloudModalOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  setLicenseModalOpen?: React.Dispatch<React.SetStateAction<boolean>>;
+  openLicenseModal?: (featureHint?: LicenseFeatureId | null) => void;
+  licenseSnapshot?: LicenseSnapshot;
   paperDrawerOpen: boolean;
   setPaperDrawerOpen: React.Dispatch<React.SetStateAction<boolean>>;
   paperWallets: Record<PaperAccountId, PaperAccountWallet>;

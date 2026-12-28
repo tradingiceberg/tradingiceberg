@@ -379,6 +379,8 @@ export const useAppStore = create<AppState>((set, get) => {
   optionChainProvider: normalizeStoredOptionProvider(initialUiSnapshot?.optionChainProvider),
   isExnessSettingsModalOpen: false,
   isFyersSettingsModalOpen: false,
+  isLicenseModalOpen: false,
+  licenseModalFeatureHint: null,
   isUpdateModalOpen: false,
   updaterState: null,
   dismissedUpdateVersion: null,

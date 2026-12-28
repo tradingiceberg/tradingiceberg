@@ -3,6 +3,7 @@ import {
   matchesInstrumentDrawing,
   sharedCloudSyncClient,
 } from '../../services/cloudSyncClient';
+import { sharedLicenseManager } from '../../services/licenseManager';
 import type { OrderflowMarkersSettings, CompareOverlayConfig, PriceAlertItem } from '../../types/market';
 import type { ChartDrawingObject, ChartPoint } from '../../chart-engine/drawing-tools';
 import { formatIndicatorDisplayName, getIndicatorMeta } from '../../chart-engine/indicators';
@@ -895,6 +896,13 @@ export const createDrawingsAndIndicatorsSlice = (set: StoreSet): DrawingsAndIndi
     }),
   addIndicator: (typeId) =>
     set((prev) => {
+      const indLimit = sharedLicenseManager.checkIndicatorLimit(prev.indicators.length);
+      if (!indLimit.allowed) {
+        if (prev.indicators.length < 20) {
+          return { isLicenseModalOpen: true, licenseModalFeatureHint: 'volumeProfile' };
+        }
+        return prev;
+      }
       if (prev.indicators.length >= 20) {
         return prev;
       }

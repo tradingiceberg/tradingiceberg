@@ -11,6 +11,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Code2,
+  Crown,
   FolderPlus,
   Layers,
   List,
@@ -44,6 +45,8 @@ import {
   isChartDataAvailableForInstrument,
   subscribeByoAuthPolicy,
 } from '../../services/byoFeedPolicy';
+import { sharedLicenseManager, useLicenseSnapshot } from '../../services/licenseManager';
+import { LICENSE_TIER_CATALOG } from '../../services/licensePolicy';
 import {
   isSimulationModeActive,
   sharedSimulationFeedEngine,
@@ -417,6 +420,7 @@ export const RightMarketDock: React.FC = () => {
   const currentUser = useAppStore((s) => s.currentUser);
   const appTheme = useAppStore((s) => s.appTheme);
   const authSessionExpiresAt = useAppStore((s) => s.authSessionExpiresAt);
+  const licenseSnapshot = useLicenseSnapshot();
 
   const listScrollRef = useRef<HTMLDivElement | null>(null);
   const visibleRangeRef = useRef({ start: 0, end: 15 });
@@ -927,6 +931,10 @@ export const RightMarketDock: React.FC = () => {
 
   const handleVerticalTabClick = useCallback(
     (id: Exclude<RightDockTab, 'profile'>) => {
+      if (id === 'pulse' && !sharedLicenseManager.checkFeatureAccess('insiderPulse').allowed) {
+        useAppStore.getState().openLicenseModal('insiderPulse');
+        return;
+      }
       if (useAppStore.getState().isPythonStudioOpen) {
         useAppStore.getState().setPythonStudioOpen(false);
       }
@@ -2119,6 +2127,15 @@ export const RightMarketDock: React.FC = () => {
 
       <div className="profile-meta-list">
         <div className="profile-meta-row">
+          <span>Commercial Plan</span>
+          <strong data-testid="profile-commercial-plan-badge">
+            {(() => {
+              const meta = LICENSE_TIER_CATALOG.find((t) => t.tier === licenseSnapshot.effectiveTier);
+              return `${meta?.shortLabel ?? licenseSnapshot.effectiveTier} (${licenseSnapshot.activeDevicesCount}/${licenseSnapshot.maxDevices} seats)`;
+            })()}
+          </strong>
+        </div>
+        <div className="profile-meta-row">
           <span>Auth Storage</span>
           <strong>LOCAL_SQLITE</strong>
         </div>
@@ -2133,6 +2150,26 @@ export const RightMarketDock: React.FC = () => {
           </div>
         )}
       </div>
+
+      <button
+        type="button"
+        className="watchlist-refresh-btn"
+        data-testid="profile-open-license-btn"
+        style={{
+          width: '100%',
+          height: 34,
+          gap: 6,
+          marginTop: 8,
+          background: 'rgba(41, 98, 255, 0.14)',
+          borderColor: 'rgba(41, 98, 255, 0.45)',
+          color: '#60A5FA',
+          fontWeight: 700,
+        }}
+        onClick={() => useAppStore.getState().openLicenseModal()}
+      >
+        <Crown size={13} />
+        <span>Manage License / Redeem Key</span>
+      </button>
 
       <div className="dock-section-heading">
         <span>Theme Preference</span>
@@ -2499,6 +2536,10 @@ export const RightMarketDock: React.FC = () => {
                               data-testid="layer-toggle-volume-bubbles"
                               style={{ flex: 1 }}
                               onClick={() => {
+                                if (!volumeBubbleSettings.enabled && !sharedLicenseManager.checkFeatureAccess('orderflowMarkers').allowed) {
+                                  useAppStore.getState().openLicenseModal('orderflowMarkers');
+                                  return;
+                                }
                                 toggleVolumeBubbles();
                                 void backendClient.saveChartSettings();
                               }}
@@ -2547,6 +2588,10 @@ export const RightMarketDock: React.FC = () => {
                               data-testid="layer-toggle-liquidity-radar"
                               style={{ flex: 1 }}
                               onClick={() => {
+                                if (!liquidityRadarSettings.enabled && !sharedLicenseManager.checkFeatureAccess('liquidityRadar').allowed) {
+                                  useAppStore.getState().openLicenseModal('liquidityRadar');
+                                  return;
+                                }
                                 toggleLiquidityRadar();
                                 void backendClient.saveChartSettings();
                               }}
@@ -2811,6 +2856,10 @@ export const RightMarketDock: React.FC = () => {
                               data-testid="layer-toggle-volume-profile"
                               style={{ flex: 1 }}
                               onClick={() => {
+                                if (!volumeProfileSettings.enabled && !sharedLicenseManager.checkFeatureAccess('volumeProfile').allowed) {
+                                  useAppStore.getState().openLicenseModal('volumeProfile');
+                                  return;
+                                }
                                 toggleVolumeProfile();
                                 void backendClient.saveChartSettings();
                               }}
@@ -2999,6 +3048,10 @@ export const RightMarketDock: React.FC = () => {
                               data-testid="layer-toggle-market-profile"
                               style={{ flex: 1 }}
                               onClick={() => {
+                                if (!isMarketProfileActive && !sharedLicenseManager.checkFeatureAccess('marketProfile').allowed) {
+                                  useAppStore.getState().openLicenseModal('marketProfile');
+                                  return;
+                                }
                                 toggleMarketProfile();
                                 void backendClient.saveChartSettings();
                               }}
@@ -3045,6 +3098,10 @@ export const RightMarketDock: React.FC = () => {
                               data-testid="layer-toggle-vdt-profile"
                               style={{ flex: 1 }}
                               onClick={() => {
+                                if (!vdtProfileSettings.enabled && !sharedLicenseManager.checkFeatureAccess('marketProfile').allowed) {
+                                  useAppStore.getState().openLicenseModal('marketProfile');
+                                  return;
+                                }
                                 toggleVdtProfile();
                                 void backendClient.saveUserWorkspaceProfile();
                               }}
@@ -3622,6 +3679,10 @@ export const RightMarketDock: React.FC = () => {
               e.stopPropagation();
               setLayersOpen(false);
               const st = useAppStore.getState();
+              if (!st.isPythonStudioOpen && !sharedLicenseManager.checkFeatureAccess('pythonStudio').allowed) {
+                st.openLicenseModal('pythonStudio');
+                return;
+              }
               st.setPythonStudioOpen(!st.isPythonStudioOpen);
             }}
           >
