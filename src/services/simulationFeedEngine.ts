@@ -21,6 +21,7 @@ import type {
   FootprintLatestResponse,
   FootprintLiveUpdateEvent,
   FootprintQueryResponse,
+  Instrument,
   InstrumentTickerSnapshot,
   OrderBookHistorySnapshot,
   OrderBookLevel,
@@ -41,7 +42,240 @@ import { liveMarketBus } from './live-market-bus';
 export const SIMULATION_MODE_SOURCE = 'SIMULATION_SYNTHETIC';
 export const SIMULATION_MODE_PROVIDER = 'SIMULATION';
 export const SIMULATION_MODE_BANNER_TEXT =
-  'SIMULATION MODE · Synthetic Market Data (Not Real Prices)';
+  'Simulated Mode ON · Connect Broker for Live Data';
+
+/**
+ * Curated zero-network synthetic practice instruments shown in Symbol Search, Watchlist,
+ * and Compare modal when Simulation Mode is active without any live broker connected.
+ * Uses honest `SIMULATION` provider identity (never masquerades as FYERS/Binance/CoinDCX/Exness).
+ */
+export const SIMULATION_PRACTICE_INSTRUMENTS: readonly Instrument[] = [
+  {
+    id: 'SIM:BTCUSDT',
+    symbol: 'BTCUSDT',
+    displayName: 'Bitcoin / Tether (Synthetic Practice)',
+    assetCategory: 'CRYPTO',
+    baseCurrency: 'BTC',
+    quoteCurrency: 'USDT',
+    dataProvider: 'SIMULATION',
+    productType: 'SPOT',
+    pipSize: 0.5,
+    pricePrecision: 2,
+    quantityPrecision: 4,
+    isActive: true,
+    feedStatus: 'CONNECTED',
+  },
+  {
+    id: 'SIM:ETHUSDT',
+    symbol: 'ETHUSDT',
+    displayName: 'Ethereum / Tether (Synthetic Practice)',
+    assetCategory: 'CRYPTO',
+    baseCurrency: 'ETH',
+    quoteCurrency: 'USDT',
+    dataProvider: 'SIMULATION',
+    productType: 'SPOT',
+    pipSize: 0.1,
+    pricePrecision: 2,
+    quantityPrecision: 3,
+    isActive: true,
+    feedStatus: 'CONNECTED',
+  },
+  {
+    id: 'SIM:SOLUSDT',
+    symbol: 'SOLUSDT',
+    displayName: 'Solana / Tether (Synthetic Practice)',
+    assetCategory: 'CRYPTO',
+    baseCurrency: 'SOL',
+    quoteCurrency: 'USDT',
+    dataProvider: 'SIMULATION',
+    productType: 'SPOT',
+    pipSize: 0.05,
+    pricePrecision: 2,
+    quantityPrecision: 2,
+    isActive: true,
+    feedStatus: 'CONNECTED',
+  },
+  {
+    id: 'SIM:BNBUSDT',
+    symbol: 'BNBUSDT',
+    displayName: 'BNB / Tether (Synthetic Practice)',
+    assetCategory: 'CRYPTO',
+    baseCurrency: 'BNB',
+    quoteCurrency: 'USDT',
+    dataProvider: 'SIMULATION',
+    productType: 'SPOT',
+    pipSize: 0.1,
+    pricePrecision: 2,
+    quantityPrecision: 3,
+    isActive: true,
+    feedStatus: 'CONNECTED',
+  },
+  {
+    id: 'SIM:XAUUSD',
+    symbol: 'XAUUSD',
+    displayName: 'Gold Spot / USD (Synthetic Practice)',
+    assetCategory: 'FOREX',
+    baseCurrency: 'XAU',
+    quoteCurrency: 'USD',
+    dataProvider: 'SIMULATION',
+    productType: 'FOREX',
+    pipSize: 0.1,
+    pricePrecision: 2,
+    quantityPrecision: 2,
+    isActive: true,
+    feedStatus: 'CONNECTED',
+  },
+  {
+    id: 'SIM:EURUSD',
+    symbol: 'EURUSD',
+    displayName: 'Euro / US Dollar (Synthetic Practice)',
+    assetCategory: 'FOREX',
+    baseCurrency: 'EUR',
+    quoteCurrency: 'USD',
+    dataProvider: 'SIMULATION',
+    productType: 'FOREX',
+    pipSize: 0.0001,
+    pricePrecision: 5,
+    quantityPrecision: 2,
+    isActive: true,
+    feedStatus: 'CONNECTED',
+  },
+  {
+    id: 'SIM:GBPUSD',
+    symbol: 'GBPUSD',
+    displayName: 'British Pound / USD (Synthetic Practice)',
+    assetCategory: 'FOREX',
+    baseCurrency: 'GBP',
+    quoteCurrency: 'USD',
+    dataProvider: 'SIMULATION',
+    productType: 'FOREX',
+    pipSize: 0.0001,
+    pricePrecision: 5,
+    quantityPrecision: 2,
+    isActive: true,
+    feedStatus: 'CONNECTED',
+  },
+  {
+    id: 'SIM:USDJPY',
+    symbol: 'USDJPY',
+    displayName: 'US Dollar / Japanese Yen (Synthetic Practice)',
+    assetCategory: 'FOREX',
+    baseCurrency: 'USD',
+    quoteCurrency: 'JPY',
+    dataProvider: 'SIMULATION',
+    productType: 'FOREX',
+    pipSize: 0.01,
+    pricePrecision: 3,
+    quantityPrecision: 2,
+    isActive: true,
+    feedStatus: 'CONNECTED',
+  },
+  {
+    id: 'SIM:USOIL',
+    symbol: 'USOIL',
+    displayName: 'WTI Crude Oil (Synthetic Practice)',
+    assetCategory: 'FOREX',
+    baseCurrency: 'USOIL',
+    quoteCurrency: 'USD',
+    dataProvider: 'SIMULATION',
+    productType: 'FOREX',
+    pipSize: 0.01,
+    pricePrecision: 2,
+    quantityPrecision: 2,
+    isActive: true,
+    feedStatus: 'CONNECTED',
+  },
+  {
+    id: 'SIM:NIFTY50',
+    symbol: 'NIFTY 50',
+    displayName: 'NIFTY 50 Index (Synthetic Practice)',
+    assetCategory: 'INDEX',
+    baseCurrency: 'NIFTY',
+    quoteCurrency: 'INR',
+    dataProvider: 'SIMULATION',
+    productType: 'INDEX',
+    pipSize: 0.05,
+    pricePrecision: 2,
+    quantityPrecision: 0,
+    isActive: true,
+    feedStatus: 'CONNECTED',
+  },
+  {
+    id: 'SIM:BANKNIFTY',
+    symbol: 'BANKNIFTY',
+    displayName: 'NIFTY Bank Index (Synthetic Practice)',
+    assetCategory: 'INDEX',
+    baseCurrency: 'BANKNIFTY',
+    quoteCurrency: 'INR',
+    dataProvider: 'SIMULATION',
+    productType: 'INDEX',
+    pipSize: 0.05,
+    pricePrecision: 2,
+    quantityPrecision: 0,
+    isActive: true,
+    feedStatus: 'CONNECTED',
+  },
+  {
+    id: 'SIM:RELIANCE',
+    symbol: 'RELIANCE',
+    displayName: 'Reliance Industries (Synthetic Practice)',
+    assetCategory: 'STOCK',
+    baseCurrency: 'RELIANCE',
+    quoteCurrency: 'INR',
+    dataProvider: 'SIMULATION',
+    productType: 'STOCK',
+    pipSize: 0.05,
+    pricePrecision: 2,
+    quantityPrecision: 0,
+    isActive: true,
+    feedStatus: 'CONNECTED',
+  },
+];
+
+/**
+ * Picks the closest synthetic practice instrument for the given symbol (defaulting to BTCUSDT)
+ * so launching Simulated Mode never leaves an unconnected third-party broker symbol in the header.
+ */
+export function pickSimulationPracticeInstrument(currentSymbol?: string | null): Instrument {
+  const clean = String(currentSymbol || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '');
+  if (clean.includes('BANKNIFTY') || clean.includes('NIFTYBANK')) {
+    return SIMULATION_PRACTICE_INSTRUMENTS.find((i) => i.id === 'SIM:BANKNIFTY') ?? SIMULATION_PRACTICE_INSTRUMENTS[0];
+  }
+  if (clean.includes('NIFTY')) {
+    return SIMULATION_PRACTICE_INSTRUMENTS.find((i) => i.id === 'SIM:NIFTY50') ?? SIMULATION_PRACTICE_INSTRUMENTS[0];
+  }
+  if (clean.includes('RELIANCE')) {
+    return SIMULATION_PRACTICE_INSTRUMENTS.find((i) => i.id === 'SIM:RELIANCE') ?? SIMULATION_PRACTICE_INSTRUMENTS[0];
+  }
+  if (clean.includes('XAU') || clean.includes('GOLD')) {
+    return SIMULATION_PRACTICE_INSTRUMENTS.find((i) => i.id === 'SIM:XAUUSD') ?? SIMULATION_PRACTICE_INSTRUMENTS[0];
+  }
+  if (clean.includes('EURUSD') || clean.startsWith('EUR')) {
+    return SIMULATION_PRACTICE_INSTRUMENTS.find((i) => i.id === 'SIM:EURUSD') ?? SIMULATION_PRACTICE_INSTRUMENTS[0];
+  }
+  if (clean.includes('GBPUSD') || clean.startsWith('GBP')) {
+    return SIMULATION_PRACTICE_INSTRUMENTS.find((i) => i.id === 'SIM:GBPUSD') ?? SIMULATION_PRACTICE_INSTRUMENTS[0];
+  }
+  if (clean.includes('USDJPY') || clean.includes('JPY')) {
+    return SIMULATION_PRACTICE_INSTRUMENTS.find((i) => i.id === 'SIM:USDJPY') ?? SIMULATION_PRACTICE_INSTRUMENTS[0];
+  }
+  if (clean.includes('USOIL') || clean.includes('CRUDE') || clean.includes('WTI')) {
+    return SIMULATION_PRACTICE_INSTRUMENTS.find((i) => i.id === 'SIM:USOIL') ?? SIMULATION_PRACTICE_INSTRUMENTS[0];
+  }
+  if (clean.includes('ETH')) {
+    return SIMULATION_PRACTICE_INSTRUMENTS.find((i) => i.id === 'SIM:ETHUSDT') ?? SIMULATION_PRACTICE_INSTRUMENTS[0];
+  }
+  if (clean.includes('SOL')) {
+    return SIMULATION_PRACTICE_INSTRUMENTS.find((i) => i.id === 'SIM:SOLUSDT') ?? SIMULATION_PRACTICE_INSTRUMENTS[0];
+  }
+  if (clean.includes('BNB')) {
+    return SIMULATION_PRACTICE_INSTRUMENTS.find((i) => i.id === 'SIM:BNBUSDT') ?? SIMULATION_PRACTICE_INSTRUMENTS[0];
+  }
+  return SIMULATION_PRACTICE_INSTRUMENTS[0];
+}
 
 export interface SimulationStreamEnvelope {
   type: string;

@@ -3,11 +3,14 @@ import {
   BarChart3,
   CircleDot,
   Cloud,
+  FlaskConical,
+  Link2,
   Plus,
   RefreshCw,
   X,
 } from 'lucide-react';
 import { DEFAULT_CLOUD_SYNC_URL } from '../../services/cloudSyncClient';
+import { isFamilyAuthorizedForData, isCatalogByoFilteringEnforced } from '../../services/byoFeedPolicy';
 import { buildMobileOptionInstrumentId } from '../../services/trading/DualPaperAccounts';
 import { resolveOptionUnderlyingSpot } from '../../services/trading/MobilePaperBrokerEngine';
 import { MobileOptionStrikeSheet } from '../MobileOptionStrikeSheet';
@@ -50,6 +53,11 @@ export const MobileWorkspaceModals: React.FC<{ ctx: MobileAppViewContext }> = ({
     setSymbolPickerLimit,
     catalogRefreshing,
     mobileCatalog,
+    mobileNoBrokerCatalog = false,
+    mobileSimOnlyCatalog = false,
+    mobileAuthorizedExchangePills,
+    onEnterMobileSimulationMode,
+    handleOpenMobileBrokerHub,
     loadFullMobileCatalog,
     activeSymbol,
     isLight,
@@ -432,10 +440,17 @@ export const MobileWorkspaceModals: React.FC<{ ctx: MobileAppViewContext }> = ({
               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                 <input
                   type="text"
-                  autoFocus
+                  autoFocus={!mobileNoBrokerCatalog}
+                  disabled={mobileNoBrokerCatalog}
                   value={symbolQuery}
                   onChange={(e) => setSymbolQuery(e.target.value)}
-                  placeholder={`Search ${mobileCatalog.length.toLocaleString()} scripts (Binance, CoinDCX, Forex, NSE)...`}
+                  placeholder={
+                    mobileNoBrokerCatalog
+                      ? 'Connect a broker first to search symbols...'
+                      : mobileSimOnlyCatalog
+                        ? 'Search synthetic practice symbols...'
+                        : `Search ${mobileCatalog.length.toLocaleString()} connected symbols...`
+                  }
                   style={{
                     flex: 1,
                     minHeight: 40,
@@ -447,25 +462,27 @@ export const MobileWorkspaceModals: React.FC<{ ctx: MobileAppViewContext }> = ({
                     fontSize: 13.5,
                   }}
                 />
-                <button
-                  type="button"
-                  title="Refresh Full Catalog"
-                  onClick={() => void loadFullMobileCatalog(true)}
-                  style={{
-                    background: P.surfaceAlt,
-                    border: `1px solid ${P.borderStrong}`,
-                    borderRadius: 9,
-                    width: 36,
-                    height: 36,
-                    display: 'grid',
-                    placeItems: 'center',
-                    color: catalogRefreshing ? P.accentText : P.muted,
-                    cursor: 'pointer',
-                    flexShrink: 0,
-                  }}
-                >
-                  <RefreshCw size={15} />
-                </button>
+                {!mobileNoBrokerCatalog && !mobileSimOnlyCatalog && (
+                  <button
+                    type="button"
+                    title="Refresh Connected Catalog"
+                    onClick={() => void loadFullMobileCatalog(true)}
+                    style={{
+                      background: P.surfaceAlt,
+                      border: `1px solid ${P.borderStrong}`,
+                      borderRadius: 9,
+                      width: 36,
+                      height: 36,
+                      display: 'grid',
+                      placeItems: 'center',
+                      color: catalogRefreshing ? P.accentText : P.muted,
+                      cursor: 'pointer',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <RefreshCw size={15} />
+                  </button>
+                )}
                 <button
                   type="button"
                   aria-label="Close Symbol Search"
@@ -486,47 +503,68 @@ export const MobileWorkspaceModals: React.FC<{ ctx: MobileAppViewContext }> = ({
                   <X size={17} />
                 </button>
               </div>
-              <div style={{ display: 'flex', gap: 5, overflowX: 'auto', alignItems: 'center' }}>
-                {(
-                  [
-                    { id: 'ALL', label: `All (${mobileCatalog.length})` },
-                    { id: 'BINANCE', label: 'Binance' },
-                    { id: 'COINDCX', label: 'CoinDCX' },
-                    { id: 'FOREX', label: 'Forex' },
-                    { id: 'FYERS', label: `NSE (${nseCatalogCount})` },
-                  ] as const
-                ).map((ex) => {
-                  const active = symbolExchangeFilter === ex.id;
-                  return (
-                    <button
-                      key={ex.id}
-                      type="button"
-                      data-testid={`mobile-search-exchange-${ex.id}`}
-                      onClick={() => {
-                        setSymbolExchangeFilter(ex.id);
-                        setSymbolPickerLimit(150);
-                        if (ex.id === 'FOREX' || ex.id === 'FYERS') {
-                          setSymbolSegmentFilter('ALL');
-                        }
-                      }}
+              {!mobileNoBrokerCatalog && (
+                <div style={{ display: 'flex', gap: 5, overflowX: 'auto', alignItems: 'center' }}>
+                  {mobileSimOnlyCatalog ? (
+                    <span
+                      data-testid="mobile-search-exchange-SIMULATION"
                       style={{
-                        padding: '4px 9px',
+                        padding: '4px 10px',
                         borderRadius: 999,
-                        border: `1px solid ${active ? P.accent : P.border}`,
-                        backgroundColor: active ? P.accent : P.surfaceAlt,
-                        color: active ? '#FFFFFF' : P.text,
+                        border: '1px solid rgba(245, 158, 11, 0.5)',
+                        backgroundColor: 'rgba(245, 158, 11, 0.16)',
+                        color: '#F59E0B',
                         fontSize: 11,
                         fontWeight: 700,
                         whiteSpace: 'nowrap',
-                        cursor: 'pointer',
                       }}
                     >
-                      {ex.label}
-                    </button>
-                  );
-                })}
-              </div>
-              {showSearchSegmentBar && (
+                      Simulation (Synthetic · {mobileCatalog.length})
+                    </span>
+                  ) : (
+                    (
+                      mobileAuthorizedExchangePills ??
+                      ([
+                        { id: 'ALL', label: `All (${mobileCatalog.length})` },
+                        { id: 'BINANCE', label: 'Binance' },
+                        { id: 'COINDCX', label: 'CoinDCX' },
+                        { id: 'FOREX', label: 'Forex' },
+                        { id: 'FYERS', label: `NSE (${nseCatalogCount})` },
+                      ] as const)
+                    ).map((ex) => {
+                      const active = symbolExchangeFilter === ex.id;
+                      return (
+                        <button
+                          key={ex.id}
+                          type="button"
+                          data-testid={`mobile-search-exchange-${ex.id}`}
+                          onClick={() => {
+                            setSymbolExchangeFilter(ex.id);
+                            setSymbolPickerLimit(150);
+                            if (ex.id === 'FOREX' || ex.id === 'FYERS') {
+                              setSymbolSegmentFilter('ALL');
+                            }
+                          }}
+                          style={{
+                            padding: '4px 9px',
+                            borderRadius: 999,
+                            border: `1px solid ${active ? P.accent : P.border}`,
+                            backgroundColor: active ? P.accent : P.surfaceAlt,
+                            color: active ? '#FFFFFF' : P.text,
+                            fontSize: 11,
+                            fontWeight: 700,
+                            whiteSpace: 'nowrap',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {ex.label}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+              {!mobileNoBrokerCatalog && !mobileSimOnlyCatalog && showSearchSegmentBar && (
                 <div
                   data-testid="mobile-search-segment-bar"
                   style={{ display: 'flex', gap: 5, alignItems: 'center' }}
@@ -575,11 +613,95 @@ export const MobileWorkspaceModals: React.FC<{ ctx: MobileAppViewContext }> = ({
               )}
             </div>
             <div style={{ overflowY: 'auto', padding: 8, display: 'flex', flexDirection: 'column', gap: 4 }}>
-              {filteredSymbols.map((s) => {
+              {mobileNoBrokerCatalog ? (
+                <div
+                  data-testid="mobile-symbol-search-no-broker-empty"
+                  style={{
+                    padding: '24px 16px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    textAlign: 'center',
+                    gap: 10,
+                  }}
+                >
+                  <div
+                    style={{
+                      width: 42,
+                      height: 42,
+                      borderRadius: 12,
+                      backgroundColor: 'rgba(41, 98, 255, 0.14)',
+                      color: '#3B82F6',
+                      display: 'grid',
+                      placeItems: 'center',
+                    }}
+                  >
+                    <Link2 size={20} />
+                  </div>
+                  <div style={{ fontSize: 14, fontWeight: 700, color: P.textStrong }}>
+                    No Broker Connected
+                  </div>
+                  <div style={{ fontSize: 12, color: P.muted, lineHeight: 1.5, maxWidth: 320 }}>
+                    Connect your personal broker in Broker Hub to unlock its symbols and live feed, or preview synthetic instruments in Simulation Mode.
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center', marginTop: 4 }}>
+                    <button
+                      type="button"
+                      data-testid="mobile-symbol-connect-broker-btn"
+                      onClick={() => {
+                        setSymbolPickerOpen(false);
+                        handleOpenMobileBrokerHub();
+                      }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        padding: '9px 14px',
+                        borderRadius: 8,
+                        border: 'none',
+                        backgroundColor: '#2962FF',
+                        color: '#FFFFFF',
+                        fontSize: 12.5,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <Link2 size={14} />
+                      <span>Connect Broker</span>
+                    </button>
+                    {onEnterMobileSimulationMode && (
+                      <button
+                        type="button"
+                        data-testid="mobile-symbol-try-sim-btn"
+                        onClick={() => onEnterMobileSimulationMode()}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          padding: '9px 12px',
+                          borderRadius: 8,
+                          border: '1px solid rgba(245, 158, 11, 0.5)',
+                          backgroundColor: 'rgba(245, 158, 11, 0.14)',
+                          color: '#F59E0B',
+                          fontSize: 12.5,
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <FlaskConical size={14} />
+                        <span>Try Simulation Mode</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+              filteredSymbols.map((s) => {
                 const isCdxFut = s.provider === 'COINDCX_FUTURES';
                 const isBinFut = s.provider === 'BINANCE_FUTURES';
-                const badgeText =
-                  s.provider === 'EXNESS_API'
+                const isSim = s.provider === 'SIMULATION';
+                const badgeText = isSim
+                  ? 'SIMULATION'
+                  : s.provider === 'EXNESS_API'
                     ? 'FOREX'
                     : s.provider === 'FYERS' || s.provider === 'NSE'
                       ? 'NSE'
@@ -590,11 +712,13 @@ export const MobileWorkspaceModals: React.FC<{ ctx: MobileAppViewContext }> = ({
                           : isBinFut
                             ? 'BINANCE FUTURES'
                             : s.provider.replace('_API', '').replace('_', ' ');
-                const badgeColor = isCdxFut
-                  ? '#C084FC'
-                  : isBinFut
-                    ? '#FACC15'
-                    : '#38BDF8';
+                const badgeColor = isSim
+                  ? '#F59E0B'
+                  : isCdxFut
+                    ? '#C084FC'
+                    : isBinFut
+                      ? '#FACC15'
+                      : '#38BDF8';
                 return (
                 <button
                   key={s.id}
@@ -642,8 +766,8 @@ export const MobileWorkspaceModals: React.FC<{ ctx: MobileAppViewContext }> = ({
                   </span>
                 </button>
                 );
-              })}
-              {filteredSymbolsAll.length > filteredSymbols.length && (
+              }))}
+              {!mobileNoBrokerCatalog && filteredSymbolsAll.length > filteredSymbols.length && (
                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, padding: '8px 4px' }}>
                   <div style={{ fontSize: 11, color: P.muted }}>
                     Showing {filteredSymbols.length} of {filteredSymbolsAll.length.toLocaleString()} scripts — type above to search any script
@@ -671,6 +795,9 @@ export const MobileWorkspaceModals: React.FC<{ ctx: MobileAppViewContext }> = ({
                 const cleanQ = symbolQuery.trim().toUpperCase();
                 const hasExact = filteredSymbolsAll.some((x) => x.symbol.toUpperCase() === cleanQ);
                 if (
+                  !mobileNoBrokerCatalog &&
+                  !mobileSimOnlyCatalog &&
+                  (!isCatalogByoFilteringEnforced() || isFamilyAuthorizedForData('INDIAN')) &&
                   (symbolExchangeFilter === 'FYERS' || symbolExchangeFilter === 'ALL') &&
                   /^[A-Z0-9&-]{2,20}$/.test(cleanQ) &&
                   !hasExact

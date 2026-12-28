@@ -19,6 +19,7 @@ import {
 } from '../utils/timeframe';
 import { generateOptionCandles } from '../services/trading/OptionPricingEngine';
 import {
+  SIMULATION_PRACTICE_INSTRUMENTS,
   isSimulationModeActive,
   sharedSimulationFeedEngine,
 } from '../services/simulationFeedEngine';
@@ -53,7 +54,7 @@ export interface MobileSymbolEntry {
   id: string;
   symbol: string;
   displayName: string;
-  provider: 'BINANCE_SPOT' | 'BINANCE_FUTURES' | 'COINDCX_SPOT' | 'COINDCX_FUTURES' | 'EXNESS_API' | 'FYERS' | 'NSE' | 'DERIBIT';
+  provider: 'BINANCE_SPOT' | 'BINANCE_FUTURES' | 'COINDCX_SPOT' | 'COINDCX_FUTURES' | 'EXNESS_API' | 'FYERS' | 'NSE' | 'DERIBIT' | 'SIMULATION';
   productType: ProductType;
   category: 'CRYPTO' | 'FOREX' | 'METALS' | 'INDIAN';
   pricePrecision: number;
@@ -61,6 +62,25 @@ export interface MobileSymbolEntry {
   providerPair?: string;
   optionMeta?: SyncedOptionContractMeta;
 }
+
+export const MOBILE_SIMULATION_SYMBOLS: readonly MobileSymbolEntry[] =
+  SIMULATION_PRACTICE_INSTRUMENTS.map((inst) => ({
+    id: inst.id,
+    symbol: inst.symbol,
+    displayName: inst.displayName,
+    provider: 'SIMULATION',
+    productType: inst.productType ?? 'SPOT',
+    category:
+      inst.assetCategory === 'CRYPTO'
+        ? 'CRYPTO'
+        : inst.assetCategory === 'INDEX' || inst.assetCategory === 'STOCK'
+          ? 'INDIAN'
+          : inst.symbol.startsWith('XAU') || inst.symbol.startsWith('XAG') || inst.symbol.startsWith('USOIL')
+            ? 'METALS'
+            : 'FOREX',
+    pricePrecision: inst.pricePrecision,
+    pipSize: inst.pipSize,
+  }));
 
 export function buildMobileOptionSymbolEntry(meta: SyncedOptionContractMeta): MobileSymbolEntry {
   const isCoinDcx = meta.provider === 'COINDCX';

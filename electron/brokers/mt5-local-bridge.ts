@@ -212,6 +212,7 @@ export class Mt5LocalBridgeServer {
   private token: string;
   private allowLiveOrders: boolean;
   private commandTimeoutMs: number;
+  private onEaOnlineChanged: ((online: boolean, account: Mt5AccountSnapshot | null) => void) | null = null;
 
   private eaVersion: string | null = null;
   private lastHeartbeatMs: number | null = null;
@@ -265,6 +266,12 @@ export class Mt5LocalBridgeServer {
 
   public setAllowLiveOrders(allowed: boolean): void {
     this.allowLiveOrders = Boolean(allowed);
+  }
+
+  public setOnEaOnlineChanged(
+    listener: ((online: boolean, account: Mt5AccountSnapshot | null) => void) | null,
+  ): void {
+    this.onEaOnlineChanged = listener;
   }
 
   public isRunning(): boolean {
@@ -652,6 +659,7 @@ export class Mt5LocalBridgeServer {
     commands: Mt5QueuedCommand[];
   } {
     const nowMs = Date.now();
+    const wasOnline = this.isEaOnline(nowMs);
     this.lastHeartbeatMs = nowMs;
     this.heartbeatCount += 1;
     if (typeof body.eaVersion === 'string' && body.eaVersion.trim()) {
@@ -750,6 +758,14 @@ export class Mt5LocalBridgeServer {
       if (!rec.dispatched) {
         rec.dispatched = true;
         commands.push(rec.command);
+      }
+    }
+
+    if (!wasOnline && this.onEaOnlineChanged) {
+      try {
+        this.onEaOnlineChanged(true, this.account ? { ...this.account } : null);
+      } catch {
+        // Isolate listener error
       }
     }
 

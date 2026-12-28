@@ -2636,7 +2636,15 @@ export function registerIpcHandlers(
     'trading-broker:disconnect-account',
     async (_event, params: { broker: string; wipeSecrets?: boolean }) => {
       const broker = parseTradingBroker(params?.broker);
-      const res = await getTradingBrokerManager().disconnectAccount(broker, Boolean(params?.wipeSecrets));
+      const brokerMgr = getTradingBrokerManager();
+      if (broker === 'EXNESS') {
+        await getMt5LocalBridge().stop().catch(() => {});
+        // Clear saved loopback bridge URL on disconnect so restarting the app won't auto-start a disconnected bridge
+        if (!params?.wipeSecrets && brokerMgr.getPersistedLocalMt5BridgeConfig()) {
+          brokerMgr.saveCredentials('EXNESS', { executionBaseUrl: '', apiKey: '' });
+        }
+      }
+      const res = brokerMgr.disconnectAccount(broker, Boolean(params?.wipeSecrets));
       supervisor.notifyBrokerAuthChanged();
       return res;
     },
@@ -2910,6 +2918,7 @@ export function registerIpcHandlers(
         brokerMgr.saveCredentials('EXNESS', {
           executionBaseUrl: status.baseUrl,
           apiKey: token,
+          accountId: status.account?.login || 'MT5-Local',
           displayName: status.account?.server
             ? `MT5 · ${status.account.server}`
             : 'MetaTrader 5 Local Bridge',

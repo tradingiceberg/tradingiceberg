@@ -1,15 +1,27 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { GitCompareArrows, Search, X } from 'lucide-react';
 import { useDraggableModal } from '../../hooks/useDraggableModal';
+import {
+  filterAuthorizedInstruments,
+  hasAnyConnectedDataBroker,
+  isCatalogByoFilteringEnforced,
+  isInstrumentAuthorizedForData,
+  useByoAuthVersion,
+} from '../../services/byoFeedPolicy';
+import {
+  SIMULATION_PRACTICE_INSTRUMENTS,
+  isSimulationModeActive,
+  subscribeSimulationMode,
+} from '../../services/simulationFeedEngine';
 import { useAppStore } from '../../store/useAppStore';
 
 const QUICK_BENCHMARKS = [
-  { symbol: 'BTCUSDT', label: 'BTC/USDT (Crypto)' },
-  { symbol: 'ETHUSDT', label: 'ETH/USDT (Crypto)' },
-  { symbol: 'NIFTY', label: 'NIFTY 50 (NSE)' },
-  { symbol: 'BANKNIFTY', label: 'BANKNIFTY (NSE)' },
-  { symbol: 'EURUSD', label: 'EUR/USD (Forex)' },
-  { symbol: 'XAUUSD', label: 'XAU/USD (Gold)' },
+  { symbol: 'BTCUSDT', label: 'BTC/USDT (Crypto)', familyHint: 'BINANCE:SPOT:BTCUSDT' },
+  { symbol: 'ETHUSDT', label: 'ETH/USDT (Crypto)', familyHint: 'BINANCE:SPOT:ETHUSDT' },
+  { symbol: 'NIFTY', label: 'NIFTY 50 (NSE)', familyHint: 'FYERS:NSE:NIFTY50-INDEX' },
+  { symbol: 'BANKNIFTY', label: 'BANKNIFTY (NSE)', familyHint: 'FYERS:NSE:NIFTYBANK-INDEX' },
+  { symbol: 'EURUSD', label: 'EUR/USD (Forex)', familyHint: 'EXNESS:FOREX:EURUSD' },
+  { symbol: 'XAUUSD', label: 'XAU/USD (Gold)', familyHint: 'EXNESS:FOREX:XAUUSD' },
 ] as const;
 
 const COMPARE_COLORS = ['#F59E0B', '#22D3EE', '#A855F7', '#EC4899', '#10B981', '#38BDF8'] as const;
@@ -26,20 +38,48 @@ export const CompareSymbolModal: React.FC = () => {
   const isLight = appTheme === 'light';
 
   const [query, setQuery] = useState('');
+  const [simModeActive, setSimModeActive] = useState(() => isSimulationModeActive());
+  const byoAuthVersion = useByoAuthVersion();
   const { cardRef, dragStyle, headerDragProps } = useDraggableModal(isOpen);
 
+  useEffect(() => {
+    setSimModeActive(isSimulationModeActive());
+    return subscribeSimulationMode((next) => setSimModeActive(next));
+  }, []);
+
+  const byoEnforced = useMemo(() => isCatalogByoFilteringEnforced(), [byoAuthVersion]);
+  const hasConnectedBrokers = useMemo(() => hasAnyConnectedDataBroker(), [byoAuthVersion]);
+  const isNoBrokerCompare = byoEnforced && !hasConnectedBrokers && !simModeActive;
+  const isSimOnlyCompare = byoEnforced && !hasConnectedBrokers && simModeActive;
+
+  const availableInstruments = useMemo(() => {
+    if (isNoBrokerCompare) return [];
+    if (isSimOnlyCompare) return [...SIMULATION_PRACTICE_INSTRUMENTS];
+    return filterAuthorizedInstruments(instruments);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [instruments, isNoBrokerCompare, isSimOnlyCompare, byoAuthVersion]);
+
+  const availableQuickBenchmarks = useMemo(() => {
+    if (isNoBrokerCompare) return [];
+    if (isSimOnlyCompare || !byoEnforced) return [...QUICK_BENCHMARKS];
+    return QUICK_BENCHMARKS.filter((b) =>
+      availableInstruments.some((inst) => inst.symbol.toUpperCase() === b.symbol) ||
+      isInstrumentAuthorizedForData(b.familyHint, b.symbol),
+    );
+  }, [isNoBrokerCompare, isSimOnlyCompare, byoEnforced, availableInstruments]);
+
   const activeProvider = useMemo(() => {
-    const active = instruments.find(
+    const active = availableInstruments.find(
       (inst) => inst.id === selectedInstrumentId || inst.symbol.toUpperCase() === selectedSymbol.toUpperCase(),
     );
     return active?.dataProvider?.toUpperCase() ?? '';
-  }, [instruments, selectedInstrumentId, selectedSymbol]);
+  }, [availableInstruments, selectedInstrumentId, selectedSymbol]);
 
   const activeBenchmarkSymbol = compareOverlayConfig.benchmarkSymbol || 'BTCUSDT';
 
   const matchingInstruments = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const list = instruments.filter((inst) => inst.symbol.toUpperCase() !== selectedSymbol.toUpperCase());
+    const list = availableInstruments.filter((inst) => inst.symbol.toUpperCase() !== selectedSymbol.toUpperCase());
     if (!q) return list.slice(0, 12);
     return list
       .filter(
@@ -49,13 +89,13 @@ export const CompareSymbolModal: React.FC = () => {
           (inst.dataProvider && inst.dataProvider.toLowerCase().includes(q)),
       )
       .slice(0, 18);
-  }, [instruments, query, selectedSymbol]);
+  }, [availableInstruments, query, selectedSymbol]);
 
   if (!isOpen) return null;
 
   const selectBenchmark = (symbol: string, instrumentId?: string) => {
     const sym = symbol.trim().toUpperCase();
-    const candidates = instruments.filter((inst) => inst.symbol.toUpperCase() === sym);
+    const candidates = availableInstruments.filter((inst) => inst.symbol.toUpperCase() === sym);
     const sameProviderMatch = activeProvider
       ? candidates.find((inst) => inst.dataProvider?.toUpperCase() === activeProvider)
       : undefined;
@@ -180,35 +220,50 @@ export const CompareSymbolModal: React.FC = () => {
             </div>
 
             {/* Quick Presets */}
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-              {QUICK_BENCHMARKS.map((item) => {
-                const isActive = activeBenchmarkSymbol.toUpperCase() === item.symbol;
-                return (
-                  <button
-                    key={item.symbol}
-                    type="button"
-                    data-testid={`compare-quick-${item.symbol}`}
-                    onClick={() => selectBenchmark(item.symbol)}
-                    style={{
-                      padding: '4px 9px',
-                      borderRadius: 5,
-                      border: isActive ? `1px solid ${accentCyan}` : `1px solid ${borderCol}`,
-                      background: isActive
-                        ? isLight
-                          ? '#E0F2FE'
-                          : 'rgba(34, 211, 238, 0.14)'
-                        : cardBg,
-                      color: isActive ? accentCyan : secondaryText,
-                      fontSize: 11,
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {item.symbol}
-                  </button>
-                );
-              })}
-            </div>
+            {isNoBrokerCompare ? (
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 6,
+                  border: `1px solid ${borderCol}`,
+                  background: cardBg,
+                  fontSize: 11.5,
+                  color: mutedText,
+                }}
+              >
+                Connect a broker in Broker Hub or enable Simulation Mode to search and compare benchmark symbols.
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {availableQuickBenchmarks.map((item) => {
+                  const isActive = activeBenchmarkSymbol.toUpperCase() === item.symbol;
+                  return (
+                    <button
+                      key={item.symbol}
+                      type="button"
+                      data-testid={`compare-quick-${item.symbol}`}
+                      onClick={() => selectBenchmark(item.symbol)}
+                      style={{
+                        padding: '4px 9px',
+                        borderRadius: 5,
+                        border: isActive ? `1px solid ${accentCyan}` : `1px solid ${borderCol}`,
+                        background: isActive
+                          ? isLight
+                            ? '#E0F2FE'
+                            : 'rgba(34, 211, 238, 0.14)'
+                          : cardBg,
+                        color: isActive ? accentCyan : secondaryText,
+                        fontSize: 11,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {item.symbol}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             {/* Filtered Instrument Suggestions */}
             {query.trim().length > 0 && matchingInstruments.length > 0 && (

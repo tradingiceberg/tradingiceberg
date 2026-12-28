@@ -156,6 +156,11 @@ export interface MobileAppViewContext {
   setIndicatorCatFilter: React.Dispatch<React.SetStateAction<"ALL" | "ACTIVE" | "Overlays" | "Templates" | "VolumeProfile" | "Trend" | "Momentum" | "Volatility" | "Volume">>;
   catalogRefreshing: boolean;
   mobileCatalog: readonly MobileSymbolEntry[];
+  mobileNoBrokerCatalog?: boolean;
+  mobileSimOnlyCatalog?: boolean;
+  mobileAuthorizedExchangePills?: ReadonlyArray<{ id: "ALL" | "BINANCE" | "COINDCX" | "FOREX" | "FYERS"; label: string }>;
+  onEnterMobileSimulationMode?: () => void;
+  onExitMobileSimulationMode?: () => void;
   activeTool: DrawingToolId;
   setActiveTool: React.Dispatch<React.SetStateAction<DrawingToolId>>;
   selectedDrawingId: string | null;

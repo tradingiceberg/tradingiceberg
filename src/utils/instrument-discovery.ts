@@ -46,6 +46,14 @@ export const ALL_FEEDS_CATEGORY_TABS: ReadonlyArray<{ id: CategoryFilter; label:
   { id: 'CRYPTO', label: 'Crypto' },
 ];
 
+export const SIMULATION_CATEGORY_TABS: ReadonlyArray<{ id: CategoryFilter; label: string }> = [
+  { id: 'ALL', label: 'All' },
+  { id: 'CRYPTO', label: 'Crypto' },
+  { id: 'FOREX', label: 'Forex & Metals' },
+  { id: 'INDEX', label: 'Indices' },
+  { id: 'STOCK', label: 'Stocks' },
+];
+
 export function getCategoryTabsForExchange(
   exchange: ExchangeFilter,
 ): ReadonlyArray<{ id: CategoryFilter; label: string }> {
@@ -84,10 +92,31 @@ export function formatInstrumentFeedMeta(
 ): InstrumentFeedMeta {
   if (!inst) {
     return {
-      provider: 'Binance',
+      provider: 'Broker',
       product: 'Spot',
-      badgeText: 'Binance Spot',
+      badgeText: 'BYO Broker',
       chipClass: 'spot',
+      isLiveSupported: false,
+    };
+  }
+  if (
+    inst.dataProvider?.toUpperCase() === 'SIMULATION' ||
+    inst.id?.toUpperCase().startsWith('SIM:')
+  ) {
+    const cat = String(inst.assetCategory || inst.productType || '').toUpperCase();
+    const chipClass: InstrumentFeedMeta['chipClass'] =
+      cat === 'FOREX'
+        ? 'forex'
+        : cat === 'INDEX'
+          ? 'index'
+          : cat === 'STOCK'
+            ? 'stock'
+            : 'spot';
+    return {
+      provider: 'Simulation',
+      product: 'Synthetic',
+      badgeText: 'Simulation · Synthetic',
+      chipClass,
       isLiveSupported: true,
     };
   }
@@ -377,13 +406,14 @@ export function filterDiscoveryInstruments(
     ) {
       return false;
     }
-    // Purge unbacked Stock and Index instruments unless from FYERS provider
+    // Purge unbacked Stock and Index instruments unless from FYERS or SIMULATION provider
     if (
       (inst.assetCategory === 'STOCK' ||
         inst.assetCategory === 'INDEX' ||
         (inst.productType as string) === 'STOCK' ||
         (inst.productType as string) === 'INDEX') &&
-      inst.dataProvider !== 'FYERS'
+      inst.dataProvider !== 'FYERS' &&
+      inst.dataProvider !== 'SIMULATION'
     ) {
       return false;
     }

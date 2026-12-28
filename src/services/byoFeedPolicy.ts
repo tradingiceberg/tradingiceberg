@@ -9,12 +9,15 @@
  *  - Crypto Exchanges via User-Entered API Keys (CoinDCX, Delta Exchange, Binance)
  */
 
+import { useSyncExternalStore } from 'react';
 import { sharedCloudBrokerSyncManager } from './trading/cloudBrokerSyncManager';
 import {
   brokerPurposeAllowsData,
   getSavedBrokerPurpose,
 } from './trading/brokerConnectionPurpose';
 import { isSimulationModeActive } from './simulationFeedEngine';
+import type { ExchangeFilter, Instrument } from '../types/market';
+import { EXCHANGE_PILLS } from '../utils/instrument-discovery';
 
 export const BYO_BROKER_REQUIRED_CODE = 'BYO_BROKER_REQUIRED';
 export const BYO_BROKER_REQUIRED_MESSAGE =
@@ -45,6 +48,41 @@ let desktopBrokerAuth: DesktopBrokerAuthSnapshot = {
 };
 
 const authPolicyListeners = new Set<() => void>();
+let byoPolicyVersion = 0;
+let catalogByoEnforcementOverride: 'enforced' | 'permissive' | null = null;
+
+function notifyByoPolicyListeners(): void {
+  byoPolicyVersion += 1;
+  for (const cb of authPolicyListeners) {
+    try {
+      cb();
+    } catch {
+      // isolate listener exceptions
+    }
+  }
+}
+
+sharedCloudBrokerSyncManager.subscribe(() => {
+  notifyByoPolicyListeners();
+});
+
+export function setCatalogByoEnforcementForTests(
+  mode: 'enforced' | 'permissive' | null,
+): void {
+  if (catalogByoEnforcementOverride === mode) return;
+  catalogByoEnforcementOverride = mode;
+  notifyByoPolicyListeners();
+}
+
+export function isCatalogByoFilteringEnforced(): boolean {
+  if (catalogByoEnforcementOverride !== null) {
+    return catalogByoEnforcementOverride === 'enforced';
+  }
+  const isTestEnv =
+    typeof process !== 'undefined' &&
+    (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test');
+  return !isTestEnv;
+}
 
 export function setDesktopBrokerAuthSnapshot(
   patch: Partial<DesktopBrokerAuthSnapshot>,
@@ -61,13 +99,7 @@ export function setDesktopBrokerAuthSnapshot(
     next.exnessGateway !== desktopBrokerAuth.exnessGateway;
   desktopBrokerAuth = next;
   if (changed) {
-    for (const cb of authPolicyListeners) {
-      try {
-        cb();
-      } catch {
-        // isolate listener exceptions
-      }
-    }
+    notifyByoPolicyListeners();
   }
 }
 
@@ -77,17 +109,17 @@ export function getDesktopBrokerAuthSnapshot(): DesktopBrokerAuthSnapshot {
 
 export function subscribeByoAuthPolicy(listener: () => void): () => void {
   authPolicyListeners.add(listener);
-  const unsubCloud = sharedCloudBrokerSyncManager.subscribe(() => {
-    try {
-      listener();
-    } catch {
-      // isolate
-    }
-  });
   return () => {
     authPolicyListeners.delete(listener);
-    unsubCloud();
   };
+}
+
+export function useByoAuthVersion(): number {
+  return useSyncExternalStore(
+    subscribeByoAuthPolicy,
+    () => byoPolicyVersion,
+    () => byoPolicyVersion,
+  );
 }
 
 export function classifyMarketFeedFamily(
@@ -279,4 +311,170 @@ export function getConnectedDataBrokerLabel(): string {
   }
 
   return active.length > 0 ? active.join(' · ') : 'Not Connected (Connect Broker)';
+}
+
+export interface ConnectedBrokersSummary {
+  count: number;
+  names: string[];
+  primaryLabel: string;
+  hasAny: boolean;
+}
+
+/**
+ * Returns a deduplicated list of ALL connected personal brokers across Desktop Electron
+ * and Cloud Broker Sync (whether used for Data Feed, Live Trading, or Both) for persistent
+ * status chips in TopToolbar, Bottom Dock, and Mobile UI.
+ */
+export function getConnectedBrokersSummary(): ConnectedBrokersSummary {
+  const seen = new Map<string, string>();
+  const cloud = sharedCloudBrokerSyncManager.getSnapshot();
+
+  const addBroker = (key: string, displayName: string) => {
+    const norm = key.trim().toLowerCase();
+    if (!norm || seen.has(norm)) return;
+    seen.set(norm, displayName);
+  };
+
+  if (cloud?.indian) {
+    for (const item of cloud.indian) {
+      if (item.connected) {
+        const id = String(item.brokerId || '').toLowerCase();
+        addBroker(id, INDIAN_BROKER_DISPLAY_NAMES[id] || id.toUpperCase());
+      }
+    }
+  }
+  if (desktopBrokerAuth.fyers) {
+    addBroker('fyers', 'FYERS');
+  }
+  if (desktopBrokerAuth.mt5Local || cloud?.mt5?.connected) {
+    addBroker('mt5', 'MT5');
+  }
+  if (cloud?.ctrader?.connected) {
+    addBroker('ctrader', 'cTrader');
+  }
+  if (desktopBrokerAuth.exnessGateway) {
+    addBroker('exness_gateway', 'FX Gateway');
+  }
+  if (desktopBrokerAuth.coindcx || cloud?.coindcx?.connected) {
+    addBroker('coindcx', 'CoinDCX');
+  }
+  if (cloud?.delta?.connected) {
+    addBroker('delta', 'Delta');
+  }
+  if (desktopBrokerAuth.binance) {
+    addBroker('binance', 'Binance');
+  }
+
+  const names = Array.from(seen.values());
+  const count = names.length;
+  const primaryLabel =
+    count === 0
+      ? 'Connect Broker'
+      : count === 1
+        ? names[0]
+        : `${count} Brokers`;
+
+  return {
+    count,
+    names,
+    primaryLabel,
+    hasAny: count > 0,
+  };
+}
+
+export function isExchangeFilterAuthorized(exchange: ExchangeFilter): boolean {
+  if (!isCatalogByoFilteringEnforced()) return true;
+  switch (exchange) {
+    case 'FYERS':
+      return isFamilyAuthorizedForData('INDIAN');
+    case 'BINANCE':
+      return isFamilyAuthorizedForData('BINANCE');
+    case 'COINDCX':
+      return isFamilyAuthorizedForData('COINDCX');
+    case 'EXNESS_API':
+      return isFamilyAuthorizedForData('FOREX');
+    case 'ALL':
+      return hasAnyConnectedDataBroker();
+    default:
+      return false;
+  }
+}
+
+const INDIAN_BROKER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
+  fyers: 'FYERS',
+  dhan: 'Dhan',
+  zerodha: 'Zerodha',
+  upstox: 'Upstox',
+  angelone: 'Angel One',
+  motilal: 'Motilal',
+  groww: 'Groww',
+  samco: 'Samco',
+  fivepaisa: '5paisa',
+  sahi: 'Sahi',
+};
+
+/**
+ * Returns ONLY the exchange/broker filter pills backed by a live connected personal broker.
+ * When ZERO brokers are connected (in enforced runtime mode), returns `[]` so unconnected
+ * brokers (FYERS, Binance, CoinDCX, Forex/CFD) never appear in Symbol Search.
+ */
+export function getAuthorizedExchangePills(): ReadonlyArray<{ id: ExchangeFilter; label: string }> {
+  if (!isCatalogByoFilteringEnforced()) {
+    return EXCHANGE_PILLS;
+  }
+
+  const cloud = sharedCloudBrokerSyncManager.getSnapshot();
+  const connectedPills: Array<{ id: ExchangeFilter; label: string }> = [];
+
+  if (isFamilyAuthorizedForData('INDIAN')) {
+    const activeIndianId = (
+      cloud?.activeDataBrokers?.indian ||
+      cloud?.indian?.find(
+        (b) => b.connected && brokerPurposeAllowsData(getSavedBrokerPurpose(b.brokerId, 'both')),
+      )?.brokerId ||
+      (desktopBrokerAuth.fyers ? 'fyers' : '')
+    ).toLowerCase();
+    const indianName = INDIAN_BROKER_DISPLAY_NAMES[activeIndianId] || 'Indian Broker';
+    connectedPills.push({ id: 'FYERS', label: `${indianName} (NSE & BSE)` });
+  }
+
+  if (isFamilyAuthorizedForData('BINANCE')) {
+    connectedPills.push({ id: 'BINANCE', label: 'Binance' });
+  }
+
+  if (isFamilyAuthorizedForData('COINDCX')) {
+    connectedPills.push({ id: 'COINDCX', label: 'CoinDCX' });
+  }
+
+  if (isFamilyAuthorizedForData('FOREX')) {
+    let fxLabel = 'Forex & CFD (BYO)';
+    if (desktopBrokerAuth.mt5Local || cloud?.activeDataBrokers?.forex === 'mt5' || cloud?.mt5?.connected) {
+      fxLabel = 'MT5 (Forex & CFD)';
+    } else if (cloud?.activeDataBrokers?.forex === 'ctrader' || cloud?.ctrader?.connected) {
+      fxLabel = 'cTrader (Forex & CFD)';
+    } else if (desktopBrokerAuth.exnessGateway) {
+      fxLabel = 'Custom FX Gateway';
+    }
+    connectedPills.push({ id: 'EXNESS_API', label: fxLabel });
+  }
+
+  if (connectedPills.length >= 2) {
+    return [{ id: 'ALL', label: 'All Connected' }, ...connectedPills];
+  }
+  return connectedPills;
+}
+
+/**
+ * Filters a raw instrument list strictly to symbols authorized by the user's connected
+ * BYO broker accounts (when BYO catalog filtering is enforced).
+ */
+export function filterAuthorizedInstruments(
+  instruments: readonly Instrument[],
+): Instrument[] {
+  if (!isCatalogByoFilteringEnforced()) {
+    return [...instruments];
+  }
+  return instruments.filter((inst) =>
+    isInstrumentAuthorizedForData(inst.id, inst.symbol, inst.dataProvider),
+  );
 }

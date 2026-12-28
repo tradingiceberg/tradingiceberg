@@ -42,16 +42,22 @@ import {
 import { backendClient } from '../../services/backend-client';
 import { matchesInstrumentDrawing } from '../../services/cloudSyncClient';
 import {
+  hasAnyConnectedDataBroker,
+  isCatalogByoFilteringEnforced,
   isChartDataAvailableForInstrument,
+  isInstrumentAuthorizedForData,
   subscribeByoAuthPolicy,
+  useByoAuthVersion,
 } from '../../services/byoFeedPolicy';
 import { sharedLicenseManager, useLicenseSnapshot } from '../../services/licenseManager';
 import { LICENSE_TIER_CATALOG } from '../../services/licensePolicy';
 import {
+  SIMULATION_PRACTICE_INSTRUMENTS,
   isSimulationModeActive,
   sharedSimulationFeedEngine,
   subscribeSimulationMode,
 } from '../../services/simulationFeedEngine';
+import { enterSimulationMode } from '../../services/simulationModeController';
 import {
   WATCHLIST_COLLAPSED_WIDTH,
   WATCHLIST_MAX_WIDTH,
@@ -851,6 +857,17 @@ export const RightMarketDock: React.FC = () => {
   } | null>(null);
   const suppressRowClickRef = useRef(false);
 
+  const byoAuthVersion = useByoAuthVersion();
+  const [wlSimModeActive, setWlSimModeActive] = useState<boolean>(() => isSimulationModeActive());
+  useEffect(() => {
+    setWlSimModeActive(isSimulationModeActive());
+    return subscribeSimulationMode((next) => setWlSimModeActive(next));
+  }, []);
+  const wlByoEnforced = useMemo(() => isCatalogByoFilteringEnforced(), [byoAuthVersion]);
+  const wlHasConnectedBrokers = useMemo(() => hasAnyConnectedDataBroker(), [byoAuthVersion]);
+  const wlNoBrokerEmpty = wlByoEnforced && !wlHasConnectedBrokers && !wlSimModeActive;
+  const wlSimOnlyMode = wlByoEnforced && !wlHasConnectedBrokers && wlSimModeActive;
+
   const activeUserWatchlist = useMemo(
     () => watchlists.find((w) => w.id === activeWatchlistId) ?? watchlists[0] ?? null,
     [watchlists, activeWatchlistId],
@@ -859,19 +876,35 @@ export const RightMarketDock: React.FC = () => {
   const activeInstrument = useMemo(
     () =>
       instruments.find((i) => i.id === selectedInstrumentId) ||
-      instruments.find((i) => i.symbol === selectedSymbol),
+      instruments.find((i) => i.symbol === selectedSymbol) ||
+      SIMULATION_PRACTICE_INSTRUMENTS.find((i) => i.id === selectedInstrumentId || i.symbol === selectedSymbol),
     [instruments, selectedInstrumentId, selectedSymbol],
   );
 
   const rawWatchlistInstruments = useMemo(() => {
+    if (wlNoBrokerEmpty) {
+      return [];
+    }
+    if (wlSimOnlyMode) {
+      const simById = new Map(SIMULATION_PRACTICE_INSTRUMENTS.map((inst) => [inst.id, inst]));
+      const savedSim = (activeUserWatchlist?.symbols ?? [])
+        .map((id) => simById.get(id))
+        .filter((item): item is Instrument => Boolean(item));
+      return savedSim.length > 0 ? savedSim : [...SIMULATION_PRACTICE_INSTRUMENTS];
+    }
     if (!activeUserWatchlist) {
       return [];
     }
     const byId = new Map(instruments.map((inst) => [inst.id, inst]));
     return activeUserWatchlist.symbols
       .map((id) => byId.get(id))
-      .filter((item): item is Instrument => Boolean(item));
-  }, [instruments, activeUserWatchlist]);
+      .filter((item): item is Instrument => {
+        if (!item) return false;
+        if (!wlByoEnforced) return true;
+        return isInstrumentAuthorizedForData(item.id, item.symbol, item.dataProvider);
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [instruments, activeUserWatchlist, wlNoBrokerEmpty, wlSimOnlyMode, wlByoEnforced, byoAuthVersion]);
 
   const watchlistInstruments = useMemo(() => {
     if (!wlSortCol) return rawWatchlistInstruments;
@@ -2067,6 +2100,31 @@ export const RightMarketDock: React.FC = () => {
                   }}
                 />
               )}
+            </div>
+          ) : wlNoBrokerEmpty ? (
+            <div className="watchlist-empty-card" data-testid="watchlist-no-broker-state">
+              <div className="watchlist-empty-title">No Broker Connected</div>
+              <p className="watchlist-empty-desc">
+                Connect your personal broker in Broker Hub to view live watchlist symbols, or preview synthetic instruments in Simulation Mode.
+              </p>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, width: '100%' }}>
+                <button
+                  type="button"
+                  className="watchlist-add-inst-btn primary"
+                  data-testid="watchlist-connect-broker-btn"
+                  onClick={() => useAppStore.getState().openBrokerConnectPanel()}
+                >
+                  <span>Connect Broker</span>
+                </button>
+                <button
+                  type="button"
+                  className="watchlist-add-inst-btn"
+                  data-testid="watchlist-try-sim-btn"
+                  onClick={() => enterSimulationMode()}
+                >
+                  <span>Try Simulation Mode</span>
+                </button>
+              </div>
             </div>
           ) : (
             <div className="watchlist-empty-card" data-testid="watchlist-empty-state">

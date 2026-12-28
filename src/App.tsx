@@ -2,16 +2,27 @@ import React, { Suspense, useEffect, useRef, useState } from 'react';
 import { AlertCircle, ArrowUpCircle, Minimize2, Minus, Square, WifiOff, X } from 'lucide-react';
 import { AuthScreen } from './components/auth/AuthScreen';
 import { TitleBar } from './components/layout/TitleBar';
+import { SimulationStatusBanner } from './components/layout/SimulationStatusBanner';
 import { PanelErrorBoundary } from './components/layout/PanelErrorBoundary';
 import { StartupSplash } from './components/startup/StartupSplash';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 import { backendClient } from './services/backend-client';
-import { setDesktopBrokerAuthSnapshot, subscribeByoAuthPolicy } from './services/byoFeedPolicy';
+import {
+  hasAnyConnectedDataBroker,
+  setDesktopBrokerAuthSnapshot,
+  subscribeByoAuthPolicy,
+} from './services/byoFeedPolicy';
 import { sharedCloudBrokerSyncManager } from './services/trading/cloudBrokerSyncManager';
 import { sharedCloudSyncClient } from './services/cloudSyncClient';
 import { sharedLicenseManager } from './services/licenseManager';
 import { enforceLicenseEntitlementsOnWorkspace } from './services/licenseWorkspaceGuard';
 import { isSimulationModeActive } from './services/simulationFeedEngine';
+import {
+  autoStartSimulationIfNoBrokerConnected,
+  exitSimulationMode,
+  resetSimulationAutoStartState,
+  wasSimulationStartedAutomatically,
+} from './services/simulationModeController';
 import { historicalDataManager } from './services/historical-data-manager';
 import { rendererFrameCapController } from './utils/frameRateLimiter';
 import { persistUiSessionSnapshot, useAppStore } from './store/useAppStore';
@@ -560,8 +571,10 @@ const AppContent: React.FC = () => {
   }, [authState]);
 
   // Hydrate Desktop Electron + Cloud personal broker connection state into BYO Feed Policy
+  // and automatically launch Simulated Chart on startup when zero personal brokers are connected
   useEffect(() => {
     if (authState !== 'AUTHENTICATED') {
+      resetSimulationAutoStartState();
       setDesktopBrokerAuthSnapshot({
         fyers: false,
         coindcx: false,
@@ -574,13 +587,26 @@ const AppContent: React.FC = () => {
     const isTestEnv =
       typeof process !== 'undefined' &&
       (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test');
-    if (!isTestEnv) {
-      void sharedCloudBrokerSyncManager.refresh({ force: true });
-    }
-    const bridge = typeof window !== 'undefined' ? window.insiderview : undefined;
-    if (!bridge || bridge.__isWebRuntime) return;
     let cancelled = false;
+
+    // Synchronously restore user-scoped cached Cloud broker state before network refresh
+    // so restarts with a connected broker never flash into Simulated Mode
+    if (!isTestEnv) {
+      sharedCloudBrokerSyncManager.hydrateFromLocalCache();
+    }
+
+    const cloudRefreshPromise = !isTestEnv
+      ? Promise.race([
+          sharedCloudBrokerSyncManager.refresh({ force: true }).catch(() => null),
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 900)),
+        ])
+      : Promise.resolve(null);
+
+    const bridge = typeof window !== 'undefined' ? window.insiderview : undefined;
+    const isDesktopElectron = Boolean(bridge && !bridge.__isWebRuntime);
+
     const syncDesktopAuth = async () => {
+      if (!isDesktopElectron || !bridge) return;
       const [fyersCfg, exnessCfg, accounts, mt5Stat] = await Promise.all([
         bridge.fyers?.getConfig?.().catch(() => null),
         bridge.exness?.getConfig?.().catch(() => null),
@@ -596,7 +622,35 @@ const AppContent: React.FC = () => {
         exnessGateway: Boolean(exnessCfg?.hasApiKey && exnessCfg?.hasApiSecret && exnessCfg?.restBaseUrl && exnessCfg?.isReady),
       });
     };
-    void syncDesktopAuth();
+
+    void Promise.allSettled([syncDesktopAuth(), cloudRefreshPromise]).then(() => {
+      if (cancelled || isTestEnv) return;
+      autoStartSimulationIfNoBrokerConnected();
+    });
+
+    if (!isDesktopElectron || !bridge) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    // Subscribe to real-time Electron Main broker auth updates (OAuth deep-link, startup FYERS refresh, MT5 EA online/offline)
+    const unsubMainBrokerAuth = bridge.tradingBroker?.onAuthUpdated
+      ? bridge.tradingBroker.onAuthUpdated(() => {
+          if (cancelled) return;
+          void syncDesktopAuth();
+          useAppStore.getState().bumpTradingBrokerVaultVersion();
+        })
+      : null;
+
+    // Fast one-shot check 2.5s after boot so an auto-restored Local MT5 Bridge catching EA's first heartbeat updates immediately
+    const fastMt5StartupCheck = !isTestEnv
+      ? window.setTimeout(() => {
+          if (cancelled) return;
+          void syncDesktopAuth();
+        }, 2_500)
+      : null;
+
     // Lightweight heartbeat check for Local MT5 EA online/offline transitions when Broker Hub is closed
     const mt5HeartbeatTimer = !isTestEnv
       ? window.setInterval(() => {
@@ -615,15 +669,22 @@ const AppContent: React.FC = () => {
       : null;
     return () => {
       cancelled = true;
+      unsubMainBrokerAuth?.();
+      if (fastMt5StartupCheck !== null) window.clearTimeout(fastMt5StartupCheck);
       if (mt5HeartbeatTimer !== null) window.clearInterval(mt5HeartbeatTimer);
     };
   }, [authState, providerConfigVersion, tradingBrokerVaultVersion]);
 
-  // Whenever BYO broker authorization changes (connect or disconnect), refresh chart candles automatically
+  // Whenever BYO broker authorization changes (connect or disconnect), auto-exit auto-Simulation & refresh chart candles
   useEffect(() => {
     let bumpTimer: ReturnType<typeof setTimeout> | null = null;
     const unsub = subscribeByoAuthPolicy(() => {
-      if (isSimulationModeActive()) return;
+      if (isSimulationModeActive()) {
+        if (hasAnyConnectedDataBroker() && wasSimulationStartedAutomatically()) {
+          exitSimulationMode();
+        }
+        return;
+      }
       if (bumpTimer) clearTimeout(bumpTimer);
       bumpTimer = setTimeout(() => {
         bumpTimer = null;
@@ -1700,6 +1761,7 @@ const AppContent: React.FC = () => {
         <PanelErrorBoundary panelName="Top Toolbar" variant="strip">
           <TopToolbar />
         </PanelErrorBoundary>
+        <SimulationStatusBanner />
         {activeWorkspace === 'cot' || activeTab?.tabType === 'cot' ? (
           <div
             className="workspace-body workspace-body-cot"

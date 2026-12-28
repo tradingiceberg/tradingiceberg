@@ -25,6 +25,7 @@ import {
 import { isSameInstrumentId } from '../../services/cloudSyncClient';
 import { BYO_BROKER_REQUIRED_MESSAGE } from '../../services/byoFeedPolicy';
 import {
+  SIMULATION_MODE_BANNER_TEXT,
   isSimulationModeActive,
   setSimulationModeActive,
   subscribeSimulationMode,
@@ -39,7 +40,10 @@ import { triggerMobileHaptic } from '../mobileNativeBridge';
 import { DRAWING_RAIL_ITEMS } from './mobileAppConstants';
 import type { MobileAppViewContext } from './mobileAppViewTypes';
 
-export const MobileChartTopAndDrawingHud: React.FC<{ ctx: MobileAppViewContext }> = ({ ctx }) => {
+export const MobileChartTopAndDrawingHud: React.FC<{
+  ctx: MobileAppViewContext;
+  hideTopBanner?: boolean;
+}> = ({ ctx, hideTopBanner = false }) => {
   const {
     indicators,
     mobileFullscreen,
@@ -848,7 +852,7 @@ export const MobileChartTopAndDrawingHud: React.FC<{ ctx: MobileAppViewContext }
               <span>Insiderview</span>
             </div>
 
-            {simActive && (
+            {simActive && !hideTopBanner && (
               <div
                 style={{
                   position: 'absolute',
@@ -886,7 +890,7 @@ export const MobileChartTopAndDrawingHud: React.FC<{ ctx: MobileAppViewContext }
                 >
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                     <FlaskConical size={12} color="#FDE68A" aria-hidden="true" style={{ flexShrink: 0 }} />
-                    <span>SIMULATION · Synthetic Data (Not Real Prices)</span>
+                    <span>{SIMULATION_MODE_BANNER_TEXT}</span>
                   </span>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                     <button
@@ -909,7 +913,7 @@ export const MobileChartTopAndDrawingHud: React.FC<{ ctx: MobileAppViewContext }
                       }}
                     >
                       <Plug size={11} aria-hidden="true" />
-                      <span>Broker</span>
+                      <span>Connect Broker</span>
                     </button>
                     <button
                       type="button"
@@ -917,7 +921,11 @@ export const MobileChartTopAndDrawingHud: React.FC<{ ctx: MobileAppViewContext }
                       aria-label="Exit Simulation Mode"
                       onClick={() => {
                         triggerMobileHaptic('light', hapticsEnabled);
-                        setSimulationModeActive(false);
+                        if (ctx.onExitMobileSimulationMode) {
+                          ctx.onExitMobileSimulationMode();
+                        } else {
+                          setSimulationModeActive(false);
+                        }
                       }}
                       style={{
                         display: 'inline-flex',

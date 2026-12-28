@@ -12,6 +12,10 @@
 import { tickAggregator } from '../chart-engine/tick-aggregator';
 import { useAppStore } from '../store/useAppStore';
 import { backendClient } from './backend-client';
+import {
+  hasAnyConnectedDataBroker,
+  isCatalogByoFilteringEnforced,
+} from './byoFeedPolicy';
 import { sharedCTraderChartStream } from './ctrader/ctraderChartStream';
 import { historicalDataManager } from './historical-data-manager';
 import { sharedIndianCloudChartStream } from './indian/indianCloudChartStream';
@@ -20,6 +24,7 @@ import { enforceLicenseEntitlementsOnWorkspace } from './licenseWorkspaceGuard';
 import { sharedMt5ChartStream } from './mt5/mt5ChartStream';
 import {
   isSimulationModeActive,
+  pickSimulationPracticeInstrument,
   setSimulationModeActive,
   setSimulationPausePredicate,
   sharedSimulationFeedEngine,
@@ -28,9 +33,29 @@ import {
 // Automatically pause synthetic tick loop whenever Bar Replay is active on Desktop/Web
 setSimulationPausePredicate(() => Boolean(useAppStore.getState().isReplayActive));
 
-export function enterSimulationMode(options?: { openPaperPanel?: boolean }): void {
+let simulationStartedAutomatically = false;
+let userManuallyExitedSimulation = false;
+
+export function wasSimulationStartedAutomatically(): boolean {
+  return simulationStartedAutomatically;
+}
+
+export function resetSimulationAutoStartState(): void {
+  simulationStartedAutomatically = false;
+  userManuallyExitedSimulation = false;
+}
+
+export function enterSimulationMode(options?: {
+  openPaperPanel?: boolean;
+  autoStarted?: boolean;
+}): void {
   const alreadyActive = isSimulationModeActive();
   const store = useAppStore.getState();
+
+  simulationStartedAutomatically = Boolean(options?.autoStarted);
+  if (!options?.autoStarted) {
+    userManuallyExitedSimulation = false;
+  }
 
   // Exit Bar Replay cleanly if active so newly loaded synthetic bars are not discarded
   if (store.isReplayActive) {
@@ -46,6 +71,17 @@ export function enterSimulationMode(options?: { openPaperPanel?: boolean }): voi
   historicalDataManager.clear();
   tickAggregator.reset();
   liveMarketBus.clearSnapshots();
+
+  // When running with zero connected brokers, switch any unconnected third-party broker symbol
+  // (e.g. stale FYERS/Exness tab) onto a clean synthetic `SIM:*` practice instrument
+  if (
+    isCatalogByoFilteringEnforced() &&
+    !hasAnyConnectedDataBroker() &&
+    !String(store.selectedInstrumentId || '').toUpperCase().startsWith('SIM:')
+  ) {
+    const simInst = pickSimulationPracticeInstrument(store.selectedSymbol);
+    store.setSelectedInstrument(simInst);
+  }
 
   setSimulationModeActive(true);
 
@@ -69,7 +105,11 @@ export function enterSimulationMode(options?: { openPaperPanel?: boolean }): voi
   }
 }
 
-export function exitSimulationMode(): void {
+export function exitSimulationMode(options?: { manual?: boolean }): void {
+  simulationStartedAutomatically = false;
+  if (options?.manual) {
+    userManuallyExitedSimulation = true;
+  }
   if (!isSimulationModeActive()) return;
 
   const store = useAppStore.getState();
@@ -97,9 +137,28 @@ export function exitSimulationMode(): void {
   store.bumpProviderConfigVersion();
 }
 
+/**
+ * Automatically opens the Simulated Chart on startup when ZERO personal brokers are connected,
+ * unless the user already manually exited Simulation Mode in this session.
+ * If a live broker is connected while auto-simulation is active, exits Simulation Mode cleanly.
+ */
+export function autoStartSimulationIfNoBrokerConnected(): boolean {
+  if (hasAnyConnectedDataBroker()) {
+    if (isSimulationModeActive() && simulationStartedAutomatically) {
+      exitSimulationMode();
+    }
+    return false;
+  }
+  if (userManuallyExitedSimulation || isSimulationModeActive()) {
+    return false;
+  }
+  enterSimulationMode({ autoStarted: true });
+  return true;
+}
+
 export function toggleSimulationMode(): boolean {
   if (isSimulationModeActive()) {
-    exitSimulationMode();
+    exitSimulationMode({ manual: true });
     return false;
   }
   enterSimulationMode();

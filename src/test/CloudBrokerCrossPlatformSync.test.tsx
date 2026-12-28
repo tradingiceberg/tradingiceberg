@@ -563,4 +563,30 @@ describe('Unified Per-User Cross-Platform Cloud Broker Sync (Desktop + Web + And
       sharedCloudBrokerSyncManager.clear();
     }
   });
+
+  it('Persists Desktop Electron Local MT5 Bridge token & port across restarts and clears on disconnect', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-mt5-persist-'));
+    try {
+      const token = 'ivmt5_1234567890abcdef1234567890abcdef';
+      const mgr1 = new TradingBrokerExecutionManager(tmpDir, { allowInsecurePlaintextInTests: true });
+      mgr1.saveCredentials('EXNESS', {
+        executionBaseUrl: 'http://127.0.0.1:42111',
+        apiKey: token,
+        accountId: 'MT5-998877',
+        displayName: 'MT5 · Exness-Real12',
+      });
+
+      // Brand-new manager instance simulating Desktop app restart recovers exact token & custom port
+      const mgr2 = new TradingBrokerExecutionManager(tmpDir, { allowInsecurePlaintextInTests: true });
+      const persisted = mgr2.getPersistedLocalMt5BridgeConfig();
+      expect(persisted).toEqual({ token, port: 42111 });
+
+      // Explicit disconnect with secret wipe stops auto-restore on subsequent restarts
+      mgr2.disconnectAccount('EXNESS', true);
+      const mgr3 = new TradingBrokerExecutionManager(tmpDir, { allowInsecurePlaintextInTests: true });
+      expect(mgr3.getPersistedLocalMt5BridgeConfig()).toBeNull();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

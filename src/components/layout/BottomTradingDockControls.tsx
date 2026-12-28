@@ -11,6 +11,10 @@ import {
   Wallet,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import {
+  getConnectedBrokersSummary,
+  useByoAuthVersion,
+} from '../../services/byoFeedPolicy';
 import { normalizePaperAccountId } from '../../services/trading/DualPaperAccounts';
 import { convertAmountToAccountCurrency } from '../../services/trading/ExchangeSpecEngine';
 import type { TradingBrokerAccountSummary } from '../../types/market';
@@ -35,10 +39,17 @@ export const BottomTradingLeftTabs: React.FC<BottomTradingLeftTabsProps> = ({ co
   const bottomTradingMode = useAppStore((s) => s.bottomTradingMode);
   const activeStrategyTester = useAppStore((s) => s.activeStrategyTester);
   const openBottomTradingMode = useAppStore((s) => s.openBottomTradingMode);
+  const openBrokerConnectPanel = useAppStore((s) => s.openBrokerConnectPanel);
+  const setPaperBottomPanelOpen = useAppStore((s) => s.setPaperBottomPanelOpen);
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const setActiveWorkspace = useAppStore((s) => s.setActiveWorkspace);
   const toggleTradingPanelFromDock = useAppStore((s) => s.toggleTradingPanelFromDock);
   const connectedTradingAccount = useAppStore((s) => s.connectedTradingAccount);
+  const byoAuthVersion = useByoAuthVersion();
+  const connectedBrokers = useMemo(() => {
+    void byoAuthVersion;
+    return getConnectedBrokersSummary();
+  }, [byoAuthVersion]);
   const isLiveChartOrderArmed = useAppStore((s) => s.isLiveChartOrderArmed);
   const journalEntriesCount = useAppStore((s) => s.journalEntries.length);
   const liveActiveCount = useAppStore(
@@ -84,11 +95,13 @@ export const BottomTradingLeftTabs: React.FC<BottomTradingLeftTabsProps> = ({ co
     [paperPositions, pnlDisplayCurrency, tickerSnapshots],
   );
 
+  const isBrokersTabOpen = isPaperBottomPanelOpen && bottomTradingMode === 'connect';
+
   const isTradingTabOpen =
     isPaperBottomPanelOpen &&
     (bottomTradingMode === 'paper' ||
       bottomTradingMode === 'live' ||
-      bottomTradingMode === 'connect');
+      (bottomTradingMode === 'connect' && connectedTradingAccount === 'NONE'));
 
   const isScannerActive = activeWorkspace === 'scanner';
   const isOptionsActive = activeWorkspace === 'options';
@@ -237,6 +250,84 @@ export const BottomTradingLeftTabs: React.FC<BottomTradingLeftTabsProps> = ({ co
         ) : (
           <ChevronUp size={iconSize} color="var(--text-muted)" />
         )}
+      </button>
+
+      <button
+        type="button"
+        className={`bottom-panel-toggle-pill statusbar-trading-tab ${isBrokersTabOpen ? 'active' : ''}`}
+        data-testid="bottom-panel-brokers-pill"
+        aria-label={
+          connectedBrokers.hasAny
+            ? `Brokers (${connectedBrokers.names.join(', ')})`
+            : 'Brokers — Connect your broker'
+        }
+        title={
+          connectedBrokers.hasAny
+            ? `Connected Brokers: ${connectedBrokers.names.join(' · ')} — Click to manage Broker Hub`
+            : 'Open Broker Hub to connect FYERS, MT5, cTrader, CoinDCX, or other personal brokers'
+        }
+        onClick={() => {
+          if (isBrokersTabOpen) {
+            setPaperBottomPanelOpen(false);
+          } else {
+            openBrokerConnectPanel();
+          }
+        }}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '5px',
+          height: '100%',
+          padding: `0 ${padX}`,
+          background: isBrokersTabOpen ? 'var(--bg-hover)' : 'transparent',
+          border: 'none',
+          borderTop: `2px solid ${
+            isBrokersTabOpen
+              ? connectedBrokers.hasAny
+                ? '#10B981'
+                : 'var(--accent-primary)'
+              : 'transparent'
+          }`,
+          borderRadius: 0,
+          color: isBrokersTabOpen ? 'var(--text-bright)' : 'var(--text-primary)',
+          cursor: 'pointer',
+          fontFamily: 'var(--font-ui)',
+          fontWeight: 600,
+          fontSize,
+          transition: 'background-color 0.14s ease, color 0.14s ease',
+          whiteSpace: 'nowrap',
+        }}
+      >
+        <PlugZap
+          size={iconSize}
+          color={connectedBrokers.hasAny ? '#10B981' : isBrokersTabOpen ? '#60A5FA' : 'var(--text-secondary)'}
+        />
+        <span>Brokers</span>
+        <span
+          data-testid="bottom-panel-brokers-badge"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '4px',
+            fontSize: '9.5px',
+            padding: '1px 5px',
+            borderRadius: '4px',
+            background: connectedBrokers.hasAny
+              ? 'rgba(16, 185, 129, 0.16)'
+              : 'rgba(41, 98, 255, 0.16)',
+            border: connectedBrokers.hasAny
+              ? '1px solid rgba(16, 185, 129, 0.4)'
+              : '1px solid rgba(59, 130, 246, 0.35)',
+            color: connectedBrokers.hasAny ? '#10B981' : '#60A5FA',
+            fontWeight: 700,
+          }}
+        >
+          {connectedBrokers.hasAny
+            ? connectedBrokers.count === 1
+              ? connectedBrokers.names[0]
+              : `${connectedBrokers.count} Live`
+            : 'Connect'}
+        </span>
       </button>
 
       <button

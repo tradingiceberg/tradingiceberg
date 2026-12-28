@@ -235,6 +235,49 @@ if (!gotTheLock) {
     healthWatchdog.start();
     registerIpcHandlers(mainWindow, supervisor, orchestrator, healthWatchdog, appWindows);
 
+    // Persistent Local MT5 Bridge auto-restore: if user previously paired MT5 EA,
+    // restart the loopback bridge on boot with its saved DPAPI token and notify windows as soon as EA connects.
+    const mt5Bridge = getMt5LocalBridge();
+    mt5Bridge.setOnEaOnlineChanged((online, account) => {
+      if (online && account?.login) {
+        try {
+          getTradingBrokerManager().saveCredentials('EXNESS', {
+            accountId: account.login,
+            server: account.server || undefined,
+            displayName: account.server ? `MT5 · ${account.server}` : `MT5 #${account.login}`,
+          });
+        } catch {
+          // Non-fatal if vault is read-only locked
+        }
+      }
+      supervisor?.notifyBrokerAuthChanged();
+      broadcastToAppWindows('trading-broker:auth-updated', {
+        broker: 'EXNESS',
+        ok: online,
+        source: 'mt5_local_bridge',
+      });
+    });
+    const persistedMt5Cfg = getTradingBrokerManager().getPersistedLocalMt5BridgeConfig();
+    if (persistedMt5Cfg) {
+      mt5Bridge.setToken(persistedMt5Cfg.token);
+      void mt5Bridge
+        .start(persistedMt5Cfg.port)
+        .then((status) => {
+          logDesktopEvent(
+            'mt5_local_bridge_auto_restored',
+            `Auto-restored persistent MT5 Local Bridge on ${status.baseUrl}`,
+            'INFO',
+          );
+        })
+        .catch((err) => {
+          logDesktopEvent(
+            'mt5_local_bridge_auto_restore_failed',
+            `Could not auto-restore MT5 Local Bridge: ${String(err)}`,
+            'WARN',
+          );
+        });
+    }
+
     // Handle OS termination signals cleanly through ShutdownOrchestrator
     const handleOsSignal = (signal: 'SIGINT' | 'SIGTERM') => {
       isQuitting = true;

@@ -69,9 +69,94 @@ export interface UnifiedCloudBrokerSyncState {
 export type CloudBrokerSyncListener = (state: UnifiedCloudBrokerSyncState | null) => void;
 
 const SYNC_CACHE_TTL_MS = 15_000;
+const LOCAL_BROKER_CACHE_KEY = 'iv_cloud_broker_sync_cache_v1';
+const LOCAL_BROKER_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+interface PersistedCloudBrokerCacheEnvelope {
+  version: 1;
+  userId: string;
+  baseUrl: string;
+  cachedAtMs: number;
+  snapshot: UnifiedCloudBrokerSyncState;
+}
 
 function cleanBase(url: string): string {
   return url.trim().replace(/\/+$/, '');
+}
+
+function isValidCloudBrokerSnapshot(raw: unknown): raw is UnifiedCloudBrokerSyncState {
+  if (!raw || typeof raw !== 'object') return false;
+  const obj = raw as Partial<UnifiedCloudBrokerSyncState>;
+  return (
+    obj.ok === true &&
+    Array.isArray(obj.indian) &&
+    Array.isArray(obj.connectedBrokerIds) &&
+    Boolean(obj.activeDataBrokers && typeof obj.activeDataBrokers === 'object')
+  );
+}
+
+function readPersistedCloudBrokerCache(
+  expectedUserId: string,
+  expectedBaseUrl: string,
+  nowMs = Date.now(),
+): UnifiedCloudBrokerSyncState | null {
+  if (typeof window === 'undefined' || !expectedUserId) return null;
+  try {
+    const raw = window.localStorage.getItem(LOCAL_BROKER_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedCloudBrokerCacheEnvelope> | null;
+    if (!parsed || parsed.version !== 1) return null;
+    if (parsed.userId !== expectedUserId) {
+      window.localStorage.removeItem(LOCAL_BROKER_CACHE_KEY);
+      return null;
+    }
+    if (expectedBaseUrl && parsed.baseUrl && cleanBase(parsed.baseUrl) !== cleanBase(expectedBaseUrl)) {
+      return null;
+    }
+    if (
+      typeof parsed.cachedAtMs !== 'number' ||
+      !Number.isFinite(parsed.cachedAtMs) ||
+      nowMs - parsed.cachedAtMs > LOCAL_BROKER_CACHE_MAX_AGE_MS
+    ) {
+      window.localStorage.removeItem(LOCAL_BROKER_CACHE_KEY);
+      return null;
+    }
+    if (!isValidCloudBrokerSnapshot(parsed.snapshot)) {
+      return null;
+    }
+    return parsed.snapshot;
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedCloudBrokerCache(
+  userId: string,
+  baseUrl: string,
+  snapshot: UnifiedCloudBrokerSyncState,
+): void {
+  if (typeof window === 'undefined' || !userId) return;
+  try {
+    const envelope: PersistedCloudBrokerCacheEnvelope = {
+      version: 1,
+      userId,
+      baseUrl: cleanBase(baseUrl),
+      cachedAtMs: Date.now(),
+      snapshot,
+    };
+    window.localStorage.setItem(LOCAL_BROKER_CACHE_KEY, JSON.stringify(envelope));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function clearPersistedCloudBrokerCache(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(LOCAL_BROKER_CACHE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 export class CloudBrokerSyncManager {
@@ -83,6 +168,31 @@ export class CloudBrokerSyncManager {
 
   public getSnapshot(): UnifiedCloudBrokerSyncState | null {
     return this.snapshot;
+  }
+
+  /**
+   * Synchronously restores the signed-in user's last-known Cloud broker connection state
+   * from localStorage (contains ZERO secrets — only connection booleans, broker IDs, and
+   * purposes) so restarts immediately recognize connected brokers before network sync returns.
+   */
+  public hydrateFromLocalCache(opts?: {
+    userId?: string;
+    workerUrl?: string;
+  }): UnifiedCloudBrokerSyncState | null {
+    if (this.snapshot) return this.snapshot;
+    const cs = sharedCloudSyncClient.getState();
+    const userId = (opts?.userId || cs.user?.id || '').trim();
+    const hasSession = Boolean((cs.token || '').trim() || (cs.refreshToken || '').trim());
+    if (!userId || (!hasSession && !opts?.userId)) return null;
+    const baseUrl = cleanBase(opts?.workerUrl || cs.serverUrl || DEFAULT_CLOUD_SYNC_URL);
+    const cached = readPersistedCloudBrokerCache(userId, baseUrl);
+    if (!cached) return null;
+    if (cached.purposes && typeof cached.purposes === 'object') {
+      replaceAllSavedBrokerPurposes(cached.purposes);
+    }
+    this.snapshot = cached;
+    this.emit();
+    return cached;
   }
 
   public subscribe(listener: CloudBrokerSyncListener): () => void {
@@ -106,6 +216,7 @@ export class CloudBrokerSyncManager {
     this.snapshot = null;
     this.fetchedAtMs = 0;
     this.lastTokenKey = '';
+    clearPersistedCloudBrokerCache();
     clearAllSavedBrokerPurposes();
     invalidateCTraderChartFeedCache();
     invalidateMt5ChartFeedCache();
@@ -122,6 +233,24 @@ export class CloudBrokerSyncManager {
     return this.snapshot?.activeDataBrokers?.indian ?? null;
   }
 
+  private async resolveAuthToken(
+    explicitToken: string | null | undefined,
+    forceRefresh = false,
+  ): Promise<string> {
+    if (explicitToken !== undefined) {
+      return (explicitToken ?? '').trim();
+    }
+    const cs = sharedCloudSyncClient.getState();
+    if (forceRefresh && cs.refreshToken) {
+      return ((await sharedCloudSyncClient.refreshSession()) || '').trim();
+    }
+    if (cs.refreshToken) {
+      const fresh = await sharedCloudSyncClient.ensureFreshAccessToken();
+      if (fresh) return fresh.trim();
+    }
+    return (cs.token ?? '').trim();
+  }
+
   public async refresh(opts?: {
     force?: boolean;
     workerUrl?: string;
@@ -130,13 +259,18 @@ export class CloudBrokerSyncManager {
   }): Promise<UnifiedCloudBrokerSyncState | null> {
     const cs = sharedCloudSyncClient.getState();
     const baseUrl = cleanBase(opts?.workerUrl || cs.serverUrl || DEFAULT_CLOUD_SYNC_URL);
-    let token = (opts?.authToken ?? cs.token ?? '').trim();
-    if (!token && cs.refreshToken) {
-      token = (await sharedCloudSyncClient.ensureFreshAccessToken()) || '';
+
+    // Synchronously restore user-scoped cached broker status before awaiting network / token refresh
+    if (!this.snapshot && opts?.authToken === undefined) {
+      this.hydrateFromLocalCache({ workerUrl: baseUrl });
     }
+
+    let token = await this.resolveAuthToken(opts?.authToken, false);
     if (!baseUrl || !token) {
-      if (this.snapshot !== null) this.clear();
-      return null;
+      if (!cs.refreshToken && this.snapshot !== null) {
+        this.clear();
+      }
+      return this.snapshot;
     }
 
     const tokenKey = `${baseUrl}|${token.slice(-12)}`;
@@ -145,6 +279,7 @@ export class CloudBrokerSyncManager {
       !opts?.force &&
       this.snapshot &&
       this.lastTokenKey === tokenKey &&
+      this.fetchedAtMs > 0 &&
       nowMs - this.fetchedAtMs < SYNC_CACHE_TTL_MS
     ) {
       return this.snapshot;
@@ -156,22 +291,28 @@ export class CloudBrokerSyncManager {
     const doFetch = opts?.fetchFn ?? fetch;
     const run = (async (): Promise<UnifiedCloudBrokerSyncState | null> => {
       try {
-        const res = await doFetch(`${baseUrl}/api/brokers/sync-state`, {
-          method: 'GET',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            Accept: 'application/json',
-          },
-        });
-        if (!res.ok) return null;
+        const fetchState = (bearer: string) =>
+          doFetch(`${baseUrl}/api/brokers/sync-state`, {
+            method: 'GET',
+            headers: {
+              Authorization: `Bearer ${bearer}`,
+              Accept: 'application/json',
+            },
+          });
+
+        let res = await fetchState(token);
+        if (res.status === 401 && opts?.authToken === undefined && sharedCloudSyncClient.getState().refreshToken) {
+          const refreshedToken = await this.resolveAuthToken(undefined, true);
+          if (refreshedToken && refreshedToken !== token) {
+            token = refreshedToken;
+            res = await fetchState(token);
+          }
+        }
+
+        if (!res.ok) return this.snapshot;
         const json = (await res.json().catch(() => null)) as UnifiedCloudBrokerSyncState | null;
-        if (
-          !json ||
-          !json.ok ||
-          !Array.isArray(json.indian) ||
-          !Array.isArray(json.connectedBrokerIds)
-        ) {
-          return null;
+        if (!isValidCloudBrokerSnapshot(json)) {
+          return this.snapshot;
         }
 
         const prevIndianDataBroker = this.snapshot?.activeDataBrokers?.indian ?? null;
@@ -184,7 +325,11 @@ export class CloudBrokerSyncManager {
 
         this.snapshot = json;
         this.fetchedAtMs = Date.now();
-        this.lastTokenKey = tokenKey;
+        this.lastTokenKey = `${baseUrl}|${token.slice(-12)}`;
+        const activeUserId = (sharedCloudSyncClient.getState().user?.id || '').trim();
+        if (activeUserId) {
+          writePersistedCloudBrokerCache(activeUserId, baseUrl, json);
+        }
         invalidateCTraderChartFeedCache();
         invalidateMt5ChartFeedCache();
         if (prevIndianDataBroker && json.activeDataBrokers?.indian !== prevIndianDataBroker) {
@@ -221,24 +366,31 @@ export class CloudBrokerSyncManager {
 
     const cs = sharedCloudSyncClient.getState();
     const baseUrl = cleanBase(opts?.workerUrl || cs.serverUrl || DEFAULT_CLOUD_SYNC_URL);
-    let token = (opts?.authToken ?? cs.token ?? '').trim();
-    if (!token && cs.refreshToken) {
-      token = (await sharedCloudSyncClient.ensureFreshAccessToken()) || '';
-    }
+    let token = await this.resolveAuthToken(opts?.authToken, false);
     if (!baseUrl || !token) {
       return { ok: true, syncedToCloud: false };
     }
 
     const doFetch = opts?.fetchFn ?? fetch;
-    try {
-      const r = await doFetch(`${baseUrl}/api/brokers/purpose`, {
+    const postPurpose = (bearer: string) =>
+      doFetch(`${baseUrl}/api/brokers/purpose`, {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${bearer}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ brokerId, purpose }),
       });
+
+    try {
+      let r = await postPurpose(token);
+      if (r.status === 401 && opts?.authToken === undefined && sharedCloudSyncClient.getState().refreshToken) {
+        const refreshedToken = await this.resolveAuthToken(undefined, true);
+        if (refreshedToken && refreshedToken !== token) {
+          token = refreshedToken;
+          r = await postPurpose(token);
+        }
+      }
       const j = (await r.json().catch(() => ({}))) as {
         ok?: boolean;
         purposes?: Record<string, BrokerConnectionPurpose>;
@@ -260,6 +412,10 @@ export class CloudBrokerSyncManager {
               indian: nextIndianData,
             },
           };
+          const activeUserId = (sharedCloudSyncClient.getState().user?.id || '').trim();
+          if (activeUserId) {
+            writePersistedCloudBrokerCache(activeUserId, baseUrl, this.snapshot);
+          }
           this.emit();
         }
         return { ok: true, syncedToCloud: true, message: j.message };
@@ -280,17 +436,25 @@ if (typeof window !== 'undefined') {
     (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test');
   const initState = sharedCloudSyncClient.getState();
   let prevCloudToken = initState.token || '';
-  if (!isVitest && (initState.token || initState.refreshToken)) {
+  let prevHasSession = Boolean(initState.token || initState.refreshToken);
+  if (!isVitest && prevHasSession) {
+    sharedCloudBrokerSyncManager.hydrateFromLocalCache();
     void sharedCloudBrokerSyncManager.refresh({ force: true });
   }
   sharedCloudSyncClient.subscribe((nextState) => {
     const nextTok = nextState.token || '';
+    const nextHasSession = Boolean(nextTok || nextState.refreshToken);
     if (nextTok && nextTok !== prevCloudToken) {
       prevCloudToken = nextTok;
+      prevHasSession = true;
+      sharedCloudBrokerSyncManager.hydrateFromLocalCache();
       void sharedCloudBrokerSyncManager.refresh({ force: true });
-    } else if (!nextTok && prevCloudToken) {
+    } else if (!nextHasSession && prevHasSession) {
       prevCloudToken = '';
+      prevHasSession = false;
       sharedCloudBrokerSyncManager.clear();
+    } else {
+      prevHasSession = nextHasSession;
     }
   });
 }

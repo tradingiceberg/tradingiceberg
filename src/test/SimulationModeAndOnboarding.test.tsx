@@ -9,15 +9,24 @@ import {
   sharedSimulationFeedEngine,
 } from '../services/simulationFeedEngine';
 import {
+  autoStartSimulationIfNoBrokerConnected,
   enterSimulationMode,
   exitSimulationMode,
+  resetSimulationAutoStartState,
 } from '../services/simulationModeController';
 import {
   BYO_BROKER_REQUIRED_MESSAGE,
+  getAuthorizedExchangePills,
   isChartDataAvailableForInstrument,
   isInstrumentAuthorizedForData,
+  setCatalogByoEnforcementForTests,
   setDesktopBrokerAuthSnapshot,
 } from '../services/byoFeedPolicy';
+import { TopToolbar } from '../components/layout/TopToolbar';
+import { SimulationStatusBanner } from '../components/layout/SimulationStatusBanner';
+import { BottomTradingLeftTabs } from '../components/layout/BottomTradingDockControls';
+import { CloudBrokerSyncManager } from '../services/trading/cloudBrokerSyncManager';
+import { sharedCloudSyncClient } from '../services/cloudSyncClient';
 import { backendClient } from '../services/backend-client';
 import {
   fetchMobileOhlcCandles,
@@ -440,7 +449,7 @@ describe('Phase 2: Dual-CTA Blank Chart Onboarding & Zero-Network Simulation Mod
     expect(isSimulationModeActive()).toBe(true);
     expect(setCoinDcxExecutionMode).toHaveBeenCalledWith('PAPER');
     expect(screen.getByTestId('mobile-simulation-banner')).toHaveTextContent(
-      'SIMULATION · Synthetic Data (Not Real Prices)',
+      SIMULATION_MODE_BANNER_TEXT,
     );
     expect(screen.queryByTestId('mobile-byo-onboarding-card')).not.toBeInTheDocument();
 
@@ -661,5 +670,372 @@ describe('Phase 2: Dual-CTA Blank Chart Onboarding & Zero-Network Simulation Mod
     });
     expect(busStillAlive).toBe(true);
     unsubBus();
+  });
+
+  it('Strict BYO Symbol Search: hides unconnected brokers & symbols when 0 brokers connected, shows synthetic-only in Simulation Mode, and reveals ONLY connected brokers', () => {
+    setCatalogByoEnforcementForTests('enforced');
+    setDesktopBrokerAuthSnapshot({
+      fyers: false,
+      coindcx: false,
+      binance: false,
+      mt5Local: false,
+      exnessGateway: false,
+    });
+    setSimulationModeActive(false);
+
+    useAppStore.setState({
+      activeWorkspace: 'chart',
+      isHeaderSearchOpen: true,
+      selectedExchange: 'FYERS',
+      categoryFilter: 'ALL',
+      instruments: [
+        {
+          id: 'FYERS:INDEX:NIFTY50-INDEX',
+          symbol: 'NIFTY 50',
+          displayName: 'NIFTY 50 Index',
+          assetCategory: 'INDEX',
+          baseCurrency: 'NIFTY',
+          quoteCurrency: 'INR',
+          dataProvider: 'FYERS',
+          productType: 'INDEX',
+          pipSize: 0.05,
+          pricePrecision: 2,
+          isActive: true,
+          feedStatus: 'LIVE',
+        },
+        {
+          id: 'BINANCE:SPOT:BTCUSDT',
+          symbol: 'BTCUSDT',
+          displayName: 'Bitcoin / Tether',
+          assetCategory: 'CRYPTO',
+          baseCurrency: 'BTC',
+          quoteCurrency: 'USDT',
+          dataProvider: 'BINANCE',
+          productType: 'SPOT',
+          pipSize: 0.5,
+          pricePrecision: 2,
+          isActive: true,
+          feedStatus: 'LIVE',
+        },
+        {
+          id: 'COINDCX:SPOT:ETHUSDT',
+          symbol: 'ETHUSDT',
+          displayName: 'Ethereum / Tether',
+          assetCategory: 'CRYPTO',
+          baseCurrency: 'ETH',
+          quoteCurrency: 'USDT',
+          dataProvider: 'COINDCX',
+          productType: 'SPOT',
+          pipSize: 0.1,
+          pricePrecision: 2,
+          isActive: true,
+          feedStatus: 'LIVE',
+        },
+        {
+          id: 'EXNESS:FOREX:EURUSD',
+          symbol: 'EURUSD',
+          displayName: 'Euro / US Dollar',
+          assetCategory: 'FOREX',
+          baseCurrency: 'EUR',
+          quoteCurrency: 'USD',
+          dataProvider: 'EXNESS_API',
+          productType: 'FOREX',
+          pipSize: 0.0001,
+          pricePrecision: 5,
+          isActive: true,
+          feedStatus: 'LIVE',
+        },
+      ],
+    });
+
+    try {
+      render(<TopToolbar />);
+
+      // 1. ZERO brokers connected & Simulation OFF -> NO broker pills and NO symbols shown!
+      expect(getAuthorizedExchangePills()).toHaveLength(0);
+      expect(screen.getByTestId('symbol-search-no-broker-empty')).toBeInTheDocument();
+      expect(screen.queryByTestId('exchange-pill-fyers')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('exchange-pill-binance')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('exchange-pill-coindcx')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('exchange-pill-exness_api')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('header-search-result-FYERS:INDEX:NIFTY50-INDEX')).not.toBeInTheDocument();
+
+      // 2. Clicking "Try Simulation Mode" reveals ONLY Simulation (Synthetic) symbols — zero broker tabs!
+      fireEvent.click(screen.getByTestId('symbol-search-try-sim-btn'));
+      expect(isSimulationModeActive()).toBe(true);
+      expect(screen.getByTestId('exchange-pill-simulation')).toBeInTheDocument();
+      expect(screen.getByTestId('header-discovery-count')).toHaveTextContent('12 / 12 synthetic symbols');
+      expect(screen.getByTestId('header-search-result-SIM:BTCUSDT')).toBeInTheDocument();
+      expect(screen.queryByTestId('exchange-pill-fyers')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('exchange-pill-binance')).not.toBeInTheDocument();
+
+      // 3. Exit Simulation & connect ONLY FYERS -> ONLY FYERS pill & FYERS symbols appear!
+      act(() => {
+        exitSimulationMode();
+        setDesktopBrokerAuthSnapshot({ fyers: true });
+      });
+      expect(screen.queryByTestId('symbol-search-no-broker-empty')).not.toBeInTheDocument();
+      expect(screen.getByTestId('exchange-pill-fyers')).toBeInTheDocument();
+      expect(screen.queryByTestId('exchange-pill-all')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('exchange-pill-binance')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('exchange-pill-coindcx')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('exchange-pill-exness_api')).not.toBeInTheDocument();
+      expect(screen.getByTestId('header-discovery-count')).toHaveTextContent('1 / 1 instruments');
+      expect(screen.getByTestId('header-search-result-FYERS:INDEX:NIFTY50-INDEX')).toBeInTheDocument();
+      expect(screen.queryByTestId('header-search-result-BINANCE:SPOT:BTCUSDT')).not.toBeInTheDocument();
+
+      // 4. Connect CoinDCX alongside FYERS -> All Connected + FYERS + CoinDCX appear (Binance & Forex still hidden)
+      act(() => {
+        setDesktopBrokerAuthSnapshot({ coindcx: true });
+      });
+      expect(screen.getByTestId('exchange-pill-all')).toBeInTheDocument();
+      expect(screen.getByTestId('exchange-pill-fyers')).toBeInTheDocument();
+      expect(screen.getByTestId('exchange-pill-coindcx')).toBeInTheDocument();
+      expect(screen.queryByTestId('exchange-pill-binance')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('exchange-pill-exness_api')).not.toBeInTheDocument();
+    } finally {
+      setCatalogByoEnforcementForTests(null);
+      setSimulationModeActive(false);
+      setDesktopBrokerAuthSnapshot({
+        fyers: false,
+        coindcx: false,
+        binance: false,
+        mt5Local: false,
+        exnessGateway: false,
+      });
+    }
+  });
+
+  it('Auto-launches Simulated Chart on startup when 0 brokers connected, replaces stale broker symbol with SIM:*, respects manual Exit, and auto-exits when a broker connects', () => {
+    setCatalogByoEnforcementForTests('enforced');
+    resetSimulationAutoStartState();
+    setSimulationModeActive(false);
+    setDesktopBrokerAuthSnapshot({
+      fyers: false,
+      coindcx: false,
+      binance: false,
+      mt5Local: false,
+      exnessGateway: false,
+    });
+    useAppStore.setState({
+      selectedInstrumentId: 'FYERS:FUTURES:NIFTY26DECFUT',
+      selectedSymbol: 'NIFTY26DECFUT',
+    });
+
+    try {
+      // 1. Startup with 0 brokers auto-launches Simulated Mode and switches stale FYERS tab to synthetic SIM:NIFTY50
+      expect(autoStartSimulationIfNoBrokerConnected()).toBe(true);
+      expect(isSimulationModeActive()).toBe(true);
+      expect(useAppStore.getState().selectedInstrumentId).toBe('SIM:NIFTY50');
+      expect(useAppStore.getState().selectedSymbol).toBe('NIFTY 50');
+      expect(SIMULATION_MODE_BANNER_TEXT).toBe('Simulated Mode ON · Connect Broker for Live Data');
+
+      // 2. When a live broker connects, auto-started Simulation Mode exits automatically!
+      setDesktopBrokerAuthSnapshot({ fyers: true });
+      expect(autoStartSimulationIfNoBrokerConnected()).toBe(false);
+      expect(isSimulationModeActive()).toBe(false);
+
+      // 3. Disconnecting broker + manual exit prevents forced re-entry in the same session
+      setDesktopBrokerAuthSnapshot({ fyers: false });
+      expect(autoStartSimulationIfNoBrokerConnected()).toBe(true);
+      exitSimulationMode({ manual: true });
+      expect(isSimulationModeActive()).toBe(false);
+      expect(autoStartSimulationIfNoBrokerConnected()).toBe(false);
+    } finally {
+      resetSimulationAutoStartState();
+      setCatalogByoEnforcementForTests(null);
+      setSimulationModeActive(false);
+      setDesktopBrokerAuthSnapshot({
+        fyers: false,
+        coindcx: false,
+        binance: false,
+        mt5Local: false,
+        exnessGateway: false,
+      });
+    }
+  });
+
+  it('Renders persistent non-overlapping SimulationStatusBanner, TopToolbar Brokers chip, and Bottom Dock Brokers tab with live connected status', () => {
+    setDesktopBrokerAuthSnapshot({
+      fyers: false,
+      coindcx: false,
+      binance: false,
+      mt5Local: false,
+      exnessGateway: false,
+    });
+    useAppStore.setState({
+      connectedTradingAccount: 'PAPER',
+      bottomTradingMode: 'paper',
+      isPaperBottomPanelOpen: true,
+      isHeaderSearchOpen: false,
+    });
+
+    const controllerRef = { current: null };
+    const handleResetChartView = vi.fn().mockResolvedValue(undefined);
+
+    enterSimulationMode();
+
+    render(
+      <>
+        <TopToolbar />
+        <SimulationStatusBanner />
+        <ChartEmptyStateAndNav
+          validCandleCount={50}
+          isLoadingCandles={false}
+          selectedSymbol="NIFTY 50"
+          activeTimeframe="4h"
+          activeChartType="candlestick"
+          candleLoadError={null}
+          activeInstrument={undefined}
+          isOptionSymbol={false}
+          effectivePrecision={2}
+          pipSize={0.05}
+          chartSettings={DEFAULT_CHART_SETTINGS}
+          controllerRef={controllerRef}
+          handleResetChartView={handleResetChartView}
+          hideTopBanner
+        />
+        <BottomTradingLeftTabs />
+      </>,
+    );
+
+    // Exactly ONE non-overlapping simulation banner exists (ChartEmptyStateAndNav suppressed its floating pill!)
+    const banners = screen.getAllByTestId('simulation-mode-banner');
+    expect(banners).toHaveLength(1);
+    expect(banners[0]).toHaveTextContent(SIMULATION_MODE_BANNER_TEXT);
+
+    // TopToolbar shows persistent Connect Broker button & Bottom Dock shows persistent Brokers tab alongside Paper Trading
+    expect(screen.getByTestId('toolbar-brokers-btn')).toHaveTextContent('Connect Broker');
+    expect(screen.getByTestId('bottom-panel-toggle-pill')).toHaveTextContent('Paper Trading');
+    expect(screen.getByTestId('bottom-panel-brokers-pill')).toHaveTextContent('Brokers');
+    expect(screen.getByTestId('bottom-panel-brokers-badge')).toHaveTextContent('Connect');
+
+    // Clicking persistent Bottom Dock Brokers tab opens Broker Hub even while Paper Trading is active
+    fireEvent.click(screen.getByTestId('bottom-panel-brokers-pill'));
+    expect(useAppStore.getState().isPaperBottomPanelOpen).toBe(true);
+    expect(useAppStore.getState().bottomTradingMode).toBe('connect');
+
+    // Connecting 1 then 2 personal brokers updates BOTH top toolbar & bottom dock badges reactively
+    act(() => {
+      setDesktopBrokerAuthSnapshot({ fyers: true });
+    });
+    expect(screen.getByTestId('toolbar-brokers-btn')).toHaveTextContent('FYERS');
+    expect(screen.getByTestId('bottom-panel-brokers-badge')).toHaveTextContent('FYERS');
+
+    act(() => {
+      setDesktopBrokerAuthSnapshot({ coindcx: true });
+    });
+    expect(screen.getByTestId('toolbar-brokers-btn')).toHaveTextContent('2 Brokers');
+    expect(screen.getByTestId('bottom-panel-brokers-badge')).toHaveTextContent('2 Live');
+
+    // Clicking Exit on SimulationStatusBanner turns off simulation cleanly
+    fireEvent.click(screen.getByTestId('sim-banner-exit'));
+    expect(isSimulationModeActive()).toBe(false);
+    expect(screen.queryByTestId('simulation-mode-banner')).not.toBeInTheDocument();
+  });
+
+  it('Persists Cloud broker connections across restarts via user-scoped cache, refreshes expired JWTs, retries once on 401, and wipes on clear()', async () => {
+    const storeMap = new Map<string, string>();
+    const prevStorage = Object.getOwnPropertyDescriptor(window, 'localStorage');
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => (storeMap.has(k) ? storeMap.get(k)! : null),
+        setItem: (k: string, v: string) => {
+          storeMap.set(k, String(v));
+        },
+        removeItem: (k: string) => {
+          storeMap.delete(k);
+        },
+        clear: () => {
+          storeMap.clear();
+        },
+      },
+    });
+
+    try {
+      const baseState = sharedCloudSyncClient.getState();
+      const getStateSpy = vi.spyOn(sharedCloudSyncClient, 'getState').mockReturnValue({
+        ...baseState,
+        serverUrl: 'https://sync.example.test',
+        token: 'expired-jwt-token',
+        refreshToken: 'valid-refresh-token',
+        user: { id: 'user-persist-1', email: 'trader@example.test', displayName: 'Trader' },
+      });
+      const ensureFreshSpy = vi
+        .spyOn(sharedCloudSyncClient, 'ensureFreshAccessToken')
+        .mockResolvedValue('stale-but-nonempty-jwt');
+      const refreshSessionSpy = vi
+        .spyOn(sharedCloudSyncClient, 'refreshSession')
+        .mockResolvedValue('brand-new-jwt');
+
+      let calls = 0;
+      const mockFetch = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+        calls += 1;
+        const auth = (init?.headers as Record<string, string> | undefined)?.Authorization;
+        if (calls === 1) {
+          expect(auth).toBe('Bearer stale-but-nonempty-jwt');
+          return new Response(JSON.stringify({ error: 'token expired' }), { status: 401 });
+        }
+        expect(auth).toBe('Bearer brand-new-jwt');
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            syncedAtMs: Date.now(),
+            purposes: { fyers: 'both' },
+            indian: [
+              {
+                brokerId: 'fyers',
+                connected: true,
+                isPrimary: true,
+                accountId: 'FY9999',
+                displayName: 'FYERS Main',
+              },
+            ],
+            primaryIndianDataBroker: 'fyers',
+            coindcx: { connected: false },
+            delta: { connected: false },
+            ctrader: { connected: false },
+            mt5: { connected: false },
+            connectedBrokerIds: ['fyers'],
+            activeDataBrokers: { indian: 'fyers', forex: null },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }) as unknown as typeof fetch;
+
+      const mgr1 = new CloudBrokerSyncManager();
+      const res = await mgr1.refresh({ force: true, fetchFn: mockFetch });
+      expect(ensureFreshSpy).toHaveBeenCalledTimes(1);
+      expect(refreshSessionSpy).toHaveBeenCalledTimes(1);
+      expect(calls).toBe(2);
+      expect(res?.connectedBrokerIds).toEqual(['fyers']);
+
+      // Simulate app restart with a brand-new CloudBrokerSyncManager instance -> synchronously restores FYERS before network!
+      const mgr2 = new CloudBrokerSyncManager();
+      const hydrated = mgr2.hydrateFromLocalCache();
+      expect(hydrated?.connectedBrokerIds).toEqual(['fyers']);
+      expect(mgr2.isBrokerConnectedInCloud('fyers')).toBe(true);
+
+      // Switching to another user rejects and wipes the prior user's cached snapshot
+      getStateSpy.mockReturnValue({
+        ...baseState,
+        serverUrl: 'https://sync.example.test',
+        token: 'other-token',
+        refreshToken: 'other-refresh',
+        user: { id: 'user-other-2', email: 'other@example.test', displayName: 'Other' },
+      });
+      const mgr3 = new CloudBrokerSyncManager();
+      expect(mgr3.hydrateFromLocalCache()).toBeNull();
+
+      // Calling clear() wipes snapshot and cache cleanly
+      mgr2.clear();
+      expect(mgr2.getSnapshot()).toBeNull();
+      expect(window.localStorage.getItem('iv_cloud_broker_sync_cache_v1')).toBeNull();
+    } finally {
+      if (prevStorage) {
+        Object.defineProperty(window, 'localStorage', prevStorage);
+      }
+    }
   });
 });

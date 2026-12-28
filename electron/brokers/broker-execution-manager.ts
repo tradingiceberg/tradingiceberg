@@ -380,26 +380,42 @@ export class TradingBrokerExecutionManager {
   }
 
   /**
-   * Returns a previously persisted local loopback MT5 bridge token (`ivmt5_...`) from the DPAPI vault
-   * so restarting Insiderview Desktop preserves EA authentication without re-configuring MetaTrader 5.
+   * Returns a previously persisted local loopback MT5 bridge config (`ivmt5_...` token & port)
+   * from the DPAPI vault so restarting Insiderview Desktop automatically restarts the local bridge
+   * and preserves EA authentication without re-configuring MetaTrader 5.
    * Never returns external/remote broker API keys.
    */
-  getPersistedLocalMt5BridgeToken(): string | null {
+  getPersistedLocalMt5BridgeConfig(): { token: string; port: number } | null {
     try {
       const rec = this.vault.getRecord('EXNESS');
-      const base = (rec.executionBaseUrl || '').trim().toLowerCase();
+      const rawBase = (rec.executionBaseUrl || '').trim();
+      const base = rawBase.toLowerCase();
       const tok = (rec.apiKey || '').trim();
       if (
         (base.startsWith('http://127.0.0.1:') || base.startsWith('http://localhost:')) &&
         tok.startsWith('ivmt5_') &&
         tok.length >= 24
       ) {
-        return tok;
+        let port = 41939;
+        try {
+          const parsed = new URL(rawBase);
+          const parsedPort = Number(parsed.port);
+          if (Number.isInteger(parsedPort) && parsedPort >= 1024 && parsedPort <= 65535) {
+            port = parsedPort;
+          }
+        } catch {
+          port = 41939;
+        }
+        return { token: tok, port };
       }
     } catch {
       // Vault locked or uninitialized
     }
     return null;
+  }
+
+  getPersistedLocalMt5BridgeToken(): string | null {
+    return this.getPersistedLocalMt5BridgeConfig()?.token ?? null;
   }
 
   /**
@@ -834,6 +850,32 @@ export class TradingBrokerExecutionManager {
     } finally {
       this.fyersRefreshInFlight = null;
     }
+  }
+
+  /**
+   * Non-blocking startup helper: if a persisted FYERS Trading Vault session has a saved
+   * 15-day OAuth refreshToken + 4-digit PIN and its daily access token is missing or expired,
+   * silently exchanges it via FYERS v3 `validate-refresh-token` so the user stays connected
+   * across app restarts without manual re-login.
+   */
+  async tryAutoRefreshFyersOnStartup(): Promise<BrokerVerifyResult | null> {
+    if (this.vault.getVaultLockError()) return null;
+    const rec = this.vault.getRecord('FYERS');
+    const appId = (rec.appId || '').trim();
+    const appSecret = (rec.appSecret || '').trim();
+    const refreshToken = (rec.refreshToken || '').trim();
+    const pin = (rec.pin || '').trim();
+    const accessToken = (rec.accessToken || '').trim();
+    if (!appId || !appSecret || !refreshToken || !pin) {
+      return null;
+    }
+    if (accessToken) {
+      const verified = await this.verifyConnection('FYERS');
+      if (verified.ok) return verified;
+    }
+    const refreshed = await this.refreshSession('FYERS');
+    if (!refreshed.ok) return refreshed;
+    return this.verifyConnection('FYERS');
   }
 
   private tryRecordError(broker: TradingBrokerId, message: string): void {

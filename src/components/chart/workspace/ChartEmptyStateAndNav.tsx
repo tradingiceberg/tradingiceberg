@@ -47,6 +47,8 @@ export interface ChartEmptyStateAndNavProps {
   chartSettings: ChartSettings;
   controllerRef: React.MutableRefObject<CandlestickChartController | null>;
   handleResetChartView: (anchor: { timeSec: number; x: number } | null, source: string) => Promise<void>;
+  /** When true, suppresses the floating chart-top banner because the app renders the non-overlapping top strip above the workspace. */
+  hideTopBanner?: boolean;
 }
 
 export const ChartEmptyStateAndNav: React.FC<ChartEmptyStateAndNavProps> = ({
@@ -63,6 +65,7 @@ export const ChartEmptyStateAndNav: React.FC<ChartEmptyStateAndNavProps> = ({
   chartSettings,
   controllerRef,
   handleResetChartView,
+  hideTopBanner = false,
 }) => {
   const [simActive, setSimActive] = useState<boolean>(() => isSimulationModeActive());
   const [, setAuthVersion] = useState(0);
@@ -90,7 +93,7 @@ export const ChartEmptyStateAndNav: React.FC<ChartEmptyStateAndNavProps> = ({
 
   return (
     <>
-      {simActive && (
+      {simActive && !hideTopBanner && (
         <div
           style={{
             position: 'absolute',
@@ -127,7 +130,7 @@ export const ChartEmptyStateAndNav: React.FC<ChartEmptyStateAndNavProps> = ({
           >
             <FlaskConical size={13} color="#FDE68A" aria-hidden="true" style={{ flexShrink: 0 }} />
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {isCompactMultiPane ? 'SIMULATION · Synthetic Data' : SIMULATION_MODE_BANNER_TEXT}
+              {isCompactMultiPane ? 'Simulated Mode ON · Connect Broker' : SIMULATION_MODE_BANNER_TEXT}
             </span>
             <button
               type="button"
@@ -156,7 +159,7 @@ export const ChartEmptyStateAndNav: React.FC<ChartEmptyStateAndNavProps> = ({
               data-testid="sim-banner-exit"
               aria-label="Exit Simulation Mode"
               title="Exit Simulation Mode"
-              onClick={() => exitSimulationMode()}
+              onClick={() => exitSimulationMode({ manual: true })}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',

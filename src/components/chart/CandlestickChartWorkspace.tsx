@@ -6510,6 +6510,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
           chartSettings={chartSettings}
           controllerRef={controllerRef}
           handleResetChartView={handleResetChartView}
+          hideTopBanner
         />
 
         {selectedDrawing &&

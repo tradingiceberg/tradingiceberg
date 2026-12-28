@@ -493,6 +493,16 @@ export class BackendSupervisor {
             }
           }
         }
+        // Also silently refresh persisted Trading Vault FYERS OAuth session (15-day refreshToken + PIN)
+        const fyersVaultRefresh = await getTradingBrokerManager().tryAutoRefreshFyersOnStartup();
+        if (fyersVaultRefresh?.ok) {
+          this.notifyBrokerAuthChanged();
+          logDesktopEvent(
+            'fyers_vault_startup_restored',
+            'Verified/refreshed persisted FYERS Trading Vault session on startup',
+            'INFO',
+          );
+        }
       } catch {
         // Non-fatal background startup refresh
       }

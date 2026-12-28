@@ -8,7 +8,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { Download, Fingerprint, Share2, ShieldCheck, X } from 'lucide-react';
+import { Download, Fingerprint, FlaskConical, Plug, Share2, ShieldCheck, X } from 'lucide-react';
 import { CandlestickChartController } from '../chart-engine/CandlestickChartController';
 import { DEFAULT_CHART_SETTINGS, sanitizeChartSettings } from '../chart-engine/chart-settings';
 import {
@@ -43,7 +43,16 @@ import {
 } from '../utils/alertEngine';
 import { alertAudioManager, getAlertSoundLabel, normalizeAlertSoundType } from '../utils/alert-audio';
 import {
+  hasAnyConnectedDataBroker,
+  isCatalogByoFilteringEnforced,
+  isFamilyAuthorizedForData,
+  isInstrumentAuthorizedForData,
+  useByoAuthVersion,
+} from '../services/byoFeedPolicy';
+import {
+  SIMULATION_MODE_BANNER_TEXT,
   isSimulationModeActive,
+  pickSimulationPracticeInstrument,
   setSimulationModeActive,
   subscribeSimulationMode,
 } from '../services/simulationFeedEngine';
@@ -81,6 +90,7 @@ import {
 } from '../types/market';
 import {
   MOBILE_DEFAULT_SYMBOLS,
+  MOBILE_SIMULATION_SYMBOLS,
   buildMobileOptionSymbolEntry,
   clearFailedQuoteCache,
   fetchMobileOhlcCandles,
@@ -1374,6 +1384,10 @@ export const MobileApp: React.FC = () => {
   }, [loadFullMobileCatalog]);
 
   const activeSymbol: MobileSymbolEntry = useMemo(() => {
+    const simMatch = MOBILE_SIMULATION_SYMBOLS.find(
+      (s) => s.id === selectedInstrumentId || isSameInstrumentId(s.id, selectedInstrumentId),
+    );
+    if (simMatch) return simMatch;
     const customMatch = customOptionSymbols.find(
       (s) => s.id === selectedInstrumentId || isSameInstrumentId(s.id, selectedInstrumentId),
     );
@@ -1479,14 +1493,58 @@ export const MobileApp: React.FC = () => {
     setIndicators((prev) => (prev.length > indLimit ? prev.slice(0, indLimit) : prev));
   }, [licenseSnapshot, simModeActive, cloudState.token, chartType, mobilePrimaryTab]);
 
+  const mobileByoAuthVersion = useByoAuthVersion();
+  const mobileAutoSimStartedRef = useRef(false);
+  const mobileManualSimExitRef = useRef(false);
+
   useEffect(() => {
     const isTestEnv =
       typeof process !== 'undefined' &&
       (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test');
-    if (isAuthenticated && vaultReady && !isTestEnv) {
-      void sharedCloudBrokerSyncManager.refresh({ force: true });
+    if (!isAuthenticated || !vaultReady) {
+      mobileAutoSimStartedRef.current = false;
+      mobileManualSimExitRef.current = false;
+      return;
     }
+    if (isTestEnv) return;
+    let cancelled = false;
+    sharedCloudBrokerSyncManager.hydrateFromLocalCache();
+    const cloudRefreshPromise = Promise.race([
+      sharedCloudBrokerSyncManager.refresh({ force: true }).catch(() => null),
+      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 900)),
+    ]);
+    void cloudRefreshPromise.then(() => {
+      if (cancelled) return;
+      if (hasAnyConnectedDataBroker()) {
+        if (isSimulationModeActive() && mobileAutoSimStartedRef.current) {
+          mobileAutoSimStartedRef.current = false;
+          setSimulationModeActive(false);
+        }
+        return;
+      }
+      if (!mobileManualSimExitRef.current && !isSimulationModeActive()) {
+        const curId = String(activeSymbolRef.current?.id || '').toUpperCase();
+        if (!curId.startsWith('SIM:')) {
+          const simInst = pickSimulationPracticeInstrument(activeSymbolRef.current?.symbol);
+          setSelectedInstrumentId(simInst.id);
+        }
+        setCoinDcxExecutionMode('PAPER');
+        mobileAutoSimStartedRef.current = true;
+        setSimulationModeActive(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [isAuthenticated, vaultReady]);
+
+  // Auto-exit auto-started Mobile Simulation Mode the moment a live broker connects
+  useEffect(() => {
+    if (mobileAutoSimStartedRef.current && isSimulationModeActive() && hasAnyConnectedDataBroker()) {
+      mobileAutoSimStartedRef.current = false;
+      setSimulationModeActive(false);
+    }
+  }, [mobileByoAuthVersion]);
 
   const isMarketOpen = useMemo(
     () => simModeActive || isMobileMarketOpen(activeSymbol),
@@ -5792,21 +5850,77 @@ export const MobileApp: React.FC = () => {
     barDelta !== null && displayOpen && displayOpen > 0 ? (barDelta / displayOpen) * 100 : null;
   const isBullBar = (barDelta ?? 0) >= 0;
 
+  const mobileByoEnforced = useMemo(() => isCatalogByoFilteringEnforced(), [mobileByoAuthVersion]);
+  const mobileHasConnectedBrokers = useMemo(() => hasAnyConnectedDataBroker(), [mobileByoAuthVersion]);
+  const mobileNoBrokerCatalog = mobileByoEnforced && !mobileHasConnectedBrokers && !simModeActive;
+  const mobileSimOnlyCatalog = mobileByoEnforced && !mobileHasConnectedBrokers && simModeActive;
+
+  const authorizedMobileCatalog = useMemo<readonly MobileSymbolEntry[]>(() => {
+    if (mobileNoBrokerCatalog) return [];
+    if (mobileSimOnlyCatalog) return MOBILE_SIMULATION_SYMBOLS;
+    if (!mobileByoEnforced) return mobileCatalog;
+    return mobileCatalog.filter((s) =>
+      isInstrumentAuthorizedForData(s.id, s.symbol, s.provider),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mobileCatalog, mobileNoBrokerCatalog, mobileSimOnlyCatalog, mobileByoEnforced, mobileByoAuthVersion]);
+
   const nseCatalogCount = useMemo(
-    () => mobileCatalog.filter((s) => s.provider === 'FYERS' || s.provider === 'NSE').length,
-    [mobileCatalog],
+    () => authorizedMobileCatalog.filter((s) => s.provider === 'FYERS' || s.provider === 'NSE').length,
+    [authorizedMobileCatalog],
   );
 
+  const mobileAuthorizedExchangePills = useMemo<
+    ReadonlyArray<{ id: 'ALL' | 'BINANCE' | 'COINDCX' | 'FOREX' | 'FYERS'; label: string }>
+  >(() => {
+    if (!mobileByoEnforced) {
+      return [
+        { id: 'ALL', label: `All (${authorizedMobileCatalog.length})` },
+        { id: 'BINANCE', label: 'Binance' },
+        { id: 'COINDCX', label: 'CoinDCX' },
+        { id: 'FOREX', label: 'Forex' },
+        { id: 'FYERS', label: `NSE (${nseCatalogCount})` },
+      ];
+    }
+    const pills: Array<{ id: 'ALL' | 'BINANCE' | 'COINDCX' | 'FOREX' | 'FYERS'; label: string }> = [];
+    if (isFamilyAuthorizedForData('INDIAN')) {
+      pills.push({ id: 'FYERS', label: `NSE (${nseCatalogCount})` });
+    }
+    if (isFamilyAuthorizedForData('BINANCE')) {
+      pills.push({ id: 'BINANCE', label: 'Binance' });
+    }
+    if (isFamilyAuthorizedForData('COINDCX')) {
+      pills.push({ id: 'COINDCX', label: 'CoinDCX' });
+    }
+    if (isFamilyAuthorizedForData('FOREX')) {
+      pills.push({ id: 'FOREX', label: 'Forex' });
+    }
+    if (pills.length >= 2) {
+      return [{ id: 'ALL', label: `All (${authorizedMobileCatalog.length})` }, ...pills];
+    }
+    return pills;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mobileByoEnforced, authorizedMobileCatalog.length, nseCatalogCount, mobileByoAuthVersion]);
+
+  useEffect(() => {
+    if (!mobileByoEnforced || mobileAuthorizedExchangePills.length === 0) return;
+    if (!mobileAuthorizedExchangePills.some((p) => p.id === symbolExchangeFilter)) {
+      setSymbolExchangeFilter(mobileAuthorizedExchangePills[0].id);
+    }
+  }, [mobileByoEnforced, mobileAuthorizedExchangePills, symbolExchangeFilter]);
+
   const showSearchSegmentBar =
-    symbolExchangeFilter === 'ALL' ||
-    symbolExchangeFilter === 'COINDCX' ||
-    symbolExchangeFilter === 'BINANCE';
+    !mobileNoBrokerCatalog &&
+    !mobileSimOnlyCatalog &&
+    (symbolExchangeFilter === 'ALL' ||
+      symbolExchangeFilter === 'COINDCX' ||
+      symbolExchangeFilter === 'BINANCE');
 
   const searchSegmentCounts = useMemo(() => {
     let all = 0;
     let futures = 0;
     let spot = 0;
-    for (const s of mobileCatalog) {
+    for (const s of authorizedMobileCatalog) {
       if (symbolExchangeFilter === 'BINANCE' && !s.provider.startsWith('BINANCE')) continue;
       if (symbolExchangeFilter === 'COINDCX' && !s.provider.startsWith('COINDCX')) continue;
       if (symbolExchangeFilter === 'FOREX' && s.provider !== 'EXNESS_API') continue;
@@ -5819,17 +5933,19 @@ export const MobileApp: React.FC = () => {
       else if (isSpot) spot += 1;
     }
     return { all, futures, spot };
-  }, [mobileCatalog, symbolExchangeFilter]);
+  }, [authorizedMobileCatalog, symbolExchangeFilter]);
 
   const deferredSymbolQuery = useDeferredValue(symbolQuery);
   const filteredSymbolsAll = useMemo(() => {
-    if (!symbolPickerOpen) return [];
+    if (!symbolPickerOpen || mobileNoBrokerCatalog) return [];
     const q = deferredSymbolQuery.trim().toUpperCase();
-    const list = mobileCatalog.filter((s) => {
-      if (symbolExchangeFilter === 'BINANCE' && !s.provider.startsWith('BINANCE')) return false;
-      if (symbolExchangeFilter === 'COINDCX' && !s.provider.startsWith('COINDCX')) return false;
-      if (symbolExchangeFilter === 'FOREX' && s.provider !== 'EXNESS_API') return false;
-      if (symbolExchangeFilter === 'FYERS' && s.provider !== 'FYERS' && s.provider !== 'NSE') return false;
+    const list = authorizedMobileCatalog.filter((s) => {
+      if (!mobileSimOnlyCatalog) {
+        if (symbolExchangeFilter === 'BINANCE' && !s.provider.startsWith('BINANCE')) return false;
+        if (symbolExchangeFilter === 'COINDCX' && !s.provider.startsWith('COINDCX')) return false;
+        if (symbolExchangeFilter === 'FOREX' && s.provider !== 'EXNESS_API') return false;
+        if (symbolExchangeFilter === 'FYERS' && s.provider !== 'FYERS' && s.provider !== 'NSE') return false;
+      }
       if (showSearchSegmentBar && symbolSegmentFilter !== 'ALL') {
         const isOption = s.productType === 'OPTIONS';
         const isFut =
@@ -5853,8 +5969,7 @@ export const MobileApp: React.FC = () => {
         s.provider.includes(q) ||
         (s.productType === 'FUTURES' && ('FUTURES'.includes(q) || 'PERP'.includes(q))) ||
         (s.productType === 'SPOT' && 'SPOT'.includes(q)) ||
-        ((s.provider === 'FYERS' || s.provider === 'NSE') && 'NSE'.includes(q)) ||
-        (s.provider === 'EXNESS_API' && 'SWISSQUOTE'.includes(q))
+        ((s.provider === 'FYERS' || s.provider === 'NSE') && 'NSE'.includes(q))
       );
     });
     if (!q) return list;
@@ -5865,7 +5980,7 @@ export const MobileApp: React.FC = () => {
       if (aExact !== bExact) return bExact - aExact;
       return 0;
     });
-  }, [symbolPickerOpen, mobileCatalog, deferredSymbolQuery, symbolExchangeFilter, symbolSegmentFilter, showSearchSegmentBar]);
+  }, [symbolPickerOpen, mobileNoBrokerCatalog, mobileSimOnlyCatalog, authorizedMobileCatalog, deferredSymbolQuery, symbolExchangeFilter, symbolSegmentFilter, showSearchSegmentBar]);
 
   const filteredSymbols = useMemo(
     () => filteredSymbolsAll.slice(0, symbolPickerLimit),
@@ -5875,14 +5990,14 @@ export const MobileApp: React.FC = () => {
   const dockWatchlistSymbols = useMemo(() => {
     if (!isDesktopWeb) return [];
     const q = watchlistQuery.trim().toUpperCase();
-    return mobileCatalog
+    return authorizedMobileCatalog
       .filter((s) => {
         if (watchlistCategory !== 'ALL' && s.category !== watchlistCategory) return false;
         if (!q) return true;
         return s.symbol.includes(q) || s.displayName.toUpperCase().includes(q);
       })
       .slice(0, 100);
-  }, [isDesktopWeb, mobileCatalog, watchlistCategory, watchlistQuery]);
+  }, [isDesktopWeb, authorizedMobileCatalog, watchlistCategory, watchlistQuery]);
 
   const filteredIndicatorTemplates = useMemo(() => {
     const q = indicatorSearch.trim().toLowerCase();
@@ -6536,7 +6651,26 @@ export const MobileApp: React.FC = () => {
     indicatorCatFilter,
     setIndicatorCatFilter,
     catalogRefreshing,
-    mobileCatalog,
+    mobileCatalog: authorizedMobileCatalog,
+    mobileNoBrokerCatalog,
+    mobileSimOnlyCatalog,
+    mobileAuthorizedExchangePills,
+    onEnterMobileSimulationMode: () => {
+      mobileManualSimExitRef.current = false;
+      mobileAutoSimStartedRef.current = false;
+      const curId = String(activeSymbolRef.current?.id || '').toUpperCase();
+      if (!hasAnyConnectedDataBroker() && !curId.startsWith('SIM:')) {
+        const simInst = pickSimulationPracticeInstrument(activeSymbolRef.current?.symbol);
+        setSelectedInstrumentId(simInst.id);
+      }
+      setCoinDcxExecutionMode('PAPER');
+      setSimulationModeActive(true);
+    },
+    onExitMobileSimulationMode: () => {
+      mobileAutoSimStartedRef.current = false;
+      mobileManualSimExitRef.current = true;
+      setSimulationModeActive(false);
+    },
     activeTool,
     setActiveTool,
     selectedDrawingId,
@@ -6883,7 +7017,7 @@ export const MobileApp: React.FC = () => {
         {!isDesktopWeb && !mobileFullscreen && mobilePrimaryTab === 'watchlist' && (
           <MobileWatchlistScreen
             palette={P}
-            symbols={mobileCatalog}
+            symbols={authorizedMobileCatalog}
             activeInstrumentId={activeSymbol.id}
             quotes={watchlistQuotes}
             favorites={favorites}
@@ -7165,9 +7299,96 @@ export const MobileApp: React.FC = () => {
             overflow: 'hidden',
           }}
         >
+          {simModeActive && !mobileFullscreen && (
+            <div
+              data-testid="mobile-simulation-banner"
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+                padding: '4px 10px',
+                flexShrink: 0,
+                backgroundColor: isLight ? '#FEF3C7' : 'rgba(180, 83, 9, 0.45)',
+                borderBottom: isLight
+                  ? '1px solid rgba(217, 119, 6, 0.4)'
+                  : '1px solid rgba(251, 191, 36, 0.36)',
+                color: isLight ? '#78350F' : '#FEF3C7',
+                fontSize: 10.5,
+                fontWeight: 700,
+                zIndex: 25,
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <FlaskConical size={12} color={isLight ? '#B45309' : '#FDE68A'} aria-hidden="true" style={{ flexShrink: 0 }} />
+                <span>{SIMULATION_MODE_BANNER_TEXT}</span>
+              </span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <button
+                  type="button"
+                  data-testid="mobile-sim-connect-broker"
+                  onClick={() => handleOpenMobileBrokerHub()}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    minHeight: 24,
+                    padding: '0 8px',
+                    borderRadius: 999,
+                    border: isLight
+                      ? '1px solid rgba(37, 99, 235, 0.45)'
+                      : '1px solid rgba(254, 243, 199, 0.52)',
+                    backgroundColor: isLight ? '#2563EB' : 'rgba(15, 23, 42, 0.5)',
+                    color: '#FFFFFF',
+                    fontSize: 10,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Plug size={10} aria-hidden="true" />
+                  <span>Connect Broker</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="mobile-sim-exit"
+                  aria-label="Exit Simulation Mode"
+                  onClick={() => {
+                    triggerMobileHaptic('light', hapticsEnabled);
+                    mobileAutoSimStartedRef.current = false;
+                    mobileManualSimExitRef.current = true;
+                    setSimulationModeActive(false);
+                    showToast('Exited Simulation Mode.', 2_400);
+                  }}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 3,
+                    minHeight: 24,
+                    padding: '0 7px',
+                    borderRadius: 999,
+                    border: isLight
+                      ? '1px solid rgba(146, 64, 14, 0.35)'
+                      : '1px solid rgba(254, 243, 199, 0.38)',
+                    backgroundColor: isLight ? 'rgba(180, 83, 9, 0.14)' : 'rgba(120, 53, 15, 0.72)',
+                    color: isLight ? '#78350F' : '#FFFFFF',
+                    fontSize: 10,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <X size={10} aria-hidden="true" />
+                  <span>Exit</span>
+                </button>
+              </span>
+            </div>
+          )}
           <main ref={chartMainRef} style={{ flex: 1, position: 'relative', overflow: 'hidden', minHeight: 220 }}>
 
-            <MobileChartTopAndDrawingHud ctx={viewCtx} />
+            <MobileChartTopAndDrawingHud ctx={viewCtx} hideTopBanner={!mobileFullscreen} />
 
 
             <div

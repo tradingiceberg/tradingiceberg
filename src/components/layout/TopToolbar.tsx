@@ -17,6 +17,7 @@ import {
   LayoutTemplate,
   Link2,
   Pencil,
+  Plug,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -46,7 +47,7 @@ import {
 } from '../../utils/timeframe';
 import { UserProfileMenu } from './UserProfileMenu';
 import {
-  EXCHANGE_PILLS,
+  SIMULATION_CATEGORY_TABS,
   getCategoryTabsForExchange,
   filterDiscoveryInstruments,
   formatInstrumentFeedMeta,
@@ -55,11 +56,20 @@ import {
 import { triggerChartScreenshotAction } from '../../utils/chart-screenshot';
 import { resolveChartMarketTypeLabel } from '../../utils/liveDataSource';
 import {
+  SIMULATION_PRACTICE_INSTRUMENTS,
   isSimulationModeActive,
   subscribeSimulationMode,
 } from '../../services/simulationFeedEngine';
+import {
+  filterAuthorizedInstruments,
+  getAuthorizedExchangePills,
+  getConnectedBrokersSummary,
+  isCatalogByoFilteringEnforced,
+  isFamilyAuthorizedForData,
+  useByoAuthVersion,
+} from '../../services/byoFeedPolicy';
 import { sharedLicenseManager } from '../../services/licenseManager';
-import { exitSimulationMode } from '../../services/simulationModeController';
+import { enterSimulationMode } from '../../services/simulationModeController';
 
 interface TimeframeGroupDef {
   group: string;
@@ -268,6 +278,7 @@ export const TopToolbar: React.FC = () => {
   const [tfSearchQuery, setTfSearchQuery] = useState('');
   const [tfEditMode, setTfEditMode] = useState(false);
   const [simModeActive, setSimModeActive] = useState<boolean>(() => isSimulationModeActive());
+  const byoAuthVersion = useByoAuthVersion();
   const tfSearchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -311,6 +322,7 @@ export const TopToolbar: React.FC = () => {
   const addCustomTimeframe = useAppStore((s) => s.addCustomTimeframe);
   const removeCustomTimeframe = useAppStore((s) => s.removeCustomTimeframe);
   const setFyersSettingsModalOpen = useAppStore((s) => s.setFyersSettingsModalOpen);
+  const openBrokerConnectPanel = useAppStore((s) => s.openBrokerConnectPanel);
   const canUndo = useAppStore((s) => s.drawingsHistory.length > 0);
   const canRedo = useAppStore((s) => s.drawingsFuture.length > 0);
   const undoDrawings = useAppStore((s) => s.undoDrawings);
@@ -425,9 +437,36 @@ export const TopToolbar: React.FC = () => {
     [activeInstrument, selectedSymbol],
   );
 
+  const byoCatalogEnforced = useMemo(() => isCatalogByoFilteringEnforced(), [byoAuthVersion]);
+  const authorizedExchangePills = useMemo(
+    () => getAuthorizedExchangePills(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [byoAuthVersion],
+  );
+  const hasConnectedBrokers = authorizedExchangePills.length > 0;
+  const isNoBrokerCatalog = byoCatalogEnforced && !hasConnectedBrokers && !simModeActive;
+  const isSimulationOnlyCatalog = byoCatalogEnforced && !hasConnectedBrokers && simModeActive;
+
+  const searchableInstruments = useMemo(() => {
+    if (isNoBrokerCatalog) return [];
+    if (isSimulationOnlyCatalog) return [...SIMULATION_PRACTICE_INSTRUMENTS];
+    return filterAuthorizedInstruments(instruments);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [instruments, isNoBrokerCatalog, isSimulationOnlyCatalog, byoAuthVersion]);
+
+  useEffect(() => {
+    if (!byoCatalogEnforced || !hasConnectedBrokers) return;
+    if (!authorizedExchangePills.some((p) => p.id === selectedExchange)) {
+      setSelectedExchange(authorizedExchangePills[0].id);
+    }
+  }, [byoCatalogEnforced, hasConnectedBrokers, authorizedExchangePills, selectedExchange, setSelectedExchange]);
+
   const categoryTabs = useMemo(
-    () => getCategoryTabsForExchange(selectedExchange),
-    [selectedExchange],
+    () =>
+      isSimulationOnlyCatalog
+        ? SIMULATION_CATEGORY_TABS
+        : getCategoryTabsForExchange(selectedExchange),
+    [isSimulationOnlyCatalog, selectedExchange],
   );
 
   useEffect(() => {
@@ -469,6 +508,9 @@ export const TopToolbar: React.FC = () => {
 
   const shouldQueryFyersOptions =
     isHeaderSearchOpen &&
+    !isNoBrokerCatalog &&
+    !isSimulationOnlyCatalog &&
+    (!byoCatalogEnforced || isFamilyAuthorizedForData('INDIAN')) &&
     selectedExchange === 'FYERS' &&
     (categoryFilter === 'OPTIONS' ||
       (categoryFilter === 'ALL' &&
@@ -519,16 +561,25 @@ export const TopToolbar: React.FC = () => {
   }, [shouldQueryFyersOptions, symbolQuery, resultsLimit]);
 
   const discoveryResults = useMemo(() => {
+    if (isNoBrokerCatalog) {
+      return { totalMatches: 0, items: [] as Instrument[] };
+    }
+    const effectiveExchange = isSimulationOnlyCatalog ? 'ALL' : selectedExchange;
     const effectiveLimit =
-      selectedExchange === 'EXNESS_API' ? Math.max(resultsLimit, 500) : resultsLimit;
-    const base = filterDiscoveryInstruments(instruments, {
+      effectiveExchange === 'EXNESS_API' ? Math.max(resultsLimit, 500) : resultsLimit;
+    const base = filterDiscoveryInstruments(searchableInstruments, {
       query: symbolQuery,
-      exchange: selectedExchange,
+      exchange: effectiveExchange,
       category: categoryFilter,
       limit: effectiveLimit,
     });
 
-    if (selectedExchange === 'FYERS' && categoryFilter === 'OPTIONS') {
+    if (
+      !isSimulationOnlyCatalog &&
+      selectedExchange === 'FYERS' &&
+      categoryFilter === 'OPTIONS' &&
+      (!byoCatalogEnforced || isFamilyAuthorizedForData('INDIAN'))
+    ) {
       const merged: Instrument[] = [];
       const seenIds = new Set<string>();
       for (const opt of fyersOptionResults) {
@@ -566,7 +617,10 @@ export const TopToolbar: React.FC = () => {
 
     return base;
   }, [
-    instruments,
+    isNoBrokerCatalog,
+    isSimulationOnlyCatalog,
+    byoCatalogEnforced,
+    searchableInstruments,
     symbolQuery,
     selectedExchange,
     categoryFilter,
@@ -788,8 +842,15 @@ export const TopToolbar: React.FC = () => {
                 <input
                   ref={symbolSearchInputRef}
                   type="text"
-                  autoFocus
-                  placeholder="Symbol, ISIN, or CUSIP"
+                  autoFocus={!isNoBrokerCatalog}
+                  disabled={isNoBrokerCatalog}
+                  placeholder={
+                    isNoBrokerCatalog
+                      ? 'Connect a broker first to search live symbols'
+                      : isSimulationOnlyCatalog
+                        ? 'Search synthetic practice symbols (BTCUSDT, XAUUSD, NIFTY...)'
+                        : 'Symbol, ISIN, or CUSIP'
+                  }
                   value={symbolQuery}
                   onChange={(e) => setSymbolQuery(e.target.value)}
                   data-testid="header-symbol-search-input"
@@ -805,153 +866,306 @@ export const TopToolbar: React.FC = () => {
                     <X size={13} />
                   </button>
                 )}
-                <button
-                  type="button"
-                  className="watchlist-refresh-btn header-refresh-btn"
-                  data-testid="header-catalog-refresh-btn"
-                  onClick={() => void handleRefreshCatalog()}
-                  disabled={isRefreshingCatalog}
-                  title="Refresh exchange markets catalog"
-                  aria-label="Refresh exchange markets catalog"
-                >
-                  <RefreshCw size={13} className={isRefreshingCatalog ? 'spin-icon' : ''} />
-                </button>
+                {!isNoBrokerCatalog && !isSimulationOnlyCatalog && (
+                  <button
+                    type="button"
+                    className="watchlist-refresh-btn header-refresh-btn"
+                    data-testid="header-catalog-refresh-btn"
+                    onClick={() => void handleRefreshCatalog()}
+                    disabled={isRefreshingCatalog}
+                    title="Refresh connected broker catalog"
+                    aria-label="Refresh connected broker catalog"
+                  >
+                    <RefreshCw size={13} className={isRefreshingCatalog ? 'spin-icon' : ''} />
+                  </button>
+                )}
               </div>
 
-              {refreshStatus && (
+              {refreshStatus && !isNoBrokerCatalog && !isSimulationOnlyCatalog && (
                 <div className="watchlist-sync-note" data-testid="header-refresh-status">
                   {refreshStatus}
                 </div>
               )}
 
-              {/* Provider / Exchange Selection Pills */}
-              <div className="exchange-filter-row" data-testid="exchange-filter-row" role="group" aria-label="Provider filters">
-                {EXCHANGE_PILLS.map((ex) => (
-                  <button
-                    key={ex.id}
-                    type="button"
-                    className={`exchange-pill ${selectedExchange === ex.id ? 'active' : ''}`}
-                    data-testid={`exchange-pill-${ex.id.toLowerCase()}`}
-                    onClick={() => setSelectedExchange(ex.id)}
-                  >
-                    {ex.label}
-                  </button>
-                ))}
-              </div>
-
-              {selectedExchange === 'FYERS' && (
+              {isNoBrokerCatalog ? (
                 <div
-                  className="fyers-search-banner"
+                  data-testid="symbol-search-no-broker-empty"
                   style={{
+                    margin: '12px 0 8px',
+                    padding: '28px 20px',
+                    borderRadius: 12,
+                    border: '1px solid var(--border-subtle)',
+                    background: 'var(--bg-canvas)',
                     display: 'flex',
+                    flexDirection: 'column',
                     alignItems: 'center',
-                    justifyContent: 'space-between',
-                    padding: '6px 12px',
-                    background: 'rgba(59, 130, 246, 0.08)',
-                    border: '1px solid rgba(59, 130, 246, 0.25)',
-                    borderRadius: '8px',
-                    fontSize: '11px',
+                    textAlign: 'center',
+                    gap: 12,
                   }}
                 >
-                  <span style={{ color: 'var(--text-primary)' }}>
-                    FYERS API v3 (NSE &amp; BSE High-Depth Historical &amp; Live Data)
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setFyersSettingsModalOpen(true)}
+                  <div
                     style={{
-                      background: '#3b82f6',
-                      border: 'none',
-                      borderRadius: '4px',
-                      color: '#ffffff',
-                      padding: '2px 8px',
-                      fontSize: '10px',
-                      fontWeight: 600,
-                      cursor: 'pointer',
+                      width: 44,
+                      height: 44,
+                      borderRadius: 12,
+                      background: 'rgba(41, 98, 255, 0.14)',
+                      color: '#3B82F6',
+                      display: 'grid',
+                      placeItems: 'center',
                     }}
                   >
-                    Configure
-                  </button>
-                </div>
-              )}
-
-              {selectedExchange === 'EXNESS_API' && (
-                <div
-                  className="exness-search-banner"
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    padding: '6px 12px',
-                    background: 'rgba(41, 98, 255, 0.08)',
-                    border: '1px solid rgba(41, 98, 255, 0.25)',
-                    borderRadius: '8px',
-                    fontSize: '11px',
-                  }}
-                >
-                  <span style={{ color: 'var(--text-primary)' }}>
-                    Connect your own MT5 EA, cTrader Open API, Indian Broker, or Exchange API Key in Broker Hub for live feeds
-                  </span>
-                </div>
-              )}
-
-              {/* Category Filter Pills (Rounded Pills) */}
-              <div className="category-tabs discovery-category-tabs" role="tablist" aria-label="Market filters">
-                {categoryTabs.map((tab) => {
-                  const displayLabel = tab.id === 'FOREX' ? 'Forex & CFD' : tab.label;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={categoryFilter === tab.id}
-                      className={`category-tab ${categoryFilter === tab.id ? 'active' : ''}`}
-                      data-testid={`category-tab-${tab.id.toLowerCase()}`}
-                      onClick={() => setCategoryFilter(tab.id)}
-                    >
-                      {displayLabel}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Discovery Meta Status Row */}
-              <div className="discovery-meta-row">
-                <span data-testid="header-discovery-count">
-                  {selectedExchange === 'FYERS' &&
-                  categoryFilter === 'OPTIONS' &&
-                  fyersOptionCatalogTotal > 0
-                    ? `${discoveryResults.totalMatches} / ${fyersOptionCatalogTotal} options`
-                    : `${discoveryResults.totalMatches} / ${instruments.length} instruments`}
-                </span>
-                {targetWatchlist && (
-                  <span className="discovery-target-pill" data-testid="header-target-watchlist-badge">
-                    Target: {targetWatchlist.name}
-                  </span>
-                )}
-              </div>
-
-              {/* Symbol Results List */}
-              <div
-                ref={resultsListRef}
-                className="symbol-results-list"
-                onScroll={(e) => {
-                  const target = e.currentTarget;
-                  if (
-                    target.scrollTop + target.clientHeight >= target.scrollHeight - 120 &&
-                    discoveryResults.items.length < discoveryResults.totalMatches
-                  ) {
-                    setResultsLimit((prev) => prev + 100);
-                  }
-                }}
-              >
-                {discoveryResults.items.length === 0 ? (
-                  <div className="popover-empty">
-                    {isSearchingFyersOptions
-                      ? 'Searching NSE F&O option strikes...'
-                      : 'No matching instruments for selected filters.'}
+                    <Link2 size={20} />
                   </div>
-                ) : (
-                  discoveryResults.items.map((inst) => {
+                  <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--text-primary)' }}>
+                    No Broker Connected
+                  </div>
+                  <div
+                    style={{
+                      fontSize: 12.5,
+                      color: 'var(--text-secondary)',
+                      maxWidth: 420,
+                      lineHeight: 1.5,
+                    }}
+                  >
+                    Insiderview operates in strict Bring-Your-Own-Broker mode. Connect your personal
+                    broker (FYERS, Dhan, Zerodha, Upstox, MT5, cTrader, CoinDCX, or Binance) to
+                    load its symbols and live market feed — or preview synthetic instruments in
+                    Simulation Mode.
+                  </div>
+                  <div style={{ display: 'flex', gap: 10, marginTop: 4, flexWrap: 'wrap', justifyContent: 'center' }}>
+                    <button
+                      type="button"
+                      data-testid="symbol-search-connect-broker-btn"
+                      onClick={() => {
+                        closeHeaderSearch();
+                        openBrokerConnectPanel();
+                      }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        padding: '8px 16px',
+                        borderRadius: 7,
+                        border: 'none',
+                        background: '#2962FF',
+                        color: '#FFFFFF',
+                        fontSize: 12.5,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <Link2 size={14} />
+                      <span>Connect Broker</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="symbol-search-try-sim-btn"
+                      onClick={() => {
+                        enterSimulationMode();
+                      }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        padding: '8px 14px',
+                        borderRadius: 7,
+                        border: '1px solid rgba(245, 158, 11, 0.5)',
+                        background: 'rgba(245, 158, 11, 0.14)',
+                        color: '#F59E0B',
+                        fontSize: 12.5,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <FlaskConical size={14} />
+                      <span>Try Simulation Mode</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {/* Provider / Exchange Selection Pills (strictly connected brokers only, or Simulation pill) */}
+                  <div className="exchange-filter-row" data-testid="exchange-filter-row" role="group" aria-label="Provider filters">
+                    {isSimulationOnlyCatalog ? (
+                      <button
+                        type="button"
+                        className="exchange-pill active"
+                        data-testid="exchange-pill-simulation"
+                      >
+                        Simulation (Synthetic)
+                      </button>
+                    ) : (
+                      authorizedExchangePills.map((ex) => (
+                        <button
+                          key={ex.id}
+                          type="button"
+                          className={`exchange-pill ${selectedExchange === ex.id ? 'active' : ''}`}
+                          data-testid={`exchange-pill-${ex.id.toLowerCase()}`}
+                          onClick={() => setSelectedExchange(ex.id)}
+                        >
+                          {ex.label}
+                        </button>
+                      ))
+                    )}
+                    {byoCatalogEnforced && (
+                      <button
+                        type="button"
+                        className="exchange-pill"
+                        data-testid="symbol-search-add-broker-pill"
+                        onClick={() => {
+                          closeHeaderSearch();
+                          openBrokerConnectPanel();
+                        }}
+                        style={{
+                          marginLeft: 'auto',
+                          borderStyle: 'dashed',
+                          color: '#3B82F6',
+                        }}
+                      >
+                        + Connect Broker
+                      </button>
+                    )}
+                  </div>
+
+                  {isSimulationOnlyCatalog && (
+                    <div
+                      data-testid="simulation-search-banner"
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        padding: '6px 12px',
+                        background: 'rgba(245, 158, 11, 0.12)',
+                        border: '1px solid rgba(245, 158, 11, 0.35)',
+                        borderRadius: '8px',
+                        fontSize: '11px',
+                      }}
+                    >
+                      <span style={{ color: 'var(--text-primary)' }}>
+                        Simulation Mode — Synthetic practice symbols only (not real broker data).
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          closeHeaderSearch();
+                          openBrokerConnectPanel();
+                        }}
+                        style={{
+                          background: '#2962FF',
+                          border: 'none',
+                          borderRadius: '4px',
+                          color: '#ffffff',
+                          padding: '3px 8px',
+                          fontSize: '10.5px',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        Connect Live Broker
+                      </button>
+                    </div>
+                  )}
+
+                  {!isSimulationOnlyCatalog &&
+                    selectedExchange === 'FYERS' &&
+                    (!byoCatalogEnforced || isFamilyAuthorizedForData('INDIAN')) && (
+                      <div
+                        className="fyers-search-banner"
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          padding: '6px 12px',
+                          background: 'rgba(59, 130, 246, 0.08)',
+                          border: '1px solid rgba(59, 130, 246, 0.25)',
+                          borderRadius: '8px',
+                          fontSize: '11px',
+                        }}
+                      >
+                        <span style={{ color: 'var(--text-primary)' }}>
+                          Connected Indian Broker Feed (NSE &amp; BSE Historical &amp; Live Data)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setFyersSettingsModalOpen(true)}
+                          style={{
+                            background: '#3b82f6',
+                            border: 'none',
+                            borderRadius: '4px',
+                            color: '#ffffff',
+                            padding: '2px 8px',
+                            fontSize: '10px',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Configure
+                        </button>
+                      </div>
+                    )}
+
+                  {/* Category Filter Pills (Rounded Pills) */}
+                  <div className="category-tabs discovery-category-tabs" role="tablist" aria-label="Market filters">
+                    {categoryTabs.map((tab) => {
+                      const displayLabel = tab.id === 'FOREX' ? 'Forex & CFD' : tab.label;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={categoryFilter === tab.id}
+                          className={`category-tab ${categoryFilter === tab.id ? 'active' : ''}`}
+                          data-testid={`category-tab-${tab.id.toLowerCase()}`}
+                          onClick={() => setCategoryFilter(tab.id)}
+                        >
+                          {displayLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Discovery Meta Status Row */}
+                  <div className="discovery-meta-row">
+                    <span data-testid="header-discovery-count">
+                      {isSimulationOnlyCatalog
+                        ? `${discoveryResults.totalMatches} / ${searchableInstruments.length} synthetic symbols`
+                        : selectedExchange === 'FYERS' &&
+                            categoryFilter === 'OPTIONS' &&
+                            fyersOptionCatalogTotal > 0
+                          ? `${discoveryResults.totalMatches} / ${fyersOptionCatalogTotal} options`
+                          : `${discoveryResults.totalMatches} / ${searchableInstruments.length} instruments`}
+                    </span>
+                    {targetWatchlist && (
+                      <span className="discovery-target-pill" data-testid="header-target-watchlist-badge">
+                        Target: {targetWatchlist.name}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Symbol Results List */}
+                  <div
+                    ref={resultsListRef}
+                    className="symbol-results-list"
+                    onScroll={(e) => {
+                      const target = e.currentTarget;
+                      if (
+                        target.scrollTop + target.clientHeight >= target.scrollHeight - 120 &&
+                        discoveryResults.items.length < discoveryResults.totalMatches
+                      ) {
+                        setResultsLimit((prev) => prev + 100);
+                      }
+                    }}
+                  >
+                    {discoveryResults.items.length === 0 ? (
+                      <div className="popover-empty">
+                        {isSearchingFyersOptions
+                          ? 'Searching NSE F&O option strikes...'
+                          : 'No matching instruments for selected filters.'}
+                      </div>
+                    ) : (
+                      discoveryResults.items.map((inst) => {
                     const feedMeta = formatInstrumentFeedMeta(inst);
                     const isActive = inst.id === selectedInstrumentId;
                     const isInTarget = Boolean(targetWatchlist?.symbols.includes(inst.id));
@@ -1093,6 +1307,8 @@ export const TopToolbar: React.FC = () => {
                   })
                 )}
               </div>
+                </>
+              )}
             </div>
           </div>
         )}
@@ -2222,40 +2438,96 @@ export const TopToolbar: React.FC = () => {
         <div className="toolbar-spacer" aria-hidden="true" style={{ flex: '1 1 0', minWidth: 0 }} />
       )}
 
-      {/* Persistent Simulation Mode indicator across ALL workspaces (Chart, Option Chain, Scanner, Journal, COT) */}
-      {simModeActive && (
-        <button
-          type="button"
-          data-testid="toolbar-sim-badge"
-          aria-label="Exit Simulation Mode (Synthetic Market Data Active)"
-          title="SIMULATION MODE · Synthetic Market Data (Not Real Prices). Click to exit Simulation Mode."
-          onClick={() => exitSimulationMode()}
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '5px',
-            height: '24px',
-            padding: '0 8px',
-            borderRadius: '6px',
-            border: isLightTheme
-              ? '1px solid rgba(180, 83, 9, 0.55)'
-              : '1px solid rgba(245, 158, 11, 0.65)',
-            background: isLightTheme
-              ? 'rgba(245, 158, 11, 0.16)'
-              : 'rgba(217, 119, 6, 0.22)',
-            color: isLightTheme ? '#92400E' : '#FCD34D',
-            fontSize: '11px',
-            fontWeight: 700,
-            letterSpacing: '0.03em',
-            cursor: 'pointer',
-            flexShrink: 0,
-          }}
-        >
-          <FlaskConical size={12} aria-hidden="true" />
-          <span>SIM · Exit</span>
-          <X size={11} aria-hidden="true" />
-        </button>
-      )}
+      {/* Persistent Broker Connection Hub Button across ALL workspaces (Chart, Option Chain, Scanner, Journal, COT) */}
+      {(() => {
+        void byoAuthVersion;
+        const brokerSummary = getConnectedBrokersSummary();
+        return (
+          <button
+            type="button"
+            data-testid="toolbar-brokers-btn"
+            aria-label={
+              brokerSummary.hasAny
+                ? `Connected Brokers: ${brokerSummary.names.join(', ')} — Open Broker Hub`
+                : 'Connect Broker — Open Broker Hub'
+            }
+            title={
+              brokerSummary.hasAny
+                ? `Connected: ${brokerSummary.names.join(' · ')} (Click to manage brokers)`
+                : 'Connect your personal broker for live market data & trading'
+            }
+            onClick={() => {
+              closeHeaderSearch();
+              setOpenMenu(null);
+              openBrokerConnectPanel();
+            }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              height: '24px',
+              padding: '0 9px',
+              borderRadius: '6px',
+              border: brokerSummary.hasAny
+                ? isLightTheme
+                  ? '1px solid rgba(16, 185, 129, 0.45)'
+                  : '1px solid rgba(52, 211, 153, 0.48)'
+                : simModeActive
+                  ? isLightTheme
+                    ? '1px solid rgba(217, 119, 6, 0.5)'
+                    : '1px solid rgba(245, 158, 11, 0.55)'
+                  : isLightTheme
+                    ? '1px solid rgba(37, 99, 235, 0.45)'
+                    : '1px solid rgba(59, 130, 246, 0.55)',
+              background: brokerSummary.hasAny
+                ? isLightTheme
+                  ? 'rgba(16, 185, 129, 0.12)'
+                  : 'rgba(16, 185, 129, 0.18)'
+                : simModeActive
+                  ? isLightTheme
+                    ? 'rgba(245, 158, 11, 0.14)'
+                    : 'rgba(217, 119, 6, 0.22)'
+                  : isLightTheme
+                    ? 'rgba(37, 99, 235, 0.1)'
+                    : 'rgba(41, 98, 255, 0.2)',
+              color: brokerSummary.hasAny
+                ? isLightTheme
+                  ? '#047857'
+                  : '#6EE7B7'
+                : simModeActive
+                  ? isLightTheme
+                    ? '#92400E'
+                    : '#FCD34D'
+                  : isLightTheme
+                    ? '#1D4ED8'
+                    : '#93C5FD',
+              fontSize: '11.5px',
+              fontWeight: 700,
+              letterSpacing: '0.01em',
+              cursor: 'pointer',
+              flexShrink: 0,
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {brokerSummary.hasAny ? (
+              <span
+                aria-hidden="true"
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: '999px',
+                  background: '#10B981',
+                  boxShadow: '0 0 6px rgba(16, 185, 129, 0.7)',
+                  flexShrink: 0,
+                }}
+              />
+            ) : (
+              <Plug size={12} aria-hidden="true" />
+            )}
+            <span>{brokerSummary.primaryLabel}</span>
+          </button>
+        );
+      })()}
 
       {/* Right-corner User Profile Menu (includes Chart Settings & Screenshot actions) */}
       <UserProfileMenu />
