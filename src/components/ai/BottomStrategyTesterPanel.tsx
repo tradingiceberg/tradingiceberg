@@ -79,9 +79,10 @@ export const BottomStrategyTesterPanel: React.FC = () => {
 
   const isLight = appTheme === 'light';
   const isMidnight = appTheme === 'midnight';
+  const isBlack = appTheme === 'black';
   const isNebula = appTheme === 'nebula';
-  const bg = isLight ? '#FFFFFF' : isNebula ? '#060917' : isMidnight ? '#05070C' : '#090C12';
-  const border = isLight ? '#E2E8F0' : isNebula ? '#1B2342' : '#181D29';
+  const bg = isLight ? '#FFFFFF' : isNebula ? '#060917' : isBlack ? '#000000' : isMidnight ? '#05070C' : '#090C12';
+  const border = isLight ? '#E2E8F0' : isNebula ? '#1B2342' : isBlack ? '#1F1F1F' : '#181D29';
   const text = isLight ? '#0F172A' : isNebula ? '#E5ECFF' : '#F4F4F5';
   const sub = isLight ? '#64748B' : isNebula ? '#7C89AC' : '#7D8596';
   const green = isLight ? '#047857' : isNebula ? '#36D6B8' : '#10B981';

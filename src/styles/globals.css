@@ -1374,6 +1374,15 @@ body.iv-reordering-watchlist {
   --border-subtle: #1f293d;
 }
 
+/* Black Theme Override (TradingView Pure-Black OLED) */
+.app-shell[data-theme='black'] {
+  --bg-canvas: #000000;
+  --bg-panel: #000000;
+  --bg-panel-elevated: #0f0f0f;
+  --bg-hover: #1a1a1a;
+  --border-subtle: #1f1f1f;
+}
+
 /* Nebula Cosmic Indigo Theme Override */
 .app-shell[data-theme='nebula'] {
   --bg-canvas: #060917;
@@ -4588,8 +4597,8 @@ body.iv-reordering-watchlist {
 
 .menu-popover {
   width: 280px;
-  background-color: #121722;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background-color: #0e1830;
+  border: 1px solid rgba(99, 148, 255, 0.22);
   border-radius: 10px;
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.6);
   padding: 10px;
@@ -4606,8 +4615,8 @@ body.iv-reordering-watchlist {
   width: 326px;
   max-height: min(650px, calc(100vh - 76px));
   overflow-y: auto;
-  background-color: #121722;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background-color: #0e1830;
+  border: 1px solid rgba(99, 148, 255, 0.22);
   border-radius: 12px;
   box-shadow: 0 20px 52px rgba(0, 0, 0, 0.65);
   padding: 14px 16px 14px;
@@ -6653,6 +6662,7 @@ body.iv-reordering-watchlist {
 
 .profile-theme-grid {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
@@ -7541,7 +7551,7 @@ body.iv-reordering-watchlist {
   align-items: center;
   gap: 1px;
   padding: 2px 5px;
-  background: rgba(20, 24, 34, 0.78);
+  background: rgba(14, 24, 48, 0.86);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--border-subtle);
@@ -7557,6 +7567,16 @@ body.iv-reordering-watchlist {
 .chart-favorites-floating-bar:focus-within {
   opacity: 1;
   background: var(--bg-glass);
+}
+
+[data-theme="black"] .chart-favorites-floating-bar {
+  background: rgba(15, 15, 15, 0.88);
+  border-color: #262626;
+}
+
+[data-theme="black"] .chart-favorites-floating-bar:hover,
+[data-theme="black"] .chart-favorites-floating-bar:focus-within {
+  background: #141414;
 }
 
 [data-theme="light"] .chart-favorites-floating-bar {
@@ -8135,6 +8155,24 @@ body.iv-reordering-watchlist {
 [data-theme="midnight"] .tv-settings-nav-item.active {
   background: #1C2230;
   color: #FFFFFF;
+}
+
+[data-theme="black"] .tv-settings-modal {
+  background: #0f0f0f;
+  border-color: #242424;
+  color: #e5e5e5;
+}
+
+[data-theme="black"] .tv-settings-header,
+[data-theme="black"] .tv-settings-footer,
+[data-theme="black"] .tv-settings-sidebar {
+  background: #080808;
+  border-color: #1f1f1f;
+}
+
+[data-theme="black"] .tv-settings-nav-item.active {
+  background: #1c1c1c;
+  color: #ffffff;
 }
 
 [data-theme="light"] .tv-settings-banner {
@@ -8921,6 +8959,77 @@ body.iv-reordering-watchlist {
   background-color: #06080D;
 }
 
+/* Black Theme Overrides for Dropdowns and Popovers (Pure OLED Pitch Black) */
+[data-theme="black"] .header-popover,
+[data-theme="black"] .chart-type-popover,
+[data-theme="black"] .menu-popover,
+[data-theme="black"] .timeframe-popover {
+  background-color: #0e0e0e;
+  border-color: rgba(255, 255, 255, 0.10);
+  box-shadow: 0 20px 52px rgba(0, 0, 0, 0.85);
+  color: #e2e4ea;
+}
+
+[data-theme="black"] .chart-type-popover .popover-section-title,
+[data-theme="black"] .timeframe-popover .popover-section-title {
+  color: #8c909c;
+}
+
+[data-theme="black"] .menu-option-main,
+[data-theme="black"] .timeframe-popover .tf-cell-btn {
+  color: #e2e4ea;
+}
+
+[data-theme="black"] .menu-option-row:hover:not(.disabled) {
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
+[data-theme="black"] .timeframe-popover .tf-grid-cell {
+  background-color: rgba(255, 255, 255, 0.03);
+  border-color: rgba(255, 255, 255, 0.06);
+}
+
+[data-theme="black"] .timeframe-popover .tf-grid-cell:hover:not(.unavailable):not(.active) {
+  background-color: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+[data-theme="black"] .timeframe-popover .tf-grid-cell.active {
+  background-color: #2962ff;
+  border-color: #2962ff;
+}
+
+[data-theme="black"] .timeframe-popover .tf-grid-cell.active .tf-cell-btn {
+  color: #ffffff;
+}
+
+[data-theme="black"] .timeframe-popover .tf-search-add-input {
+  background-color: #050505;
+  border-color: rgba(255, 255, 255, 0.10);
+  color: #f3f4f6;
+}
+
+[data-theme="black"] .timeframe-popover .tf-star-btn.fav,
+[data-theme="black"] .timeframe-popover .tf-custom-remove-btn {
+  background-color: #0e0e0e;
+}
+
+[data-theme="black"] .custom-tf-num-input,
+[data-theme="black"] .custom-tf-unit-select {
+  background-color: #050505;
+  border-color: rgba(255, 255, 255, 0.10);
+  color: #f3f4f6;
+}
+
+[data-theme="black"] .symbol-popover.symbol-search-modal {
+  background-color: #0f0f0f;
+  border-color: #242424;
+}
+
+[data-theme="black"] .symbol-search-modal .popover-search-row {
+  background-color: #050505;
+}
+
 /* Nebula Cosmic Indigo Overrides for Dropdowns and Popovers */
 [data-theme="nebula"] .header-popover,
 [data-theme="nebula"] .chart-type-popover,
@@ -9369,7 +9478,8 @@ a[href*="tradingview.com"] {
 }
 
 [data-theme='dark'] .chart-insiderview-logo-text,
-[data-theme='midnight'] .chart-insiderview-logo-text {
+[data-theme='midnight'] .chart-insiderview-logo-text,
+[data-theme='black'] .chart-insiderview-logo-text {
   color: #9598a1;
 }
 

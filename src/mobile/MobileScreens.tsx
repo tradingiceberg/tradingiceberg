@@ -90,7 +90,7 @@ import {
 } from '../services/coindcxLiveClient';
 
 export type MobilePrimaryTab = 'watchlist' | 'chart' | 'options' | 'scanner' | 'trade' | 'menu';
-export type MobileThemeMode = 'dark' | 'light' | 'midnight' | 'nebula';
+export type MobileThemeMode = 'dark' | 'light' | 'midnight' | 'black' | 'nebula';
 
 export interface MobilePalette {
   bg: string;
@@ -3408,7 +3408,8 @@ export const MobileMenuScreen: React.FC<{
               {(
                 [
                   { id: 'dark', label: 'Dark Pro', icon: Moon },
-                  { id: 'midnight', label: 'AMOLED', icon: Sparkles },
+                  { id: 'midnight', label: 'Midnight', icon: Sparkles },
+                  { id: 'black', label: 'Black', icon: Moon },
                   { id: 'nebula', label: 'Nebula', icon: Sparkles },
                   { id: 'light', label: 'Light', icon: Sun },
                 ] as const
@@ -3422,6 +3423,7 @@ export const MobileMenuScreen: React.FC<{
                     data-testid={`mobile-theme-${t.id}`}
                     onClick={() => onChangeTheme(t.id)}
                     style={{
+                      gridColumn: t.id === 'light' ? '1 / -1' : undefined,
                       padding: '8px 6px',
                       borderRadius: 9,
                       border: `1px solid ${active ? P.accent : P.border}`,

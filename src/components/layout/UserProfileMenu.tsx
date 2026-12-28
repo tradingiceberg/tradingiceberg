@@ -434,6 +434,16 @@ export const UserProfileMenu: React.FC = () => {
                 </button>
                 <button
                   type="button"
+                  className={`profile-menu-item ${appTheme === 'black' ? 'active' : ''}`}
+                  data-testid="theme-option-black"
+                  onClick={() => handleThemeChange('black')}
+                >
+                  <Moon size={14} fill="currentColor" />
+                  <span>Black Theme</span>
+                  {appTheme === 'black' && <Check size={13} color="var(--accent-primary)" style={{ marginLeft: 'auto' }} />}
+                </button>
+                <button
+                  type="button"
                   className={`profile-menu-item ${appTheme === 'nebula' ? 'active' : ''}`}
                   data-testid="theme-option-nebula"
                   onClick={() => handleThemeChange('nebula')}

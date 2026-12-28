@@ -3,8 +3,10 @@ import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import {
+  TRADINGVIEW_BLACK_THEME,
   TRADINGVIEW_DARK_THEME,
   TRADINGVIEW_LIGHT_THEME,
+  TRADINGVIEW_MIDNIGHT_THEME,
   TRADINGVIEW_NEBULA_THEME,
   resolveEffectiveThemeCandleColors,
 } from '../chart-engine';
@@ -29,19 +31,34 @@ describe('Nebula Theme (Deep Cosmic Indigo + Mint-Teal / Electric-Violet Candles
     expect(nebulaColors.pricePillColor).toBe('#F87185');
     expect(nebulaColors.pricePillTextColor).toBe('#0B0F1E');
 
-    // Dark & Midnight apply balanced dark-mode bodies (#10B093 / #EC4854) with ~24% softer wicks (#0D826D / #B63A43)
+    // Dark & Midnight apply exact TradingView crisp candles (#089981 / #F23645) with full-brightness matching borders & wicks
     const darkColors = resolveEffectiveThemeCandleColors(DEFAULT_CHART_SETTINGS, 'dark');
+    expect(darkColors.bullishColor).toBe('#089981');
+    expect(darkColors.bullishBorderColor).toBe('#089981');
+    expect(darkColors.bullishWickColor).toBe('#089981');
+    expect(darkColors.bearishColor).toBe('#F23645');
+    expect(darkColors.bearishBorderColor).toBe('#F23645');
+    expect(darkColors.bearishWickColor).toBe('#F23645');
     expect(darkColors.bullishColor).toBe(TRADINGVIEW_DARK_THEME.bullishColor);
     expect(darkColors.bearishColor).toBe(TRADINGVIEW_DARK_THEME.bearishColor);
-    expect(darkColors.bullishWickColor).toBe(TRADINGVIEW_DARK_THEME.bullishWickColor);
-    expect(darkColors.bearishWickColor).toBe(TRADINGVIEW_DARK_THEME.bearishWickColor);
     expect(darkColors.pricePillColor).toBeNull();
 
     const midnightColors = resolveEffectiveThemeCandleColors(DEFAULT_CHART_SETTINGS, 'midnight');
-    expect(midnightColors.bullishColor).toBe('#10B093');
-    expect(midnightColors.bullishWickColor).toBe('#0D826D');
-    expect(midnightColors.bearishColor).toBe('#EC4854');
-    expect(midnightColors.bearishWickColor).toBe('#B63A43');
+    expect(midnightColors.bullishColor).toBe('#089981');
+    expect(midnightColors.bullishBorderColor).toBe('#089981');
+    expect(midnightColors.bullishWickColor).toBe('#089981');
+    expect(midnightColors.bearishColor).toBe('#F23645');
+    expect(midnightColors.bearishBorderColor).toBe('#F23645');
+    expect(midnightColors.bearishWickColor).toBe('#F23645');
+
+    const blackColors = resolveEffectiveThemeCandleColors(DEFAULT_CHART_SETTINGS, 'black');
+    expect(blackColors.bullishColor).toBe('#089981');
+    expect(blackColors.bullishBorderColor).toBe('#089981');
+    expect(blackColors.bullishWickColor).toBe('#089981');
+    expect(blackColors.bearishColor).toBe('#F23645');
+    expect(blackColors.bearishBorderColor).toBe('#F23645');
+    expect(blackColors.bearishWickColor).toBe('#F23645');
+    expect(blackColors.pricePillColor).toBeNull();
 
     // Light theme applies HD high-contrast TradingView Light palette (rich bodies + deeper crisp borders & wicks)
     const lightColors = resolveEffectiveThemeCandleColors(DEFAULT_CHART_SETTINGS, 'light');
@@ -62,7 +79,7 @@ describe('Nebula Theme (Deep Cosmic Indigo + Mint-Teal / Electric-Violet Candles
       bullishWickColor: '#38BDF8',
       bearishWickColor: '#FB923C',
     };
-    for (const theme of ['dark', 'midnight', 'light', 'nebula'] as const) {
+    for (const theme of ['dark', 'midnight', 'black', 'light', 'nebula'] as const) {
       const resolved = resolveEffectiveThemeCandleColors(customSettings, theme);
       expect(resolved.bullishColor).toBe('#FACC15');
       expect(resolved.bearishColor).toBe('#EC4899');
@@ -76,6 +93,15 @@ describe('Nebula Theme (Deep Cosmic Indigo + Mint-Teal / Electric-Violet Candles
     const prefs = sanitizeUserWorkspacePreferences({ theme: 'nebula' });
     expect(prefs.theme).toBe('nebula');
 
+    const blackPrefs = sanitizeUserWorkspacePreferences({ theme: 'black' });
+    expect(blackPrefs.theme).toBe('black');
+
+    syncMobileStatusBarTheme('black');
+    expect(document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content).toBe('#000000');
+
+    syncMobileStatusBarTheme('midnight');
+    expect(document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content).toBe('#05070C');
+
     syncMobileStatusBarTheme('nebula');
     const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
     expect(meta?.content).toBe('#060917');
@@ -86,10 +112,18 @@ describe('Nebula Theme (Deep Cosmic Indigo + Mint-Teal / Electric-Violet Candles
     fireEvent.click(screen.getByTestId('titlebar-user-badge'));
     fireEvent.click(screen.getByTestId('profile-sub-theme'));
 
+    const blackBtn = await screen.findByTestId('theme-option-black');
+    expect(blackBtn).toHaveTextContent('Black Theme');
+
     const nebulaBtn = await screen.findByTestId('theme-option-nebula');
     expect(nebulaBtn).toHaveTextContent('Nebula Theme');
 
-    fireEvent.click(nebulaBtn);
+    fireEvent.click(blackBtn);
+    expect(useAppStore.getState().appTheme).toBe('black');
+
+    fireEvent.click(screen.getByTestId('titlebar-user-badge'));
+    fireEvent.click(screen.getByTestId('profile-sub-theme'));
+    fireEvent.click(await screen.findByTestId('theme-option-nebula'));
     expect(useAppStore.getState().appTheme).toBe('nebula');
   });
 
@@ -101,6 +135,11 @@ describe('Nebula Theme (Deep Cosmic Indigo + Mint-Teal / Electric-Violet Candles
     expect(tokensCss).toContain('--color-bullish: #36d6b8');
     expect(tokensCss).toContain('--color-bearish: #7c5cff');
     expect(globalsCss).toContain(".app-shell[data-theme='nebula']");
+    expect(tokensCss).toContain(".app-shell[data-theme='black']");
+    expect(tokensCss).toContain('--bg-canvas: #000000');
+    expect(globalsCss).toContain(".app-shell[data-theme='black']");
+    expect(TRADINGVIEW_MIDNIGHT_THEME.backgroundColor).toBe('#05070C');
+    expect(TRADINGVIEW_BLACK_THEME.backgroundColor).toBe('#000000');
     expect(TRADINGVIEW_NEBULA_THEME.backgroundColor).toBe('#060917');
   });
 });

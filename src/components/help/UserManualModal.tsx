@@ -106,7 +106,7 @@ export const MANUAL_SECTIONS: ReadonlyArray<ManualSection> = [
       { name: 'Searchable Timezone Picker', summary: 'Instant search across UTC, IST, Exchange, New York, London & global market timezones.' },
       { name: 'Synced Favorite Timeframes', summary: 'Starred and custom timeframes sync two-way across Desktop, Web, and Mobile with zero orphaned pills.', tag: 'NEW' },
       { name: 'Multi-Window Color Linking', summary: 'Link windows by color group so switching symbols on one chart updates all linked charts instantly.' },
-      { name: 'Dark, Light, Midnight & Nebula Themes', summary: 'High-contrast workspace themes including the new cosmic-indigo Nebula palette from the Account menu.', tag: 'NEW' },
+      { name: 'Dark, Light, Midnight, Black & Nebula Themes', summary: 'High-contrast workspace themes including pure pitch-black Black Theme and cosmic-indigo Nebula from the Account menu.', tag: 'NEW' },
       { name: 'Command Palette (Ctrl+K) & Zen Mode', summary: 'Jump to any symbol, timeframe, panel, or the User Manual in milliseconds.' },
     ],
     proTip:
@@ -576,11 +576,12 @@ export const UserManualModal: React.FC = () => {
 
   const isLight = appTheme === 'light';
   const isMidnight = appTheme === 'midnight';
+  const isBlack = appTheme === 'black';
   const isNebula = appTheme === 'nebula';
-  const bg = isLight ? '#FFFFFF' : isNebula ? '#090D1F' : isMidnight ? '#090D16' : '#111622';
-  const sidebarBg = isLight ? '#F8FAFC' : isNebula ? '#060917' : isMidnight ? '#070A12' : '#0D111B';
-  const cardBg = isLight ? '#F8FAFC' : isNebula ? '#10162E' : isMidnight ? '#0F1524' : '#161D2C';
-  const borderCol = isLight ? '#E2E8F0' : 'rgba(148, 163, 184, 0.16)';
+  const bg = isLight ? '#FFFFFF' : isNebula ? '#090D1F' : isBlack ? '#080808' : isMidnight ? '#090D16' : '#111622';
+  const sidebarBg = isLight ? '#F8FAFC' : isNebula ? '#060917' : isBlack ? '#000000' : isMidnight ? '#070A12' : '#0D111B';
+  const cardBg = isLight ? '#F8FAFC' : isNebula ? '#10162E' : isBlack ? '#121212' : isMidnight ? '#0F1524' : '#161D2C';
+  const borderCol = isLight ? '#E2E8F0' : isBlack ? '#222222' : 'rgba(148, 163, 184, 0.16)';
   const textPrimary = isLight ? '#0F172A' : '#E2E8F0';
   const textMuted = isLight ? '#64748B' : '#94A3B8';
   const accent = '#2962FF';

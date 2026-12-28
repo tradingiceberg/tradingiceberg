@@ -174,8 +174,8 @@ export class InsiderviewChart implements IChartApi {
         width: container.clientWidth || 800,
         height: container.clientHeight || 500,
         layout: {
-          background: { type: ColorType.Solid, color: '#11151E' },
-          textColor: '#8F96A6',
+          background: { type: ColorType.Solid, color: '#0B1326' },
+          textColor: '#A8B9DC',
           fontFamily: "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Ubuntu, sans-serif",
           fontSize: 12,
           panes: {

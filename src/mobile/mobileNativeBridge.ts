@@ -257,16 +257,18 @@ export function triggerMobileHaptic(style: HapticStyle = 'light', enabled = true
   }
 }
 
-export function syncMobileStatusBarTheme(theme: 'dark' | 'light' | 'midnight' | 'nebula'): void {
+export function syncMobileStatusBarTheme(theme: 'dark' | 'light' | 'midnight' | 'black' | 'nebula'): void {
   if (typeof document === 'undefined') return;
   const bgColor =
     theme === 'light'
       ? '#FFFFFF'
       : theme === 'nebula'
         ? '#060917'
-        : theme === 'midnight'
-          ? '#05070C'
-          : '#0F131C';
+        : theme === 'black'
+          ? '#000000'
+          : theme === 'midnight'
+            ? '#05070C'
+            : '#0B1326';
   try {
     let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
     if (!meta) {

@@ -469,7 +469,10 @@ export function loadLocalMobileWorkspace(): LocalMobileWorkspace {
           : 0,
       chartType: parsed.chartType || fallback.chartType,
       theme:
-        parsed.theme === 'light' || parsed.theme === 'midnight' || parsed.theme === 'nebula'
+        parsed.theme === 'light' ||
+        parsed.theme === 'midnight' ||
+        parsed.theme === 'black' ||
+        parsed.theme === 'nebula'
           ? parsed.theme
           : 'dark',
       drawings: Array.isArray(parsed.drawings) ? parsed.drawings : [],

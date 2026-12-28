@@ -1066,8 +1066,17 @@ export const AiAssistantModal: React.FC<{
   const isLight = appTheme === 'light';
   const palette = useMemo(() => {
     const isMidnight = appTheme === 'midnight';
+    const isBlack = appTheme === 'black';
     const isNebula = appTheme === 'nebula';
-    const fallbackChartBg = isLight ? '#FFFFFF' : isNebula ? '#060917' : isMidnight ? '#05070C' : '#090C12';
+    const fallbackChartBg = isLight
+      ? '#FFFFFF'
+      : isNebula
+        ? '#060917'
+        : isBlack
+          ? '#000000'
+          : isMidnight
+            ? '#05070C'
+            : '#090C12';
     const candidateChartBg =
       typeof chartBgColor === 'string' && /^#[0-9a-f]{3,8}$/i.test(chartBgColor.trim())
         ? chartBgColor.trim()
@@ -1079,15 +1088,15 @@ export const AiAssistantModal: React.FC<{
     return {
       overlay: 'rgba(2, 6, 15, 0.62)',
       bg: resolvedChartBg,
-      panel: isLight ? '#F8F9FD' : isNebula ? '#090D1F' : isMidnight ? '#080B11' : '#0D1119',
-      panelAlt: isLight ? '#F1F4F9' : isNebula ? '#10162E' : isMidnight ? '#0B0F17' : '#101520',
+      panel: isLight ? '#F8F9FD' : isNebula ? '#090D1F' : isBlack ? '#0A0A0A' : isMidnight ? '#080B11' : '#0D1119',
+      panelAlt: isLight ? '#F1F4F9' : isNebula ? '#10162E' : isBlack ? '#121212' : isMidnight ? '#0B0F17' : '#101520',
       pillBg: isLight ? '#F1F5F9' : isNebula ? 'rgba(124, 92, 255, 0.12)' : 'rgba(148, 163, 184, 0.08)',
       pillHover: isLight ? '#E2E8F0' : isNebula ? 'rgba(124, 92, 255, 0.22)' : 'rgba(148, 163, 184, 0.14)',
-      border: isLight ? '#E5E7EB' : isNebula ? '#1B2342' : isMidnight ? '#171D2B' : '#181D29',
-      inputBorder: isLight ? '#D1D5DB' : isMidnight ? '#242D40' : '#232A3B',
+      border: isLight ? '#E5E7EB' : isNebula ? '#1B2342' : isBlack ? '#1F1F1F' : isMidnight ? '#171D2B' : '#181D29',
+      inputBorder: isLight ? '#D1D5DB' : isBlack ? '#2E2E2E' : isMidnight ? '#242D40' : '#232A3B',
       text: isLight ? '#0F172A' : '#CBD5E1',
       subText: isLight ? '#64748B' : '#7D8393',
-      userBubble: isLight ? '#F1F5F9' : isMidnight ? '#101520' : '#131926',
+      userBubble: isLight ? '#F1F5F9' : isBlack ? '#141414' : isMidnight ? '#101520' : '#131926',
       assistantBubble: 'transparent',
       codeBg: isLight ? '#0F172A' : '#06080D',
       accent: '#2962FF',

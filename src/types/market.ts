@@ -2625,7 +2625,7 @@ export interface IndicatorTemplate {
   updatedAt: string;
 }
 
-export type AppThemeId = 'dark' | 'light' | 'midnight' | 'nebula';
+export type AppThemeId = 'dark' | 'light' | 'midnight' | 'black' | 'nebula';
 export type RightDockTab =
   | 'watchlist'
   | 'orderbook'

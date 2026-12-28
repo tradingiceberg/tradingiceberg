@@ -207,16 +207,25 @@ describe('Insiderview Aura UI — Command Palette, Focus Mode & StatusBar Teleme
       (ctrl as unknown as { resolveThemePalette: () => { backgroundColor: string } }).resolveThemePalette()
         .backgroundColor;
 
-    // Legacy #0C0E14 upgrades to calibrated Matte Charcoal Dark #11151E
-    expect(resolveBg()).toBe('#11151E');
+    // Legacy #0C0E14 upgrades to crisp Sapphire-Navy Dark #0B1326 (zero grey haze)
+    expect(resolveBg()).toBe('#0B1326');
 
     // Switching to Light theme MUST switch canvas to pure white #FFFFFF (not stay dark #0C0E14!)
     ctrl.setAppTheme('light');
     expect(resolveBg()).toBe('#FFFFFF');
 
-    // Switching to Midnight resolves pitch OLED #05070C
+    // Switching to Midnight resolves original pitch OLED #05070C
     ctrl.setAppTheme('midnight');
     expect(resolveBg()).toBe('#05070C');
+
+    // Switching to Black resolves TradingView pure pitch-black #000000
+    ctrl.setAppTheme('black');
+    expect(resolveBg()).toBe('#000000');
+
+    // Switching back from Black (#000000) to Light still resolves pure white #FFFFFF
+    ctrl.applySettings({ ...DEFAULT_CHART_SETTINGS, backgroundColor: '#000000' });
+    ctrl.setAppTheme('light');
+    expect(resolveBg()).toBe('#FFFFFF');
 
     // Truly custom user canvas background is preserved across theme switches
     ctrl.applySettings({ ...DEFAULT_CHART_SETTINGS, backgroundColor: '#1B2838' });

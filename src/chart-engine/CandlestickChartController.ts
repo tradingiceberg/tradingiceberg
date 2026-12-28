@@ -121,24 +121,24 @@ import {
 } from './volume-series';
 
 export const TRADINGVIEW_DARK_THEME = Object.freeze({
-  backgroundColor: '#11151E',
-  panelColor: '#141924',
-  gridBaseHex: '#1D2332',
-  gridColor: 'rgba(29, 35, 50, 0.42)',
-  borderColor: '#222838',
-  textColor: '#8F96A6',
+  backgroundColor: '#0B1326',
+  panelColor: '#0E1830',
+  gridBaseHex: '#1E315E',
+  gridColor: 'rgba(30, 49, 94, 0.48)',
+  borderColor: '#1D2F5C',
+  textColor: '#A8B9DC',
   accentBlue: '#2962FF',
-  crosshairColor: '#6E778B',
-  crosshairLabelBg: '#252C3D',
-  separatorColor: '#222838',
-  bullishColor: '#10B093',
-  bullishBorderColor: '#10B093',
-  bullishWickColor: '#0D826D',
-  bearishColor: '#EC4854',
-  bearishBorderColor: '#EC4854',
-  bearishWickColor: '#B63A43',
-  volumeBullishColor: 'rgba(16, 176, 147, 0.36)',
-  volumeBearishColor: 'rgba(236, 72, 84, 0.36)',
+  crosshairColor: '#728DC4',
+  crosshairLabelBg: '#192A54',
+  separatorColor: '#1D2F5C',
+  bullishColor: '#089981',
+  bullishBorderColor: '#089981',
+  bullishWickColor: '#089981',
+  bearishColor: '#F23645',
+  bearishBorderColor: '#F23645',
+  bearishWickColor: '#F23645',
+  volumeBullishColor: 'rgba(8, 153, 129, 0.36)',
+  volumeBearishColor: 'rgba(242, 54, 69, 0.36)',
 });
 
 export const TRADINGVIEW_LIGHT_THEME = Object.freeze({
@@ -171,6 +171,17 @@ export const TRADINGVIEW_MIDNIGHT_THEME = Object.freeze({
   crosshairColor: '#5B677C',
   crosshairLabelBg: '#1A2233',
   separatorColor: '#171D2B',
+});
+
+export const TRADINGVIEW_BLACK_THEME = Object.freeze({
+  backgroundColor: '#000000',
+  panelColor: '#000000',
+  gridBaseHex: '#222222',
+  borderColor: '#1F1F1F',
+  textColor: '#B8B8B8',
+  crosshairColor: '#787B86',
+  crosshairLabelBg: '#222222',
+  separatorColor: '#1F1F1F',
 });
 
 export const TRADINGVIEW_NEBULA_THEME = Object.freeze({
@@ -207,12 +218,10 @@ function isDefaultColorValue(actual: string | undefined, defaultVal: string): bo
 
 /**
  * Resolves effective candle & live-price pill colors for the active workspace theme.
- * - On `'dark'` / `'midnight'`, applies a balanced institutional dark-mode palette (crisp bodies
- *   `#10B093` / `#EC4854` with ~24% softer wicks `#0D826D` / `#B63A43`) whenever the user has
- *   not explicitly customized a color in Chart Settings.
+ * - On `'dark'` / `'midnight'` / `'black'` / `'light'`, applies the exact TradingView high-contrast candle
+ *   palette (`#089981` bullish / `#F23645` bearish with full-brightness matching borders & wicks)
+ *   whenever the user has not explicitly customized a color in Chart Settings.
  * - On `'nebula'`, applies Mint-Teal (Up), Electric-Violet (Down), and Coral-Rose price-pill colors.
- * - On `'light'`, applies HD high-contrast light-mode candles (`#089981` / `#E53946` bodies with
- *   deeper crisp 1px borders & wicks `#067D69` / `#C62839`) so wicks and bodies never wash out on `#FFFFFF`.
  * Switching themes always restores cleanly without mutating user settings.
  */
 export function resolveEffectiveThemeCandleColors(
@@ -233,7 +242,7 @@ export function resolveEffectiveThemeCandleColors(
 } {
   const isNebula = appTheme === 'nebula';
   const isLight = appTheme === 'light';
-  const isDarkStandard = appTheme === 'dark' || appTheme === 'midnight';
+  const isDarkStandard = appTheme === 'dark' || appTheme === 'midnight' || appTheme === 'black';
   const isDefaultBull = isDefaultColorValue(settings.bullishColor, DEFAULT_CHART_SETTINGS.bullishColor);
   const isDefaultBear = isDefaultColorValue(settings.bearishColor, DEFAULT_CHART_SETTINGS.bearishColor);
   const isDefaultBullBorder = isDefaultColorValue(
@@ -849,26 +858,33 @@ export class CandlestickChartController {
         : this.appTheme === 'midnight' &&
             this.currentSettings.crosshairColor.toUpperCase() === DEFAULT_CHART_SETTINGS.crosshairColor.toUpperCase()
           ? TRADINGVIEW_MIDNIGHT_THEME.crosshairColor
-          : this.appTheme === 'nebula' &&
+          : this.appTheme === 'black' &&
               this.currentSettings.crosshairColor.toUpperCase() === DEFAULT_CHART_SETTINGS.crosshairColor.toUpperCase()
-            ? TRADINGVIEW_NEBULA_THEME.crosshairColor
-            : this.currentSettings.crosshairColor;
+            ? TRADINGVIEW_BLACK_THEME.crosshairColor
+            : this.appTheme === 'nebula' &&
+                this.currentSettings.crosshairColor.toUpperCase() === DEFAULT_CHART_SETTINGS.crosshairColor.toUpperCase()
+              ? TRADINGVIEW_NEBULA_THEME.crosshairColor
+              : this.currentSettings.crosshairColor;
     const effectiveCrosshairLabelBg =
       this.appTheme === 'light'
         ? TRADINGVIEW_LIGHT_THEME.crosshairLabelBg
         : this.appTheme === 'midnight'
           ? TRADINGVIEW_MIDNIGHT_THEME.crosshairLabelBg
-          : this.appTheme === 'nebula'
-            ? TRADINGVIEW_NEBULA_THEME.crosshairLabelBg
-            : TRADINGVIEW_DARK_THEME.crosshairLabelBg;
+          : this.appTheme === 'black'
+            ? TRADINGVIEW_BLACK_THEME.crosshairLabelBg
+            : this.appTheme === 'nebula'
+              ? TRADINGVIEW_NEBULA_THEME.crosshairLabelBg
+              : TRADINGVIEW_DARK_THEME.crosshairLabelBg;
     const effectivePaneSeparator =
       this.appTheme === 'light'
         ? TRADINGVIEW_LIGHT_THEME.separatorColor
         : this.appTheme === 'midnight'
           ? TRADINGVIEW_MIDNIGHT_THEME.separatorColor
-          : this.appTheme === 'nebula'
-            ? TRADINGVIEW_NEBULA_THEME.separatorColor
-            : TRADINGVIEW_DARK_THEME.separatorColor;
+          : this.appTheme === 'black'
+            ? TRADINGVIEW_BLACK_THEME.separatorColor
+            : this.appTheme === 'nebula'
+              ? TRADINGVIEW_NEBULA_THEME.separatorColor
+              : TRADINGVIEW_DARK_THEME.separatorColor;
     const lwcBackground =
       this.currentSettings.backgroundType === 'gradient'
         ? {
@@ -1951,9 +1967,11 @@ export class CandlestickChartController {
         ? TRADINGVIEW_LIGHT_THEME
         : this.appTheme === 'midnight'
           ? TRADINGVIEW_MIDNIGHT_THEME
-          : this.appTheme === 'nebula'
-            ? TRADINGVIEW_NEBULA_THEME
-            : TRADINGVIEW_DARK_THEME;
+          : this.appTheme === 'black'
+            ? TRADINGVIEW_BLACK_THEME
+            : this.appTheme === 'nebula'
+              ? TRADINGVIEW_NEBULA_THEME
+              : TRADINGVIEW_DARK_THEME;
 
     const rawBg = this.currentSettings.backgroundColor;
     const rawBgLower = rawBg ? rawBg.trim().toLowerCase() : '';
@@ -1961,11 +1979,13 @@ export class CandlestickChartController {
       !rawBgLower ||
       rawBgLower === DEFAULT_CHART_SETTINGS.backgroundColor.toLowerCase() ||
       rawBgLower === '#ffffff' ||
+      rawBgLower === '#0b1326' ||
       rawBgLower === '#11151e' ||
       rawBgLower === '#090c12' ||
       rawBgLower === '#0c0e14' ||
       rawBgLower === '#0f131c' ||
       rawBgLower === '#131722' ||
+      rawBgLower === '#000000' ||
       rawBgLower === '#05070c' ||
       rawBgLower === '#060917';
     const cleanBg = isDefaultBg ? themeDefaults.backgroundColor : rawBg;
@@ -2406,25 +2426,31 @@ export class CandlestickChartController {
         ? TRADINGVIEW_LIGHT_THEME.crosshairColor
         : this.appTheme === 'midnight' && isDefaultCrosshair
           ? TRADINGVIEW_MIDNIGHT_THEME.crosshairColor
-          : this.appTheme === 'nebula' && isDefaultCrosshair
-            ? TRADINGVIEW_NEBULA_THEME.crosshairColor
-            : this.currentSettings.crosshairColor;
+          : this.appTheme === 'black' && isDefaultCrosshair
+            ? TRADINGVIEW_BLACK_THEME.crosshairColor
+            : this.appTheme === 'nebula' && isDefaultCrosshair
+              ? TRADINGVIEW_NEBULA_THEME.crosshairColor
+              : this.currentSettings.crosshairColor;
     const effectiveCrosshairLabelBg =
       this.appTheme === 'light'
         ? TRADINGVIEW_LIGHT_THEME.crosshairLabelBg
         : this.appTheme === 'midnight'
           ? TRADINGVIEW_MIDNIGHT_THEME.crosshairLabelBg
-          : this.appTheme === 'nebula'
-            ? TRADINGVIEW_NEBULA_THEME.crosshairLabelBg
-            : TRADINGVIEW_DARK_THEME.crosshairLabelBg;
+          : this.appTheme === 'black'
+            ? TRADINGVIEW_BLACK_THEME.crosshairLabelBg
+            : this.appTheme === 'nebula'
+              ? TRADINGVIEW_NEBULA_THEME.crosshairLabelBg
+              : TRADINGVIEW_DARK_THEME.crosshairLabelBg;
     const effectivePaneSeparator =
       this.appTheme === 'light'
         ? TRADINGVIEW_LIGHT_THEME.separatorColor
         : this.appTheme === 'midnight'
           ? TRADINGVIEW_MIDNIGHT_THEME.separatorColor
-          : this.appTheme === 'nebula'
-            ? TRADINGVIEW_NEBULA_THEME.separatorColor
-            : TRADINGVIEW_DARK_THEME.separatorColor;
+          : this.appTheme === 'black'
+            ? TRADINGVIEW_BLACK_THEME.separatorColor
+            : this.appTheme === 'nebula'
+              ? TRADINGVIEW_NEBULA_THEME.separatorColor
+              : TRADINGVIEW_DARK_THEME.separatorColor;
     const lwcBackground =
       this.currentSettings.backgroundType === 'gradient'
         ? {
@@ -7185,26 +7211,33 @@ export class CandlestickChartController {
         : this.appTheme === 'midnight' &&
             this.currentSettings.crosshairColor.toUpperCase() === DEFAULT_CHART_SETTINGS.crosshairColor.toUpperCase()
           ? TRADINGVIEW_MIDNIGHT_THEME.crosshairColor
-          : this.appTheme === 'nebula' &&
+          : this.appTheme === 'black' &&
               this.currentSettings.crosshairColor.toUpperCase() === DEFAULT_CHART_SETTINGS.crosshairColor.toUpperCase()
-            ? TRADINGVIEW_NEBULA_THEME.crosshairColor
-            : this.currentSettings.crosshairColor;
+            ? TRADINGVIEW_BLACK_THEME.crosshairColor
+            : this.appTheme === 'nebula' &&
+                this.currentSettings.crosshairColor.toUpperCase() === DEFAULT_CHART_SETTINGS.crosshairColor.toUpperCase()
+              ? TRADINGVIEW_NEBULA_THEME.crosshairColor
+              : this.currentSettings.crosshairColor;
     const effectiveCrosshairLabelBg =
       this.appTheme === 'light'
         ? TRADINGVIEW_LIGHT_THEME.crosshairLabelBg
         : this.appTheme === 'midnight'
           ? TRADINGVIEW_MIDNIGHT_THEME.crosshairLabelBg
-          : this.appTheme === 'nebula'
-            ? TRADINGVIEW_NEBULA_THEME.crosshairLabelBg
-            : TRADINGVIEW_DARK_THEME.crosshairLabelBg;
+          : this.appTheme === 'black'
+            ? TRADINGVIEW_BLACK_THEME.crosshairLabelBg
+            : this.appTheme === 'nebula'
+              ? TRADINGVIEW_NEBULA_THEME.crosshairLabelBg
+              : TRADINGVIEW_DARK_THEME.crosshairLabelBg;
     const effectivePaneSeparator =
       this.appTheme === 'light'
         ? TRADINGVIEW_LIGHT_THEME.separatorColor
         : this.appTheme === 'midnight'
           ? TRADINGVIEW_MIDNIGHT_THEME.separatorColor
-          : this.appTheme === 'nebula'
-            ? TRADINGVIEW_NEBULA_THEME.separatorColor
-            : TRADINGVIEW_DARK_THEME.separatorColor;
+          : this.appTheme === 'black'
+            ? TRADINGVIEW_BLACK_THEME.separatorColor
+            : this.appTheme === 'nebula'
+              ? TRADINGVIEW_NEBULA_THEME.separatorColor
+              : TRADINGVIEW_DARK_THEME.separatorColor;
     const lwcBackground =
       this.currentSettings.backgroundType === 'gradient'
         ? {

@@ -2092,7 +2092,7 @@ export const RightMarketDock: React.FC = () => {
         <span>Theme Preference</span>
       </div>
       <div className="profile-theme-grid">
-        {(['dark', 'light', 'midnight', 'nebula'] as AppThemeId[]).map((th) => (
+        {(['dark', 'light', 'midnight', 'black', 'nebula'] as AppThemeId[]).map((th) => (
           <button
             key={th}
             type="button"

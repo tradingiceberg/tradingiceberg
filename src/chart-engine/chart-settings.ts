@@ -20,7 +20,7 @@ import type {
 
 export const DEFAULT_CHART_SETTINGS: Readonly<ChartSettings> = Object.freeze({
   // Core / Legacy fields
-  backgroundColor: '#11151E',
+  backgroundColor: '#0B1326',
   bullishColor: '#089981',
   bearishColor: '#F23645',
   showGrid: true,

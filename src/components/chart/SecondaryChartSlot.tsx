@@ -454,25 +454,31 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
       ? '#ffffff'
       : appTheme === 'midnight'
         ? '#05070C'
-        : appTheme === 'nebula'
-          ? '#060917'
-          : '#11151E';
+        : appTheme === 'black'
+          ? '#000000'
+          : appTheme === 'nebula'
+            ? '#060917'
+            : '#0B1326';
   const slotHeaderBg =
     appTheme === 'light'
       ? '#F1F3F6'
       : appTheme === 'midnight'
         ? '#080B11'
-        : appTheme === 'nebula'
-          ? '#090D1F'
-          : '#141924';
+        : appTheme === 'black'
+          ? '#000000'
+          : appTheme === 'nebula'
+            ? '#090D1F'
+            : '#0E1830';
   const slotGridColor =
     appTheme === 'light'
       ? 'rgba(211, 211, 211, 0.92)'
       : appTheme === 'midnight'
         ? 'rgba(30, 39, 56, 0.65)'
-        : appTheme === 'nebula'
-          ? 'rgba(42, 54, 96, 0.65)'
-          : 'rgba(46, 54, 72, 0.58)';
+        : appTheme === 'black'
+          ? 'rgba(34, 34, 34, 0.62)'
+          : appTheme === 'nebula'
+            ? 'rgba(42, 54, 96, 0.65)'
+            : 'rgba(30, 49, 94, 0.62)';
   const slotGridStyle =
     chartSettings.gridLineStyle === 'solid'
       ? LineStyle.Solid
@@ -484,9 +490,11 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
       ? 'rgba(224, 227, 235, 0.8)'
       : appTheme === 'midnight'
         ? 'rgba(23, 29, 43, 0.7)'
-        : appTheme === 'nebula'
-          ? 'rgba(27, 35, 66, 0.85)'
-          : 'rgba(24, 29, 41, 0.7)';
+        : appTheme === 'black'
+          ? 'rgba(31, 31, 31, 0.9)'
+          : appTheme === 'nebula'
+            ? 'rgba(27, 35, 66, 0.85)'
+            : 'rgba(29, 47, 92, 0.82)';
   const [lastPrice, setLastPrice] = useState<number | null>(null);
   const [slotPrecision, setSlotPrecision] = useState<number>(() =>
     resolveChartCandlePrecision({

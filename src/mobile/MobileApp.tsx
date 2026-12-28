@@ -1390,38 +1390,41 @@ export const MobileApp: React.FC = () => {
     setSymbolPickerLimit(150);
   }, [symbolQuery, symbolExchangeFilter, symbolPickerOpen]);
 
-  // Theme palette tokens (exact Insiderview Dark, Light, Midnight OLED & Nebula Cosmic Indigo themes)
+  // Theme palette tokens (exact Insiderview Dark, Light, Midnight OLED, Pure Black & Nebula Cosmic Indigo themes)
   const isLight = appTheme === 'light';
   const isMidnight = appTheme === 'midnight';
+  const isBlack = appTheme === 'black';
   const isNebula = appTheme === 'nebula';
   const P = useMemo(
     () => ({
-      bg: isLight ? '#FFFFFF' : isNebula ? '#060917' : isMidnight ? '#05070C' : '#11151E',
-      surface: isLight ? '#FFFFFF' : isNebula ? '#090D1F' : isMidnight ? '#080B11' : '#141924',
-      surfaceAlt: isLight ? '#F2F2F2' : isNebula ? '#10162E' : isMidnight ? '#101520' : '#191F2D',
-      inputBg: isLight ? '#FFFFFF' : isNebula ? '#070B1C' : isMidnight ? '#080B11' : '#141924',
-      border: isLight ? '#EBEBEB' : isNebula ? '#1B2342' : isMidnight ? '#171D2B' : '#202636',
-      borderStrong: isLight ? '#D6D6D6' : isNebula ? '#28335C' : isMidnight ? '#242D40' : '#2A3245',
-      text: isLight ? '#0F0F0F' : isNebula ? '#BAC5E2' : isMidnight ? '#B6C0D2' : '#B8BCC7',
-      textStrong: isLight ? '#000000' : isNebula ? '#E5ECFF' : isMidnight ? '#E5EBF5' : '#E8EBF2',
-      muted: isLight ? '#787B86' : isNebula ? '#7C89AC' : isMidnight ? '#7A869E' : '#7D8393',
+      bg: isLight ? '#FFFFFF' : isNebula ? '#060917' : isBlack ? '#000000' : isMidnight ? '#05070C' : '#0B1326',
+      surface: isLight ? '#FFFFFF' : isNebula ? '#090D1F' : isBlack ? '#000000' : isMidnight ? '#080B11' : '#0E1830',
+      surfaceAlt: isLight ? '#F2F2F2' : isNebula ? '#10162E' : isBlack ? '#0F0F0F' : isMidnight ? '#101520' : '#132142',
+      inputBg: isLight ? '#FFFFFF' : isNebula ? '#070B1C' : isBlack ? '#0A0A0A' : isMidnight ? '#080B11' : '#0E1830',
+      border: isLight ? '#EBEBEB' : isNebula ? '#1B2342' : isBlack ? '#1F1F1F' : isMidnight ? '#171D2B' : '#1D2F5C',
+      borderStrong: isLight ? '#D6D6D6' : isNebula ? '#28335C' : isBlack ? '#2E2E2E' : isMidnight ? '#242D40' : '#2A427D',
+      text: isLight ? '#0F0F0F' : isNebula ? '#BAC5E2' : isBlack ? '#D1D4DC' : isMidnight ? '#B6C0D2' : '#DCE6FA',
+      textStrong: isLight ? '#000000' : isNebula ? '#E5ECFF' : isBlack ? '#FFFFFF' : isMidnight ? '#E5EBF5' : '#FFFFFF',
+      muted: isLight ? '#787B86' : isNebula ? '#7C89AC' : isBlack ? '#868993' : isMidnight ? '#7A869E' : '#8FA6D4',
       accent: isNebula ? '#7C5CFF' : '#2962FF',
-      accentSoft: isLight ? '#E3EFFD' : isNebula ? 'rgba(124, 92, 255, 0.24)' : 'rgba(41, 98, 255, 0.22)',
-      accentText: isLight ? '#2962FF' : isNebula ? '#A78BFA' : '#5B9CF6',
+      accentSoft: isLight ? '#E3EFFD' : isNebula ? 'rgba(124, 92, 255, 0.24)' : 'rgba(41, 98, 255, 0.24)',
+      accentText: isLight ? '#2962FF' : isNebula ? '#A78BFA' : '#60A5FA',
       green: isNebula ? '#36D6B8' : '#089981',
       red: isNebula ? '#F87185' : '#F23645',
       legendBg: isLight
         ? 'rgba(255, 255, 255, 0.94)'
         : isNebula
           ? 'rgba(6, 9, 23, 0.90)'
-          : isMidnight
-            ? 'rgba(5, 7, 12, 0.88)'
-            : 'rgba(9, 12, 18, 0.88)',
+          : isBlack
+            ? 'rgba(0, 0, 0, 0.88)'
+            : isMidnight
+              ? 'rgba(5, 7, 12, 0.88)'
+              : 'rgba(11, 19, 38, 0.90)',
       dangerText: isLight ? '#F23645' : isNebula ? '#F87185' : '#FCA5A5',
       warningText: isLight ? '#D97706' : '#F59E0B',
       infoIcon: isLight ? '#0284C7' : isNebula ? '#22D3EE' : '#38BDF8',
     }),
-    [isLight, isMidnight, isNebula],
+    [isLight, isMidnight, isBlack, isNebula],
   );
 
   const bottomSheetSwipe = useSheetSwipeDismiss(() => setActiveSheet('none'), {
