@@ -1019,6 +1019,8 @@ export interface ChartDrawingObject extends DrawingStyleSettings {
   instrumentId: string;
   tool: DrawingToolType;
   points: ChartPoint[];
+  /** Optional folder/group ID for Object Tree organization */
+  groupId?: string;
   /** Relative horizontal viewport ratio (0..1) for screen-pinned Anchored Text */
   anchorXRatio?: number;
   /** Relative vertical viewport ratio (0..1) for screen-pinned Anchored Text */

@@ -223,6 +223,37 @@ export const useAppStore = create<AppState>((set, get) => {
   drawingsFutureBySymbol: {},
   drawingToolDefaults: {},
   drawingTemplates: [],
+  drawingGroups: (() => {
+    try {
+      const raw =
+        typeof window !== 'undefined' ? window.localStorage?.getItem('insiderview_drawing_groups_v1') : null;
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parsed
+            .filter(
+              (g): g is Record<string, unknown> =>
+                Boolean(g && typeof g === 'object' && typeof (g as Record<string, unknown>).id === 'string' && typeof (g as Record<string, unknown>).name === 'string'),
+            )
+            .slice(0, 64)
+            .map((g) => ({
+              id: String(g.id).trim().slice(0, 64),
+              name: String(g.name).trim().slice(0, 48) || 'Folder',
+              collapsed: Boolean(g.collapsed),
+              visible: g.visible !== false,
+              locked: Boolean(g.locked),
+              createdAtMs:
+                typeof g.createdAtMs === 'number' && Number.isFinite(g.createdAtMs)
+                  ? g.createdAtMs
+                  : Date.now(),
+            }));
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return [];
+  })(),
   selectedDrawingId: null,
   editingDrawingId: null,
   indicators: DEFAULT_INDICATORS.map((ind) => ({ ...ind, params: { ...ind.params } })),

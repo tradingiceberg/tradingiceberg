@@ -3025,17 +3025,24 @@ export type PriceAlertTriggerMode = 'once' | 'every_time';
 export type AlertSourceKind =
   | 'price'
   | 'drawing_trendline'
+  | 'drawing_channel'
   | 'indicator_rsi'
   | 'indicator_ema'
   | 'indicator_supertrend'
   | 'indicator_vwap'
-  | 'indicator_macd';
+  | 'indicator_macd'
+  | 'indicator_52w_hl';
 
 export interface AlertTrendlineAnchor {
   timeSec1: number;
   price1: number;
   timeSec2: number;
   price2: number;
+  /** Optional 3rd anchor point for Parallel Channel upper/lower boundary alerts */
+  timeSec3?: number;
+  price3?: number;
+  /** Whether log-scale geometric channel math should be used */
+  isLogScale?: boolean;
 }
 
 export interface TelegramAlertConfig {

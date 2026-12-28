@@ -3,16 +3,111 @@ import {
   matchesInstrumentDrawing,
   sharedCloudSyncClient,
 } from '../../services/cloudSyncClient';
-import type { OrderflowMarkersSettings, CompareOverlayConfig } from '../../types/market';
-import type { ChartDrawingObject } from '../../chart-engine/drawing-tools';
+import type { OrderflowMarkersSettings, CompareOverlayConfig, PriceAlertItem } from '../../types/market';
+import type { ChartDrawingObject, ChartPoint } from '../../chart-engine/drawing-tools';
 import { formatIndicatorDisplayName, getIndicatorMeta } from '../../chart-engine/indicators';
-import type { AppState, StoreSet } from '../types';
+import type { AppState, DrawingFolderGroup, StoreSet } from '../types';
 import {
   inferIndicatorTypeId,
   ALLOWED_DRAWING_TOOLS,
   sanitizeDrawingStyleSettings,
   reconcileUndoRedoDrawingsForSync,
 } from '../sanitizers';
+import { alertEvalBaselineMap, persistPriceAlerts } from '../storageHelpers';
+
+const DRAWING_GROUPS_STORAGE_KEY = 'insiderview_drawing_groups_v1';
+
+function persistDrawingGroups(groups: readonly DrawingFolderGroup[]): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(DRAWING_GROUPS_STORAGE_KEY, JSON.stringify(groups));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+/**
+ * Automatically syncs any ACTIVE price/trendline/channel alerts linked to a drawing
+ * whenever that drawing is dragged or edited on the chart (TradingView parity).
+ */
+function syncLinkedAlertsForDrawingPoints(
+  alerts: readonly PriceAlertItem[],
+  drawing: ChartDrawingObject,
+  nextPoints: readonly ChartPoint[],
+): PriceAlertItem[] | null {
+  if (!alerts.length || nextPoints.length === 0) return null;
+  let changed = false;
+  const nowMs = Date.now();
+  const next = alerts.map((alert) => {
+    if (alert.drawingId !== drawing.id || alert.status !== 'ACTIVE') return alert;
+    if (
+      (drawing.tool === 'hline' || drawing.tool === 'hray' || drawing.tool === 'crossLine') &&
+      Number.isFinite(nextPoints[0]?.price) &&
+      nextPoints[0].price > 0
+    ) {
+      const nextPrice = nextPoints[0].price;
+      if (Math.abs(alert.targetPrice - nextPrice) < 1e-9) return alert;
+      changed = true;
+      alertEvalBaselineMap.delete(alert.id);
+      const nextDisplay = alert.displayName?.includes('@')
+        ? `${alert.symbol} @ ${nextPrice}`
+        : alert.displayName;
+      return {
+        ...alert,
+        targetPrice: nextPrice,
+        displayName: nextDisplay,
+        updatedAtMs: Math.max(nowMs, (alert.updatedAtMs ?? alert.createdAtMs ?? 0) + 1),
+      };
+    }
+    if (
+      (drawing.tool === 'trendline' ||
+        drawing.tool === 'ray' ||
+        drawing.tool === 'extendedLine' ||
+        drawing.tool === 'infoLine' ||
+        drawing.tool === 'trendAngle') &&
+      nextPoints.length >= 2
+    ) {
+      changed = true;
+      alertEvalBaselineMap.delete(alert.id);
+      return {
+        ...alert,
+        targetPrice: nextPoints[1].price,
+        trendlineAnchor: {
+          timeSec1: nextPoints[0].timeSec,
+          price1: nextPoints[0].price,
+          timeSec2: nextPoints[1].timeSec,
+          price2: nextPoints[1].price,
+        },
+        updatedAtMs: Math.max(nowMs, (alert.updatedAtMs ?? alert.createdAtMs ?? 0) + 1),
+      };
+    }
+    if (drawing.tool === 'parallelChannel' && nextPoints.length >= 3) {
+      changed = true;
+      alertEvalBaselineMap.delete(alert.id);
+      return {
+        ...alert,
+        targetPrice: nextPoints[1].price,
+        trendlineAnchor: {
+          timeSec1: nextPoints[0].timeSec,
+          price1: nextPoints[0].price,
+          timeSec2: nextPoints[1].timeSec,
+          price2: nextPoints[1].price,
+          timeSec3: nextPoints[2].timeSec,
+          price3: nextPoints[2].price,
+          isLogScale: alert.trendlineAnchor?.isLogScale,
+        },
+        updatedAtMs: Math.max(nowMs, (alert.updatedAtMs ?? alert.createdAtMs ?? 0) + 1),
+      };
+    }
+    return alert;
+  });
+  if (changed) {
+    persistPriceAlerts(next);
+    return next;
+  }
+  return null;
+}
 
 export type DrawingsAndIndicatorsSlice = Pick<
   AppState,
@@ -31,6 +126,15 @@ export type DrawingsAndIndicatorsSlice = Pick<
   | 'deleteDrawingTemplate'
   | 'removeDrawing'
   | 'clearDrawings'
+  | 'reorderDrawing'
+  | 'cloneDrawing'
+  | 'createDrawingGroup'
+  | 'renameDrawingGroup'
+  | 'deleteDrawingGroup'
+  | 'toggleDrawingGroupVisibility'
+  | 'toggleDrawingGroupLock'
+  | 'toggleDrawingGroupCollapsed'
+  | 'assignDrawingToGroup'
   | 'toggleIndicator'
   | 'setSelectedIndicatorId'
   | 'setSelectedVolumeProfileId'
@@ -249,17 +353,20 @@ export const createDrawingsAndIndicatorsSlice = (set: StoreSet): DrawingsAndIndi
   setEditingDrawingId: (editingDrawingId) => set({ editingDrawingId }),
   updateDrawing: (drawingId, points) =>
     set((prev) => {
+      const target = prev.drawings.find((d) => d.id === drawingId);
       const prevTombTs = sharedCloudSyncClient.getTombstoneTimestamp('drawing', drawingId);
       if (prevTombTs > 0) {
         sharedCloudSyncClient.clearLocalDeletion('drawing', drawingId);
       }
       const nextTs = Math.max(Date.now(), prevTombTs + 1);
+      const syncedAlerts = target ? syncLinkedAlertsForDrawingPoints(prev.alerts, target, points) : null;
       return {
         drawings: prev.drawings.map((d) =>
           d.id === drawingId
             ? { ...d, points, updatedAtMs: Math.max(nextTs, (d.updatedAtMs ?? d.createdAtMs ?? 0) + 1) }
             : d,
         ),
+        ...(syncedAlerts ? { alerts: syncedAlerts } : {}),
       };
     }),
   updateDrawingObject: (drawingId, partial) =>
@@ -274,6 +381,9 @@ export const createDrawingsAndIndicatorsSlice = (set: StoreSet): DrawingsAndIndi
       const scopeKey = target.instrumentId?.trim().toUpperCase();
       const scopedPrev = scopeKey
         ? prev.drawings.filter((d) => d.instrumentId?.trim().toUpperCase() === scopeKey)
+        : null;
+      const syncedAlerts = Array.isArray(partial.points)
+        ? syncLinkedAlertsForDrawingPoints(prev.alerts, target, partial.points)
         : null;
       return {
         drawingsHistory: [...prev.drawingsHistory, prev.drawings].slice(-50),
@@ -302,7 +412,12 @@ export const createDrawingsAndIndicatorsSlice = (set: StoreSet): DrawingsAndIndi
             typeof partial.anchorYRatio === 'number' && Number.isFinite(partial.anchorYRatio)
               ? Math.max(0.02, Math.min(0.98, partial.anchorYRatio))
               : undefined;
-          return {
+          const hasGroupUpdate = 'groupId' in partial;
+          const nextGroupId =
+            hasGroupUpdate && typeof partial.groupId === 'string' && partial.groupId.trim()
+              ? partial.groupId.trim().slice(0, 64)
+              : undefined;
+          const nextObj: ChartDrawingObject = {
             ...d,
             ...sanitizeDrawingStyleSettings({ ...d, ...partial }, nextTool),
             tool: nextTool,
@@ -311,7 +426,13 @@ export const createDrawingsAndIndicatorsSlice = (set: StoreSet): DrawingsAndIndi
             ...(nextAnchorY !== undefined ? { anchorYRatio: nextAnchorY } : {}),
             updatedAtMs: nextTs,
           };
+          if (hasGroupUpdate) {
+            if (nextGroupId) nextObj.groupId = nextGroupId;
+            else delete nextObj.groupId;
+          }
+          return nextObj;
         }),
+        ...(syncedAlerts ? { alerts: syncedAlerts } : {}),
       };
     }),
   setDrawingToolDefault: (tool, settings) =>
@@ -381,6 +502,18 @@ export const createDrawingsAndIndicatorsSlice = (set: StoreSet): DrawingsAndIndi
       const scopedPrev = scopeKey
         ? prev.drawings.filter((d) => d.instrumentId?.trim().toUpperCase() === scopeKey)
         : null;
+      const hasOrphanedAlert = prev.alerts.some((a) => a.drawingId === drawingId);
+      const cleanedAlerts = hasOrphanedAlert
+        ? prev.alerts.map((a) => {
+            if (a.drawingId !== drawingId) return a;
+            const copy = { ...a };
+            delete copy.drawingId;
+            return copy;
+          })
+        : null;
+      if (cleanedAlerts) {
+        persistPriceAlerts(cleanedAlerts);
+      }
       return {
         drawingsHistory: [...prev.drawingsHistory, prev.drawings].slice(-50),
         drawingsFuture: [],
@@ -397,6 +530,7 @@ export const createDrawingsAndIndicatorsSlice = (set: StoreSet): DrawingsAndIndi
             }
           : {}),
         drawings: prev.drawings.filter((d) => d.id !== drawingId),
+        ...(cleanedAlerts ? { alerts: cleanedAlerts } : {}),
         selectedDrawingId: prev.selectedDrawingId === drawingId ? null : prev.selectedDrawingId,
         editingDrawingId: prev.editingDrawingId === drawingId ? null : prev.editingDrawingId,
       };
@@ -458,14 +592,269 @@ export const createDrawingsAndIndicatorsSlice = (set: StoreSet): DrawingsAndIndi
           nextFutBySym[k] = [];
         }
       }
+      const removedSet = new Set(removedDrawingIds);
+      const hasOrphanedClearedAlerts =
+        removedSet.size > 0 && prev.alerts.some((a) => a.drawingId && removedSet.has(a.drawingId));
+      const cleanedClearedAlerts = hasOrphanedClearedAlerts
+        ? prev.alerts.map((a) => {
+            if (!a.drawingId || !removedSet.has(a.drawingId)) return a;
+            const copy = { ...a };
+            delete copy.drawingId;
+            return copy;
+          })
+        : null;
+      if (cleanedClearedAlerts) {
+        persistPriceAlerts(cleanedClearedAlerts);
+      }
       return {
         drawingsHistory: [...prev.drawingsHistory, prev.drawings].slice(-50),
         drawingsFuture: [],
         drawingsHistoryBySymbol: nextHistBySym,
         drawingsFutureBySymbol: nextFutBySym,
         drawings: nextDrawings,
+        ...(cleanedClearedAlerts ? { alerts: cleanedClearedAlerts } : {}),
         selectedDrawingId: null,
         editingDrawingId: null,
+      };
+    }),
+  reorderDrawing: (drawingId, direction) =>
+    set((prev) => {
+      const idx = prev.drawings.findIndex((d) => d.id === drawingId);
+      if (idx === -1) return prev;
+      const target = prev.drawings[idx];
+      const scopeKey = target.instrumentId?.trim().toUpperCase();
+      // Gather indices belonging to the same chart so forward/backward steps never waste moves over other symbols
+      const sameScopeIndices: number[] = [];
+      for (let i = 0; i < prev.drawings.length; i += 1) {
+        if (!scopeKey || matchesDrawingScope(prev.drawings[i], scopeKey)) {
+          sameScopeIndices.push(i);
+        }
+      }
+      const posInScope = sameScopeIndices.indexOf(idx);
+      if (posInScope === -1) return prev;
+      let destIdx = idx;
+      if (direction === 'front') {
+        destIdx = prev.drawings.length - 1;
+      } else if (direction === 'back') {
+        destIdx = 0;
+      } else if (direction === 'forward') {
+        if (posInScope >= sameScopeIndices.length - 1) return prev;
+        destIdx = sameScopeIndices[posInScope + 1];
+      } else if (direction === 'backward') {
+        if (posInScope <= 0) return prev;
+        destIdx = sameScopeIndices[posInScope - 1];
+      }
+      if (destIdx === idx) return prev;
+      const next = prev.drawings.slice();
+      const [moved] = next.splice(idx, 1);
+      next.splice(destIdx, 0, moved);
+      const scopedPrev = scopeKey
+        ? prev.drawings.filter((d) => matchesDrawingScope(d, scopeKey))
+        : null;
+      return {
+        drawingsHistory: [...prev.drawingsHistory, prev.drawings].slice(-50),
+        drawingsFuture: [],
+        ...(scopeKey && scopedPrev
+          ? {
+              drawingsHistoryBySymbol: {
+                ...prev.drawingsHistoryBySymbol,
+                [scopeKey]: [...(prev.drawingsHistoryBySymbol[scopeKey] ?? []), scopedPrev].slice(-50),
+              },
+              drawingsFutureBySymbol: {
+                ...prev.drawingsFutureBySymbol,
+                [scopeKey]: [],
+              },
+            }
+          : {}),
+        drawings: next,
+      };
+    }),
+  cloneDrawing: (drawingId) => {
+    let created: ChartDrawingObject | null = null;
+    set((prev) => {
+      const src = prev.drawings.find((d) => d.id === drawingId);
+      if (!src) return prev;
+      const nowMs = Date.now();
+      const newId = `drw-${nowMs.toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+      // Subtle visual offset so the cloned drawing is immediately visible & easy to drag
+      let priceOffset = 0;
+      const refPrice = src.points[0]?.price;
+      if (typeof refPrice === 'number' && Number.isFinite(refPrice)) {
+        const prices = src.points.map((p) => p.price).filter((p) => Number.isFinite(p));
+        const span = prices.length >= 2 ? Math.max(...prices) - Math.min(...prices) : 0;
+        priceOffset = span > 1e-6 ? span * 0.12 : Math.abs(refPrice) > 1e-6 ? Math.abs(refPrice) * 0.0025 : 1;
+      }
+      const clonedPoints =
+        src.tool === 'barsPattern' && src.points.length >= 3
+          ? [
+              { ...src.points[0] },
+              { ...src.points[1] },
+              {
+                timeSec: src.points[2].timeSec + 900,
+                price: Number.isFinite(src.points[2].price) ? src.points[2].price + priceOffset : src.points[2].price,
+              },
+            ]
+          : src.points.map((pt) => ({
+              timeSec: pt.timeSec,
+              price:
+                src.tool === 'vline'
+                  ? pt.price
+                  : Number.isFinite(pt.price)
+                    ? pt.price + priceOffset
+                    : pt.price,
+            }));
+      if (src.tool === 'vline' && clonedPoints.length > 0) {
+        clonedPoints[0] = { ...clonedPoints[0], timeSec: clonedPoints[0].timeSec + 900 };
+      }
+      created = {
+        ...src,
+        id: newId,
+        points: clonedPoints,
+        fibLevels: src.fibLevels ? src.fibLevels.map((lvl) => ({ ...lvl })) : undefined,
+        gannTimeLevels: src.gannTimeLevels ? src.gannTimeLevels.map((lvl) => ({ ...lvl })) : undefined,
+        visibility: src.visibility ? { ...src.visibility } : undefined,
+        ...(src.tool === 'anchoredText'
+          ? {
+              anchorXRatio: Math.min(0.95, (src.anchorXRatio ?? 0.5) + 0.03),
+              anchorYRatio: Math.min(0.95, (src.anchorYRatio ?? 0.25) + 0.03),
+            }
+          : {}),
+        locked: false,
+        createdAtMs: nowMs,
+        updatedAtMs: nowMs,
+      };
+      const scopeKey = src.instrumentId?.trim().toUpperCase();
+      const scopedPrev = scopeKey
+        ? prev.drawings.filter((d) => matchesDrawingScope(d, scopeKey))
+        : null;
+      return {
+        drawingsHistory: [...prev.drawingsHistory, prev.drawings].slice(-50),
+        drawingsFuture: [],
+        ...(scopeKey && scopedPrev
+          ? {
+              drawingsHistoryBySymbol: {
+                ...prev.drawingsHistoryBySymbol,
+                [scopeKey]: [...(prev.drawingsHistoryBySymbol[scopeKey] ?? []), scopedPrev].slice(-50),
+              },
+              drawingsFutureBySymbol: {
+                ...prev.drawingsFutureBySymbol,
+                [scopeKey]: [],
+              },
+            }
+          : {}),
+        drawings: [...prev.drawings, created],
+        selectedDrawingId: newId,
+      };
+    });
+    return created;
+  },
+  createDrawingGroup: (name, drawingIds = []) => {
+    const clean = name.trim().slice(0, 48);
+    if (!clean) return null;
+    const nowMs = Date.now();
+    const grp: DrawingFolderGroup = {
+      id: `grp-${nowMs.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      name: clean,
+      collapsed: false,
+      visible: true,
+      locked: false,
+      createdAtMs: nowMs,
+    };
+    const idSet = new Set(drawingIds);
+    set((prev) => {
+      const nextGroups = [...prev.drawingGroups, grp];
+      persistDrawingGroups(nextGroups);
+      return {
+        drawingGroups: nextGroups,
+        ...(idSet.size > 0
+          ? {
+              drawings: prev.drawings.map((d) =>
+                idSet.has(d.id) ? { ...d, groupId: grp.id, updatedAtMs: nowMs } : d,
+              ),
+            }
+          : {}),
+      };
+    });
+    return grp;
+  },
+  renameDrawingGroup: (groupId, name) =>
+    set((prev) => {
+      const clean = name.trim().slice(0, 48);
+      if (!clean) return prev;
+      const nextGroups = prev.drawingGroups.map((g) =>
+        g.id === groupId ? { ...g, name: clean } : g,
+      );
+      persistDrawingGroups(nextGroups);
+      return { drawingGroups: nextGroups };
+    }),
+  deleteDrawingGroup: (groupId) =>
+    set((prev) => {
+      const nextGroups = prev.drawingGroups.filter((g) => g.id !== groupId);
+      persistDrawingGroups(nextGroups);
+      const nowMs = Date.now();
+      return {
+        drawingGroups: nextGroups,
+        drawings: prev.drawings.map((d) => {
+          if (d.groupId !== groupId) return d;
+          const copy = { ...d, updatedAtMs: nowMs };
+          delete copy.groupId;
+          return copy;
+        }),
+      };
+    }),
+  toggleDrawingGroupVisibility: (groupId) =>
+    set((prev) => {
+      const grp = prev.drawingGroups.find((g) => g.id === groupId);
+      if (!grp) return prev;
+      const nextVis = grp.visible === false;
+      const nextGroups = prev.drawingGroups.map((g) =>
+        g.id === groupId ? { ...g, visible: nextVis } : g,
+      );
+      persistDrawingGroups(nextGroups);
+      const nowMs = Date.now();
+      return {
+        drawingGroups: nextGroups,
+        drawings: prev.drawings.map((d) =>
+          d.groupId === groupId ? { ...d, visible: nextVis, updatedAtMs: nowMs } : d,
+        ),
+      };
+    }),
+  toggleDrawingGroupLock: (groupId) =>
+    set((prev) => {
+      const grp = prev.drawingGroups.find((g) => g.id === groupId);
+      if (!grp) return prev;
+      const nextLocked = !grp.locked;
+      const nextGroups = prev.drawingGroups.map((g) =>
+        g.id === groupId ? { ...g, locked: nextLocked } : g,
+      );
+      persistDrawingGroups(nextGroups);
+      const nowMs = Date.now();
+      return {
+        drawingGroups: nextGroups,
+        drawings: prev.drawings.map((d) =>
+          d.groupId === groupId ? { ...d, locked: nextLocked, updatedAtMs: nowMs } : d,
+        ),
+      };
+    }),
+  toggleDrawingGroupCollapsed: (groupId) =>
+    set((prev) => {
+      const nextGroups = prev.drawingGroups.map((g) =>
+        g.id === groupId ? { ...g, collapsed: !g.collapsed } : g,
+      );
+      persistDrawingGroups(nextGroups);
+      return { drawingGroups: nextGroups };
+    }),
+  assignDrawingToGroup: (drawingId, groupId) =>
+    set((prev) => {
+      const nowMs = Date.now();
+      return {
+        drawings: prev.drawings.map((d) => {
+          if (d.id !== drawingId) return d;
+          const copy = { ...d, updatedAtMs: nowMs };
+          if (groupId) copy.groupId = groupId;
+          else delete copy.groupId;
+          return copy;
+        }),
       };
     }),
   toggleIndicator: (indicatorId) =>

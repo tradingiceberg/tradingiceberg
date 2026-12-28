@@ -299,6 +299,8 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
   const updateDrawing = useAppStore((s) => s.updateDrawing);
   const updateDrawingObject = useAppStore((s) => s.updateDrawingObject);
   const removeDrawing = useAppStore((s) => s.removeDrawing);
+  const cloneDrawing = useAppStore((s) => s.cloneDrawing);
+  const reorderDrawing = useAppStore((s) => s.reorderDrawing);
   const clearDrawings = useAppStore((s) => s.clearDrawings);
   const toggleDrawingsHidden = useAppStore((s) => s.toggleDrawingsHidden);
   const removeIndicator = useAppStore((s) => s.removeIndicator);
@@ -6864,6 +6866,9 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
         openDeltaProfileSettingsModal={openDeltaProfileSettingsModal}
         openVdtProfileSettingsModal={openVdtProfileSettingsModal}
         removeDrawing={removeDrawing}
+        cloneDrawing={cloneDrawing}
+        reorderDrawing={reorderDrawing}
+        openCreateAlertModal={openCreateAlertModal}
         toggleDrawingsHidden={toggleDrawingsHidden}
         clearDrawings={clearDrawings}
         orderflowMarkersSettings={orderflowMarkersSettings}

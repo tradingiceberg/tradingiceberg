@@ -436,6 +436,7 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
   const wasReplayActiveRef = useRef(false);
   const lastReplayBackfillCutoffRef = useRef<number | null>(null);
   const instruments = useAppStore((s) => s.instruments);
+  const syncDrawingsAcrossLayout = useAppStore((s) => s.multiChartSync.drawings !== false);
   const slotInstrument = useMemo(
     () =>
       instruments.find((i) => isSameInstrumentId(i.id, tab.instrumentId)) ??
@@ -520,7 +521,7 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
     isReplayActive && !isReplaySelecting ? replayCutoffMs : null;
 
   const matchingDrawings = useMemo(() => {
-    if (drawingsHidden || drawings.length === 0) return [];
+    if (drawingsHidden || !syncDrawingsAcrossLayout || drawings.length === 0) return [];
     const targetInst = tab.instrumentId || tab.symbol;
     return drawings.filter((d) => {
       if (d.visible === false || !Array.isArray(d.points) || d.points.length === 0) return false;
@@ -532,6 +533,7 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
   }, [
     drawings,
     drawingsHidden,
+    syncDrawingsAcrossLayout,
     tab.instrumentId,
     tab.symbol,
     tab.timeframe,

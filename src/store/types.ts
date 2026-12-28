@@ -122,13 +122,25 @@ export interface MultiChartSyncConfig {
   crosshair: boolean;
   symbol: boolean;
   timeframe: boolean;
+  /** Sync drawings across multi-chart layout slots (defaults to true) */
+  drawings?: boolean;
 }
 
 export const DEFAULT_MULTI_CHART_SYNC: MultiChartSyncConfig = {
   crosshair: true,
   symbol: false,
   timeframe: false,
+  drawings: true,
 };
+
+export interface DrawingFolderGroup {
+  id: string;
+  name: string;
+  collapsed?: boolean;
+  visible?: boolean;
+  locked?: boolean;
+  createdAtMs: number;
+}
 
 export interface UiSessionSnapshot {
   activeWorkspace?: 'chart' | 'options' | 'scanner' | 'journal' | 'calendar' | 'cot';
@@ -243,6 +255,7 @@ export interface AppState {
   drawingsFutureBySymbol: Record<string, ChartDrawingObject[][]>;
   drawingToolDefaults: Partial<Record<DrawingToolType, Partial<DrawingStyleSettings>>>;
   drawingTemplates: DrawingToolTemplate[];
+  drawingGroups: DrawingFolderGroup[];
   selectedDrawingId: string | null;
   editingDrawingId: string | null;
   indicators: IndicatorConfig[];
@@ -692,6 +705,7 @@ export interface AppState {
     drawingId?: string;
     sourceKind?: AlertSourceKind;
     trendlineAnchor?: AlertTrendlineAnchor;
+    editAlertId?: string;
   } | null;
   activeTriggeredAlertToast: PriceAlertItem | null;
 
@@ -873,6 +887,7 @@ export interface AppState {
     drawingId?: string;
     sourceKind?: AlertSourceKind;
     trendlineAnchor?: AlertTrendlineAnchor;
+    editAlertId?: string;
   }) => void;
   closeCreateAlertModal: () => void;
   addPriceAlert: (alert: Omit<PriceAlertItem, 'id' | 'createdAtMs'> & { id?: string }) => PriceAlertItem;
@@ -938,6 +953,15 @@ export interface AppState {
   deleteDrawingTemplate: (templateId: string) => void;
   removeDrawing: (drawingId: string) => void;
   clearDrawings: (targetIdOrSymbol?: string, secondaryKey?: string) => void;
+  reorderDrawing: (drawingId: string, direction: 'front' | 'back' | 'forward' | 'backward') => void;
+  cloneDrawing: (drawingId: string) => ChartDrawingObject | null;
+  createDrawingGroup: (name: string, drawingIds?: string[]) => DrawingFolderGroup | null;
+  renameDrawingGroup: (groupId: string, name: string) => void;
+  deleteDrawingGroup: (groupId: string) => void;
+  toggleDrawingGroupVisibility: (groupId: string) => void;
+  toggleDrawingGroupLock: (groupId: string) => void;
+  toggleDrawingGroupCollapsed: (groupId: string) => void;
+  assignDrawingToGroup: (drawingId: string, groupId: string | null) => void;
   toggleIndicator: (indicatorId: string) => void;
   setSelectedIndicatorId: (indicatorId: string | null) => void;
   setSelectedVolumeProfileId: (id: 'vrvp' | 'svp' | 'pvp' | 'avp' | null) => void;

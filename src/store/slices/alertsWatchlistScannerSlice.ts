@@ -10,6 +10,7 @@ import {
   checkConditionTriggered,
   dispatchAlertNotifications,
   evaluateIndicatorAlertCondition,
+  interpolateChannelBoundsAtTime,
   interpolateTrendlinePriceAtTime,
 } from '../../utils/alertEngine';
 import {
@@ -901,6 +902,7 @@ export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet):
           drawingId: target?.drawingId,
           sourceKind: target?.sourceKind,
           trendlineAnchor: target?.trendlineAnchor,
+          editAlertId: target?.editAlertId,
         },
       };
     });
@@ -1072,16 +1074,43 @@ export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet):
         const baseline = alertEvalBaselineMap.get(alert.id);
         const prevPrice = baseline?.lastEvaluatedPrice ?? alert.lastEvaluatedPrice ?? currentPrice;
         const isTrendline = alert.sourceKind === 'drawing_trendline' && Boolean(alert.trendlineAnchor);
+        const isChannel = alert.sourceKind === 'drawing_channel' && Boolean(alert.trendlineAnchor);
+        const channelBounds =
+          isChannel && alert.trendlineAnchor
+            ? interpolateChannelBoundsAtTime(alert.trendlineAnchor, evalSec)
+            : null;
         const target =
           isTrendline && alert.trendlineAnchor
             ? interpolateTrendlinePriceAtTime(alert.trendlineAnchor, evalSec) ?? alert.targetPrice
-            : alert.targetPrice;
+            : channelBounds
+              ? alert.condition === 'crossing_down' || alert.condition === 'less_than'
+                ? channelBounds.lower
+                : channelBounds.upper
+              : alert.targetPrice;
 
         // For sloped trendlines, compare signed spread (price - trendline(t)) across ticks against 0
+        // For parallel channels, crossing checks BOTH upper & lower boundaries!
         const prevTarget = baseline?.lastEvaluatedTargetPrice ?? target;
-        const isTriggered = isTrendline
-          ? checkConditionTriggered(alert.condition, prevPrice - prevTarget, currentPrice - target, 0)
-          : checkConditionTriggered(alert.condition, prevPrice, currentPrice, target);
+        let isTriggered: boolean;
+        let triggeredDetail: string | undefined;
+        if (isChannel && channelBounds) {
+          if (alert.condition === 'crossing') {
+            const hitUpper = checkConditionTriggered('crossing', prevPrice, currentPrice, channelBounds.upper);
+            const hitLower = checkConditionTriggered('crossing', prevPrice, currentPrice, channelBounds.lower);
+            isTriggered = hitUpper || hitLower;
+            triggeredDetail = hitUpper
+              ? `Channel Upper @ ${channelBounds.upper.toFixed(2)}`
+              : `Channel Lower @ ${channelBounds.lower.toFixed(2)}`;
+          } else {
+            isTriggered = checkConditionTriggered(alert.condition, prevPrice, currentPrice, target);
+            triggeredDetail = `Channel ${target === channelBounds.upper ? 'Upper' : 'Lower'} @ ${target.toFixed(2)}`;
+          }
+        } else if (isTrendline) {
+          isTriggered = checkConditionTriggered(alert.condition, prevPrice - prevTarget, currentPrice - target, 0);
+          triggeredDetail = `Trendline @ ${target.toFixed(2)}`;
+        } else {
+          isTriggered = checkConditionTriggered(alert.condition, prevPrice, currentPrice, target);
+        }
         const lastFiredMs = baseline?.lastTriggeredAtMs ?? alert.triggeredAtMs ?? 0;
         const inRepeatCooldown =
           alert.triggerMode === 'every_time' &&
@@ -1114,7 +1143,7 @@ export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet):
           }
           triggeredDispatches.push({
             alert: triggeredAlert,
-            detail: isTrendline ? `Trendline @ ${target.toFixed(2)}` : undefined,
+            detail: triggeredDetail,
           });
           if (alert.playSound) {
             try {

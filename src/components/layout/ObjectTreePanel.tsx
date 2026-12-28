@@ -1,12 +1,24 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
   Eye,
   EyeOff,
+  Folder,
+  FolderPlus,
+  Link2,
   Lock,
+  Pencil,
   Plus,
+  Search,
   Settings,
   Trash2,
   Unlock,
+  X,
 } from 'lucide-react';
 import {
   formatDrawingInstrumentBadge,
@@ -21,6 +33,7 @@ type ObjectTreeScope = 'chart' | 'all';
 
 export const ObjectTreePanel: React.FC = React.memo(() => {
   const drawings = useAppStore((s) => s.drawings);
+  const drawingGroups = useAppStore((s) => s.drawingGroups);
   const selectedDrawingId = useAppStore((s) => s.selectedDrawingId);
   const setSelectedDrawingId = useAppStore((s) => s.setSelectedDrawingId);
   const setEditingDrawingId = useAppStore((s) => s.setEditingDrawingId);
@@ -29,8 +42,22 @@ export const ObjectTreePanel: React.FC = React.memo(() => {
   const removeDrawing = useAppStore((s) => s.removeDrawing);
   const clearDrawings = useAppStore((s) => s.clearDrawings);
   const updateDrawingObject = useAppStore((s) => s.updateDrawingObject);
+  const reorderDrawing = useAppStore((s) => s.reorderDrawing);
+  const cloneDrawing = useAppStore((s) => s.cloneDrawing);
+  const createDrawingGroup = useAppStore((s) => s.createDrawingGroup);
+  const renameDrawingGroup = useAppStore((s) => s.renameDrawingGroup);
+  const deleteDrawingGroup = useAppStore((s) => s.deleteDrawingGroup);
+  const toggleDrawingGroupVisibility = useAppStore((s) => s.toggleDrawingGroupVisibility);
+  const toggleDrawingGroupLock = useAppStore((s) => s.toggleDrawingGroupLock);
+  const toggleDrawingGroupCollapsed = useAppStore((s) => s.toggleDrawingGroupCollapsed);
+  const assignDrawingToGroup = useAppStore((s) => s.assignDrawingToGroup);
   const drawingsHidden = useAppStore((s) => s.drawingsHidden);
   const toggleDrawingsHidden = useAppStore((s) => s.toggleDrawingsHidden);
+  const drawingsLocked = useAppStore((s) => s.drawingsLocked);
+  const toggleDrawingsLocked = useAppStore((s) => s.toggleDrawingsLocked);
+  const multiChartLayout = useAppStore((s) => s.multiChartLayout);
+  const multiChartSync = useAppStore((s) => s.multiChartSync);
+  const setMultiChartSync = useAppStore((s) => s.setMultiChartSync);
   const selectedInstrumentId = useAppStore((s) => s.selectedInstrumentId);
   const selectedSymbol = useAppStore((s) => s.selectedSymbol);
   const instruments = useAppStore((s) => s.instruments);
@@ -110,8 +137,14 @@ export const ObjectTreePanel: React.FC = React.memo(() => {
   const setCompareModalOpen = useAppStore((s) => s.setCompareModalOpen);
 
   const [scope, setScope] = useState<ObjectTreeScope>('chart');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [creatingGroup, setCreatingGroup] = useState(false);
+  const [newGroupName, setNewGroupName] = useState('');
+  const [renamingGroupId, setRenamingGroupId] = useState<string | null>(null);
+  const [renameGroupDraft, setRenameGroupDraft] = useState('');
 
   const currentInstrumentKey = selectedInstrumentId || `SYM:${selectedSymbol}`;
+  const normalizedQuery = searchQuery.trim().toLowerCase();
 
   const chartDrawings = useMemo(
     () =>
@@ -121,10 +154,31 @@ export const ObjectTreePanel: React.FC = React.memo(() => {
     [drawings, currentInstrumentKey, selectedSymbol],
   );
 
+  // Preserve visual Z-order (front-most SVG layer on top!) with optional live search filter
   const displayedDrawings = useMemo(() => {
     const source = scope === 'all' ? drawings : chartDrawings;
-    return [...source].sort((a, b) => (b.updatedAtMs ?? b.createdAtMs ?? 0) - (a.updatedAtMs ?? a.createdAtMs ?? 0));
-  }, [scope, drawings, chartDrawings]);
+    const reversed = [...source].reverse();
+    if (!normalizedQuery) return reversed;
+    return reversed.filter((d) => {
+      const toolName = getDrawingToolLabel(d.tool).toLowerCase();
+      const summary = getDrawingSummaryText(d).toLowerCase();
+      const sym = formatDrawingInstrumentBadge(d.instrumentId).toLowerCase();
+      const grpName = d.groupId
+        ? (drawingGroups.find((g) => g.id === d.groupId)?.name ?? '').toLowerCase()
+        : '';
+      return (
+        toolName.includes(normalizedQuery) ||
+        summary.includes(normalizedQuery) ||
+        sym.includes(normalizedQuery) ||
+        grpName.includes(normalizedQuery)
+      );
+    });
+  }, [scope, drawings, chartDrawings, normalizedQuery, drawingGroups]);
+
+  const filteredIndicators = useMemo(() => {
+    if (!normalizedQuery) return indicators;
+    return indicators.filter((ind) => ind.name.toLowerCase().includes(normalizedQuery));
+  }, [indicators, normalizedQuery]);
 
   const handleSelectDrawing = (d: ChartDrawingObject) => {
     const belongsToCurrent = matchesInstrumentDrawing(
@@ -621,6 +675,294 @@ export const ObjectTreePanel: React.FC = React.memo(() => {
     }
   };
 
+  const handleCreateGroupSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newGroupName.trim();
+    if (!trimmed) return;
+    const seedIds = selectedDrawingId ? [selectedDrawingId] : [];
+    createDrawingGroup(trimmed, seedIds);
+    setNewGroupName('');
+    setCreatingGroup(false);
+  };
+
+  const validGroupIds = useMemo(() => new Set(drawingGroups.map((g) => g.id)), [drawingGroups]);
+  const ungroupedDrawings = useMemo(
+    () => displayedDrawings.filter((d) => !d.groupId || !validGroupIds.has(d.groupId)),
+    [displayedDrawings, validGroupIds],
+  );
+  const filteredOverlays = useMemo(() => {
+    if (!normalizedQuery) return activeOverlays;
+    return activeOverlays.filter((ov) => ov.name.toLowerCase().includes(normalizedQuery));
+  }, [activeOverlays, normalizedQuery]);
+
+  const renderDrawingRow = (d: ChartDrawingObject, posIdx: number, totalInList: number) => {
+    const isSelected = selectedDrawingId === d.id;
+    const isVisible = d.visible !== false;
+    const summary = getDrawingSummaryText(d);
+    const symBadge = formatDrawingInstrumentBadge(d.instrumentId);
+    return (
+      <div
+        key={d.id}
+        data-testid={`desktop-object-tree-drawing-${d.id}`}
+        onClick={() => handleSelectDrawing(d)}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '4px',
+          padding: '6px 7px',
+          borderRadius: '7px',
+          background: isSelected
+            ? 'var(--accent-soft, rgba(41,98,255,0.18))'
+            : 'var(--bg-elevated, rgba(255,255,255,0.04))',
+          border: `1px solid ${
+            isSelected
+              ? 'var(--accent-primary, #3b82f6)'
+              : 'var(--border-subtle, rgba(255,255,255,0.08))'
+          }`,
+          opacity: isVisible ? 1 : 0.55,
+          cursor: 'pointer',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flex: 1 }}>
+          <span
+            style={{
+              width: '8px',
+              height: '8px',
+              borderRadius: '999px',
+              backgroundColor: d.color || '#38bdf8',
+              flexShrink: 0,
+            }}
+          />
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+                fontWeight: 650,
+                color: 'var(--text-primary, #f8fafc)',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {getDrawingToolLabel(d.tool)}
+              </span>
+              {scope === 'all' && (
+                <span
+                  style={{
+                    fontSize: '9.5px',
+                    fontWeight: 700,
+                    padding: '1px 4px',
+                    borderRadius: '4px',
+                    background: 'rgba(148,163,184,0.16)',
+                    color: 'var(--text-secondary, #cbd5e1)',
+                    flexShrink: 0,
+                  }}
+                >
+                  {symBadge}
+                </span>
+              )}
+            </div>
+            {summary && (
+              <div
+                style={{
+                  fontSize: '10px',
+                  color: 'var(--text-muted, #94a3b8)',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                {summary}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '1px', flexShrink: 0 }}>
+          {drawingGroups.length > 0 && (
+            <select
+              data-testid={`desktop-object-tree-assign-group-${d.id}`}
+              aria-label="Assign drawing folder"
+              title="Move to Folder"
+              value={d.groupId && validGroupIds.has(d.groupId) ? d.groupId : ''}
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => {
+                e.stopPropagation();
+                assignDrawingToGroup(d.id, e.target.value || null);
+              }}
+              style={{
+                maxWidth: '64px',
+                fontSize: '9.5px',
+                padding: '1px 2px',
+                borderRadius: '4px',
+                border: '1px solid var(--border-subtle, rgba(255,255,255,0.12))',
+                background: 'var(--bg-surface, #0f172a)',
+                color: 'var(--text-secondary, #cbd5e1)',
+                cursor: 'pointer',
+              }}
+            >
+              <option value="">No Folder</option>
+              {drawingGroups.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+          )}
+          <button
+            type="button"
+            data-testid={`desktop-object-tree-up-${d.id}`}
+            title="Bring Forward (Layer Up)"
+            aria-label="Bring Forward"
+            disabled={posIdx === 0}
+            onClick={(e) => {
+              e.stopPropagation();
+              reorderDrawing(d.id, 'forward');
+            }}
+            style={{
+              border: 'none',
+              background: 'transparent',
+              color: 'var(--text-secondary, #94a3b8)',
+              opacity: posIdx === 0 ? 0.3 : 0.9,
+              padding: '2px',
+              borderRadius: '4px',
+              cursor: posIdx === 0 ? 'default' : 'pointer',
+            }}
+          >
+            <ArrowUp size={11} />
+          </button>
+          <button
+            type="button"
+            data-testid={`desktop-object-tree-down-${d.id}`}
+            title="Send Backward (Layer Down)"
+            aria-label="Send Backward"
+            disabled={posIdx >= totalInList - 1}
+            onClick={(e) => {
+              e.stopPropagation();
+              reorderDrawing(d.id, 'backward');
+            }}
+            style={{
+              border: 'none',
+              background: 'transparent',
+              color: 'var(--text-secondary, #94a3b8)',
+              opacity: posIdx >= totalInList - 1 ? 0.3 : 0.9,
+              padding: '2px',
+              borderRadius: '4px',
+              cursor: posIdx >= totalInList - 1 ? 'default' : 'pointer',
+            }}
+          >
+            <ArrowDown size={11} />
+          </button>
+          <button
+            type="button"
+            data-testid={`desktop-object-tree-clone-${d.id}`}
+            title="Clone Drawing"
+            aria-label="Clone Drawing"
+            onClick={(e) => {
+              e.stopPropagation();
+              cloneDrawing(d.id);
+            }}
+            style={{
+              border: 'none',
+              background: 'transparent',
+              color: 'var(--text-secondary, #94a3b8)',
+              padding: '2px',
+              borderRadius: '4px',
+              cursor: 'pointer',
+            }}
+          >
+            <Copy size={11} />
+          </button>
+          <button
+            type="button"
+            data-testid={`desktop-object-tree-visible-${d.id}`}
+            title={isVisible ? 'Hide Drawing' : 'Show Drawing'}
+            aria-label={isVisible ? 'Hide Drawing' : 'Show Drawing'}
+            onClick={(e) => {
+              e.stopPropagation();
+              updateDrawingObject(d.id, { visible: !isVisible });
+            }}
+            style={{
+              border: 'none',
+              background: 'transparent',
+              color: isVisible ? 'var(--text-secondary, #94a3b8)' : '#fbbf24',
+              padding: '2px',
+              borderRadius: '4px',
+              cursor: 'pointer',
+            }}
+          >
+            {isVisible ? <Eye size={12} /> : <EyeOff size={12} />}
+          </button>
+          <button
+            type="button"
+            data-testid={`desktop-object-tree-lock-${d.id}`}
+            title={d.locked ? 'Unlock Drawing' : 'Lock Drawing'}
+            aria-label={d.locked ? 'Unlock Drawing' : 'Lock Drawing'}
+            onClick={(e) => {
+              e.stopPropagation();
+              updateDrawingObject(d.id, { locked: !d.locked });
+            }}
+            style={{
+              border: 'none',
+              background: 'transparent',
+              color: d.locked ? '#fbbf24' : 'var(--text-secondary, #94a3b8)',
+              padding: '2px',
+              borderRadius: '4px',
+              cursor: 'pointer',
+            }}
+          >
+            {d.locked ? <Lock size={12} /> : <Unlock size={12} />}
+          </button>
+          <button
+            type="button"
+            data-testid={`desktop-object-tree-settings-${d.id}`}
+            title="Drawing Settings"
+            aria-label="Drawing Settings"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleOpenDrawingSettings(d);
+            }}
+            style={{
+              border: 'none',
+              background: 'transparent',
+              color: 'var(--text-secondary, #94a3b8)',
+              padding: '2px',
+              borderRadius: '4px',
+              cursor: 'pointer',
+            }}
+          >
+            <Settings size={12} />
+          </button>
+          <button
+            type="button"
+            data-testid={`desktop-object-tree-delete-${d.id}`}
+            title="Delete Drawing"
+            aria-label="Delete Drawing"
+            onClick={(e) => {
+              e.stopPropagation();
+              removeDrawing(d.id);
+            }}
+            style={{
+              border: 'none',
+              background: 'transparent',
+              color: '#f87171',
+              padding: '2px',
+              borderRadius: '4px',
+              cursor: 'pointer',
+            }}
+          >
+            <Trash2 size={12} />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div
       data-testid="desktop-object-tree-panel"
@@ -635,6 +977,97 @@ export const ObjectTreePanel: React.FC = React.memo(() => {
         fontSize: '12px',
       }}
     >
+      {/* Multi-Chart Layout Sync Bar (shown when in 2x/3x/4x split layouts) */}
+      {multiChartLayout !== '1x' && (
+        <div
+          data-testid="object-tree-multichart-sync"
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '6px',
+            padding: '7px 8px',
+            borderRadius: '8px',
+            background: 'rgba(41, 98, 255, 0.08)',
+            border: '1px solid rgba(41, 98, 255, 0.24)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '10px', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.05em', color: '#60a5fa' }}>
+            <Link2 size={11} />
+            <span>Multi-Chart Sync ({multiChartLayout.toUpperCase()})</span>
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
+            {(
+              [
+                { key: 'crosshair', label: 'Crosshair', active: Boolean(multiChartSync.crosshair) },
+                { key: 'symbol', label: 'Symbol', active: Boolean(multiChartSync.symbol) },
+                { key: 'timeframe', label: 'Interval', active: Boolean(multiChartSync.timeframe) },
+                { key: 'drawings', label: 'Drawings', active: multiChartSync.drawings !== false },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                data-testid={`object-tree-sync-${item.key}`}
+                onClick={() => setMultiChartSync({ [item.key]: !item.active })}
+                style={{
+                  padding: '3px 7px',
+                  borderRadius: '5px',
+                  border: `1px solid ${item.active ? '#2962FF' : 'var(--border-subtle, rgba(255,255,255,0.12))'}`,
+                  background: item.active ? 'rgba(41, 98, 255, 0.24)' : 'transparent',
+                  color: item.active ? '#93c5fd' : 'var(--text-secondary, #94a3b8)',
+                  fontSize: '10.5px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Live Search Box */}
+      <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+        <Search size={12} style={{ position: 'absolute', left: '8px', color: 'var(--text-muted, #94a3b8)', pointerEvents: 'none' }} />
+        <input
+          type="text"
+          data-testid="object-tree-search"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder="Filter drawings, indicators, layers..."
+          style={{
+            width: '100%',
+            padding: '5px 24px 5px 26px',
+            borderRadius: '6px',
+            border: '1px solid var(--border-subtle, rgba(255,255,255,0.1))',
+            background: 'var(--bg-elevated, rgba(255,255,255,0.04))',
+            color: 'var(--text-primary, #f8fafc)',
+            fontSize: '11px',
+            outline: 'none',
+          }}
+        />
+        {searchQuery && (
+          <button
+            type="button"
+            aria-label="Clear filter"
+            onClick={() => setSearchQuery('')}
+            style={{
+              position: 'absolute',
+              right: '6px',
+              border: 'none',
+              background: 'transparent',
+              color: 'var(--text-muted, #94a3b8)',
+              cursor: 'pointer',
+              padding: '2px',
+              display: 'inline-flex',
+            }}
+          >
+            <X size={11} />
+          </button>
+        )}
+      </div>
+
       {/* Scope Switcher + Global Drawing Actions */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
         <div
@@ -685,7 +1118,7 @@ export const ObjectTreePanel: React.FC = React.memo(() => {
         </div>
 
         {/* Drawings Header Row */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px', flexWrap: 'wrap' }}>
           <span
             style={{
               fontSize: '10.5px',
@@ -698,6 +1131,50 @@ export const ObjectTreePanel: React.FC = React.memo(() => {
             Drawings ({displayedDrawings.length})
           </span>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+            <button
+              type="button"
+              data-testid="object-tree-create-group"
+              onClick={() => setCreatingGroup((v) => !v)}
+              title="Create Drawing Folder"
+              aria-label="Create Drawing Folder"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '3px',
+                padding: '3px 6px',
+                borderRadius: '5px',
+                border: '1px solid var(--border-subtle, rgba(255,255,255,0.1))',
+                background: creatingGroup ? 'rgba(41,98,255,0.18)' : 'transparent',
+                color: creatingGroup ? '#60a5fa' : 'var(--text-secondary, #cbd5e1)',
+                fontSize: '10.5px',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              <FolderPlus size={12} />
+            </button>
+            <button
+              type="button"
+              data-testid="object-tree-toggle-lock-all"
+              onClick={toggleDrawingsLocked}
+              title={drawingsLocked ? 'Unlock All Drawings' : 'Lock All Drawings'}
+              aria-label={drawingsLocked ? 'Unlock All Drawings' : 'Lock All Drawings'}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '3px',
+                padding: '3px 6px',
+                borderRadius: '5px',
+                border: '1px solid var(--border-subtle, rgba(255,255,255,0.1))',
+                background: drawingsLocked ? 'rgba(245,158,11,0.16)' : 'transparent',
+                color: drawingsLocked ? '#fbbf24' : 'var(--text-secondary, #cbd5e1)',
+                fontSize: '10.5px',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              {drawingsLocked ? <Lock size={11} /> : <Unlock size={11} />}
+            </button>
             <button
               type="button"
               data-testid="object-tree-toggle-hide-all"
@@ -749,7 +1226,202 @@ export const ObjectTreePanel: React.FC = React.memo(() => {
           </div>
         </div>
 
-        {/* Drawings List */}
+        {/* Inline Create Folder Form */}
+        {creatingGroup && (
+          <form onSubmit={handleCreateGroupSubmit} style={{ display: 'flex', gap: '4px' }}>
+            <input
+              type="text"
+              autoFocus
+              data-testid="object-tree-group-name-input"
+              value={newGroupName}
+              onChange={(e) => setNewGroupName(e.target.value)}
+              placeholder="Folder name (e.g. HTF Zones)..."
+              style={{
+                flex: 1,
+                minWidth: 0,
+                padding: '4px 8px',
+                borderRadius: '5px',
+                border: '1px solid var(--accent-primary, #2962FF)',
+                background: 'var(--bg-elevated, rgba(255,255,255,0.05))',
+                color: 'var(--text-primary, #f8fafc)',
+                fontSize: '11px',
+                outline: 'none',
+              }}
+            />
+            <button
+              type="submit"
+              data-testid="object-tree-group-save-btn"
+              style={{
+                padding: '4px 9px',
+                borderRadius: '5px',
+                border: 'none',
+                background: '#2962FF',
+                color: '#FFFFFF',
+                fontSize: '11px',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              Add
+            </button>
+          </form>
+        )}
+
+        {/* Folders & Drawings List */}
+        {drawingGroups.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            {drawingGroups.map((grp) => {
+              const members = displayedDrawings.filter((d) => d.groupId === grp.id);
+              const isGrpVisible = grp.visible !== false;
+              const isGrpCollapsed = Boolean(grp.collapsed);
+              return (
+                <div
+                  key={grp.id}
+                  data-testid={`object-tree-group-${grp.id}`}
+                  style={{
+                    borderRadius: '8px',
+                    border: '1px solid var(--border-subtle, rgba(255,255,255,0.1))',
+                    background: 'var(--bg-elevated, rgba(255,255,255,0.025))',
+                    overflow: 'hidden',
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '4px',
+                      padding: '5px 7px',
+                      background: 'rgba(255,255,255,0.03)',
+                    }}
+                  >
+                    {renamingGroupId === grp.id ? (
+                      <form
+                        onSubmit={(ev) => {
+                          ev.preventDefault();
+                          if (renameGroupDraft.trim()) renameDrawingGroup(grp.id, renameGroupDraft.trim());
+                          setRenamingGroupId(null);
+                        }}
+                        style={{ display: 'flex', alignItems: 'center', gap: '4px', flex: 1, minWidth: 0 }}
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          data-testid={`object-tree-group-rename-input-${grp.id}`}
+                          value={renameGroupDraft}
+                          onChange={(ev) => setRenameGroupDraft(ev.target.value)}
+                          onKeyDown={(ev) => {
+                            if (ev.key === 'Escape') setRenamingGroupId(null);
+                          }}
+                          style={{
+                            flex: 1,
+                            minWidth: 0,
+                            padding: '2px 5px',
+                            borderRadius: '4px',
+                            border: '1px solid #2962FF',
+                            background: 'var(--bg-surface, #0f172a)',
+                            color: 'var(--text-primary, #f8fafc)',
+                            fontSize: '11px',
+                            outline: 'none',
+                          }}
+                        />
+                        <button
+                          type="submit"
+                          data-testid={`object-tree-group-rename-save-${grp.id}`}
+                          title="Save Folder Name"
+                          style={{ border: 'none', background: 'transparent', color: '#089981', padding: '2px', cursor: 'pointer' }}
+                        >
+                          <Check size={12} />
+                        </button>
+                      </form>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid={`object-tree-group-toggle-${grp.id}`}
+                        onClick={() => toggleDrawingGroupCollapsed(grp.id)}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          border: 'none',
+                          background: 'transparent',
+                          color: 'var(--text-primary, #f8fafc)',
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                          minWidth: 0,
+                          flex: 1,
+                          textAlign: 'left',
+                        }}
+                      >
+                        {isGrpCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                        <Folder size={12} color="#60a5fa" />
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {grp.name} ({members.length})
+                        </span>
+                      </button>
+                    )}
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '2px' }}>
+                      <button
+                        type="button"
+                        data-testid={`object-tree-group-rename-${grp.id}`}
+                        title="Rename Folder"
+                        onClick={() => {
+                          setRenamingGroupId(grp.id);
+                          setRenameGroupDraft(grp.name);
+                        }}
+                        style={{ border: 'none', background: 'transparent', color: 'var(--text-secondary, #94a3b8)', padding: '2px', cursor: 'pointer' }}
+                      >
+                        <Pencil size={11} />
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`object-tree-group-visible-${grp.id}`}
+                        title={isGrpVisible ? 'Hide Folder' : 'Show Folder'}
+                        onClick={() => toggleDrawingGroupVisibility(grp.id)}
+                        style={{ border: 'none', background: 'transparent', color: isGrpVisible ? 'var(--text-secondary, #94a3b8)' : '#fbbf24', padding: '2px', cursor: 'pointer' }}
+                      >
+                        {isGrpVisible ? <Eye size={12} /> : <EyeOff size={12} />}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`object-tree-group-lock-${grp.id}`}
+                        title={grp.locked ? 'Unlock Folder' : 'Lock Folder'}
+                        onClick={() => toggleDrawingGroupLock(grp.id)}
+                        style={{ border: 'none', background: 'transparent', color: grp.locked ? '#fbbf24' : 'var(--text-secondary, #94a3b8)', padding: '2px', cursor: 'pointer' }}
+                      >
+                        {grp.locked ? <Lock size={12} /> : <Unlock size={12} />}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`object-tree-group-delete-${grp.id}`}
+                        title="Remove Folder (keeps drawings)"
+                        onClick={() => deleteDrawingGroup(grp.id)}
+                        style={{ border: 'none', background: 'transparent', color: '#f87171', padding: '2px', cursor: 'pointer' }}
+                      >
+                        <Trash2 size={11} />
+                      </button>
+                    </div>
+                  </div>
+                  {!isGrpCollapsed && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', padding: '5px' }}>
+                      {members.length === 0 ? (
+                        <div style={{ fontSize: '10.5px', color: 'var(--text-muted, #94a3b8)', padding: '4px 6px' }}>
+                          Assign drawings here using the folder dropdown.
+                        </div>
+                      ) : (
+                        members.map((m) =>
+                          renderDrawingRow(m, displayedDrawings.indexOf(m), displayedDrawings.length),
+                        )
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
         {displayedDrawings.length === 0 ? (
           <div
             data-testid="object-tree-empty-drawings"
@@ -765,11 +1437,13 @@ export const ObjectTreePanel: React.FC = React.memo(() => {
             }}
           >
             <div>
-              {scope === 'chart'
-                ? `No drawings on ${selectedSymbol}.`
-                : 'No drawings saved yet.'}
+              {normalizedQuery
+                ? `No drawings match "${searchQuery}".`
+                : scope === 'chart'
+                  ? `No drawings on ${selectedSymbol}.`
+                  : 'No drawings saved yet.'}
             </div>
-            {scope === 'chart' && drawings.length > 0 && (
+            {!normalizedQuery && scope === 'chart' && drawings.length > 0 && (
               <button
                 type="button"
                 onClick={() => setScope('all')}
@@ -790,179 +1464,9 @@ export const ObjectTreePanel: React.FC = React.memo(() => {
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
-            {displayedDrawings.map((d) => {
-              const isSelected = selectedDrawingId === d.id;
-              const isVisible = d.visible !== false;
-              const summary = getDrawingSummaryText(d);
-              const symBadge = formatDrawingInstrumentBadge(d.instrumentId);
-              return (
-                <div
-                  key={d.id}
-                  data-testid={`desktop-object-tree-drawing-${d.id}`}
-                  onClick={() => handleSelectDrawing(d)}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: '6px',
-                    padding: '6px 8px',
-                    borderRadius: '7px',
-                    background: isSelected
-                      ? 'var(--accent-soft, rgba(41,98,255,0.18))'
-                      : 'var(--bg-elevated, rgba(255,255,255,0.04))',
-                    border: `1px solid ${
-                      isSelected
-                        ? 'var(--accent-primary, #3b82f6)'
-                        : 'var(--border-subtle, rgba(255,255,255,0.08))'
-                    }`,
-                    opacity: isVisible ? 1 : 0.55,
-                    cursor: 'pointer',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '7px', minWidth: 0, flex: 1 }}>
-                    <span
-                      style={{
-                        width: '8px',
-                        height: '8px',
-                        borderRadius: '999px',
-                        backgroundColor: d.color || '#38bdf8',
-                        flexShrink: 0,
-                      }}
-                    />
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '5px',
-                          fontWeight: 650,
-                          color: 'var(--text-primary, #f8fafc)',
-                          whiteSpace: 'nowrap',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                        }}
-                      >
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                          {getDrawingToolLabel(d.tool)}
-                        </span>
-                        {scope === 'all' && (
-                          <span
-                            style={{
-                              fontSize: '9.5px',
-                              fontWeight: 700,
-                              padding: '1px 4px',
-                              borderRadius: '4px',
-                              background: 'rgba(148,163,184,0.16)',
-                              color: 'var(--text-secondary, #cbd5e1)',
-                              flexShrink: 0,
-                            }}
-                          >
-                            {symBadge}
-                          </span>
-                        )}
-                      </div>
-                      {summary && (
-                        <div
-                          style={{
-                            fontSize: '10px',
-                            color: 'var(--text-muted, #94a3b8)',
-                            whiteSpace: 'nowrap',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            fontVariantNumeric: 'tabular-nums',
-                          }}
-                        >
-                          {summary}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '2px', flexShrink: 0 }}>
-                    <button
-                      type="button"
-                      data-testid={`desktop-object-tree-visible-${d.id}`}
-                      title={isVisible ? 'Hide Drawing' : 'Show Drawing'}
-                      aria-label={isVisible ? 'Hide Drawing' : 'Show Drawing'}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        updateDrawingObject(d.id, { visible: !isVisible });
-                      }}
-                      style={{
-                        border: 'none',
-                        background: 'transparent',
-                        color: isVisible ? 'var(--text-secondary, #94a3b8)' : '#fbbf24',
-                        padding: '3px',
-                        borderRadius: '4px',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      {isVisible ? <Eye size={12} /> : <EyeOff size={12} />}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid={`desktop-object-tree-lock-${d.id}`}
-                      title={d.locked ? 'Unlock Drawing' : 'Lock Drawing'}
-                      aria-label={d.locked ? 'Unlock Drawing' : 'Lock Drawing'}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        updateDrawingObject(d.id, { locked: !d.locked });
-                      }}
-                      style={{
-                        border: 'none',
-                        background: 'transparent',
-                        color: d.locked ? '#fbbf24' : 'var(--text-secondary, #94a3b8)',
-                        padding: '3px',
-                        borderRadius: '4px',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      {d.locked ? <Lock size={12} /> : <Unlock size={12} />}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid={`desktop-object-tree-settings-${d.id}`}
-                      title="Drawing Settings"
-                      aria-label="Drawing Settings"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleOpenDrawingSettings(d);
-                      }}
-                      style={{
-                        border: 'none',
-                        background: 'transparent',
-                        color: 'var(--text-secondary, #94a3b8)',
-                        padding: '3px',
-                        borderRadius: '4px',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <Settings size={12} />
-                    </button>
-                    <button
-                      type="button"
-                      data-testid={`desktop-object-tree-delete-${d.id}`}
-                      title="Delete Drawing"
-                      aria-label="Delete Drawing"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        removeDrawing(d.id);
-                      }}
-                      style={{
-                        border: 'none',
-                        background: 'transparent',
-                        color: '#f87171',
-                        padding: '3px',
-                        borderRadius: '4px',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <Trash2 size={12} />
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
+            {ungroupedDrawings.map((d) =>
+              renderDrawingRow(d, displayedDrawings.indexOf(d), displayedDrawings.length),
+            )}
           </div>
         )}
       </div>
@@ -987,7 +1491,7 @@ export const ObjectTreePanel: React.FC = React.memo(() => {
               color: 'var(--text-muted, #94a3b8)',
             }}
           >
-            Indicators ({indicators.length})
+            Indicators ({filteredIndicators.length})
           </span>
           <button
             type="button"
@@ -1010,13 +1514,13 @@ export const ObjectTreePanel: React.FC = React.memo(() => {
           </button>
         </div>
 
-        {indicators.length === 0 ? (
+        {filteredIndicators.length === 0 ? (
           <div style={{ fontSize: '11px', color: 'var(--text-muted, #94a3b8)' }}>
-            No active indicators on this chart.
+            {normalizedQuery ? 'No matching indicators.' : 'No active indicators on this chart.'}
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-            {indicators.map((ind) => (
+            {filteredIndicators.map((ind) => (
               <div
                 key={ind.id}
                 data-testid={`desktop-object-tree-indicator-${ind.id}`}
@@ -1129,17 +1633,17 @@ export const ObjectTreePanel: React.FC = React.memo(() => {
               color: 'var(--text-muted, #94a3b8)',
             }}
           >
-            Chart Layers ({activeOverlays.length})
+            Chart Layers ({filteredOverlays.length})
           </span>
         </div>
 
-        {activeOverlays.length === 0 ? (
+        {filteredOverlays.length === 0 ? (
           <div style={{ fontSize: '11px', color: 'var(--text-muted, #94a3b8)' }}>
-            No active chart overlays or institutional layers.
+            {normalizedQuery ? 'No matching chart layers.' : 'No active chart overlays or institutional layers.'}
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-            {activeOverlays.map((ov) => (
+            {filteredOverlays.map((ov) => (
               <div
                 key={ov.id}
                 data-testid={`desktop-object-tree-${ov.id}`}

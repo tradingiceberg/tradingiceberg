@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlarmClockPlus,
   ArrowUpDown,
+  Copy,
   Eye,
   EyeOff,
   GripVertical,
@@ -159,8 +160,11 @@ export const DrawingQuickToolbar: React.FC<DrawingQuickToolbarProps> = ({
     drawing.tool === 'extendedLine' ||
     drawing.tool === 'infoLine' ||
     drawing.tool === 'trendAngle';
-  const isAlertableLineTool = isHorizontalLineTool || isSlopedLineTool;
+  const isChannelAlertTool = drawing.tool === 'parallelChannel';
+  const isAlertableLineTool = isHorizontalLineTool || isSlopedLineTool || isChannelAlertTool;
+  const cloneDrawing = useAppStore((s) => s.cloneDrawing);
   const openCreateAlertModal = useAppStore((s) => s.openCreateAlertModal);
+  const isLogPriceScale = useAppStore((s) => s.chartSettings.priceScaleMode === 'logarithmic');
   const selectedSymbol = useAppStore((s) => s.selectedSymbol);
   const selectedInstrumentId = useAppStore((s) => s.selectedInstrumentId);
   const paperEquity = useAppStore((s) => s.paperAccount.equity);
@@ -883,15 +887,43 @@ export const DrawingQuickToolbar: React.FC<DrawingQuickToolbarProps> = ({
         </>
       )}
 
-      {/* Create Alert button on horizontal line, horizontal ray, trendline, or ray */}
+      {/* Create Alert button on horizontal line, cross line, ray, trendline, or parallel channel */}
       {isAlertableLineTool && (
         <button
           type="button"
           className="dqt-btn"
           data-testid="drawing-quick-alert"
-          title={isSlopedLineTool ? 'Create dynamic alert on this trendline' : 'Create alert on this line'}
+          title={
+            isChannelAlertTool
+              ? 'Create dynamic Parallel Channel boundary alert'
+              : isSlopedLineTool
+                ? 'Create dynamic alert on this trendline'
+                : 'Create alert on this line'
+          }
           aria-label="Create alert"
           onClick={() => {
+            if (isChannelAlertTool && drawing.points.length >= 3) {
+              const p1 = drawing.points[0];
+              const p2 = drawing.points[1];
+              const p3 = drawing.points[2];
+              openCreateAlertModal({
+                symbol: selectedSymbol,
+                instrumentId: drawing.instrumentId || selectedInstrumentId,
+                price: p2.price,
+                drawingId: drawing.id,
+                sourceKind: 'drawing_channel',
+                trendlineAnchor: {
+                  timeSec1: p1.timeSec,
+                  price1: p1.price,
+                  timeSec2: p2.timeSec,
+                  price2: p2.price,
+                  timeSec3: p3.timeSec,
+                  price3: p3.price,
+                  isLogScale: isLogPriceScale,
+                },
+              });
+              return;
+            }
             if (isSlopedLineTool && drawing.points.length >= 2) {
               const p1 = drawing.points[0];
               const p2 = drawing.points[1];
@@ -921,6 +953,19 @@ export const DrawingQuickToolbar: React.FC<DrawingQuickToolbarProps> = ({
           }}
         >
           <AlarmClockPlus size={14} />
+        </button>
+      )}
+
+      {!isProfileTool && (
+        <button
+          type="button"
+          className="dqt-btn"
+          data-testid="drawing-quick-clone"
+          title="Clone drawing"
+          aria-label="Clone drawing"
+          onClick={() => cloneDrawing(drawing.id)}
+        >
+          <Copy size={13} />
         </button>
       )}
 

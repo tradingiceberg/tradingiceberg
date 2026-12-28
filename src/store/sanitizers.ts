@@ -2226,6 +2226,10 @@ export function sanitizeUserDrawings(raw: unknown): ChartDrawingObject[] {
       typeof item.updatedAtMs === 'number' && Number.isFinite(item.updatedAtMs) && item.updatedAtMs > 0
         ? item.updatedAtMs
         : undefined;
+    const groupId =
+      typeof item.groupId === 'string' && item.groupId.trim()
+        ? item.groupId.trim().slice(0, 64)
+        : undefined;
     const anchorXRatio =
       typeof item.anchorXRatio === 'number' && Number.isFinite(item.anchorXRatio)
         ? Math.max(0.02, Math.min(0.98, item.anchorXRatio))
@@ -2240,6 +2244,7 @@ export function sanitizeUserDrawings(raw: unknown): ChartDrawingObject[] {
       instrumentId: item.instrumentId.trim().toUpperCase(),
       tool,
       points,
+      ...(groupId !== undefined ? { groupId } : {}),
       ...(anchorXRatio !== undefined ? { anchorXRatio } : {}),
       ...(anchorYRatio !== undefined ? { anchorYRatio } : {}),
       createdAtMs,

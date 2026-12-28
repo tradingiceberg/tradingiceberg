@@ -41,6 +41,9 @@ export interface ChartContextMenuAndModalsProps {
   openDeltaProfileSettingsModal: AppState['openDeltaProfileSettingsModal'];
   openVdtProfileSettingsModal?: AppState['openVdtProfileSettingsModal'];
   removeDrawing: AppState['removeDrawing'];
+  cloneDrawing?: AppState['cloneDrawing'];
+  reorderDrawing?: AppState['reorderDrawing'];
+  openCreateAlertModal?: AppState['openCreateAlertModal'];
   toggleDrawingsHidden: AppState['toggleDrawingsHidden'];
   clearDrawings: AppState['clearDrawings'];
   orderflowMarkersSettings: OrderflowMarkersSettings;
@@ -96,6 +99,9 @@ export const ChartContextMenuAndModals: React.FC<ChartContextMenuAndModalsProps>
   openDeltaProfileSettingsModal,
   openVdtProfileSettingsModal,
   removeDrawing,
+  cloneDrawing,
+  reorderDrawing,
+  openCreateAlertModal,
   toggleDrawingsHidden,
   clearDrawings,
   orderflowMarkersSettings,
@@ -284,6 +290,119 @@ export const ChartContextMenuAndModals: React.FC<ChartContextMenuAndModalsProps>
               Tool Settings...
             </button>
           )}
+          {contextMenu.hitDrawingId && (() => {
+            const hitId = contextMenu.hitDrawingId!;
+            const hitObj = drawings.find((d) => d.id === hitId);
+            if (!hitObj) return null;
+            const isHorizAlertable =
+              hitObj.tool === 'hline' || hitObj.tool === 'hray' || hitObj.tool === 'crossLine';
+            const isSlopeAlertable =
+              (hitObj.tool === 'trendline' ||
+                hitObj.tool === 'ray' ||
+                hitObj.tool === 'extendedLine' ||
+                hitObj.tool === 'infoLine' ||
+                hitObj.tool === 'trendAngle') &&
+              hitObj.points.length >= 2;
+            const isChannelAlertable = hitObj.tool === 'parallelChannel' && hitObj.points.length >= 3;
+            const canAddDrawingAlert =
+              Boolean(openCreateAlertModal) && (isHorizAlertable || isSlopeAlertable || isChannelAlertable);
+            return (
+              <>
+                {canAddDrawingAlert && (
+                  <button
+                    type="button"
+                    className="context-menu-item"
+                    data-testid="ctx-add-alert-on-drawing"
+                    onClick={() => {
+                      const instId = hitObj.instrumentId || selectedInstrumentId;
+                      if (isChannelAlertable) {
+                        openCreateAlertModal?.({
+                          symbol: selectedSymbol,
+                          instrumentId: instId,
+                          price: hitObj.points[1].price,
+                          drawingId: hitObj.id,
+                          sourceKind: 'drawing_channel',
+                          trendlineAnchor: {
+                            timeSec1: hitObj.points[0].timeSec,
+                            price1: hitObj.points[0].price,
+                            timeSec2: hitObj.points[1].timeSec,
+                            price2: hitObj.points[1].price,
+                            timeSec3: hitObj.points[2].timeSec,
+                            price3: hitObj.points[2].price,
+                            isLogScale: chartSettings.priceScaleMode === 'logarithmic',
+                          },
+                        });
+                      } else if (isSlopeAlertable) {
+                        openCreateAlertModal?.({
+                          symbol: selectedSymbol,
+                          instrumentId: instId,
+                          price: hitObj.points[1].price,
+                          drawingId: hitObj.id,
+                          sourceKind: 'drawing_trendline',
+                          trendlineAnchor: {
+                            timeSec1: hitObj.points[0].timeSec,
+                            price1: hitObj.points[0].price,
+                            timeSec2: hitObj.points[1].timeSec,
+                            price2: hitObj.points[1].price,
+                          },
+                        });
+                      } else {
+                        openCreateAlertModal?.({
+                          symbol: selectedSymbol,
+                          instrumentId: instId,
+                          price: hitObj.points[0]?.price ?? 0,
+                          drawingId: hitObj.id,
+                          sourceKind: 'price',
+                        });
+                      }
+                      setContextMenu(null);
+                    }}
+                  >
+                    Add Alert on Drawing...
+                  </button>
+                )}
+                {cloneDrawing && !drawingsLocked && (
+                  <button
+                    type="button"
+                    className="context-menu-item"
+                    data-testid="ctx-clone-drawing"
+                    onClick={() => {
+                      cloneDrawing(hitId);
+                      setContextMenu(null);
+                    }}
+                  >
+                    Clone Drawing
+                  </button>
+                )}
+                {reorderDrawing && (
+                  <>
+                    <button
+                      type="button"
+                      className="context-menu-item"
+                      data-testid="ctx-drawing-bring-front"
+                      onClick={() => {
+                        reorderDrawing(hitId, 'front');
+                        setContextMenu(null);
+                      }}
+                    >
+                      Bring to Front
+                    </button>
+                    <button
+                      type="button"
+                      className="context-menu-item"
+                      data-testid="ctx-drawing-send-back"
+                      onClick={() => {
+                        reorderDrawing(hitId, 'back');
+                        setContextMenu(null);
+                      }}
+                    >
+                      Send to Back
+                    </button>
+                  </>
+                )}
+              </>
+            );
+          })()}
           {contextMenu.hitDrawingId && !drawingsLocked && (
             <button
               type="button"
@@ -412,6 +531,24 @@ export const ChartContextMenuAndModals: React.FC<ChartContextMenuAndModalsProps>
           {contextMenu.priceAtCursor !== null && contextMenu.priceAtCursor !== undefined && (
             <>
               <div className="context-menu-divider" />
+              {openCreateAlertModal && (
+                <button
+                  type="button"
+                  className="context-menu-item"
+                  data-testid="ctx-add-alert-at-price"
+                  onClick={() => {
+                    openCreateAlertModal({
+                      symbol: selectedSymbol,
+                      instrumentId: selectedInstrumentId,
+                      price: Number(contextMenu.priceAtCursor!.toFixed(effectivePrecision)),
+                      sourceKind: 'price',
+                    });
+                    setContextMenu(null);
+                  }}
+                >
+                  Add Alert on {selectedSymbol} @ {contextMenu.priceAtCursor >= 1000 ? contextMenu.priceAtCursor.toFixed(2) : contextMenu.priceAtCursor.toFixed(effectivePrecision)}
+                </button>
+              )}
               <div className="context-menu-group-label" style={{ color: '#2962FF' }}>
                 Trade @ ${contextMenu.priceAtCursor >= 1000 ? contextMenu.priceAtCursor.toFixed(2) : contextMenu.priceAtCursor.toFixed(effectivePrecision)}
               </div>

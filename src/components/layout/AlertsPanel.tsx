@@ -6,6 +6,7 @@ import {
   Clock,
   ExternalLink,
   Layers,
+  Pencil,
   Play,
   Plus,
   Trash2,
@@ -262,6 +263,17 @@ export const AlertsPanel: React.FC = () => {
                       <PriceAlertRow
                         key={alert.id}
                         alert={alert}
+                        onEdit={() =>
+                          openCreateAlertModal({
+                            symbol: alert.symbol,
+                            instrumentId: alert.instrumentId,
+                            price: alert.targetPrice,
+                            drawingId: alert.drawingId,
+                            sourceKind: alert.sourceKind,
+                            trendlineAnchor: alert.trendlineAnchor,
+                            editAlertId: alert.id,
+                          })
+                        }
                         onToggle={() => togglePriceAlertStatus(alert.id)}
                         onDelete={() => deletePriceAlert(alert.id)}
                       />
@@ -287,6 +299,17 @@ export const AlertsPanel: React.FC = () => {
                       <PriceAlertRow
                         key={alert.id}
                         alert={alert}
+                        onEdit={() =>
+                          openCreateAlertModal({
+                            symbol: alert.symbol,
+                            instrumentId: alert.instrumentId,
+                            price: alert.targetPrice,
+                            drawingId: alert.drawingId,
+                            sourceKind: alert.sourceKind,
+                            trendlineAnchor: alert.trendlineAnchor,
+                            editAlertId: alert.id,
+                          })
+                        }
                         onToggle={() => togglePriceAlertStatus(alert.id)}
                         onDelete={() => deletePriceAlert(alert.id)}
                       />
@@ -430,9 +453,10 @@ const UnifiedAlertRow: React.FC<{
 
 const PriceAlertRow: React.FC<{
   alert: PriceAlertItem;
+  onEdit: () => void;
   onToggle: () => void;
   onDelete: () => void;
-}> = ({ alert, onToggle, onDelete }) => {
+}> = ({ alert, onEdit, onToggle, onDelete }) => {
   const isTriggered = alert.status === 'TRIGGERED';
   const isDisabled = alert.status === 'DISABLED';
   const isActive = alert.status === 'ACTIVE';
@@ -486,6 +510,21 @@ const PriceAlertRow: React.FC<{
       </div>
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <button
+          type="button"
+          data-testid={`alert-edit-${alert.id}`}
+          title="Edit Alert"
+          onClick={onEdit}
+          style={{
+            background: 'none',
+            border: 'none',
+            color: 'var(--text-secondary, #787b86)',
+            cursor: 'pointer',
+            padding: 4,
+          }}
+        >
+          <Pencil size={13} />
+        </button>
         <button
           type="button"
           data-testid={`alert-toggle-${alert.id}`}

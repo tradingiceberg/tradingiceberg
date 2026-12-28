@@ -1,4 +1,5 @@
 import { computeIndicatorSeries } from '../chart-engine/indicators';
+import { computeFibChannelPrices } from '../chart-engine/drawing-tools';
 import type {
   AlertTrendlineAnchor,
   CanonicalCandle,
@@ -32,6 +33,66 @@ export function interpolateTrendlinePriceAtTime(
   const slope = (price2 - price1) / dt;
   const projected = price1 + slope * (timeSec - timeSec1);
   return Number.isFinite(projected) && projected > 0 ? projected : null;
+}
+
+/**
+ * Evaluates exact upper & lower Parallel Channel boundaries at timestamp `timeSec`,
+ * supporting both Linear and Logarithmic price scales.
+ */
+export function interpolateChannelBoundsAtTime(
+  anchor: AlertTrendlineAnchor | undefined,
+  timeSec: number,
+): { upper: number; lower: number; base: number; opp: number } | null {
+  if (!anchor || !Number.isFinite(timeSec)) return null;
+  const { timeSec1, price1, timeSec2, price2, timeSec3, price3, isLogScale } = anchor;
+  if (
+    !Number.isFinite(timeSec1) ||
+    !Number.isFinite(price1) ||
+    !Number.isFinite(timeSec2) ||
+    !Number.isFinite(price2) ||
+    typeof timeSec3 !== 'number' ||
+    typeof price3 !== 'number' ||
+    !Number.isFinite(timeSec3) ||
+    !Number.isFinite(price3)
+  ) {
+    return null;
+  }
+  const oppPrices = computeFibChannelPrices(
+    { timeSec: timeSec1, price: price1 },
+    { timeSec: timeSec2, price: price2 },
+    { timeSec: timeSec3, price: price3 },
+    1,
+    false,
+    Boolean(isLogScale),
+  );
+  if (!oppPrices) return null;
+  const dt = timeSec2 - timeSec1;
+  let base: number;
+  let opp: number;
+  if (Math.abs(dt) < 1e-6) {
+    base = price1;
+    opp = oppPrices.pr0;
+  } else if (isLogScale && price1 > 0 && price2 > 0 && oppPrices.pr0 > 0 && oppPrices.pr1 > 0) {
+    const t = (timeSec - timeSec1) / dt;
+    const eBase = Math.log(price1) + (Math.log(price2) - Math.log(price1)) * t;
+    const eOpp = Math.log(oppPrices.pr0) + (Math.log(oppPrices.pr1) - Math.log(oppPrices.pr0)) * t;
+    if (!Number.isFinite(eBase) || !Number.isFinite(eOpp) || Math.abs(eBase) > 300 || Math.abs(eOpp) > 300) {
+      return null;
+    }
+    base = Math.exp(eBase);
+    opp = Math.exp(eOpp);
+  } else {
+    const t = (timeSec - timeSec1) / dt;
+    base = price1 + (price2 - price1) * t;
+    opp = oppPrices.pr0 + (oppPrices.pr1 - oppPrices.pr0) * t;
+  }
+  if (!Number.isFinite(base) || !Number.isFinite(opp) || base <= 0 || opp <= 0) return null;
+  return {
+    upper: Math.max(base, opp),
+    lower: Math.min(base, opp),
+    base,
+    opp,
+  };
 }
 
 export function checkConditionTriggered(
@@ -86,7 +147,13 @@ export function evaluateIndicatorAlertCondition(
   nowMs = Date.now(),
 ): IndicatorAlertEvaluation {
   const kind = alert.sourceKind;
-  if (!kind || kind === 'price' || kind === 'drawing_trendline' || candles.length < 3) {
+  if (
+    !kind ||
+    kind === 'price' ||
+    kind === 'drawing_trendline' ||
+    kind === 'drawing_channel' ||
+    candles.length < 3
+  ) {
     return { triggered: false, currentValue: null, referenceValue: null, detail: '' };
   }
   const lastTrig = Number(alert.triggeredAtMs ?? 0);
@@ -234,6 +301,50 @@ export function evaluateIndicatorAlertCondition(
       currentValue: currSpread,
       referenceValue: 0,
       detail: `MACD-Signal spread=${currSpread.toFixed(4)}`,
+    };
+  }
+
+  if (kind === 'indicator_52w_hl') {
+    const lookbackWeeks = Math.max(4, Math.min(156, Math.round(alert.indicatorPeriod ?? 52)));
+    const cutoffMs = lastCandle.openTimeMs - lookbackWeeks * 7 * 86_400_000;
+    // Compute prior rolling High / Low strictly excluding the forming last candle
+    let priorHigh = -Infinity;
+    let priorLow = Infinity;
+    for (let i = 0; i < candles.length - 1; i += 1) {
+      const c = candles[i];
+      if (c.openTimeMs >= cutoffMs) {
+        if (c.high > priorHigh) priorHigh = c.high;
+        if (c.low < priorLow) priorLow = c.low;
+      }
+    }
+    if (!Number.isFinite(priorHigh) || !Number.isFinite(priorLow)) {
+      // Fallback to all prior candles when chart history is shorter than lookbackWeeks
+      for (let i = 0; i < candles.length - 1; i += 1) {
+        if (candles[i].high > priorHigh) priorHigh = candles[i].high;
+        if (candles[i].low < priorLow) priorLow = candles[i].low;
+      }
+    }
+    if (!Number.isFinite(priorHigh) || !Number.isFinite(priorLow)) {
+      return { triggered: false, currentValue: null, referenceValue: null, detail: '' };
+    }
+    const prevClose = prevCandle.close;
+    const currClose = lastCandle.close;
+    const hitHigh =
+      (alert.condition === 'crossing_up' || alert.condition === 'greater_than' || alert.condition === 'crossing') &&
+      checkConditionTriggered(alert.condition === 'crossing' ? 'crossing_up' : alert.condition, prevClose, currClose, priorHigh);
+    const hitLow =
+      (alert.condition === 'crossing_down' || alert.condition === 'less_than' || alert.condition === 'crossing') &&
+      checkConditionTriggered(alert.condition === 'crossing' ? 'crossing_down' : alert.condition, prevClose, currClose, priorLow);
+    const triggered = hitHigh || hitLow;
+    return {
+      triggered,
+      currentValue: currClose,
+      referenceValue: hitLow && !hitHigh ? priorLow : priorHigh,
+      detail: hitHigh
+        ? `New ${lookbackWeeks}W High Breakout @ ${currClose.toFixed(2)} (prev ${priorHigh.toFixed(2)})`
+        : hitLow
+          ? `New ${lookbackWeeks}W Low Breakdown @ ${currClose.toFixed(2)} (prev ${priorLow.toFixed(2)})`
+          : `${lookbackWeeks}W Range ${priorLow.toFixed(2)}–${priorHigh.toFixed(2)}`,
     };
   }
 

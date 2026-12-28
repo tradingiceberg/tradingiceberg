@@ -16,11 +16,13 @@ import { sharedCloudSyncClient } from '../../services/cloudSyncClient';
 const ALERT_SOURCE_OPTIONS: ReadonlyArray<{ id: AlertSourceKind; label: string }> = [
   { id: 'price', label: 'Price Level' },
   { id: 'drawing_trendline', label: 'Drawing Trendline / Ray' },
+  { id: 'drawing_channel', label: 'Drawing Parallel Channel' },
   { id: 'indicator_rsi', label: 'RSI (Relative Strength Index)' },
   { id: 'indicator_ema', label: 'EMA Price Cross' },
   { id: 'indicator_supertrend', label: 'Supertrend Flip' },
   { id: 'indicator_vwap', label: 'Session VWAP Cross' },
   { id: 'indicator_macd', label: 'MACD Signal Crossover' },
+  { id: 'indicator_52w_hl', label: '52-Week High / Low Breakout' },
 ];
 
 export const CreateAlertDialog: React.FC = () => {
@@ -28,9 +30,17 @@ export const CreateAlertDialog: React.FC = () => {
   const createAlertTarget = useAppStore((s) => s.createAlertTarget);
   const closeCreateAlertModal = useAppStore((s) => s.closeCreateAlertModal);
   const addPriceAlert = useAppStore((s) => s.addPriceAlert);
+  const updatePriceAlert = useAppStore((s) => s.updatePriceAlert);
+  const alerts = useAppStore((s) => s.alerts);
   const activeTimeframe = useAppStore((s) => s.activeTimeframe);
   const telegramAlertConfig = useAppStore((s) => s.telegramAlertConfig);
   const updateTelegramAlertConfig = useAppStore((s) => s.updateTelegramAlertConfig);
+
+  const editingAlert = React.useMemo(
+    () => (createAlertTarget?.editAlertId ? alerts.find((a) => a.id === createAlertTarget.editAlertId) ?? null : null),
+    [alerts, createAlertTarget?.editAlertId],
+  );
+  const isEditMode = Boolean(editingAlert);
 
   const [activeTab, setActiveTab] = useState<'settings' | 'notifications'>('settings');
   const [sourceKind, setSourceKind] = useState<AlertSourceKind>('price');
@@ -50,22 +60,42 @@ export const CreateAlertDialog: React.FC = () => {
   const [soundType, setSoundType] = useState<AlertSoundType>('thin');
   const [message, setMessage] = useState('');
 
-  // Synchronize initial target price & source kind when dialog opens
+  // Synchronize initial target price, source kind, or existing alert fields when dialog opens
   React.useEffect(() => {
-    if (createAlertTarget) {
-      const nextKind: AlertSourceKind = createAlertTarget.sourceKind ?? 'price';
-      setSourceKind(nextKind);
-      setPriceInput(String(createAlertTarget.price));
-      setSendTelegram(Boolean(useAppStore.getState().telegramAlertConfig.enabled));
-      setSendEmail(false);
+    if (!createAlertTarget) return;
+    if (editingAlert) {
+      setSourceKind(editingAlert.sourceKind ?? 'price');
+      setCondition(editingAlert.condition);
+      setPriceInput(String(editingAlert.targetPrice));
+      setIndicatorPeriod(String(editingAlert.indicatorPeriod ?? (editingAlert.sourceKind === 'indicator_52w_hl' ? 52 : 14)));
+      setIndicatorThreshold(String(editingAlert.indicatorThreshold ?? 70));
+      setTriggerMode(editingAlert.triggerMode);
+      setShowToast(editingAlert.showToast !== false);
+      setPlaySound(editingAlert.playSound !== false);
+      setSendDesktopNotification(editingAlert.sendDesktopNotification !== false);
+      setSendTelegram(Boolean(editingAlert.sendTelegram));
+      setSendEmail(Boolean(editingAlert.sendEmail));
+      setSoundType(editingAlert.soundType || 'thin');
+      setMessage(editingAlert.message || '');
       setTelegramTestStatus(null);
-      const autoMsg =
-        nextKind === 'drawing_trendline'
+      return;
+    }
+    const nextKind: AlertSourceKind = createAlertTarget.sourceKind ?? 'price';
+    setSourceKind(nextKind);
+    setCondition('crossing');
+    setPriceInput(String(createAlertTarget.price));
+    setIndicatorPeriod(nextKind === 'indicator_52w_hl' ? '52' : '14');
+    setSendTelegram(Boolean(useAppStore.getState().telegramAlertConfig.enabled));
+    setSendEmail(false);
+    setTelegramTestStatus(null);
+    const autoMsg =
+      nextKind === 'drawing_channel'
+        ? `${createAlertTarget.symbol}, ${activeTimeframe} Crossing Parallel Channel boundary`
+        : nextKind === 'drawing_trendline'
           ? `${createAlertTarget.symbol}, ${activeTimeframe} Crossing sloped trendline`
           : `${createAlertTarget.symbol}, ${activeTimeframe} Crossing horizontal line at ${createAlertTarget.price}`;
-      setMessage(autoMsg);
-    }
-  }, [createAlertTarget, activeTimeframe]);
+    setMessage(autoMsg);
+  }, [createAlertTarget, editingAlert, activeTimeframe]);
 
   if (!isCreateAlertModalOpen || !createAlertTarget) {
     return null;
@@ -90,32 +120,35 @@ export const CreateAlertDialog: React.FC = () => {
       : parsedPrice;
 
     const sourceLabel =
-      sourceKind === 'drawing_trendline'
-        ? `${createAlertTarget.symbol} Trendline`
-        : sourceKind === 'indicator_rsi'
-          ? `${createAlertTarget.symbol} RSI(${parsedPeriod}) @ ${Number.isFinite(parsedThreshold) ? parsedThreshold : 70}`
-          : sourceKind === 'indicator_ema'
-            ? `${createAlertTarget.symbol} EMA(${parsedPeriod})`
-            : sourceKind === 'indicator_supertrend'
-              ? `${createAlertTarget.symbol} Supertrend(${parsedPeriod})`
-              : sourceKind === 'indicator_vwap'
-                ? `${createAlertTarget.symbol} VWAP`
-                : sourceKind === 'indicator_macd'
-                  ? `${createAlertTarget.symbol} MACD Signal`
-                  : `${createAlertTarget.symbol} @ ${targetPrice}`;
+      sourceKind === 'drawing_channel'
+        ? `${createAlertTarget.symbol} Parallel Channel`
+        : sourceKind === 'drawing_trendline'
+          ? `${createAlertTarget.symbol} Trendline`
+          : sourceKind === 'indicator_52w_hl'
+            ? `${createAlertTarget.symbol} ${parsedPeriod}W High/Low`
+            : sourceKind === 'indicator_rsi'
+              ? `${createAlertTarget.symbol} RSI(${parsedPeriod}) @ ${Number.isFinite(parsedThreshold) ? parsedThreshold : 70}`
+              : sourceKind === 'indicator_ema'
+                ? `${createAlertTarget.symbol} EMA(${parsedPeriod})`
+                : sourceKind === 'indicator_supertrend'
+                  ? `${createAlertTarget.symbol} Supertrend(${parsedPeriod})`
+                  : sourceKind === 'indicator_vwap'
+                    ? `${createAlertTarget.symbol} VWAP`
+                    : sourceKind === 'indicator_macd'
+                      ? `${createAlertTarget.symbol} MACD Signal`
+                      : `${createAlertTarget.symbol} @ ${targetPrice}`;
 
-    addPriceAlert({
-      instrumentId: createAlertTarget.instrumentId,
-      symbol: createAlertTarget.symbol,
+    const sharedFields = {
       displayName: sourceLabel,
       targetPrice,
       condition,
       triggerMode,
       message: message.trim() || undefined,
-      drawingId: createAlertTarget.drawingId,
       sourceKind,
       trendlineAnchor:
-        sourceKind === 'drawing_trendline' ? createAlertTarget.trendlineAnchor : undefined,
+        sourceKind === 'drawing_trendline' || sourceKind === 'drawing_channel'
+          ? createAlertTarget.trendlineAnchor ?? editingAlert?.trendlineAnchor
+          : undefined,
       indicatorPeriod: isIndicatorSource ? parsedPeriod : undefined,
       indicatorThreshold:
         sourceKind === 'indicator_rsi' || sourceKind === 'indicator_supertrend'
@@ -131,11 +164,26 @@ export const CreateAlertDialog: React.FC = () => {
       sendPush: true,
       sendWebhook: true,
       timeframe: activeTimeframe,
-      status: 'ACTIVE',
       playSound,
       showToast,
       soundType,
-    });
+    };
+
+    if (isEditMode && editingAlert) {
+      updatePriceAlert(editingAlert.id, {
+        ...sharedFields,
+        status: editingAlert.status === 'TRIGGERED' ? 'ACTIVE' : editingAlert.status,
+      });
+      closeCreateAlertModal();
+    } else {
+      addPriceAlert({
+        instrumentId: createAlertTarget.instrumentId,
+        symbol: createAlertTarget.symbol,
+        drawingId: createAlertTarget.drawingId,
+        status: 'ACTIVE',
+        ...sharedFields,
+      });
+    }
 
     // Mirror Telegram / Email preference to encrypted 24/7 Cloud Alert Engine when signed in
     if (sharedCloudSyncClient.getState().token) {
@@ -199,7 +247,7 @@ export const CreateAlertDialog: React.FC = () => {
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 15 }}>
             <Bell size={18} color="#2962ff" />
             <span>
-              Create alert on {createAlertTarget.symbol}, {activeTimeframe}
+              {isEditMode ? 'Edit alert on' : 'Create alert on'} {createAlertTarget.symbol}, {activeTimeframe}
             </span>
           </div>
           <button
@@ -284,6 +332,8 @@ export const CreateAlertDialog: React.FC = () => {
                       } else if (next === 'indicator_supertrend') {
                         setIndicatorPeriod('10');
                         setIndicatorThreshold('3');
+                      } else if (next === 'indicator_52w_hl') {
+                        setIndicatorPeriod('52');
                       }
                     }}
                     style={{
@@ -295,7 +345,10 @@ export const CreateAlertDialog: React.FC = () => {
                     }}
                   >
                     {ALERT_SOURCE_OPTIONS.filter(
-                      (opt) => opt.id !== 'drawing_trendline' || Boolean(createAlertTarget.trendlineAnchor),
+                      (opt) =>
+                        (opt.id !== 'drawing_trendline' || Boolean(createAlertTarget.trendlineAnchor ?? editingAlert?.trendlineAnchor)) &&
+                        (opt.id !== 'drawing_channel' ||
+                          Boolean((createAlertTarget.trendlineAnchor ?? editingAlert?.trendlineAnchor)?.timeSec3 !== undefined)),
                     ).map((opt) => (
                       <option key={opt.id} value={opt.id}>
                         {opt.label}
@@ -343,7 +396,11 @@ export const CreateAlertDialog: React.FC = () => {
               {!isIndicatorSource ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <label style={{ fontSize: 12, color: 'var(--text-secondary, #787b86)' }}>
-                    {sourceKind === 'drawing_trendline' ? 'Reference Anchor Price (Dynamic Slope Active)' : 'Target Price'}
+                    {sourceKind === 'drawing_channel'
+                      ? 'Reference Anchor Price (Upper & Lower Channel Boundaries Active)'
+                      : sourceKind === 'drawing_trendline'
+                        ? 'Reference Anchor Price (Dynamic Slope Active)'
+                        : 'Target Price'}
                   </label>
                   <input
                     type="number"
@@ -365,10 +422,11 @@ export const CreateAlertDialog: React.FC = () => {
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                   {(sourceKind === 'indicator_rsi' ||
                     sourceKind === 'indicator_ema' ||
-                    sourceKind === 'indicator_supertrend') && (
+                    sourceKind === 'indicator_supertrend' ||
+                    sourceKind === 'indicator_52w_hl') && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                       <label style={{ fontSize: 12, color: 'var(--text-secondary, #787b86)' }}>
-                        Indicator Period
+                        {sourceKind === 'indicator_52w_hl' ? 'Lookback (Weeks)' : 'Indicator Period'}
                       </label>
                       <input
                         type="number"
@@ -707,7 +765,7 @@ export const CreateAlertDialog: React.FC = () => {
                 cursor: 'pointer',
               }}
             >
-              Create
+              {isEditMode ? 'Save Changes' : 'Create'}
             </button>
           </div>
         </form>
