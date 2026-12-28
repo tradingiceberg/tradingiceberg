@@ -268,6 +268,13 @@ const insiderviewBridge = Object.freeze({
       brokerOrderId: string,
     ): Promise<Record<string, unknown>> =>
       ipcRenderer.invoke('trading-broker:cancel-order', { broker, brokerOrderId }),
+    syncToCloud: (params: {
+      broker: 'FYERS' | 'COINDCX';
+      workerUrl: string;
+      authToken: string;
+      connectionPurpose?: 'data' | 'trading' | 'both';
+    }): Promise<{ ok: boolean; synced: boolean; message: string }> =>
+      ipcRenderer.invoke('trading-broker:sync-to-cloud', params),
     onAuthUpdated: (callback: (result: Record<string, unknown>) => void): (() => void) => {
       const listener = (_event: Electron.IpcRendererEvent, payload: Record<string, unknown>) => {
         callback(payload);

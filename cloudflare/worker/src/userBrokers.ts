@@ -1513,15 +1513,55 @@ async function getPrimaryConnectedBrokerSession(
 ): Promise<StoredPersonalBrokerSession | null> {
   if (!userId || !env.DB) return null;
   await ensureUserBrokersSchema(env.DB);
-  const row = await env.DB.prepare(
-    `SELECT broker_id, encrypted_payload
+  const res = await env.DB.prepare(
+    `SELECT broker_id, status, is_primary, updated_at_ms, encrypted_payload
      FROM user_broker_connections
      WHERE user_id = ? AND status = 'connected' AND broker_id NOT IN ('coindcx_live', 'delta_live', 'ctrader_live', 'mt5_bridge')
      ORDER BY is_primary DESC, updated_at_ms DESC
-     LIMIT 1`,
+     LIMIT 10`,
   )
     .bind(userId)
-    .first<{ broker_id: string; encrypted_payload: string }>();
+    .all<{
+      broker_id: string;
+      status?: string;
+      is_primary?: number;
+      updated_at_ms?: number;
+      encrypted_payload: string;
+    }>();
+
+  const candidates = (res.results ?? [])
+    .filter(
+      (r) =>
+        isValidIndianBrokerId(r.broker_id) &&
+        (!r.status || r.status === 'connected') &&
+        Boolean(r.encrypted_payload),
+    )
+    .sort(
+      (a, b) =>
+        Number(b.is_primary || 0) - Number(a.is_primary || 0) ||
+        Number(b.updated_at_ms || 0) - Number(a.updated_at_ms || 0),
+    );
+  if (candidates.length === 0) return null;
+
+  // Load user's synced broker purposes so if primary broker is set to 'trading' (Live Trading Only),
+  // we automatically fall through to the next connected data-eligible Indian broker!
+  const tradingOnlySet = new Set<string>();
+  try {
+    const pRes = await env.DB.prepare(
+      `SELECT broker_id, purpose FROM user_broker_purposes WHERE user_id = ?`,
+    )
+      .bind(userId)
+      .all<{ broker_id: string; purpose: string }>();
+    for (const pRow of pRes.results ?? []) {
+      if (pRow.purpose === 'trading') {
+        tradingOnlySet.add(String(pRow.broker_id || '').trim().toLowerCase());
+      }
+    }
+  } catch {
+    // Table not created yet or minimal test D1 mock -> treat all connected as data-eligible
+  }
+
+  const row = candidates.find((c) => !tradingOnlySet.has(c.broker_id.toLowerCase()));
   if (!row || !isValidIndianBrokerId(row.broker_id)) return null;
   const { data: creds, needsReEncrypt } = await decryptBrokerCredentialsDetailed(
     env,

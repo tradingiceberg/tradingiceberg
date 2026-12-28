@@ -41,6 +41,11 @@ import {
   tryFetchMt5CandlesForChart,
 } from './mt5/mt5ChartStream';
 import {
+  isIndianCloudEligibleInstrument,
+  sharedIndianCloudChartStream,
+  tryFetchPersonalIndianCandlesForChart,
+} from './indian/indianCloudChartStream';
+import {
   fetchCloudFootprintArchive,
   fetchCloudWhaleArchive,
   mirrorFootprintToCloudArchive,
@@ -768,6 +773,42 @@ export class BackendCommunicationClient {
       return optResp;
     }
 
+    // Personal Cloud-Synced Indian Broker Historical Candles (Zerodha/Dhan/Upstox/Angel/FYERS/etc. synced from any device)
+    if (isIndianCloudEligibleInstrument(identityKey, params.symbol)) {
+      try {
+        const indHistory = await tryFetchPersonalIndianCandlesForChart({
+          instrumentId: identityKey,
+          symbol: params.symbol,
+          timeframe: params.timeframe,
+          limit: params.limit ?? 350,
+          endTimeMs: params.endTimeMs,
+        });
+        if (indHistory && indHistory.candles.length > 0) {
+          const indResp = {
+            instrumentId: identityKey,
+            symbol: params.symbol.toUpperCase(),
+            timeframe: params.timeframe,
+            count: indHistory.candles.length,
+            candles: indHistory.candles,
+            gaps: [] as DataGap[],
+            hasMoreBefore: indHistory.candles.length >= Math.min(20, params.limit ?? 350),
+          };
+          if (!isRangeQuery && !params.bypassCache) {
+            this.seriesCache.set(key, {
+              candles: indResp.candles,
+              gaps: indResp.gaps,
+              hasMoreBefore: indResp.hasMoreBefore,
+              requestedLimit: params.limit ?? 350,
+              cachedAtMs: Date.now(),
+            });
+          }
+          return indResp;
+        }
+      } catch {
+        // Silent zero-downtime fallback to local FYERS / default Insiderview Cloud NSE feed
+      }
+    }
+
     // Personal MetaTrader 5 (MT5) EA Historical Candles (Local Bridge or Cloud Relay, when in Data/Both mode)
     if (isMt5EligibleInstrument(identityKey, params.symbol)) {
       try {
@@ -1396,6 +1437,32 @@ export class BackendCommunicationClient {
     reason?: string;
   }): Promise<Record<string, unknown>> {
     const identityKey = (params.instrumentId || params.symbol).trim().toUpperCase();
+    if (isIndianCloudEligibleInstrument(identityKey, params.symbol)) {
+      const cached = this.seriesCache.get(this.getCacheKey(identityKey, params.timeframe));
+      const seedCandle =
+        cached && cached.candles.length > 0 ? cached.candles[cached.candles.length - 1] : null;
+      const indianCloudStarted = await sharedIndianCloudChartStream.startStream({
+        instrumentId: identityKey,
+        symbol: params.symbol,
+        timeframe: params.timeframe,
+        ownerId: params.ownerId,
+        seedCandle,
+        onLiveCandle: (liveBar, completed) => {
+          if (completed) {
+            this.upsertCachedCandle(identityKey, params.timeframe, completed);
+          }
+          this.upsertCachedCandle(identityKey, params.timeframe, liveBar);
+        },
+      });
+      if (indianCloudStarted) {
+        return {
+          status: 'SUBSCRIBED',
+          streamState: 'CONNECTED',
+          channel: 'indian_cloud_broker',
+          source: 'cloud_broker',
+        };
+      }
+    }
     if (isMt5EligibleInstrument(identityKey, params.symbol)) {
       const cached = this.seriesCache.get(this.getCacheKey(identityKey, params.timeframe));
       const seedCandle =
@@ -1460,6 +1527,7 @@ export class BackendCommunicationClient {
     timeframe?: Timeframe;
     ownerId?: string;
   }): Promise<Record<string, unknown>> {
+    sharedIndianCloudChartStream.stopStream(params.instrumentId, params.timeframe, params.ownerId);
     sharedMt5ChartStream.stopStream(params.instrumentId, params.timeframe, params.ownerId);
     sharedCTraderChartStream.stopStream(params.instrumentId, params.timeframe, params.ownerId);
     if (!window.insiderview?.stream) {
@@ -1473,6 +1541,11 @@ export class BackendCommunicationClient {
     instrumentId?: string;
     timeframe?: Timeframe;
   }): Promise<Record<string, unknown>> {
+    const indReleased = sharedIndianCloudChartStream.releaseOwner(
+      params.ownerId,
+      params.instrumentId,
+      params.timeframe,
+    );
     const mt5Released = sharedMt5ChartStream.releaseOwner(
       params.ownerId,
       params.instrumentId,
@@ -1483,7 +1556,7 @@ export class BackendCommunicationClient {
       params.instrumentId,
       params.timeframe,
     );
-    const localReleased = Array.from(new Set([...mt5Released, ...ctReleased]));
+    const localReleased = Array.from(new Set([...indReleased, ...mt5Released, ...ctReleased]));
     if (!window.insiderview?.stream?.releaseOwner) {
       return { status: localReleased.length > 0 ? 'RELEASED' : 'UNAVAILABLE', releasedKeys: localReleased };
     }
@@ -1511,9 +1584,10 @@ export class BackendCommunicationClient {
   public async notifyNetworkOnline(
     reason = 'renderer_online',
   ): Promise<{ ok: boolean; polledLeases: number }> {
+    const wokenInd = sharedIndianCloudChartStream.notifyOnline();
     const wokenMt5 = sharedMt5ChartStream.notifyOnline();
     const wokenCt = sharedCTraderChartStream.notifyOnline();
-    const localWoken = wokenMt5 + wokenCt;
+    const localWoken = wokenInd + wokenMt5 + wokenCt;
     if (!window.insiderview?.stream?.notifyNetworkOnline) {
       return { ok: localWoken > 0, polledLeases: localWoken };
     }

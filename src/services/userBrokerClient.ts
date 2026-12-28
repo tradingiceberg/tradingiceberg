@@ -290,6 +290,7 @@ export async function connectUserBrokerAccount(
     mode: 'oauth' | 'manual';
     authCodeOrUrl?: string;
     credentials: Record<string, string>;
+    connectionPurpose?: 'data' | 'trading' | 'both';
   },
   fetchFn: typeof fetch = fetch,
 ): Promise<{

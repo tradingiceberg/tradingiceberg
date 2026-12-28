@@ -400,6 +400,7 @@ export async function connectCoinDcxLiveApi(
     defaultLeverage?: number;
     defaultMarginMode?: CoinDcxMarginMode;
     withdrawDisabledConfirmed?: boolean;
+    connectionPurpose?: 'data' | 'trading' | 'both';
   },
   extraHeaders?: Record<string, string>,
 ): Promise<{ ok: boolean; message?: string; error?: string; status?: CoinDcxLiveStatus }> {

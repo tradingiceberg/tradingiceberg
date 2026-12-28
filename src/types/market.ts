@@ -4276,6 +4276,12 @@ export interface InsiderviewBridge {
       reauthRequired?: boolean;
       message: string;
     }>;
+    syncToCloud?: (params: {
+      broker: 'FYERS' | 'COINDCX';
+      workerUrl: string;
+      authToken: string;
+      connectionPurpose?: 'data' | 'trading' | 'both';
+    }) => Promise<{ ok: boolean; synced: boolean; message: string }>;
     onAuthUpdated?: (callback: (result: TradingBrokerVerifyResponse) => void) => () => void;
   };
   mt5Bridge?: {

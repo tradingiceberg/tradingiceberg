@@ -2802,6 +2802,42 @@ export function registerIpcHandlers(
     },
   );
 
+  handleSecure(
+    'trading-broker:sync-to-cloud',
+    async (
+      _event,
+      params: {
+        broker: string;
+        workerUrl: string;
+        authToken: string;
+        connectionPurpose?: 'data' | 'trading' | 'both';
+      },
+    ) => {
+      const up = String(params?.broker || '').toUpperCase();
+      if (up !== 'FYERS' && up !== 'COINDCX') {
+        throw new Error(`Cloud dual-sync only supports FYERS or COINDCX (got ${up}).`);
+      }
+      const safeOrigin = validateTrustedCloudUrl(params?.workerUrl, {
+        required: true,
+        label: 'workerUrl',
+      })!;
+      const safeToken = typeof params?.authToken === 'string' ? params.authToken.trim() : '';
+      if (!safeToken || safeToken.length > 4096) {
+        return { ok: false, synced: false, message: 'Valid Cloud Sync auth token is required.' };
+      }
+      const purpose =
+        params?.connectionPurpose === 'data' || params?.connectionPurpose === 'trading'
+          ? params.connectionPurpose
+          : 'both';
+      return getTradingBrokerManager().syncBrokerToCloudVault({
+        broker: up,
+        workerOrigin: safeOrigin,
+        authToken: safeToken,
+        connectionPurpose: purpose,
+      });
+    },
+  );
+
   // =========================================================================
   // Built-In Local MetaTrader 5 (MT5) EA Bridge (Loopback 127.0.0.1 Only)
   // =========================================================================

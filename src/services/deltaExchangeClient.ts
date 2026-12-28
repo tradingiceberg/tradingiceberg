@@ -81,6 +81,7 @@ export async function connectDeltaExchangeApi(
     apiSecret: string;
     environment?: DeltaEnvironment;
     defaultLeverage?: number;
+    connectionPurpose?: 'data' | 'trading' | 'both';
   },
   fetchFn: typeof fetch = fetch,
 ): Promise<{ ok: boolean; status?: DeltaLiveStatus; message?: string; error?: string }> {

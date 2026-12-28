@@ -8,6 +8,7 @@ import {
 import { backendClient } from '../../../services/backend-client';
 import { sharedCTraderChartStream } from '../../../services/ctrader/ctraderChartStream';
 import { sharedMt5ChartStream } from '../../../services/mt5/mt5ChartStream';
+import { sharedIndianCloudChartStream } from '../../../services/indian/indianCloudChartStream';
 import { CoalescedCandleFlusher, CoalescedQuoteFlusher, liveMarketBus } from '../../../services/live-market-bus';
 import { historicalDataManager } from '../../../services/historical-data-manager';
 import { mergeCandlePreservingRange } from '../../../utils/candle-merge';
@@ -368,7 +369,8 @@ export function useRealtimeChartStream(params: UseRealtimeChartStreamParams): vo
         const isAlreadyTickAggregatedOrQuoteDriven =
           isTickTimeframe(eventTf) ||
           String(payload.source || '').startsWith('ctrader_') ||
-          String(payload.source || '').startsWith('mt5_');
+          String(payload.source || '').startsWith('mt5_') ||
+          String(payload.source || '').startsWith('cloud_broker_');
 
         if (
           !isAlreadyTickAggregatedOrQuoteDriven &&
@@ -844,6 +846,7 @@ export function useRealtimeChartStream(params: UseRealtimeChartStreamParams): vo
     const unsubscribeBridge = streamApi?.onEvent ? streamApi.onEvent(handleStreamEvent) : () => {};
     const unsubscribeCTrader = sharedCTraderChartStream.onStreamEvent(handleStreamEvent);
     const unsubscribeMt5 = sharedMt5ChartStream.onStreamEvent(handleStreamEvent);
+    const unsubscribeIndianCloud = sharedIndianCloudChartStream.onStreamEvent(handleStreamEvent);
 
     return () => {
       isEffectDisposed = true;
@@ -866,6 +869,7 @@ export function useRealtimeChartStream(params: UseRealtimeChartStreamParams): vo
       unsubscribeBridge();
       unsubscribeCTrader();
       unsubscribeMt5();
+      unsubscribeIndianCloud();
     };
   }, [
     effectiveInstrumentId,

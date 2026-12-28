@@ -198,6 +198,12 @@ import {
   updateMt5CloudPurpose,
 } from './mt5Bridge';
 import {
+  buildUnifiedBrokerSyncState,
+  checkBrokerTradingPurposeAllowed,
+  clearUserBrokerPurpose,
+  setUserBrokerPurpose,
+} from './brokerCloudSync';
+import {
   cancelCoinDcxLiveOrder,
   connectCoinDcxLiveAccount,
   disconnectCoinDcxLiveAccount,
@@ -2250,6 +2256,41 @@ export async function handleWorkerRequest(
       },
     });
   }
+  if (pathname === '/api/brokers/sync-state' && request.method === 'GET') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const state = await buildUnifiedBrokerSyncState(env, session.sub, url.origin);
+    return jsonResponse(state, 200, cors, { 'Cache-Control': 'private, no-store' });
+  }
+  if (pathname === '/api/brokers/purpose' && request.method === 'POST') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `brokers:purpose:${session.sub}`,
+      maxAttempts: 30,
+      windowMs: 60 * 1000,
+      blockMs: 30 * 1000,
+    });
+    if (!rl.allowed) {
+      return jsonResponse({ ok: false, error: 'Too many broker mode updates. Please pause briefly.' }, 429, cors, {
+        'Cache-Control': 'no-store',
+        'Retry-After': String(rl.retryAfterSec),
+      });
+    }
+    const body = await readJsonBody<{ brokerId?: string; purpose?: 'data' | 'trading' | 'both' }>(request);
+    const res = await setUserBrokerPurpose(
+      env,
+      session.sub,
+      String(body?.brokerId || ''),
+      body?.purpose,
+      url.origin,
+    );
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
   if (pathname === '/api/brokers/connections' && request.method === 'GET') {
     const session = await authenticateRequest(request, env);
     if (!session) {
@@ -2319,6 +2360,7 @@ export async function handleWorkerRequest(
       authCodeOrUrl?: string;
       redirectUri?: string;
       credentials?: Record<string, string | undefined>;
+      connectionPurpose?: 'data' | 'trading' | 'both';
     }>(request);
     const res = await connectUserBroker(
       env,
@@ -2334,6 +2376,9 @@ export async function handleWorkerRequest(
       fetchFn,
     );
     if (res.body.ok) {
+      if (body?.connectionPurpose && body?.brokerId) {
+        await setUserBrokerPurpose(env, session.sub, body.brokerId, body.connectionPurpose, url.origin);
+      }
       await appendSecurityAuditEvent(env, {
         userId: session.sub,
         eventType: 'BROKER_CONNECTED',
@@ -2363,6 +2408,7 @@ export async function handleWorkerRequest(
     const brokerId = url.searchParams.get('brokerId') || '';
     const res = await disconnectUserBroker(env, session.sub, brokerId);
     if (res.body.ok) {
+      await clearUserBrokerPurpose(env, session.sub, brokerId);
       await appendSecurityAuditEvent(env, {
         userId: session.sub,
         eventType: 'BROKER_DISCONNECTED',
@@ -2424,6 +2470,10 @@ export async function handleWorkerRequest(
       instrumentToken?: string;
       clientOrderId?: string;
     }>(request);
+    const purposeBlock = await checkBrokerTradingPurposeAllowed(env, session.sub, String(body?.brokerId || ''));
+    if (purposeBlock) {
+      return jsonResponse(purposeBlock.body, purposeBlock.status, cors, { 'Cache-Control': 'no-store' });
+    }
     const res = await placeIndianBrokerOrder(
       env,
       session.sub,
@@ -2478,6 +2528,10 @@ export async function handleWorkerRequest(
       triggerPrice?: number;
       orderType?: 'MARKET' | 'LIMIT' | 'STOP';
     }>(request);
+    const modPurposeBlock = await checkBrokerTradingPurposeAllowed(env, session.sub, String(body?.brokerId || ''));
+    if (modPurposeBlock) {
+      return jsonResponse(modPurposeBlock.body, modPurposeBlock.status, cors, { 'Cache-Control': 'no-store' });
+    }
     const res = await modifyIndianBrokerOrder(
       env,
       session.sub,
@@ -2500,6 +2554,10 @@ export async function handleWorkerRequest(
     }
     const brokerId = url.searchParams.get('brokerId') || '';
     const orderId = url.searchParams.get('orderId') || '';
+    const cancelPurposeBlock = await checkBrokerTradingPurposeAllowed(env, session.sub, brokerId);
+    if (cancelPurposeBlock) {
+      return jsonResponse(cancelPurposeBlock.body, cancelPurposeBlock.status, cors, { 'Cache-Control': 'no-store' });
+    }
     const res = await cancelIndianBrokerOrder(env, session.sub, brokerId, orderId, fetchFn);
     return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
   }
@@ -2562,6 +2620,7 @@ export async function handleWorkerRequest(
       apiSecret?: string;
       environment?: 'india' | 'global';
       defaultLeverage?: number;
+      connectionPurpose?: 'data' | 'trading' | 'both';
     }>(request);
     const res = await connectDeltaLiveApi(
       env,
@@ -2575,6 +2634,9 @@ export async function handleWorkerRequest(
       fetchFn,
     );
     if (res.body.ok) {
+      if (body?.connectionPurpose) {
+        await setUserBrokerPurpose(env, session.sub, 'delta', body.connectionPurpose, url.origin);
+      }
       await appendSecurityAuditEvent(env, {
         userId: session.sub,
         eventType: 'DELTA_CONNECTED',
@@ -2593,6 +2655,7 @@ export async function handleWorkerRequest(
     }
     const res = await disconnectDeltaLiveApi(env, session.sub);
     if (res.body.ok) {
+      await clearUserBrokerPurpose(env, session.sub, 'delta');
       await appendSecurityAuditEvent(env, {
         userId: session.sub,
         eventType: 'DELTA_DISCONNECTED',
@@ -2632,6 +2695,10 @@ export async function handleWorkerRequest(
     const session = await authenticateRequest(request, env);
     if (!session) {
       return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors);
+    }
+    const deltaPostBlock = await checkBrokerTradingPurposeAllowed(env, session.sub, 'delta');
+    if (deltaPostBlock) {
+      return jsonResponse(deltaPostBlock.body, deltaPostBlock.status, cors, { 'Cache-Control': 'no-store' });
     }
     const rl = await checkSlidingWindowRateLimit(env, {
       bucketKey: `delta:order:${session.sub}`,
@@ -2703,6 +2770,10 @@ export async function handleWorkerRequest(
     if (!session) {
       return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors);
     }
+    const deltaPurposeBlock = await checkBrokerTradingPurposeAllowed(env, session.sub, 'delta');
+    if (deltaPurposeBlock) {
+      return jsonResponse(deltaPurposeBlock.body, deltaPurposeBlock.status, cors, { 'Cache-Control': 'no-store' });
+    }
     const body = await readJsonBody<{
       orderId?: string;
       productId?: number;
@@ -2728,6 +2799,10 @@ export async function handleWorkerRequest(
     const session = await authenticateRequest(request, env);
     if (!session) {
       return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors);
+    }
+    const deltaDelBlock = await checkBrokerTradingPurposeAllowed(env, session.sub, 'delta');
+    if (deltaDelBlock) {
+      return jsonResponse(deltaDelBlock.body, deltaDelBlock.status, cors, { 'Cache-Control': 'no-store' });
     }
     const orderId = url.searchParams.get('orderId') || '';
     const productId = url.searchParams.get('productId') || '';
@@ -2859,6 +2934,7 @@ export async function handleWorkerRequest(
     }
     const res = await disconnectCTraderAccount(env, session.sub);
     if (res.body.ok) {
+      await clearUserBrokerPurpose(env, session.sub, 'ctrader');
       await appendSecurityAuditEvent(env, {
         userId: session.sub,
         eventType: 'CTRADER_DISCONNECTED',
@@ -3240,6 +3316,7 @@ export async function handleWorkerRequest(
     }
     const res = await disconnectMt5CloudBridge(env, session.sub);
     if (res.body.ok) {
+      await clearUserBrokerPurpose(env, session.sub, 'mt5');
       await appendSecurityAuditEvent(env, {
         userId: session.sub,
         eventType: 'MT5_BRIDGE_DISCONNECTED',
@@ -3524,12 +3601,16 @@ export async function handleWorkerRequest(
       defaultLeverage?: number;
       defaultMarginMode?: string;
       withdrawDisabledConfirmed?: boolean;
+      connectionPurpose?: 'data' | 'trading' | 'both';
     }>(request);
     if (!body) {
       return jsonResponse({ ok: false, error: 'Invalid JSON request body.' }, 400, cors, { 'Cache-Control': 'no-store' });
     }
     const res = await connectCoinDcxLiveAccount(env, session.sub, body, fetchFn);
     if (res.body.ok) {
+      if (body.connectionPurpose) {
+        await setUserBrokerPurpose(env, session.sub, 'coindcx', body.connectionPurpose, url.origin);
+      }
       await appendSecurityAuditEvent(env, {
         userId: session.sub,
         eventType: 'COINDCX_CONNECTED',
@@ -3634,6 +3715,7 @@ export async function handleWorkerRequest(
     }
     const res = await disconnectCoinDcxLiveAccount(env, session.sub);
     if (res.body.ok) {
+      await clearUserBrokerPurpose(env, session.sub, 'coindcx');
       await appendSecurityAuditEvent(env, {
         userId: session.sub,
         eventType: 'COINDCX_DISCONNECTED',
@@ -3695,6 +3777,10 @@ export async function handleWorkerRequest(
         cors,
         { 'Cache-Control': 'no-store' },
       );
+    }
+    const coindcxOrderBlock = await checkBrokerTradingPurposeAllowed(env, session.sub, 'coindcx');
+    if (coindcxOrderBlock) {
+      return jsonResponse(coindcxOrderBlock.body, coindcxOrderBlock.status, cors, { 'Cache-Control': 'no-store' });
     }
     const body = await readJsonBody<{
       marketType?: CoinDcxMarketType;
@@ -3804,6 +3890,10 @@ export async function handleWorkerRequest(
         { 'Cache-Control': 'no-store', 'Retry-After': String(rl.retryAfterSec) },
       );
     }
+    const coindcxExitBlock = await checkBrokerTradingPurposeAllowed(env, session.sub, 'coindcx');
+    if (coindcxExitBlock) {
+      return jsonResponse(coindcxExitBlock.body, coindcxExitBlock.status, cors, { 'Cache-Control': 'no-store' });
+    }
     const body = await readJsonBody<{ positionId?: string }>(request);
     const res = await exitCoinDcxFuturesPosition(env, session.sub, String(body?.positionId || ''), fetchFn);
     if (res.body.ok) {
@@ -3854,6 +3944,10 @@ export async function handleWorkerRequest(
         cors,
         { 'Cache-Control': 'no-store' },
       );
+    }
+    const coindcxTpslBlock = await checkBrokerTradingPurposeAllowed(env, session.sub, 'coindcx');
+    if (coindcxTpslBlock) {
+      return jsonResponse(coindcxTpslBlock.body, coindcxTpslBlock.status, cors, { 'Cache-Control': 'no-store' });
     }
     const body = await readJsonBody<{
       positionId?: string;
@@ -3939,6 +4033,10 @@ export async function handleWorkerRequest(
         cors,
         { 'Cache-Control': 'no-store' },
       );
+    }
+    const coindcxCancelBlock = await checkBrokerTradingPurposeAllowed(env, session.sub, 'coindcx');
+    if (coindcxCancelBlock) {
+      return jsonResponse(coindcxCancelBlock.body, coindcxCancelBlock.status, cors, { 'Cache-Control': 'no-store' });
     }
     const body = await readJsonBody<{ orderId?: string; marketType?: CoinDcxMarketType }>(request);
     const cancelMktRaw = String(body?.marketType ?? 'FUTURES').trim().toUpperCase();

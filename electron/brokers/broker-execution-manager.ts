@@ -402,6 +402,138 @@ export class TradingBrokerExecutionManager {
     return null;
   }
 
+  /**
+   * Dual-syncs Desktop DPAPI-encrypted FYERS or CoinDCX credentials directly from Electron Main
+   * Process into the user's private AES-256-GCM Cloudflare Worker Vault so Web & Android Mobile
+   * connect automatically without re-entering credentials. Raw secrets never return to renderer.
+   */
+  async syncBrokerToCloudVault(params: {
+    broker: 'FYERS' | 'COINDCX';
+    workerOrigin: string;
+    authToken: string;
+    connectionPurpose?: 'data' | 'trading' | 'both';
+    fetchFn?: typeof fetch;
+  }): Promise<{ ok: boolean; synced: boolean; message: string }> {
+    const lockErr = this.vault.getVaultLockError();
+    if (lockErr) {
+      return { ok: false, synced: false, message: lockErr };
+    }
+    const cleanOrigin = String(params.workerOrigin || '').trim().replace(/\/+$/, '');
+    const cleanAuth = String(params.authToken || '').trim();
+    if (!cleanOrigin || !cleanAuth) {
+      return { ok: false, synced: false, message: 'Cloud Sync session token is required to sync broker.' };
+    }
+    const doFetch = params.fetchFn ?? fetch;
+    const rec = this.vault.getRecord(params.broker);
+    const purpose =
+      params.connectionPurpose === 'data' || params.connectionPurpose === 'trading'
+        ? params.connectionPurpose
+        : 'both';
+
+    try {
+      if (params.broker === 'FYERS') {
+        const rawAppId = (rec.appId || '').trim().toUpperCase();
+        const appId = rawAppId && !rawAppId.includes('-') ? `${rawAppId}-100` : rawAppId;
+        const accessToken = (rec.accessToken || '').trim();
+        if (!appId || !accessToken) {
+          return {
+            ok: false,
+            synced: false,
+            message: 'FYERS App ID and verified Access Token are required before syncing to Cloud.',
+          };
+        }
+        const resp = await doFetch(`${cleanOrigin}/api/brokers/connect`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${cleanAuth}`,
+          },
+          signal: AbortSignal.timeout(BROKER_HTTP_TIMEOUT_MS),
+          body: JSON.stringify({
+            brokerId: 'fyers',
+            mode: 'manual',
+            connectionPurpose: purpose,
+            credentials: {
+              appId,
+              accessToken,
+            },
+          }),
+        });
+        const json = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string; message?: string };
+        if (!resp.ok || !json.ok) {
+          return {
+            ok: false,
+            synced: false,
+            message: json.error || json.message || `FYERS Cloud Vault sync failed (HTTP ${resp.status}).`,
+          };
+        }
+        return {
+          ok: true,
+          synced: true,
+          message: 'FYERS session synced to Cloud Vault — Web & Mobile connected automatically.',
+        };
+      }
+
+      if (params.broker === 'COINDCX') {
+        const apiKey = (rec.apiKey || '').trim();
+        const apiSecret = (rec.apiSecret || '').trim();
+        if (!apiKey || !apiSecret) {
+          return {
+            ok: false,
+            synced: false,
+            message: 'CoinDCX API Key and Secret are required before syncing to Cloud.',
+          };
+        }
+        const resp = await doFetch(`${cleanOrigin}/api/coindcx/connect`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${cleanAuth}`,
+          },
+          signal: AbortSignal.timeout(BROKER_HTTP_TIMEOUT_MS),
+          body: JSON.stringify({
+            apiKey,
+            apiSecret,
+            defaultMarginCurrency: 'INR',
+            defaultMarginMode: 'isolated',
+            defaultLeverage: 5,
+          }),
+        });
+        const json = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string; message?: string };
+        if (!resp.ok || !json.ok) {
+          return {
+            ok: false,
+            synced: false,
+            message: json.error || json.message || `CoinDCX Cloud Vault sync failed (HTTP ${resp.status}).`,
+          };
+        }
+        // Sync user's selected Data/Live/Both purpose cleanly to Cloud
+        await doFetch(`${cleanOrigin}/api/brokers/purpose`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${cleanAuth}`,
+          },
+          signal: AbortSignal.timeout(BROKER_HTTP_TIMEOUT_MS),
+          body: JSON.stringify({ brokerId: 'coindcx', purpose }),
+        }).catch(() => {});
+        return {
+          ok: true,
+          synced: true,
+          message: 'CoinDCX API synced to Cloud Vault — Web & Mobile connected automatically.',
+        };
+      }
+
+      return { ok: false, synced: false, message: `Cloud sync not applicable for ${params.broker}.` };
+    } catch (err) {
+      return {
+        ok: false,
+        synced: false,
+        message: `Cloud Vault sync error: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  }
+
   getAccountSummary(broker: TradingBrokerId): TradingBrokerSafeSummary {
     return this.vault.getSafeSummary(broker);
   }

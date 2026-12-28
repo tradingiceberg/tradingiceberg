@@ -29,6 +29,10 @@ import {
   type Mt5CloudStatus,
   type Mt5LocalBridgeStatus,
 } from '../../services/mt5BridgeClient';
+import {
+  sharedCloudBrokerSyncManager,
+  type UnifiedCloudBrokerSyncState,
+} from '../../services/trading/cloudBrokerSyncManager';
 import { getAllSavedBrokerPurposes, type BrokerConnectionPurpose } from '../../services/trading/brokerConnectionPurpose';
 import {
   BROKER_CATEGORY_META,
@@ -129,6 +133,9 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
   const [ctraderStatus, setCtraderStatus] = useState<CTraderLiveStatus | null>(null);
   const [mt5LocalStatus, setMt5LocalStatus] = useState<Mt5LocalBridgeStatus | null>(null);
   const [mt5CloudStatus, setMt5CloudStatus] = useState<Mt5CloudStatus | null>(null);
+  const [cloudSyncSnapshot, setCloudSyncSnapshot] = useState<UnifiedCloudBrokerSyncState | null>(
+    () => sharedCloudBrokerSyncManager.getSnapshot(),
+  );
   const [brokerPurposes, setBrokerPurposes] = useState<Record<string, BrokerConnectionPurpose>>(() =>
     getAllSavedBrokerPurposes(),
   );
@@ -187,17 +194,31 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
         const token = cs.token;
         if (token) {
           const base = cs.serverUrl || DEFAULT_CLOUD_SYNC_URL;
-          const [list, deltaSt, ctraderSt, mt5CloudSt] = await Promise.all([
-            fetchUserBrokerConnections(base, token),
-            fetchDeltaLiveStatus(base, token),
-            fetchCTraderLiveStatus(base, token),
-            fetchMt5CloudStatus(base, token),
-          ]);
-          if (active) {
-            setCloudConnections(list);
-            setDeltaStatus(deltaSt);
-            setCtraderStatus(ctraderSt);
-            setMt5CloudStatus(mt5CloudSt);
+          const unified = await sharedCloudBrokerSyncManager.refresh({
+            force: true,
+            workerUrl: base,
+            authToken: token,
+          });
+          if (active && unified) {
+            setCloudSyncSnapshot(unified);
+            setCloudConnections(unified.indian);
+            setDeltaStatus(unified.delta);
+            setCtraderStatus(unified.ctrader);
+            setMt5CloudStatus(unified.mt5);
+            setBrokerPurposes(getAllSavedBrokerPurposes());
+          } else {
+            const [list, deltaSt, ctraderSt, mt5CloudSt] = await Promise.all([
+              fetchUserBrokerConnections(base, token),
+              fetchDeltaLiveStatus(base, token),
+              fetchCTraderLiveStatus(base, token),
+              fetchMt5CloudStatus(base, token),
+            ]);
+            if (active) {
+              setCloudConnections(list);
+              setDeltaStatus(deltaSt);
+              setCtraderStatus(ctraderSt);
+              setMt5CloudStatus(mt5CloudSt);
+            }
           }
         }
       } catch {
@@ -294,6 +315,9 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
     if (broker.desktopLiveBrokerId) {
       if (connectedTradingAccount === broker.desktopLiveBrokerId) return true;
       if (vaultSummaries[broker.desktopLiveBrokerId]?.connected) return true;
+    }
+    if (broker.id === 'coindcx' && cloudSyncSnapshot?.coindcx?.connected) {
+      return true;
     }
     if (broker.id === 'delta' && deltaStatus?.connected) {
       return true;

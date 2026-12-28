@@ -21,6 +21,8 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { Mt5BridgePanel } from './Mt5BridgePanel';
+import { sharedCloudBrokerSyncManager } from '../../services/trading/cloudBrokerSyncManager';
+import { disconnectCoinDcxLiveApi } from '../../services/coindcxLiveClient';
 import { sharedCloudSyncClient, DEFAULT_CLOUD_SYNC_URL } from '../../services/cloudSyncClient';
 import { connectCoinDcxLiveApi } from '../../services/coindcxLiveClient';
 import {
@@ -197,6 +199,10 @@ export const TradingBrokerLoginModal: React.FC = () => {
 
   // Cloud Indian DATA broker fields
   const [cloudConn, setCloudConn] = useState<UserBrokerConnectionItem | null>(null);
+  const [cloudCoinDcxStatus, setCloudCoinDcxStatus] = useState<{
+    connected: boolean;
+    maskedKey?: string | null;
+  } | null>(null);
   const [cloudConnectMode, setCloudConnectMode] = useState<'oauth' | 'manual'>('oauth');
   const [cloudFields, setCloudFields] = useState<Record<string, string>>({});
   const [cloudAuthCodeOrUrl, setCloudAuthCodeOrUrl] = useState('');
@@ -260,6 +266,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
     setAdvancedOpen(false);
     setSupportHintOpen(false);
     setStatusMsg(null);
+    setCloudCoinDcxStatus(null);
     setCloudFields({});
     setCloudAuthCodeOrUrl('');
     setIndOrderSymbol((selectedSymbol || 'RELIANCE').replace(/^.*:/, ''));
@@ -345,6 +352,24 @@ export const TradingBrokerLoginModal: React.FC = () => {
           }
         } catch {
           if (mounted) setCloudConn(null);
+        }
+      }
+
+      if (broker.id === 'coindcx') {
+        try {
+          const cs = sharedCloudSyncClient.getState();
+          if (cs.token) {
+            const unified = await sharedCloudBrokerSyncManager.refresh({
+              workerUrl: cs.serverUrl || DEFAULT_CLOUD_SYNC_URL,
+              authToken: cs.token,
+            });
+            if (!mounted) return;
+            setCloudCoinDcxStatus(unified?.coindcx ?? null);
+          } else if (mounted) {
+            setCloudCoinDcxStatus(null);
+          }
+        } catch {
+          if (mounted) setCloudCoinDcxStatus(null);
         }
       }
 
@@ -483,6 +508,33 @@ export const TradingBrokerLoginModal: React.FC = () => {
     return payload;
   };
 
+  const tryMirrorDesktopBrokerToCloud = async (
+    targetBroker: 'FYERS' | 'EXNESS' | 'COINDCX',
+    purpose: BrokerConnectionPurpose,
+  ): Promise<boolean> => {
+    if (targetBroker !== 'FYERS' && targetBroker !== 'COINDCX') return false;
+    const syncFn = window.insiderview?.tradingBroker?.syncToCloud;
+    if (!syncFn) return false;
+    const cs = sharedCloudSyncClient.getState();
+    const cloudTok = cs.token || (await sharedCloudSyncClient.ensureFreshAccessToken());
+    if (!cloudTok) return false;
+    try {
+      const syncRes = await syncFn({
+        broker: targetBroker,
+        workerUrl: cs.serverUrl || DEFAULT_CLOUD_SYNC_URL,
+        authToken: cloudTok,
+        connectionPurpose: purpose,
+      });
+      if (syncRes?.ok && syncRes?.synced) {
+        void sharedCloudBrokerSyncManager.refresh({ force: true });
+        return true;
+      }
+    } catch {
+      // Non-fatal: Desktop DPAPI session remains active locally
+    }
+    return false;
+  };
+
   const handleDesktopOAuthLogin = async () => {
     if (!liveBrokerId) return;
     setOauthBusy(true);
@@ -506,8 +558,17 @@ export const TradingBrokerLoginModal: React.FC = () => {
       setSummary(res.summary);
       bumpTradingBrokerVaultVersion();
       if (res.ok) {
-        setStatusMsg({ ok: true, text: res.message });
-        connectTradingAccount(liveBrokerId);
+        void sharedCloudBrokerSyncManager.syncBrokerPurpose(broker.id, connectionPurpose);
+        const syncedCloud = await tryMirrorDesktopBrokerToCloud(liveBrokerId, connectionPurpose);
+        setStatusMsg({
+          ok: true,
+          text: syncedCloud
+            ? `${res.message} · Synced across Desktop, Web & Mobile.`
+            : res.message,
+        });
+        if (brokerPurposeAllowsTrading(connectionPurpose)) {
+          connectTradingAccount(liveBrokerId);
+        }
       } else {
         setStatusMsg({ ok: false, text: res.message });
       }
@@ -540,13 +601,22 @@ export const TradingBrokerLoginModal: React.FC = () => {
               defaultMarginCurrency: 'INR',
               defaultMarginMode: 'isolated',
               defaultLeverage: 5,
+              connectionPurpose,
             });
             if (!cloudRes.ok) {
               setStatusMsg({ ok: false, text: cloudRes.error || 'CoinDCX Cloud API verification failed.' });
               return;
             }
-            setStatusMsg({ ok: true, text: 'CoinDCX Live API verified & encrypted in Cloud Vault.' });
-            connectTradingAccount('COINDCX');
+            if (cloudRes.status) setCloudCoinDcxStatus(cloudRes.status);
+            void sharedCloudBrokerSyncManager.syncBrokerPurpose('coindcx', connectionPurpose);
+            void sharedCloudBrokerSyncManager.refresh({ force: true });
+            setStatusMsg({
+              ok: true,
+              text: 'CoinDCX Live API verified & synced across Desktop, Web & Mobile.',
+            });
+            if (brokerPurposeAllowsTrading(connectionPurpose)) {
+              connectTradingAccount('COINDCX');
+            }
             bumpTradingBrokerVaultVersion();
             return;
           }
@@ -560,17 +630,19 @@ export const TradingBrokerLoginModal: React.FC = () => {
       await bridge.saveCredentials(liveBrokerId, buildDesktopSavePayload());
       const res = await bridge.verifyConnection(liveBrokerId);
       setSummary(res.summary);
-      saveBrokerPurpose(broker.id, connectionPurpose);
+      void sharedCloudBrokerSyncManager.syncBrokerPurpose(broker.id, connectionPurpose);
       bumpTradingBrokerVaultVersion();
       if (res.ok) {
+        const syncedCloud = await tryMirrorDesktopBrokerToCloud(liveBrokerId, connectionPurpose);
+        const syncSuffix = syncedCloud ? ' · Synced across Desktop, Web & Mobile.' : '';
         if (brokerPurposeAllowsTrading(connectionPurpose)) {
-          setStatusMsg({ ok: true, text: res.message });
+          setStatusMsg({ ok: true, text: `${res.message}${syncSuffix}` });
           connectTradingAccount(liveBrokerId);
         } else {
           if (connectedTradingAccount === liveBrokerId) disconnectTradingAccount();
           setStatusMsg({
             ok: true,
-            text: `${broker.name} connected in Data Feed Only mode (live order execution locked).`,
+            text: `${broker.name} connected in Data Feed Only mode (live order execution locked)${syncSuffix}`,
           });
         }
       } else {
@@ -592,6 +664,21 @@ export const TradingBrokerLoginModal: React.FC = () => {
     try {
       const next = await window.insiderview?.tradingBroker?.disconnectAccount(liveBrokerId, wipeSecrets);
       if (next) setSummary(next);
+      if (wipeSecrets && (liveBrokerId === 'FYERS' || liveBrokerId === 'COINDCX')) {
+        const cs = sharedCloudSyncClient.getState();
+        const cloudTok = cs.token || (await sharedCloudSyncClient.ensureFreshAccessToken());
+        if (cloudTok) {
+          const base = cs.serverUrl || DEFAULT_CLOUD_SYNC_URL;
+          if (liveBrokerId === 'FYERS') {
+            await disconnectUserBrokerAccount(base, cloudTok, 'fyers').catch(() => {});
+            setCloudConn(null);
+          } else {
+            await disconnectCoinDcxLiveApi(base, cloudTok).catch(() => {});
+            setCloudCoinDcxStatus(null);
+          }
+          void sharedCloudBrokerSyncManager.refresh({ force: true });
+        }
+      }
       if (connectedTradingAccount === liveBrokerId) {
         disconnectTradingAccount();
       }
@@ -607,6 +694,36 @@ export const TradingBrokerLoginModal: React.FC = () => {
         ok: false,
         text: err instanceof Error ? err.message : `Failed to disconnect ${broker.name}.`,
       });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDesktopCloudDisconnect = async () => {
+    if (liveBrokerId !== 'FYERS' && liveBrokerId !== 'COINDCX') return;
+    const cs = sharedCloudSyncClient.getState();
+    const cloudTok = cs.token || (await sharedCloudSyncClient.ensureFreshAccessToken());
+    if (!cloudTok) return;
+    setBusy(true);
+    try {
+      const base = cs.serverUrl || DEFAULT_CLOUD_SYNC_URL;
+      if (liveBrokerId === 'FYERS') {
+        const res = await disconnectUserBrokerAccount(base, cloudTok, 'fyers');
+        if (res.ok) setCloudConn(null);
+        setStatusMsg({
+          ok: res.ok,
+          text: res.ok ? 'FYERS cloud session disconnected across all devices.' : res.error || 'Cloud disconnect failed.',
+        });
+      } else {
+        const res = await disconnectCoinDcxLiveApi(base, cloudTok);
+        if (res.ok) setCloudCoinDcxStatus(null);
+        setStatusMsg({
+          ok: res.ok,
+          text: res.ok ? 'CoinDCX cloud session disconnected across all devices.' : res.error || 'Cloud disconnect failed.',
+        });
+      }
+      void sharedCloudBrokerSyncManager.refresh({ force: true });
+      bumpTradingBrokerVaultVersion();
     } finally {
       setBusy(false);
     }
@@ -661,6 +778,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
         mode: cloudConnectMode,
         authCodeOrUrl: cloudAuthCodeOrUrl.trim() || undefined,
         credentials: cloudFields,
+        connectionPurpose,
       });
       if (res.connections) {
         setCloudConn(res.connections.find((c) => c.brokerId === indianMeta.id) ?? null);
@@ -670,7 +788,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
         setStatusMsg({ ok: false, text: res.error || `Failed to connect ${indianMeta.name}.` });
         return;
       }
-      saveBrokerPurpose(broker.id, connectionPurpose);
+      void sharedCloudBrokerSyncManager.syncBrokerPurpose(broker.id, connectionPurpose);
       if (brokerPurposeAllowsData(connectionPurpose)) {
         const primaryRes = await setPrimaryBrokerAccount(
           cs.serverUrl || DEFAULT_CLOUD_SYNC_URL,
@@ -682,10 +800,13 @@ export const TradingBrokerLoginModal: React.FC = () => {
           setCloudConn(refreshed.find((c) => c.brokerId === indianMeta.id) ?? null);
         }
       }
+      void sharedCloudBrokerSyncManager.refresh({ force: true });
       bumpTradingBrokerVaultVersion();
       setStatusMsg({
         ok: true,
-        text: res.message || `${indianMeta.name} connected & encrypted in your private vault.`,
+        text:
+          res.message ||
+          `${indianMeta.name} connected & synced across Desktop, Web & Mobile.`,
       });
     } finally {
       setBusy(false);
@@ -724,6 +845,9 @@ export const TradingBrokerLoginModal: React.FC = () => {
       if (res.connections) {
         setCloudConn(res.connections.find((c) => c.brokerId === indianMeta.id) ?? null);
         bumpTradingBrokerVaultVersion();
+      }
+      if (res.ok) {
+        void sharedCloudBrokerSyncManager.refresh({ force: true });
       }
       setStatusMsg({
         ok: res.ok,
@@ -860,15 +984,19 @@ export const TradingBrokerLoginModal: React.FC = () => {
         apiSecret: deltaSecret.trim(),
         environment: deltaEnv,
         defaultLeverage: Number(deltaDefaultLev) || 10,
+        connectionPurpose,
       });
       if (res.status) {
         setDeltaStatus(res.status);
-        saveBrokerPurpose('delta', connectionPurpose);
+        void sharedCloudBrokerSyncManager.syncBrokerPurpose('delta', connectionPurpose);
+        void sharedCloudBrokerSyncManager.refresh({ force: true });
         bumpTradingBrokerVaultVersion();
       }
       setStatusMsg({
         ok: res.ok,
-        text: res.ok ? res.message || 'Delta Exchange API connected.' : res.error || 'Delta verification failed.',
+        text: res.ok
+          ? res.message || 'Delta Exchange API connected & synced across Desktop, Web & Mobile.'
+          : res.error || 'Delta verification failed.',
       });
     } finally {
       setBusy(false);
@@ -885,6 +1013,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
       if (res.ok) {
         setDeltaStatus(null);
         setActiveTab('connect');
+        void sharedCloudBrokerSyncManager.refresh({ force: true });
         bumpTradingBrokerVaultVersion();
       }
       setStatusMsg({
@@ -972,7 +1101,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
   // ---------------- cTRADER OPEN API HANDLERS ----------------
   const handleSelectConnectionPurpose = async (nextPurpose: BrokerConnectionPurpose) => {
     setConnectionPurpose(nextPurpose);
-    saveBrokerPurpose(broker.id, nextPurpose);
+    void sharedCloudBrokerSyncManager.syncBrokerPurpose(broker.id, nextPurpose);
     if (!brokerPurposeAllowsTrading(nextPurpose) && activeTab === 'trade') {
       setActiveTab('connect');
     }
@@ -1070,6 +1199,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
         setCtraderEnv(res.status.environment);
         saveBrokerPurpose('ctrader', res.status.connectionPurpose || connectionPurpose);
         invalidateCTraderChartFeedCache();
+        void sharedCloudBrokerSyncManager.refresh({ force: true });
         bumpTradingBrokerVaultVersion();
       }
       setStatusMsg({
@@ -1131,6 +1261,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
         setActiveTab('connect');
         invalidateCTraderChartFeedCache();
         sharedCTraderChartStream.stopAll();
+        void sharedCloudBrokerSyncManager.refresh({ force: true });
         bumpTradingBrokerVaultVersion();
       }
       setStatusMsg({
@@ -2587,6 +2718,67 @@ export const TradingBrokerLoginModal: React.FC = () => {
                       </div>
                     </div>
                   )}
+
+                  {!summary?.connected &&
+                    ((liveBrokerId === 'FYERS' && cloudConn?.connected) ||
+                      (liveBrokerId === 'COINDCX' && cloudCoinDcxStatus?.connected)) && (
+                      <div
+                        data-testid="desktop-cloud-synced-broker-banner"
+                        style={{
+                          padding: '8px 10px',
+                          borderRadius: 9,
+                          background: 'rgba(56, 189, 248, 0.1)',
+                          border: '1px solid rgba(56, 189, 248, 0.35)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 6,
+                            fontSize: 11.5,
+                            fontWeight: 700,
+                            color: isLight ? '#0369A1' : '#38BDF8',
+                          }}
+                        >
+                          <CheckCircle2 size={14} />
+                          <span>
+                            Connected via Cloud Sync (Desktop · Web · Mobile)
+                            {liveBrokerId === 'FYERS' && cloudConn?.clientLabel
+                              ? ` · ${cloudConn.clientLabel}`
+                              : liveBrokerId === 'COINDCX' && cloudCoinDcxStatus?.maskedKey
+                                ? ` · ${cloudCoinDcxStatus.maskedKey}`
+                                : ''}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          data-testid="desktop-cloud-disconnect-btn"
+                          disabled={busy}
+                          onClick={() => void handleDesktopCloudDisconnect()}
+                          style={{
+                            padding: '4px 8px',
+                            borderRadius: 6,
+                            border: '1px solid rgba(239,68,68,0.4)',
+                            background: 'rgba(239,68,68,0.1)',
+                            color: '#F87171',
+                            fontSize: 10.5,
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                          }}
+                        >
+                          <Trash2 size={11} /> Disconnect Cloud
+                        </button>
+                      </div>
+                    )}
 
                   {liveBrokerId === 'FYERS' && (
                     <>

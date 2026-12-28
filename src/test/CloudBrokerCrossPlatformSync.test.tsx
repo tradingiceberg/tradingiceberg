@@ -1,0 +1,566 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  buildUnifiedBrokerSyncState,
+  checkBrokerTradingPurposeAllowed,
+  clearUserBrokerPurpose,
+  getUserBrokerPurpose,
+  setUserBrokerPurpose,
+} from '../../cloudflare/worker/src/brokerCloudSync';
+import {
+  connectUserBroker,
+  fetchPersonalBrokerNseQuote,
+} from '../../cloudflare/worker/src/userBrokers';
+import { TradingBrokerExecutionManager } from '../../electron/brokers/broker-execution-manager';
+import type { D1DatabaseLike, WorkerEnv } from '../../cloudflare/worker/src/types';
+import {
+  CloudBrokerSyncManager,
+  sharedCloudBrokerSyncManager,
+} from '../services/trading/cloudBrokerSyncManager';
+import { getSavedBrokerPurpose } from '../services/trading/brokerConnectionPurpose';
+import {
+  IndianCloudChartStreamManager,
+  invalidateLocalDesktopFyersCache,
+  isIndianCloudEligibleInstrument,
+  isIndianMarketClosedAt,
+  resolveActiveIndianCloudFeed,
+  sharedIndianCloudChartStream,
+} from '../services/indian/indianCloudChartStream';
+import { sharedCloudSyncClient } from '../services/cloudSyncClient';
+
+function createCrossPlatformBrokerMockDb() {
+  const userBrokers = new Map<string, Record<string, unknown>>();
+  const purposes = new Map<string, { user_id: string; broker_id: string; purpose: string; updated_at_ms: number }>();
+
+  const db = {
+    async batch(stmts: Array<{ run: () => Promise<unknown> }>) {
+      const out = [];
+      for (const s of stmts) out.push(await s.run());
+      return out;
+    },
+    prepare(sql: string) {
+      const q = sql.replace(/\s+/g, ' ').trim();
+      const exec = (args: unknown[]) => ({
+        async run() {
+          if (q.startsWith('CREATE TABLE') || q.startsWith('CREATE INDEX')) return { success: true };
+          if (q.includes('INSERT INTO user_broker_purposes')) {
+            const [user_id, broker_id, purpose, updated_at_ms] = args;
+            purposes.set(`${user_id}::${broker_id}`, {
+              user_id: String(user_id),
+              broker_id: String(broker_id),
+              purpose: String(purpose),
+              updated_at_ms: Number(updated_at_ms),
+            });
+            return { success: true };
+          }
+          if (q.includes('DELETE FROM user_broker_purposes WHERE user_id = ? AND broker_id = ?')) {
+            purposes.delete(`${args[0]}::${args[1]}`);
+            return { success: true };
+          }
+          if (q.includes('INSERT INTO user_broker_connections')) {
+            const [
+              user_id,
+              broker_id,
+              verified,
+              is_primary,
+              connect_mode,
+              client_label,
+              encrypted_payload,
+              connected_at_ms,
+              updated_at_ms,
+            ] = args;
+            userBrokers.set(`${user_id}::${broker_id}`, {
+              user_id,
+              broker_id,
+              status: 'connected',
+              verified,
+              is_primary,
+              connect_mode,
+              client_label,
+              encrypted_payload,
+              connected_at_ms,
+              updated_at_ms,
+            });
+            return { success: true };
+          }
+          if (q.includes('UPDATE user_broker_connections SET is_primary = 0')) {
+            const userId = String(args[0]);
+            for (const row of userBrokers.values()) {
+              if (row.user_id === userId) row.is_primary = 0;
+            }
+            return { success: true };
+          }
+          if (q.includes('UPDATE user_broker_connections SET is_primary = 1')) {
+            const [updated_at_ms, userId, brokerId] = args;
+            const row = userBrokers.get(`${userId}::${brokerId}`);
+            if (row) {
+              row.is_primary = 1;
+              row.updated_at_ms = updated_at_ms;
+            }
+            return { success: true };
+          }
+          return { success: true };
+        },
+        async first<T>() {
+          if (q.includes('FROM user_broker_purposes WHERE user_id = ? AND broker_id = ?')) {
+            const hit = purposes.get(`${args[0]}::${args[1]}`);
+            return (hit as T | undefined) ?? null;
+          }
+          if (q.includes('FROM user_broker_connections') && q.includes("NOT IN ('coindcx_live'")) {
+            const userId = String(args[0]);
+            const rows = Array.from(userBrokers.values())
+              .filter(
+                (r) =>
+                  r.user_id === userId &&
+                  r.status === 'connected' &&
+                  !['coindcx_live', 'delta_live', 'ctrader_live', 'mt5_bridge'].includes(String(r.broker_id)),
+              )
+              .sort(
+                (a, b) =>
+                  Number(b.is_primary || 0) - Number(a.is_primary || 0) ||
+                  Number(b.updated_at_ms || 0) - Number(a.updated_at_ms || 0),
+              );
+            return (rows[0] as T | undefined) ?? null;
+          }
+          if (q.includes('FROM user_broker_connections WHERE user_id = ? AND broker_id = ?')) {
+            return (userBrokers.get(`${args[0]}::${args[1]}`) as T | undefined) ?? null;
+          }
+          return null;
+        },
+        async all<T>() {
+          if (q.includes('FROM user_broker_purposes WHERE user_id = ?')) {
+            const userId = String(args[0]);
+            const rows = Array.from(purposes.values()).filter((p) => p.user_id === userId);
+            return { results: rows as T[] };
+          }
+          if (q.includes('FROM user_broker_connections WHERE user_id = ?')) {
+            const userId = String(args[0]);
+            const rows = Array.from(userBrokers.values()).filter((r) => r.user_id === userId);
+            return { results: rows as T[] };
+          }
+          return { results: [] as T[] };
+        },
+      });
+      return {
+        bind: (...args: unknown[]) => exec(args),
+        run: () => exec([]).run(),
+        first: <T,>() => exec([]).first<T>(),
+        all: <T,>() => exec([]).all<T>(),
+      };
+    },
+  } as unknown as D1DatabaseLike;
+
+  return { db, userBrokers, purposes };
+}
+
+describe('Unified Per-User Cross-Platform Cloud Broker Sync (Desktop + Web + Android Mobile)', () => {
+  const tempDirs: string[] = [];
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    if (typeof window !== 'undefined' && typeof window.localStorage?.clear === 'function') {
+      window.localStorage.clear();
+    }
+  });
+
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // Ignore cleanup failures
+      }
+    }
+  });
+
+  it('syncs per-user broker purposes across all 14 brokers, enforces 403 READ_ONLY_DATA_MODE, and aggregates /api/brokers/sync-state per userId', async () => {
+    const { db } = createCrossPlatformBrokerMockDb();
+    const env: WorkerEnv = {
+      DB: db,
+      JWT_SECRET: 'cross-platform-sync-jwt-secret-2026',
+      VAULT_MASTER_KEY: 'cross-platform-sync-vmk-2026-dedicated',
+    };
+
+    const mockBrokerFetch = vi.fn(async (url: string) => {
+      if (url.includes('api-t1.fyers.in/api/v3/profile')) {
+        return new Response(JSON.stringify({ s: 'ok', data: { fy_id: 'FY9911', name: 'Vishal' } }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ ok: false }), { status: 404 });
+    });
+
+    // User A connects FYERS once -> encrypted in per-user vault
+    const connRes = await connectUserBroker(
+      env,
+      'user_A',
+      {
+        brokerId: 'fyers',
+        mode: 'manual',
+        credentials: { appId: 'APP12345-100', accessToken: 'fyers_live_tok_xyz' },
+      },
+      'https://insiderview-cloud-sync.insiderview-app.workers.dev',
+      mockBrokerFetch,
+    );
+    expect(connRes.status).toBe(200);
+    expect(connRes.body.ok).toBe(true);
+
+    // User A sets FYERS -> Data Feed Only; CoinDCX -> Data Feed Only
+    const p1 = await setUserBrokerPurpose(env, 'user_A', 'fyers', 'data');
+    expect(p1.status).toBe(200);
+    await setUserBrokerPurpose(env, 'user_A', 'coindcx', 'data');
+
+    // Server-side 403 READ_ONLY_DATA_MODE strictly blocks live trading for User A on FYERS & CoinDCX
+    const blockedFyers = await checkBrokerTradingPurposeAllowed(env, 'user_A', 'fyers');
+    expect(blockedFyers?.status).toBe(403);
+    expect(blockedFyers?.body.code).toBe('READ_ONLY_DATA_MODE');
+
+    const blockedCoinDcx = await checkBrokerTradingPurposeAllowed(env, 'user_A', 'coindcx');
+    expect(blockedCoinDcx?.status).toBe(403);
+
+    // User B is 100% isolated from User A's vault & purposes
+    const userBState = await buildUnifiedBrokerSyncState(env, 'user_B');
+    expect(userBState.connectedBrokerIds).toEqual([]);
+    expect(userBState.activeDataBrokers.indian).toBeNull();
+    expect(await checkBrokerTradingPurposeAllowed(env, 'user_B', 'fyers')).toBeNull();
+
+    // User A's unified sync-state shows FYERS connected & active as Indian data broker
+    const userAState = await buildUnifiedBrokerSyncState(env, 'user_A');
+    expect(userAState.connectedBrokerIds).toContain('fyers');
+    expect(userAState.purposes.fyers).toBe('data');
+    expect(userAState.activeDataBrokers.indian).toBe('fyers');
+
+    // Switching User A's FYERS to 'trading' (Live Trading Only) immediately disables personal chart override
+    await setUserBrokerPurpose(env, 'user_A', 'fyers', 'trading');
+    const afterTradingOnly = await buildUnifiedBrokerSyncState(env, 'user_A');
+    expect(afterTradingOnly.activeDataBrokers.indian).toBeNull();
+    expect(await checkBrokerTradingPurposeAllowed(env, 'user_A', 'fyers')).toBeNull();
+    // fetchPersonalBrokerNseQuote returns null when user restricted FYERS to Live Trading Only
+    const skippedQuote = await fetchPersonalBrokerNseQuote(
+      env,
+      'user_A',
+      'RELIANCE',
+      mockBrokerFetch,
+    );
+    expect(skippedQuote).toBeNull();
+  });
+
+  it('dual-syncs Desktop DPAPI FYERS & CoinDCX credentials directly from Electron Main Process to Cloud Vault without exposing secrets to renderer', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-broker-sync-'));
+    tempDirs.push(tmpDir);
+
+    const mgr = new TradingBrokerExecutionManager(tmpDir, {
+      allowInsecurePlaintextInTests: true,
+    });
+
+    mgr.saveCredentials('FYERS', {
+      appId: 'XYZ999',
+      accessToken: 'desktop_fyers_token_12345',
+    });
+    mgr.saveCredentials('COINDCX', {
+      apiKey: 'cdx_key_abc',
+      apiSecret: 'cdx_secret_topsecret',
+    });
+
+    const capturedCalls: Array<{ url: string; body: Record<string, unknown>; auth: string }> = [];
+    const mockFetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url);
+      const headers = (init?.headers || {}) as Record<string, string>;
+      capturedCalls.push({
+        url: u,
+        auth: headers.Authorization || '',
+        body: init?.body ? JSON.parse(String(init.body)) : {},
+      });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const fyersSync = await mgr.syncBrokerToCloudVault({
+      broker: 'FYERS',
+      workerOrigin: 'https://insiderview-cloud-sync.insiderview-app.workers.dev',
+      authToken: 'user_jwt_tok',
+      connectionPurpose: 'both',
+      fetchFn: mockFetch,
+    });
+    expect(fyersSync.ok).toBe(true);
+    expect(fyersSync.synced).toBe(true);
+    // Secret is never echoed back in response message
+    expect(fyersSync.message).not.toContain('desktop_fyers_token_12345');
+
+    const cdxSync = await mgr.syncBrokerToCloudVault({
+      broker: 'COINDCX',
+      workerOrigin: 'https://insiderview-cloud-sync.insiderview-app.workers.dev',
+      authToken: 'user_jwt_tok',
+      connectionPurpose: 'trading',
+      fetchFn: mockFetch,
+    });
+    expect(cdxSync.ok).toBe(true);
+    expect(cdxSync.synced).toBe(true);
+    expect(cdxSync.message).not.toContain('cdx_secret_topsecret');
+
+    expect(capturedCalls[0].url).toBe('https://insiderview-cloud-sync.insiderview-app.workers.dev/api/brokers/connect');
+    expect(capturedCalls[0].body.brokerId).toBe('fyers');
+    expect((capturedCalls[0].body.credentials as Record<string, string>).appId).toBe('XYZ999-100');
+    expect(capturedCalls[1].url).toBe('https://insiderview-cloud-sync.insiderview-app.workers.dev/api/coindcx/connect');
+    expect(capturedCalls[2].url).toBe('https://insiderview-cloud-sync.insiderview-app.workers.dev/api/brokers/purpose');
+    expect(capturedCalls[2].body).toEqual({ brokerId: 'coindcx', purpose: 'trading' });
+  });
+
+  it('hydrates CloudBrokerSyncManager across devices and streams personal Cloud Indian broker ticks on Desktop', async () => {
+    expect(isIndianCloudEligibleInstrument('FYERS:NSE:RELIANCE', 'RELIANCE')).toBe(true);
+    expect(isIndianCloudEligibleInstrument('BINANCE:SPOT:BTCUSDT', 'BTCUSDT')).toBe(false);
+    expect(isIndianCloudEligibleInstrument('EXNESS:FOREX:XAUUSD', 'XAUUSD')).toBe(false);
+
+    const syncMgr = new CloudBrokerSyncManager();
+    const mockFetch = vi.fn(async (url: string) => {
+      if (url.endsWith('/api/brokers/sync-state')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            syncedAtMs: Date.now(),
+            purposes: { zerodha: 'both', coindcx: 'data' },
+            indian: [{ brokerId: 'zerodha', connected: true, isPrimary: true, shortName: 'Zerodha' }],
+            primaryIndianDataBroker: 'zerodha',
+            coindcx: { connected: true, verified: true },
+            delta: { connected: false, verified: false },
+            ctrader: { connected: false, verified: false, connectionPurpose: 'both' },
+            mt5: { connected: false, eaOnline: false, connectionPurpose: 'both' },
+            connectedBrokerIds: ['zerodha', 'coindcx'],
+            activeDataBrokers: { indian: 'zerodha', forex: null },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/api/brokers/purpose')) {
+        return new Response(
+          JSON.stringify({ ok: true, purposes: { zerodha: 'data', coindcx: 'data' } }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/api/market/quote')) {
+        return new Response(
+          JSON.stringify({ ok: true, price: 2948.5, changeAbs: 14.2, changePercent: 0.48, updatedAtMs: Date.now() }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const hydrated = await syncMgr.refresh({
+      force: true,
+      workerUrl: 'https://edge.test',
+      authToken: 'jwt_user_1',
+      fetchFn: mockFetch,
+    });
+    expect(hydrated?.connectedBrokerIds).toEqual(['zerodha', 'coindcx']);
+    expect(syncMgr.isBrokerConnectedInCloud('coindcx')).toBe(true);
+    expect(getSavedBrokerPurpose('zerodha')).toBe('both');
+    expect(getSavedBrokerPurpose('coindcx')).toBe('data');
+
+    const purposeRes = await syncMgr.syncBrokerPurpose('zerodha', 'data', {
+      workerUrl: 'https://edge.test',
+      authToken: 'jwt_user_1',
+      fetchFn: mockFetch,
+    });
+    expect(purposeRes.ok).toBe(true);
+    expect(purposeRes.syncedToCloud).toBe(true);
+    expect(getSavedBrokerPurpose('zerodha')).toBe('data');
+
+    // Verify IndianCloudChartStreamManager emits ticks cleanly from Cloud-synced Zerodha
+    vi.spyOn(sharedCloudSyncClient, 'getState').mockReturnValue({
+      ...sharedCloudSyncClient.getState(),
+      serverUrl: 'https://edge.test',
+      token: 'jwt_user_1',
+    });
+    const streamMgr = new IndianCloudChartStreamManager();
+    const received: Array<{ type: string; source?: unknown }> = [];
+    const unsub = streamMgr.onStreamEvent((e) => {
+      received.push({ type: e.type, source: e.payload.source });
+    });
+
+    const started = await streamMgr.startStream({
+      instrumentId: 'FYERS:NSE:RELIANCE',
+      symbol: 'RELIANCE',
+      timeframe: '15m',
+      ownerId: 'desktop-main',
+      pollIntervalMs: 60_000,
+      fetchFn: mockFetch,
+    });
+    expect(started).toBe(true);
+    const bar = streamMgr.ingestLiveTick('FYERS:NSE:RELIANCE', '15m', {
+      price: 2952.0,
+      timestampMs: Date.now() + 500,
+    });
+    expect(bar?.close).toBe(2952.0);
+    expect(bar?.source).toBe('cloud_broker_zerodha');
+    expect(received.some((r) => r.type === 'live_candle_update' && r.source === 'cloud_broker_zerodha')).toBe(true);
+
+    streamMgr.releaseOwner('desktop-main');
+    expect(streamMgr.isStreaming('FYERS:NSE:RELIANCE', '15m')).toBe(false);
+    unsub();
+  });
+
+  it('automatically fails over personal Indian chart quotes when primary broker is Live-Trading-Only and clears stale purpose on disconnect', async () => {
+    const { db } = createCrossPlatformBrokerMockDb();
+    const env: WorkerEnv = {
+      DB: db,
+      JWT_SECRET: 'cross-platform-failover-jwt-secret-2026',
+      VAULT_MASTER_KEY: 'cross-platform-failover-vmk-2026-dedicated',
+    };
+
+    const mockBrokerFetch = vi.fn(async (url: string) => {
+      if (url.includes('api-t1.fyers.in/api/v3/profile')) {
+        return new Response(JSON.stringify({ s: 'ok', data: { fy_id: 'FY1001', name: 'PrimaryLive' } }), {
+          status: 200,
+        });
+      }
+      if (url.includes('api.kite.trade/user/profile')) {
+        return new Response(JSON.stringify({ status: 'success', data: { user_id: 'ZD9988', user_name: 'KiteData' } }), {
+          status: 200,
+        });
+      }
+      if (url.includes('api.kite.trade/quote')) {
+        return new Response(
+          JSON.stringify({
+            status: 'success',
+            data: {
+              'NSE:RELIANCE': {
+                last_price: 2995.5,
+                ohlc: { close: 2980.0 },
+                volume: 120400,
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ ok: false }), { status: 404 });
+    });
+
+    // Connect FYERS first (becomes is_primary = 1) and Zerodha second (is_primary = 0)
+    await connectUserBroker(
+      env,
+      'user_failover',
+      {
+        brokerId: 'fyers',
+        mode: 'manual',
+        credentials: { appId: 'FYAPP1-100', accessToken: 'fyers_tok_1' },
+      },
+      'https://edge.test',
+      mockBrokerFetch,
+    );
+    await connectUserBroker(
+      env,
+      'user_failover',
+      {
+        brokerId: 'zerodha',
+        mode: 'manual',
+        credentials: { apiKey: 'kite_key_1', accessToken: 'kite_tok_1' },
+      },
+      'https://edge.test',
+      mockBrokerFetch,
+    );
+
+    // Restrict primary FYERS to Live Trading Only, keep Zerodha as Data Feed Only
+    await setUserBrokerPurpose(env, 'user_failover', 'fyers', 'trading');
+    await setUserBrokerPurpose(env, 'user_failover', 'zerodha', 'data');
+
+    const syncState = await buildUnifiedBrokerSyncState(env, 'user_failover');
+    expect(syncState.activeDataBrokers.indian).toBe('zerodha');
+
+    // Quote fetch must automatically skip FYERS ('trading') and serve Zerodha ('data')!
+    const quote = await fetchPersonalBrokerNseQuote(env, 'user_failover', 'RELIANCE', mockBrokerFetch);
+    expect(quote).not.toBeNull();
+    expect(quote?.price).toBe(2995.5);
+    expect(quote?.source).toBe('personal_broker:zerodha');
+
+    // Disconnecting Zerodha clears stale 'data' lock so reconnecting doesn't inherit read-only mode
+    expect((await checkBrokerTradingPurposeAllowed(env, 'user_failover', 'zerodha'))?.status).toBe(403);
+    await clearUserBrokerPurpose(env, 'user_failover', 'zerodha');
+    expect(await getUserBrokerPurpose(env, 'user_failover', 'zerodha')).toBe('both');
+    expect(await checkBrokerTradingPurposeAllowed(env, 'user_failover', 'zerodha')).toBeNull();
+  });
+
+  it('wipes local broker purposes & stops streams on logout, respects IST market hours, and prioritizes direct Desktop local FYERS', async () => {
+    // 1) IST Indian market-hours check (NSE/BSE Mon-Fri 09:00-15:35 IST, MCX Mon-Fri 09:00-23:55 IST)
+    expect(isIndianMarketClosedAt(Date.parse('2026-06-07T06:30:00Z'), 'FYERS:NSE:RELIANCE')).toBe(true); // Sun 12:00 IST
+    expect(isIndianMarketClosedAt(Date.parse('2026-06-09T20:30:00Z'), 'FYERS:NSE:RELIANCE')).toBe(true); // Wed 02:00 IST
+    expect(isIndianMarketClosedAt(Date.parse('2026-06-10T06:00:00Z'), 'FYERS:NSE:RELIANCE')).toBe(false); // Wed 11:30 IST
+    expect(isIndianMarketClosedAt(Date.parse('2026-06-10T15:30:00Z'), 'FYERS:NSE:RELIANCE')).toBe(true); // Wed 21:00 IST NSE closed
+    expect(isIndianMarketClosedAt(Date.parse('2026-06-10T15:30:00Z'), 'MCX:CRUDEOIL')).toBe(false); // Wed 21:00 IST MCX open
+
+    // 2) Account-switch hygiene + immediate stream stop on sharedCloudBrokerSyncManager.clear()
+    let activeIndianBroker: 'fyers' | 'zerodha' = 'zerodha';
+    const mockFetch = vi.fn(async (url: string) => {
+      if (url.endsWith('/api/brokers/sync-state')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            syncedAtMs: Date.now(),
+            purposes: { [activeIndianBroker]: 'data' },
+            indian: [{ brokerId: activeIndianBroker, connected: true, isPrimary: true }],
+            primaryIndianDataBroker: activeIndianBroker,
+            coindcx: { connected: false, verified: false },
+            delta: { connected: false, verified: false },
+            ctrader: { connected: false, verified: false, connectionPurpose: 'both' },
+            mt5: { connected: false, eaOnline: false, connectionPurpose: 'both' },
+            connectedBrokerIds: [activeIndianBroker],
+            activeDataBrokers: { indian: activeIndianBroker, forex: null },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/api/market/quote')) {
+        return new Response(JSON.stringify({ ok: true, price: 2940, updatedAtMs: Date.now() }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    vi.spyOn(sharedCloudSyncClient, 'getState').mockReturnValue({
+      ...sharedCloudSyncClient.getState(),
+      serverUrl: 'https://edge.test',
+      token: 'jwt_user_switch_test',
+    });
+
+    const started = await sharedIndianCloudChartStream.startStream({
+      instrumentId: 'FYERS:NSE:RELIANCE',
+      symbol: 'RELIANCE',
+      timeframe: '5m',
+      ownerId: 'audit-owner',
+      pollIntervalMs: 60_000,
+      fetchFn: mockFetch,
+    });
+    expect(started).toBe(true);
+    expect(getSavedBrokerPurpose('zerodha')).toBe('data');
+    expect(sharedIndianCloudChartStream.isStreaming('FYERS:NSE:RELIANCE', '5m')).toBe(true);
+
+    // Logout / account switch must wipe local purpose cache AND stop active personal streams
+    sharedCloudBrokerSyncManager.clear();
+    expect(getSavedBrokerPurpose('zerodha')).toBe('both');
+    expect(sharedIndianCloudChartStream.isStreaming('FYERS:NSE:RELIANCE', '5m')).toBe(false);
+
+    // 3) Desktop local DPAPI FYERS priority (avoid redundant Cloud hop for FYERS, keep Cloud for Zerodha)
+    const prevInsiderview = (window as unknown as { insiderview?: unknown }).insiderview;
+    try {
+      (window as unknown as { insiderview?: unknown }).insiderview = {
+        tradingBroker: {
+          listAccounts: vi.fn(async () => ({ FYERS: { connected: true } })),
+        },
+      };
+      invalidateLocalDesktopFyersCache();
+
+      activeIndianBroker = 'fyers';
+      const fyersFeed = await resolveActiveIndianCloudFeed({ forceRefresh: true, fetchFn: mockFetch });
+      expect(fyersFeed).toBeNull();
+
+      activeIndianBroker = 'zerodha';
+      const zerodhaFeed = await resolveActiveIndianCloudFeed({ forceRefresh: true, fetchFn: mockFetch });
+      expect(zerodhaFeed?.brokerId).toBe('zerodha');
+    } finally {
+      (window as unknown as { insiderview?: unknown }).insiderview = prevInsiderview;
+      invalidateLocalDesktopFyersCache();
+      sharedCloudBrokerSyncManager.clear();
+    }
+  });
+});

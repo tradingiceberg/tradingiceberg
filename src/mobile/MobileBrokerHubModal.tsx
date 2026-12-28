@@ -63,6 +63,7 @@ import {
   fetchMt5CloudStatus,
   type Mt5CloudStatus,
 } from '../services/mt5BridgeClient';
+import { sharedCloudBrokerSyncManager } from '../services/trading/cloudBrokerSyncManager';
 import { Mt5BridgePanel } from '../components/layout/Mt5BridgePanel';
 import {
   BROKER_PURPOSE_OPTIONS,
@@ -258,6 +259,35 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
     let active = true;
     void resolveFreshWorkerContext().then(async ({ baseUrl, token }) => {
       if (!active || !baseUrl || !token) return;
+      const unified = await sharedCloudBrokerSyncManager.refresh({
+        force: true,
+        workerUrl: baseUrl,
+        authToken: token,
+      });
+      if (!active) return;
+      if (unified) {
+        if (allowCoinDcxRealTrading && unified.delta) {
+          setDeltaStatus(unified.delta);
+          if (unified.delta.environment) setDeltaEnv(unified.delta.environment);
+          if (unified.delta.defaultLeverage) setDeltaLeverage(String(unified.delta.defaultLeverage));
+        }
+        if (unified.ctrader) {
+          setCtraderStatus(unified.ctrader);
+          if (unified.ctrader.environment) setCtraderEnv(unified.ctrader.environment);
+          const ctPurp = unified.purposes?.ctrader ?? unified.ctrader.connectionPurpose;
+          if (unified.ctrader.connected && ctPurp) {
+            setCtraderPurpose(allowCoinDcxRealTrading ? ctPurp : 'data');
+          }
+        }
+        if (unified.mt5) {
+          setMt5Status(unified.mt5);
+          const m5Purp = unified.purposes?.mt5 ?? unified.mt5.connectionPurpose;
+          if (unified.mt5.connected && m5Purp) {
+            setMt5Purpose(allowCoinDcxRealTrading ? m5Purp : 'data');
+          }
+        }
+        return;
+      }
       const [deltaSt, ctraderSt, mt5St] = await Promise.all([
         allowCoinDcxRealTrading ? fetchDeltaLiveStatus(baseUrl, token) : Promise.resolve(null),
         fetchCTraderLiveStatus(baseUrl, token),
@@ -432,17 +462,29 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
         apiSecret: cleanSecret,
         environment: deltaEnv,
         defaultLeverage: levNum,
+        connectionPurpose: deltaPurpose,
       });
       if (!res.ok) {
         setDeltaFeedback({ ok: false, text: res.error || 'Delta Exchange API verification failed.' });
         return;
       }
       if (res.status) setDeltaStatus(res.status);
+      void sharedCloudBrokerSyncManager.syncBrokerPurpose('delta', deltaPurpose, {
+        workerUrl: baseUrl,
+        authToken: token,
+      });
+      void sharedCloudBrokerSyncManager.refresh({
+        force: true,
+        workerUrl: baseUrl,
+        authToken: token,
+      });
       setDeltaApiKey('');
       setDeltaApiSecret('');
       setDeltaFeedback({
         ok: true,
-        text: res.message || `Delta Exchange (${deltaEnv === 'india' ? 'India' : 'Global'}) connected & encrypted.`,
+        text:
+          res.message ||
+          `Delta Exchange (${deltaEnv === 'india' ? 'India' : 'Global'}) connected & synced across Desktop, Web & Mobile.`,
       });
     } finally {
       setDeltaBusy(false);
@@ -470,6 +512,11 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
       const res = await disconnectDeltaExchangeApi(baseUrl, token);
       if (res.ok) {
         setDeltaStatus(null);
+        void sharedCloudBrokerSyncManager.refresh({
+          force: true,
+          workerUrl: baseUrl,
+          authToken: token,
+        });
         setDeltaFeedback({ ok: true, text: 'Delta Exchange API keys wiped from cloud vault.' });
       } else {
         setDeltaFeedback({ ok: false, text: res.error || 'Disconnect failed.' });
@@ -734,6 +781,11 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                               setCtraderStatus(null);
                               invalidateCTraderChartFeedCache();
                               sharedCTraderChartStream.stopAll();
+                              void sharedCloudBrokerSyncManager.refresh({
+                                force: true,
+                                workerUrl: baseUrl,
+                                authToken: token,
+                              });
                             }
                             setCtraderFeedback({ ok: res.ok, text: res.ok ? 'cTrader session wiped.' : res.error || 'Disconnect failed.' });
                           } finally {
@@ -830,7 +882,13 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                                 const { baseUrl, token } = await resolveFreshWorkerContext();
                                 if (!token) return;
                                 const res = await updateCTraderConnectionPurpose(baseUrl, token, opt.id);
-                                if (res.status) setCtraderStatus(res.status);
+                                if (res.status) {
+                                  setCtraderStatus(res.status);
+                                  void sharedCloudBrokerSyncManager.syncBrokerPurpose('ctrader', opt.id, {
+                                    workerUrl: baseUrl,
+                                    authToken: token,
+                                  });
+                                }
                                 setCtraderFeedback({
                                   ok: res.ok,
                                   text: res.ok ? res.message || 'Mode updated.' : res.error || 'Mode update failed.',
@@ -1071,6 +1129,11 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                         setCtraderStatus(res.status);
                         saveBrokerPurpose('ctrader', res.status.connectionPurpose || effectivePurpose);
                         invalidateCTraderChartFeedCache();
+                        void sharedCloudBrokerSyncManager.refresh({
+                          force: true,
+                          workerUrl: baseUrl,
+                          authToken: token,
+                        });
                       }
                       setCtraderFeedback({
                         ok: res.ok,
@@ -1299,7 +1362,10 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                           disabled={deltaBusy}
                           onClick={() => {
                             setDeltaPurpose(opt.id);
-                            saveBrokerPurpose('delta', opt.id);
+                            void sharedCloudBrokerSyncManager.syncBrokerPurpose('delta', opt.id, {
+                              workerUrl,
+                              authToken,
+                            });
                           }}
                           style={{
                             padding: '6px 5px',
@@ -1646,7 +1712,10 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                       disabled={locked}
                       onClick={() => {
                         setMt5Purpose(pMode);
-                        saveBrokerPurpose('mt5', pMode);
+                        void sharedCloudBrokerSyncManager.syncBrokerPurpose('mt5', pMode, {
+                          workerUrl,
+                          authToken,
+                        });
                       }}
                       style={{
                         padding: '6px 4px',
