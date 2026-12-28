@@ -165,7 +165,7 @@ function formatCompactPrice(val: number, precision: number): string {
 }
 
 function formatMobileProviderBadge(s: MobileSymbolEntry): string {
-  if (s.provider === 'EXNESS_API') return 'SWISSQUOTE';
+  if (s.provider === 'EXNESS_API') return 'FOREX';
   if (s.provider === 'FYERS' || s.provider === 'NSE') return 'NSE';
   if (s.productType === 'FUTURES') return s.provider === 'COINDCX_FUTURES' ? 'COINDCX PERP' : 'PERP';
   return s.provider.replace('_SPOT', '').replace('_API', '');

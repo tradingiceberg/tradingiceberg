@@ -580,7 +580,7 @@ export const MobileWorkspaceModals: React.FC<{ ctx: MobileAppViewContext }> = ({
                 const isBinFut = s.provider === 'BINANCE_FUTURES';
                 const badgeText =
                   s.provider === 'EXNESS_API'
-                    ? 'SWISSQUOTE'
+                    ? 'FOREX'
                     : s.provider === 'FYERS' || s.provider === 'NSE'
                       ? 'NSE'
                       : isCdxFut

@@ -12,6 +12,8 @@ import type {
 import { BinanceRestAdapter } from '../../electron/feeds/binance-rest-adapter';
 import { BinanceWsStreamEngine } from '../../electron/feeds/binance-ws-stream';
 import { CoinDcxRestAdapter } from '../../electron/feeds/coindcx-rest-adapter';
+import { MarketFeedManager } from '../../electron/feeds/market-feed-manager';
+import type { StorageEngine } from '../../electron/storage/storage-engine';
 import { ExnessRestAdapter } from '../../electron/feeds/exness-rest-adapter';
 import { FyersRestAdapter } from '../../electron/feeds/fyers-rest-adapter';
 import { LiveQuotesService } from '../../electron/feeds/live-quotes-service';
@@ -368,5 +370,140 @@ describe('Strict BYO-Broker + User-Entered API Key Commercial Compliance (Option
     expect(webHeaders).not.toContain('www.okx.com');
     expect(webHeaders).not.toContain('api-pub.bitfinex.com');
     expect(webHeaders).not.toContain('public.coindcx.com');
+  });
+
+  it('Desktop MarketFeedManager fails closed on pre-existing DuckDB cache and stream status when unauthorized', async () => {
+    const pushedStatusEvents: Array<Record<string, unknown>> = [];
+    const pushedQuoteEvents: Array<Record<string, unknown>> = [];
+    const storageGetCandlesSpy = vi.fn(async () => ({
+      candles: [
+        {
+          instrumentId: 'EXNESS:FOREX:AUDUSD',
+          symbol: 'AUDUSD',
+          provider: 'EXNESS_API',
+          productType: 'FOREX',
+          timeframe: '4h',
+          openTimeMs: Date.now() - 3_600_000,
+          open: 0.65012,
+          high: 0.65066,
+          low: 0.64994,
+          close: 0.65060,
+          volume: 9264.75,
+          isComplete: false,
+          source: 'dukascopy_ecn',
+          updatedAtMs: Date.now(),
+        },
+      ],
+      source: 'duckdb' as const,
+    }));
+    const storageGetTimeSalesSpy = vi.fn(async () => ({
+      ticks: [
+        {
+          instrumentId: 'EXNESS:FOREX:AUDUSD',
+          symbol: 'AUDUSD',
+          provider: 'EXNESS_API',
+          tradeId: 't-old-1',
+          timestampMs: Date.now(),
+          price: 0.65060,
+          qty: 1,
+          quoteValue: 0.6506,
+          side: 'BUY' as const,
+          isBuyerMaker: false,
+        },
+      ],
+      source: 'duckdb' as const,
+    }));
+
+    const fakeStorage = {
+      isStarted: () => true,
+      hotCache: {
+        getRecentCandles: () => null,
+        getQuote: () => null,
+        setQuote: () => {},
+      },
+      appStore: {
+        listInstruments: () => [],
+        upsertInstrumentsBatch: () => {},
+        pruneProviderInstruments: () => {},
+        countInstruments: () => 0,
+      },
+      getCandles: storageGetCandlesSpy,
+      getTimeSales: storageGetTimeSalesSpy,
+      ingestCandles: () => {},
+      ingestTimeSales: () => {},
+    } as unknown as StorageEngine;
+
+    const fakeBatcher = {
+      setBeforeFlushHook: () => {},
+      pushStreamStatusChanged: (e: Record<string, unknown>) => pushedStatusEvents.push(e),
+      pushQuoteUpdate: (q: Record<string, unknown>) => pushedQuoteEvents.push(q),
+    };
+
+    const mgr = new MarketFeedManager({
+      storage: fakeStorage,
+      adapters: [
+        new BinanceRestAdapter(),
+        new CoinDcxRestAdapter(),
+        new ExnessRestAdapter(),
+        new FyersRestAdapter(),
+      ],
+      liveBatcher: fakeBatcher as never,
+      enableAutoPoll: true,
+      enableWebSocket: false,
+    });
+
+    try {
+      // 1. Pre-existing DuckDB candles for AUDUSD must NOT leak when Exness adapter has no credentials
+      const candleRes = await mgr.getCandles({
+        instrumentId: 'EXNESS:FOREX:AUDUSD',
+        symbol: 'AUDUSD',
+        timeframe: '4h',
+        limit: 500,
+      });
+      expect(candleRes.candles).toEqual([]);
+      expect(candleRes.count).toBe(0);
+      expect(candleRes.source).toBe('BYO_BROKER_REQUIRED');
+      expect(candleRes.hasMoreBefore).toBe(false);
+      expect(storageGetCandlesSpy).not.toHaveBeenCalled();
+      expect(pushedQuoteEvents).toHaveLength(0);
+
+      // 2. subscribe() must return DISCONNECTED (never false CONNECTED / LIVE REST)
+      const subRes = mgr.subscribe({
+        instrumentId: 'EXNESS:FOREX:AUDUSD',
+        symbol: 'AUDUSD',
+        timeframe: '4h',
+        ownerId: 'primary-chart',
+      });
+      expect(subRes.streamState).toBe('DISCONNECTED');
+      expect(subRes.mode).toBe('byo_broker_required');
+      expect(pushedStatusEvents[pushedStatusEvents.length - 1]?.state).toBe('DISCONNECTED');
+
+      // 3. getStreamStatus() reports DISCONNECTED when zero adapters have credentials
+      const st = mgr.getStreamStatus();
+      expect(st.state).toBe('DISCONNECTED');
+      expect(st.connected).toBe(false);
+      expect(st.transport).toBe('NONE');
+
+      // 4. Time & Sales and OrderBook also fail closed without reading stale DuckDB ticks
+      const tapeRes = await mgr.getTimeSales({
+        instrumentId: 'EXNESS:FOREX:AUDUSD',
+        symbol: 'AUDUSD',
+        limit: 50,
+      });
+      expect(tapeRes.available).toBe(false);
+      expect(tapeRes.trades).toEqual([]);
+      expect(storageGetTimeSalesSpy).not.toHaveBeenCalled();
+
+      const bookRes = await mgr.getOrderBook({
+        instrumentId: 'BINANCE_SPOT:BTCUSDT',
+        symbol: 'BTCUSDT',
+        depth: 50,
+      });
+      expect(bookRes.status).toBe('UNAVAILABLE');
+      expect(bookRes.bids).toEqual([]);
+      expect(bookRes.asks).toEqual([]);
+    } finally {
+      mgr.stop();
+    }
   });
 });

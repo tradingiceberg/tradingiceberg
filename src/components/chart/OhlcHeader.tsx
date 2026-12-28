@@ -364,6 +364,12 @@ export const OhlcHeader: React.FC<OhlcHeaderProps> = React.memo(({
         : 'ATR Insufficient History'
       : '';
 
+  const [simModeActive, setSimModeActive] = useState<boolean>(() => isSimulationModeActive());
+  useEffect(() => {
+    setSimModeActive(isSimulationModeActive());
+    return subscribeSimulationMode((next) => setSimModeActive(next));
+  }, []);
+
   const providerParts = provider
     .split('·')
     .map((part) => part.trim())
@@ -372,11 +378,13 @@ export const OhlcHeader: React.FC<OhlcHeaderProps> = React.memo(({
     providerParts.length >= 2
       ? providerParts[1]
       : providerParts[0] ?? '';
-  const brokerName = resolveChartDataSourceLabel({
-    provider: rawBrokerName,
-    symbol,
-    candleSource: activeSourceCandle?.source,
-  });
+  const brokerName = simModeActive
+    ? 'SIMULATION'
+    : resolveChartDataSourceLabel({
+        provider: rawBrokerName,
+        symbol,
+        candleSource: activeSourceCandle?.source,
+      });
 
   const marketTypeLabel = useMemo(
     () =>
@@ -436,7 +444,11 @@ export const OhlcHeader: React.FC<OhlcHeaderProps> = React.memo(({
       activeReadout.volume !== null &&
       Number.isFinite(activeReadout.volume) &&
       activeReadout.volume <= 0 &&
-      (brokerName.toUpperCase().includes('SWISSQUOTE') || brokerName.toUpperCase().includes('DUKASCOPY')),
+      (marketTypeLabel === 'FOREX' ||
+        rawBrokerName.toUpperCase().includes('EXNESS') ||
+        brokerName.toUpperCase().includes('MT5') ||
+        brokerName.toUpperCase().includes('CTRADER') ||
+        brokerName.toUpperCase().includes('BYO')),
   );
 
   const volumeText = isForexOtcUnavailable || isZeroQuoteOnlyVolume
@@ -455,17 +467,17 @@ export const OhlcHeader: React.FC<OhlcHeaderProps> = React.memo(({
   const changePrefix = activeReadout && activeReadout.change > 0 ? '+' : '';
   const pctPrefix = activeReadout && activeReadout.changePercent > 0 ? '+' : '';
 
-  const [simModeActive, setSimModeActive] = useState<boolean>(() => isSimulationModeActive());
-  useEffect(() => {
-    setSimModeActive(isSimulationModeActive());
-    return subscribeSimulationMode((next) => setSimModeActive(next));
-  }, []);
-
   const marketStatus = useMemo(() => {
     if (simModeActive) {
       return {
         isOpen: true,
         tooltip: 'Simulation Mode · Synthetic 24/7 Data (Not Real Prices)',
+      };
+    }
+    if (streamState === 'DISCONNECTED' && candles.length === 0) {
+      return {
+        isOpen: false,
+        tooltip: 'Broker not connected — open Broker Hub or start Simulation Mode',
       };
     }
     const lastTimestampMs =
@@ -494,6 +506,7 @@ export const OhlcHeader: React.FC<OhlcHeaderProps> = React.memo(({
     };
   }, [
     simModeActive,
+    streamState,
     activeReadout,
     latestLiveCandle,
     candles,
@@ -722,28 +735,40 @@ export const OhlcHeader: React.FC<OhlcHeaderProps> = React.memo(({
 
       {(showLiveStatus || (showVolume && !isForexOtcUnavailable && !isPerBrickVolumeDisabled && !isZeroQuoteOnlyVolume)) && (
         <div className="chart-status-volume-group" data-testid="chart-status-volume-group">
-          {showLiveStatus && (storeIsReplayActive || streamState !== 'DISCONNECTED') && (
+          {showLiveStatus && (storeIsReplayActive || simModeActive || streamState !== 'DISCONNECTED') && (
             <span
               data-testid="chart-stream-badge"
               className="chart-stream-badge"
-              data-state={storeIsReplayActive ? 'REPLAY' : streamState}
-              title={storeIsReplayActive ? 'Historical Bar Replay Active' : streamChannel ? `Channel: ${streamChannel}` : undefined}
+              data-state={storeIsReplayActive ? 'REPLAY' : simModeActive ? 'SIMULATION' : streamState}
+              title={
+                storeIsReplayActive
+                  ? 'Historical Bar Replay Active'
+                  : simModeActive
+                    ? 'Simulation Mode · 100% Synthetic Local Market Data (Not Real Prices)'
+                    : streamChannel
+                      ? `Channel: ${streamChannel}`
+                      : undefined
+              }
               style={
                 storeIsReplayActive
                   ? { background: 'rgba(41, 98, 255, 0.2)', color: '#60A5FA' }
-                  : undefined
+                  : simModeActive
+                    ? { background: 'rgba(245, 158, 11, 0.18)', color: '#FBBF24' }
+                    : undefined
               }
             >
               {storeIsReplayActive
                 ? 'REPLAY'
-                : streamState === 'CONNECTED'
-                  ? typeof window !== 'undefined' &&
-                    Boolean(window.insiderview?.__isWebRuntime) &&
-                    (brokerName.toUpperCase().includes('BINANCE') ||
-                      Boolean(streamChannel && streamChannel.includes('@kline_')))
-                    ? 'LIVE WS'
-                    : 'LIVE REST'
-                  : streamState}
+                : simModeActive
+                  ? 'SIMULATION'
+                  : streamState === 'CONNECTED'
+                    ? typeof window !== 'undefined' &&
+                      Boolean(window.insiderview?.__isWebRuntime) &&
+                      (brokerName.toUpperCase().includes('BINANCE') ||
+                        Boolean(streamChannel && streamChannel.includes('@kline_')))
+                      ? 'LIVE WS'
+                      : 'LIVE REST'
+                    : streamState}
             </span>
           )}
           {showVolume && !isForexOtcUnavailable && !isPerBrickVolumeDisabled && !isZeroQuoteOnlyVolume && (

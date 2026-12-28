@@ -406,7 +406,7 @@ describe('Exness Pure TypeScript HTTP REST Feed — Exact 33 Scripts', () => {
   });
 
   it('integrates with UI discovery ordering and Paper Trading Exness contract specs', () => {
-    expect(EXCHANGE_PILLS.some((p) => p.id === 'EXNESS_API' && p.label === 'Swissquote · Dukascopy')).toBe(true);
+    expect(EXCHANGE_PILLS.some((p) => p.id === 'EXNESS_API' && p.label === 'Forex & CFD (BYO)')).toBe(true);
     expect(getCategoryTabsForExchange('EXNESS_API').map((t) => t.id)).toEqual(['ALL', 'FOREX']);
 
     const adapter = new ExnessRestAdapter();
@@ -422,11 +422,11 @@ describe('Exness Pure TypeScript HTTP REST Feed — Exact 33 Scripts', () => {
     expect(discovery.items.map((i) => i.symbol)).toEqual([...EXPECTED_31_SYMBOLS]);
 
     const goldMeta = formatInstrumentFeedMeta(discovery.items.find((i) => i.symbol === 'XAUUSD'));
-    expect(goldMeta).toMatchObject({ provider: 'Swissquote · Dukascopy', product: 'Forex', isLiveSupported: true });
+    expect(goldMeta).toMatchObject({ provider: 'Forex (BYO)', product: 'Forex', isLiveSupported: true });
     const btcMeta = formatInstrumentFeedMeta(discovery.items.find((i) => i.symbol === 'BTCUSD'));
-    expect(btcMeta).toMatchObject({ provider: 'Binance Spot', product: 'Forex', isLiveSupported: true });
+    expect(btcMeta).toMatchObject({ provider: 'Crypto CFD (BYO)', product: 'Forex', isLiveSupported: true });
     const oilMeta = formatInstrumentFeedMeta(discovery.items.find((i) => i.symbol === 'USOIL'));
-    expect(oilMeta).toMatchObject({ provider: 'Dukascopy', product: 'Forex', isLiveSupported: true });
+    expect(oilMeta).toMatchObject({ provider: 'Commodity (BYO)', product: 'Forex', isLiveSupported: true });
 
     expect(getExchangeSpecification(discovery.items.find((i) => i.symbol === 'XAUUSD'))).toMatchObject({
       exchangeType: 'EXNESS',

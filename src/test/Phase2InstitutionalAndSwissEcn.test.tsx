@@ -897,8 +897,8 @@ describe('Deep Audit Regression Lockdowns', () => {
     }
   });
 
-  it('displays actual live data feed names instead of EXNESS_API on chart header, status bar, and footprint badge', () => {
-    // 1. BTCUSD / ETHUSD -> Binance Spot
+  it('displays honest BYO / personal-broker feed names instead of legacy EXNESS_API / Swissquote / Dukascopy on chart header, status bar, and footprint badge', () => {
+    // 1. BTCUSD -> CRYPTO · BYO BROKER (never FOREX, never SWISSQUOTE/DUKASCOPY)
     const { rerender } = render(
       <OhlcHeader
         symbol="BTCUSD"
@@ -910,11 +910,10 @@ describe('Deep Audit Regression Lockdowns', () => {
       />,
     );
     expect(screen.getByTestId('chart-header-subtitle')).toHaveTextContent('CRYPTO');
-    expect(screen.getByTestId('chart-header-subtitle')).toHaveTextContent('BINANCE_SPOT');
-    expect(screen.getByTestId('chart-header-subtitle').textContent).not.toMatch(/FOREX/i);
-    expect(screen.getByTestId('chart-header-subtitle').textContent).not.toMatch(/EXNESS/i);
+    expect(screen.getByTestId('chart-header-subtitle')).toHaveTextContent('BYO BROKER');
+    expect(screen.getByTestId('chart-header-subtitle').textContent).not.toMatch(/FOREX|EXNESS|SWISSQUOTE|DUKASCOPY/i);
 
-    // 2. XAUUSD -> METALS · SWISSQUOTE · DUKASCOPY (never FOREX)
+    // 2. XAUUSD -> METALS · BYO BROKER (never FOREX, never SWISSQUOTE/DUKASCOPY)
     rerender(
       <OhlcHeader
         symbol="XAUUSD"
@@ -926,11 +925,10 @@ describe('Deep Audit Regression Lockdowns', () => {
       />,
     );
     expect(screen.getByTestId('chart-header-subtitle')).toHaveTextContent('METALS');
-    expect(screen.getByTestId('chart-header-subtitle')).toHaveTextContent('SWISSQUOTE · DUKASCOPY');
-    expect(screen.getByTestId('chart-header-subtitle').textContent).not.toMatch(/FOREX/i);
-    expect(screen.getByTestId('chart-header-subtitle').textContent).not.toMatch(/EXNESS/i);
+    expect(screen.getByTestId('chart-header-subtitle')).toHaveTextContent('BYO BROKER');
+    expect(screen.getByTestId('chart-header-subtitle').textContent).not.toMatch(/FOREX|EXNESS|SWISSQUOTE|DUKASCOPY/i);
 
-    // 3. USOIL -> COMMODITY · DUKASCOPY (never FOREX)
+    // 3. USOIL -> COMMODITY · BYO BROKER (never FOREX, never DUKASCOPY)
     rerender(
       <OhlcHeader
         symbol="USOIL"
@@ -942,21 +940,25 @@ describe('Deep Audit Regression Lockdowns', () => {
       />,
     );
     expect(screen.getByTestId('chart-header-subtitle')).toHaveTextContent('COMMODITY');
-    expect(screen.getByTestId('chart-header-subtitle')).toHaveTextContent('DUKASCOPY');
-    expect(screen.getByTestId('chart-header-subtitle').textContent).not.toMatch(/FOREX/i);
-    expect(screen.getByTestId('chart-header-subtitle').textContent).not.toMatch(/EXNESS/i);
+    expect(screen.getByTestId('chart-header-subtitle')).toHaveTextContent('BYO BROKER');
+    expect(screen.getByTestId('chart-header-subtitle').textContent).not.toMatch(/FOREX|EXNESS|SWISSQUOTE|DUKASCOPY/i);
 
-    // 4. Non-Exness providers remain untouched
+    // 4. Non-Exness providers remain untouched & personal broker/simulation sources resolve truthfully
     expect(resolveChartDataSourceLabel({ provider: 'BINANCE_FUTURES', symbol: 'BTCUSDT' })).toBe('BINANCE_FUTURES');
     expect(resolveChartDataSourceLabel({ provider: 'FYERS', symbol: 'NIFTY50' })).toBe('FYERS');
+    expect(resolveChartDataSourceLabel({ provider: 'EXNESS_API', symbol: 'AUDUSD', candleSource: 'simulation_synthetic' })).toBe('SIMULATION');
+    expect(resolveChartDataSourceLabel({ provider: 'EXNESS_API', symbol: 'AUDUSD', candleSource: 'ctrader_live' })).toBe('CTRADER');
+    expect(resolveChartDataSourceLabel({ provider: 'EXNESS_API', symbol: 'AUDUSD', candleSource: 'mt5_local' })).toBe('MT5 LOCAL');
+    expect(resolveChartDataSourceLabel({ provider: 'EXNESS_API', symbol: 'AUDUSD', candleSource: 'exness_rest_gateway' })).toBe('CUSTOM GATEWAY');
 
-    // 5. StatusBar & Footprint badge labels use truthful upstream feed names
-    expect(resolveStatusBarFeedLabel({ dataProvider: 'EXNESS_API', symbol: 'BTCUSD' })).toBe('Binance Spot');
-    expect(resolveStatusBarFeedLabel({ dataProvider: 'EXNESS_API', symbol: 'EURUSD' })).toBe('Swissquote · Dukascopy');
-    expect(resolveStatusBarFeedLabel({ dataProvider: 'EXNESS_API', symbol: 'USOIL' })).toBe('Dukascopy');
-    expect(resolveFootprintProvenanceBadge({ provenance: 'SWISS_ECN_TICKS', symbol: 'EURUSD' })).toBe('DUKASCOPY · SWISS ECN');
-    expect(resolveFootprintProvenanceBadge({ provenance: 'EXNESS_1S_INTRABAR_LIVE', symbol: 'BTCUSD' })).toBe('BINANCE SPOT · 1S LIVE');
-    expect(resolveFootprintProvenanceBadge({ provenance: 'EXNESS_REAL_INTRABAR', symbol: 'XAUUSD' })).toBe('DUKASCOPY · INTRABAR');
+    // 5. StatusBar & Footprint badge labels use truthful BYO / Simulation names (zero Swissquote/Dukascopy)
+    expect(resolveStatusBarFeedLabel({ dataProvider: 'EXNESS_API', symbol: 'BTCUSD' })).toBe('Crypto CFD (BYO)');
+    expect(resolveStatusBarFeedLabel({ dataProvider: 'EXNESS_API', symbol: 'EURUSD' })).toBe('Forex (BYO)');
+    expect(resolveStatusBarFeedLabel({ dataProvider: 'EXNESS_API', symbol: 'USOIL' })).toBe('Commodity (BYO)');
+    expect(resolveFootprintProvenanceBadge({ provenance: 'SWISS_ECN_TICKS', symbol: 'EURUSD' })).toBe('BROKER ECN · TICKS');
+    expect(resolveFootprintProvenanceBadge({ provenance: 'EXNESS_1S_INTRABAR_LIVE', symbol: 'BTCUSD' })).toBe('BROKER · 1S LIVE');
+    expect(resolveFootprintProvenanceBadge({ provenance: 'EXNESS_REAL_INTRABAR', symbol: 'XAUUSD' })).toBe('BROKER · INTRABAR');
+    expect(resolveFootprintProvenanceBadge({ provenance: 'SIMULATION_SYNTHETIC', symbol: 'AUDUSD' })).toBe('SIMULATION · SYNTHETIC');
 
     // 6. TradingView-style live browser/window tab title formatting
     expect(

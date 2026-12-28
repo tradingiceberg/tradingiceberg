@@ -221,8 +221,9 @@ describe('Forex Multi-Timeframe Alignment, Weekend Closure & No-Sunday Daily Can
       },
     } as unknown as StorageEngine;
 
-    // Rate-limited adapter (simulates active 429 cooldown like the user's screenshot!)
+    // Rate-limited authorized gateway adapter (simulates active 429 cooldown while reconciling local DuckDB history)
     const rateLimitedAdapter = new ExnessRestAdapter({
+      getCredentials: () => ({ restBaseUrl: 'https://gw.test', apiKey: 'k', apiSecret: 's' }),
       fetchFn: (async () => ({
         ok: false,
         status: 429,
@@ -370,6 +371,7 @@ describe('Forex Multi-Timeframe Alignment, Weekend Closure & No-Sunday Daily Can
     } as unknown as StorageEngine;
 
     const rateLimitedAdapter = new ExnessRestAdapter({
+      getCredentials: () => ({ restBaseUrl: 'https://gw.test', apiKey: 'k', apiSecret: 's' }),
       fetchFn: (async () => ({
         ok: false,
         status: 429,
@@ -491,6 +493,7 @@ describe('Forex Multi-Timeframe Alignment, Weekend Closure & No-Sunday Daily Can
     } as unknown as StorageEngine;
 
     const rateLimited = new ExnessRestAdapter({
+      getCredentials: () => ({ restBaseUrl: 'https://gw.test', apiKey: 'k', apiSecret: 's' }),
       fetchFn: (async () => ({
         ok: false,
         status: 429,
@@ -749,6 +752,7 @@ describe('Forex Multi-Timeframe Alignment, Weekend Closure & No-Sunday Daily Can
     // Case B: Upstream HTTP 429 cooldown -> local 1h/4h reconciliation keeps H(1D)>=H(4h), L(1D)<=L(4h), C(1D)===C(4h)
     const rateLimitedAdapter = new ExnessRestAdapter({
       minPollIntervalMs: 0,
+      getCredentials: () => ({ restBaseUrl: 'https://gw.test', apiKey: 'k', apiSecret: 's' }),
       fetchFn: (async () => new Response('rate limit', { status: 429 })) as never,
     });
     const storeCooldown: Record<string, StoredCandle[]> = {

@@ -643,6 +643,11 @@ export class MarketFeedManager {
     return null;
   }
 
+  private isAdapterAuthorized(adapter: MarketFeedAdapter | null): boolean {
+    if (!adapter) return false;
+    return typeof adapter.hasValidCredentials === 'function' ? adapter.hasValidCredentials() : true;
+  }
+
   /**
    * Re-evaluate WebSocket leases and adapter states immediately whenever a user
    * connects or disconnects a BYO broker / exchange API key.
@@ -653,6 +658,48 @@ export class MarketFeedManager {
     }
     this.orderBookCache.clear();
     this.syncWsLeases();
+
+    let anyAuthorizedLease = false;
+    for (const entry of this.activeLeases.values()) {
+      const adapter = this.findAdapter(entry.instrumentId);
+      const isAuthorized = this.isAdapterAuthorized(adapter);
+      const provider = entry.instrumentId.startsWith('EXNESS:')
+        ? 'EXNESS_API'
+        : entry.instrumentId.includes(':')
+          ? entry.instrumentId.split(':')[0]
+          : 'LOCAL';
+      const productType = this.inferProductType(entry.instrumentId, provider);
+      const channelName = `${entry.symbol.toLowerCase()}@kline_${entry.timeframe}`;
+      const nextState = isAuthorized ? 'CONNECTED' : 'DISCONNECTED';
+      if (isAuthorized) {
+        anyAuthorizedLease = true;
+        entry.nextRetryAtMs = 0;
+        entry.forceGapHeal = true;
+      } else {
+        this.latestLiveCandleByLease.delete(entry.key);
+      }
+      this.liveBatcher?.pushStreamStatusChanged({
+        state: nextState,
+        provider,
+        productType,
+        channelName,
+        instrumentId: entry.instrumentId,
+        symbol: entry.symbol,
+        error: null,
+        adapterStatus: {
+          state: nextState,
+          active_channels: isAuthorized ? [channelName] : [],
+          last_error: null,
+        },
+      });
+    }
+
+    if (anyAuthorizedLease && this.enableAutoPoll) {
+      this.ensurePollerRunning();
+      void this.pollActiveSubscriptions({ force: true });
+    } else if (!anyAuthorizedLease) {
+      this.stopPoller();
+    }
   }
 
   public stop(): void {
@@ -2273,6 +2320,34 @@ export class MarketFeedManager {
       throw this.createExternalSignalError();
     }
 
+    // Strict BYO-Broker Fail-Closed Gate: never leak pre-existing DuckDB/Parquet/HotCache candles
+    // or synthesize hot quotes when the matched feed adapter lacks valid user credentials.
+    const matchedAdapter = this.findAdapter(instrumentId);
+    if (matchedAdapter && !this.isAdapterAuthorized(matchedAdapter)) {
+      const blockedProvider = instrumentId.startsWith('EXNESS:')
+        ? 'EXNESS_API'
+        : instrumentId.includes(':')
+          ? instrumentId.split(':')[0]
+          : 'LOCAL';
+      return {
+        instrumentId,
+        symbol,
+        provider: blockedProvider,
+        timeframe: params.timeframe,
+        count: 0,
+        source: 'BYO_BROKER_REQUIRED',
+        candles: [],
+        hasMoreBefore: false,
+        perf: {
+          path: 'CACHE_HIT',
+          cacheMs: 0,
+          reconcileMs: 0,
+          networkMs: 0,
+          totalMs: performance.now() - perfStartMs,
+        },
+      };
+    }
+
     let local = await this.storage.getCandles({
       instrumentId,
       symbol,
@@ -3026,6 +3101,29 @@ export class MarketFeedManager {
     const symbol = this.extractSymbolFromInstrumentId(instrumentId, params.symbol);
     const limit = Math.max(1, Math.min(100_000, Math.floor(params.limit ?? 100)));
     const hasTimeRange = Number.isFinite(params.startTimeMs) || Number.isFinite(params.endTimeMs);
+    const adapter = this.findAdapter(instrumentId);
+    const adapterAuthed = this.isAdapterAuthorized(adapter);
+
+    // Strict BYO-Broker Fail-Closed Gate: never serve stale cached DuckDB ticks when unauthorized.
+    if (adapter && !adapterAuthed) {
+      const blockedProvider = instrumentId.startsWith('EXNESS:')
+        ? 'EXNESS_API'
+        : instrumentId.includes(':')
+          ? instrumentId.split(':')[0]
+          : 'LOCAL';
+      const blockedProductType = this.inferProductType(instrumentId, blockedProvider);
+      return {
+        instrumentId,
+        symbol,
+        provider: blockedProvider,
+        productType: blockedProductType,
+        available: false,
+        reason: 'Connect your broker account in Broker Hub to stream live Time & Sales.',
+        count: 0,
+        source: 'BYO_BROKER_REQUIRED',
+        trades: [],
+      };
+    }
 
     let local = await this.storage.getTimeSales({
       instrumentId,
@@ -3035,9 +3133,6 @@ export class MarketFeedManager {
     });
     const newestLocalMs = local.ticks.length > 0 ? local.ticks[0].timestampMs : 0;
     const isStale = newestLocalMs === 0 || Date.now() - newestLocalMs > 5_000;
-    const adapter = this.findAdapter(instrumentId);
-    const adapterAuthed =
-      adapter && (typeof adapter.hasValidCredentials !== 'function' || adapter.hasValidCredentials());
 
     if (!hasTimeRange && params.seedRecent !== false && adapter && adapterAuthed && (local.ticks.length < Math.min(limit, 10) || isStale)) {
       const flightKey = `${instrumentId}::${limit}`;
@@ -3218,6 +3313,49 @@ export class MarketFeedManager {
     const aggregationStep = params.aggregationStep ?? 0;
     const cacheKey = `${instrumentId}::${depth}::${aggregationStep}`;
     const effectiveTtlMs = depth > 1_000 ? Math.max(this.orderBookTtlMs, 4_000) : this.orderBookTtlMs;
+    const adapter = this.findAdapter(instrumentId);
+    const isAuthorized = this.isAdapterAuthorized(adapter);
+
+    // Strict BYO-Broker Fail-Closed Gate: never serve cached/WS order book when unauthorized.
+    if (adapter && !isAuthorized) {
+      const blockedProvider = instrumentId.startsWith('EXNESS:')
+        ? 'EXNESS_API'
+        : instrumentId.includes(':')
+          ? instrumentId.split(':')[0]
+          : 'LOCAL';
+      return {
+        instrumentId,
+        symbol,
+        provider: blockedProvider,
+        productType: this.inferProductType(instrumentId, blockedProvider),
+        tickSize: aggregationStep > 0 ? aggregationStep : 0.01,
+        status: 'UNAVAILABLE',
+        statusReason: 'Connect your broker account in Broker Hub to stream live L2 Order Book.',
+        sequence: null,
+        exchangeTimestampMs: null,
+        updatedAtMs: Date.now(),
+        requestedDepth: depth,
+        supportedMaxDepth: 500,
+        aggregationStep,
+        rawBidCount: 0,
+        rawAskCount: 0,
+        bestBid: null,
+        bestAsk: null,
+        spread: null,
+        spreadPct: null,
+        midpoint: null,
+        totalBidQty: 0,
+        totalAskQty: 0,
+        bids: [],
+        asks: [],
+        metrics: {
+          snapshotCount: 0,
+          updateCount: 0,
+          gapResyncCount: 0,
+          staleEventsCount: 0,
+        },
+      };
+    }
 
     // Fast-path for wide-range clustered queries when Binance WS local book already holds deep synced depth
     if (
@@ -3242,8 +3380,7 @@ export class MarketFeedManager {
       return cached.snapshot;
     }
 
-    const adapter = this.findAdapter(instrumentId);
-    if (adapter && (typeof adapter.hasValidCredentials !== 'function' || adapter.hasValidCredentials())) {
+    if (adapter && isAuthorized) {
       try {
         const snapshot = await adapter.fetchOrderBook({
           instrumentId,
@@ -3371,7 +3508,8 @@ export class MarketFeedManager {
         : 'LOCAL';
     const productType = this.inferProductType(instrumentId, provider);
     const channelName = `${symbol.toLowerCase()}@kline_${timeframe}`;
-    const streamState = adapter ? 'CONNECTED' : 'DISCONNECTED';
+    const isAuthorized = this.isAdapterAuthorized(adapter);
+    const streamState = isAuthorized ? 'CONNECTED' : 'DISCONNECTED';
     const wantsBook =
       String(params.streamType ?? '').toUpperCase().includes('BOOK') ||
       String(params.streamType ?? '').toUpperCase().includes('DEPTH') ||
@@ -3417,7 +3555,7 @@ export class MarketFeedManager {
 
     this.syncWsLeases();
 
-    if (this.enableAutoPoll && adapter) {
+    if (this.enableAutoPoll && isAuthorized) {
       this.ensurePollerRunning();
       // Trigger an immediate initial poll so live candles & trades start streaming right away
       void this.pollActiveSubscriptions();
@@ -3428,19 +3566,22 @@ export class MarketFeedManager {
       provider,
       productType,
       channelName,
+      instrumentId,
+      symbol,
       error: null,
       adapterStatus: {
         state: streamState,
-        active_channels: [channelName],
+        active_channels: isAuthorized ? [channelName] : [],
         last_error: null,
       },
     });
 
     return {
-      status: 'OK',
+      status: isAuthorized ? 'OK' : 'BYO_BROKER_REQUIRED',
       streamState,
       channelName,
-      mode: 'http_rest_poller',
+      mode: isAuthorized ? 'http_rest_poller' : 'byo_broker_required',
+      ...(isAuthorized ? {} : { code: 'BYO_BROKER_REQUIRED' }),
       instrumentId,
       symbol,
       timeframe,
@@ -3543,11 +3684,25 @@ export class MarketFeedManager {
       (wsTel !== null && (wsTel.spotState === 'CONNECTED' || wsTel.futuresState === 'CONNECTED')) ||
       coinDcxWsTel?.state === 'CONNECTED' ||
       fyersWsTel?.state === 'CONNECTED';
+    const hasAnyAuthorizedAdapter = this.adapters.some((a) => this.isAdapterAuthorized(a));
+    const binanceAuthorized = this.isAdapterAuthorized(
+      this.getBinanceAdapter() ?? this.adapters.find((a) => a.id === 'BINANCE') ?? null,
+    );
+    const effectiveState = !hasAnyAuthorizedAdapter
+      ? 'DISCONNECTED'
+      : allReconnecting
+        ? 'RECONNECTING'
+        : 'CONNECTED';
+    const binanceState = !binanceAuthorized
+      ? 'DISCONNECTED'
+      : allReconnecting
+        ? 'RECONNECTING'
+        : 'CONNECTED';
 
     return {
-      state: allReconnecting ? 'RECONNECTING' : 'CONNECTED',
-      transport: wsConnected ? 'HYBRID_WS_REST' : 'HTTP_REST_POLLER',
-      connected: !allReconnecting,
+      state: effectiveState,
+      transport: !hasAnyAuthorizedAdapter ? 'NONE' : wsConnected ? 'HYBRID_WS_REST' : 'HTTP_REST_POLLER',
+      connected: hasAnyAuthorizedAdapter && !allReconnecting,
       subscriptions: this.activeLeases.size,
       totalPollsCompleted: this.totalPollsCompleted,
       totalGapHeals: this.totalGapHeals,
@@ -3556,15 +3711,23 @@ export class MarketFeedManager {
       ws: wsTel,
       spot: {
         product_type: 'SPOT',
-        state: allReconnecting ? 'RECONNECTING' : 'CONNECTED',
-        endpoint: wsTel?.spotState === 'CONNECTED' ? 'wss://stream.binance.com:9443' : 'https://api.binance.com',
-        active_subscriptions: spotSubs,
+        state: binanceState,
+        endpoint: !binanceAuthorized
+          ? 'BYO_BROKER_REQUIRED'
+          : wsTel?.spotState === 'CONNECTED'
+            ? 'wss://stream.binance.com:9443'
+            : 'https://api.binance.com',
+        active_subscriptions: binanceAuthorized ? spotSubs : [],
       },
       futures: {
         product_type: 'FUTURES',
-        state: allReconnecting ? 'RECONNECTING' : 'CONNECTED',
-        endpoint: wsTel?.futuresState === 'CONNECTED' ? 'wss://fstream.binance.com/market/stream' : 'https://fapi.binance.com',
-        active_subscriptions: futSubs,
+        state: binanceState,
+        endpoint: !binanceAuthorized
+          ? 'BYO_BROKER_REQUIRED'
+          : wsTel?.futuresState === 'CONNECTED'
+            ? 'wss://fstream.binance.com/market/stream'
+            : 'https://fapi.binance.com',
+        active_subscriptions: binanceAuthorized ? futSubs : [],
       },
     };
   }

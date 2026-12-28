@@ -74,8 +74,10 @@ function isLegacyExnessProvider(provider?: string | null): boolean {
 }
 
 /**
- * Compact uppercase label for the chart OHLC header subtitle (e.g. `BINANCE_SPOT`,
- * `SWISSQUOTE · DUKASCOPY`, `DUKASCOPY`). Leaves non-Exness providers untouched.
+ * Compact uppercase label for the chart OHLC header subtitle (e.g. `SIMULATION`,
+ * `MT5 LOCAL`, `CTRADER`, `CUSTOM GATEWAY`, `BYO BROKER`, `BINANCE_FUTURES`, `FYERS`).
+ * Leaves non-Exness providers untouched unless an explicit simulation/personal-broker
+ * candle source overrides them.
  */
 export function resolveChartDataSourceLabel(params: {
   provider?: string | null;
@@ -83,37 +85,40 @@ export function resolveChartDataSourceLabel(params: {
   candleSource?: string | null;
 }): string {
   const rawProvider = String(params.provider ?? '').trim();
+  const src = String(params.candleSource ?? '').trim().toLowerCase();
+
+  if (src.includes('simulation')) {
+    return 'SIMULATION';
+  }
+  if (src.includes('mt5_local')) {
+    return 'MT5 LOCAL';
+  }
+  if (src.includes('mt5')) {
+    return 'MT5 CLOUD';
+  }
+  if (src.includes('ctrader')) {
+    return 'CTRADER';
+  }
+  if (src.includes('cloud_broker')) {
+    return 'PERSONAL BROKER';
+  }
+  if (src.includes('exness_rest_gateway') || src.includes('gateway')) {
+    return 'CUSTOM GATEWAY';
+  }
+
   if (!isLegacyExnessProvider(rawProvider)) {
     return rawProvider;
   }
 
-  const sym = normalizeSym(params.symbol);
-  const src = String(params.candleSource ?? '').trim().toLowerCase();
-
   if (src.includes('binance')) {
     return 'BINANCE_SPOT';
   }
-  if (src.includes('swissquote')) {
-    return 'SWISSQUOTE';
-  }
-  if (src.includes('dukascopy')) {
-    return DUKASCOPY_ONLY_COMMODITIES.has(sym) ? 'DUKASCOPY' : 'SWISSQUOTE · DUKASCOPY';
-  }
-  if (src.includes('gateway')) {
-    return 'LIVE_REST';
-  }
 
-  if (BINANCE_SPOT_CRYPTO_CFDS.has(sym)) {
-    return 'BINANCE_SPOT';
-  }
-  if (DUKASCOPY_ONLY_COMMODITIES.has(sym)) {
-    return 'DUKASCOPY';
-  }
-  return 'SWISSQUOTE · DUKASCOPY';
+  return 'BYO BROKER';
 }
 
 /**
- * Human-readable feed label for the bottom StatusBar live indicator.
+ * Human-readable feed label for the bottom StatusBar live indicator & discovery badges.
  */
 export function resolveStatusBarFeedLabel(params: {
   dataProvider?: string | null;
@@ -123,46 +128,44 @@ export function resolveStatusBarFeedLabel(params: {
   if (isLegacyExnessProvider(dp)) {
     const sym = normalizeSym(params.symbol);
     if (BINANCE_SPOT_CRYPTO_CFDS.has(sym)) {
-      return 'Binance Spot';
+      return 'Crypto CFD (BYO)';
     }
     if (DUKASCOPY_ONLY_COMMODITIES.has(sym)) {
-      return 'Dukascopy';
+      return 'Commodity (BYO)';
     }
-    return 'Swissquote · Dukascopy';
+    return 'Forex (BYO)';
   }
   if (dp.startsWith('COINDCX')) return 'CoinDCX';
   if (dp.startsWith('BINANCE')) return 'Binance';
   if (dp === 'FYERS') return 'FYERS';
+  if (dp === 'MT5' || dp === 'MT5_BRIDGE') return 'MT5 EA';
+  if (dp === 'CTRADER') return 'cTrader';
   return 'Market';
 }
 
 /**
- * Footprint provenance badge label replacing legacy `EXNESS · ...` strings with the real feed name.
+ * Footprint provenance badge label replacing legacy `EXNESS · ...` strings with honest BYO / Simulation labels.
  */
 export function resolveFootprintProvenanceBadge(params: {
   provenance?: string | null;
   symbol?: string | null;
 }): string {
   const prov = String(params.provenance ?? '').trim().toUpperCase();
-  const sym = normalizeSym(params.symbol);
-  const isBinanceFastPath = BINANCE_SPOT_CRYPTO_CFDS.has(sym);
-  const isDukascopyOnly = DUKASCOPY_ONLY_COMMODITIES.has(sym);
 
+  if (prov.includes('SIMULATION') || prov.includes('SYNTHETIC')) {
+    return 'SIMULATION · SYNTHETIC';
+  }
   if (prov === 'SWISS_ECN_TICKS' || prov === 'HYBRID_SWISS_ECN_INTRABAR') {
-    return 'DUKASCOPY · SWISS ECN';
+    return 'BROKER ECN · TICKS';
   }
   if (prov === 'EXNESS_1S_INTRABAR_LIVE') {
-    return isBinanceFastPath
-      ? 'BINANCE SPOT · 1S LIVE'
-      : isDukascopyOnly
-        ? 'DUKASCOPY · 1S LIVE'
-        : 'SWISSQUOTE · 1S LIVE';
+    return 'BROKER · 1S LIVE';
   }
   if (prov === 'EXNESS_REAL_INTRABAR') {
-    return isBinanceFastPath ? 'BINANCE SPOT · INTRABAR' : 'DUKASCOPY · INTRABAR';
+    return 'BROKER · INTRABAR';
   }
   if (prov === 'EXNESS_1S_INTRABAR') {
-    return isBinanceFastPath ? 'BINANCE SPOT · 1S (30D)' : 'DUKASCOPY · 1S (30D)';
+    return 'BROKER · 1S (30D)';
   }
   return 'FOOTPRINT LIVE';
 }

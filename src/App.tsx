@@ -581,6 +581,7 @@ const AppContent: React.FC = () => {
       if (bumpTimer) clearTimeout(bumpTimer);
       bumpTimer = setTimeout(() => {
         bumpTimer = null;
+        historicalDataManager.clear();
         backendClient.invalidateCache();
         useAppStore.getState().bumpProviderConfigVersion();
       }, 60);

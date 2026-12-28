@@ -46,6 +46,7 @@ import {
 } from '../../chart-engine/date-range-presets';
 import { backendClient } from '../../services/backend-client';
 import { isSimulationModeActive } from '../../services/simulationFeedEngine';
+import { isInstrumentAuthorizedForData } from '../../services/byoFeedPolicy';
 import { isSameInstrumentId } from '../../services/cloudSyncClient';
 import { computeThirtyDayBarBudget, historicalDataManager } from '../../services/historical-data-manager';
 import { resolveExchangeIanaTimezone } from '../../utils/timezones';
@@ -2018,7 +2019,18 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
           if (useAppStore.getState().isReplayActive) {
             return;
           }
-          if (result.candles.length === 0 && cachedWindow && cachedWindow.candles.length > 0 && !result.error) {
+          if (
+            result.candles.length === 0 &&
+            cachedWindow &&
+            cachedWindow.candles.length > 0 &&
+            !result.error &&
+            (simActive ||
+              isInstrumentAuthorizedForData(
+                effectiveInstrumentId,
+                selectedSymbol,
+                activeInstrument?.dataProvider,
+              ))
+          ) {
             return;
           }
           setCandlesAndGaps(

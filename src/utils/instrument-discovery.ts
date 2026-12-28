@@ -10,7 +10,7 @@ export const EXCHANGE_PILLS: ReadonlyArray<{ id: ExchangeFilter; label: string }
   { id: 'FYERS', label: 'FYERS (NSE & BSE)' },
   { id: 'BINANCE', label: 'Binance' },
   { id: 'COINDCX', label: 'CoinDCX' },
-  { id: 'EXNESS_API', label: 'Swissquote · Dukascopy' },
+  { id: 'EXNESS_API', label: 'Forex & CFD (BYO)' },
 ];
 
 export const FYERS_CATEGORY_TABS: ReadonlyArray<{ id: CategoryFilter; label: string }> = [
@@ -124,8 +124,8 @@ export function formatInstrumentFeedMeta(
   if (inst.assetCategory === 'STOCK' || (inst.productType as string) === 'STOCK') {
     const provider =
       inst.dataProvider === 'EXNESS_API' || inst.dataProvider === 'EXNESS'
-        ? 'Dukascopy'
-        : inst.dataProvider || 'Dukascopy';
+        ? 'BYO Broker'
+        : inst.dataProvider || 'BYO Broker';
     return {
       provider,
       product: 'Stock',
@@ -137,8 +137,8 @@ export function formatInstrumentFeedMeta(
   if (inst.assetCategory === 'INDEX' || (inst.productType as string) === 'INDEX') {
     const provider =
       inst.dataProvider === 'EXNESS_API' || inst.dataProvider === 'EXNESS'
-        ? 'Dukascopy'
-        : inst.dataProvider || 'Dukascopy';
+        ? 'BYO Broker'
+        : inst.dataProvider || 'BYO Broker';
     return {
       provider,
       product: 'Index',
