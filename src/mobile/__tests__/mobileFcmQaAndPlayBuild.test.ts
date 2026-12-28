@@ -194,14 +194,25 @@ describe('B5 Background FCM Push, B6 Memory/QA Hardening & B7 Play Store Flavor 
       );
     });
 
+    // Legacy shared-quote background alert poller is retired under Strict BYO-Broker Mode (per-user DO evaluates alerts)
     const evalRes = await evaluateBackgroundAlertsAndPush(env, mockFetch as unknown as typeof fetch);
-    expect(evalRes.checkedUsers).toBe(1);
-    expect(evalRes.checkedAlerts).toBe(1);
-    expect(evalRes.triggered).toBe(1);
-    expect(evalRes.pushesSent).toBe(1);
+    expect(evalRes).toEqual({
+      checkedUsers: 0,
+      checkedAlerts: 0,
+      triggered: 0,
+      pushesSent: 0,
+    });
+
+    // Direct RS256 FCM HTTP v1 push dispatch STILL sends notifications & prunes 404 UNREGISTERED device tokens
+    const directPush = await sendPushToUserDevices(
+      env,
+      'u_1',
+      { title: 'BTCUSDT Alert', body: 'Target reached' },
+      mockFetch as unknown as typeof fetch,
+    );
+    expect(directPush.ok).toBe(true);
+    expect(directPush.sent).toBe(1);
     expect(deletedDevices).toEqual(['dev_stale']);
-    expect(updatedAlerts).toHaveLength(1);
-    expect(JSON.parse(updatedAlerts[0]).status).toBe('TRIGGERED');
 
     // Direct dispatch without FCM configured degrades gracefully with zero crash
     const noFcm = await sendPushToUserDevices({ DB: mockDb }, 'u_1', { title: 'Hi', body: 'Test' });

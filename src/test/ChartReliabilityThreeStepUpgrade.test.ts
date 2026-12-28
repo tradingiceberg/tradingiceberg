@@ -114,23 +114,12 @@ describe('Chart Reliability Permanent 3-Step Architecture Upgrade', () => {
       expect(rollover.low).toBeGreaterThan(1.0800);
     });
 
-    it('produces canonical dukascopy_ecn_midpoint 1m bars in ExnessRestAdapter.fetchBackgroundBidAsk1mChunk', async () => {
+    it('disables unauthenticated Dukascopy 1m Bid/Ask scraping in ExnessRestAdapter.fetchBackgroundBidAsk1mChunk', async () => {
       const wedMs = Date.UTC(2026, 11, 23, 12, 0, 0);
+      const fetchSpy = vi.fn(async () => new Response('[]', { status: 200 }));
       const adapter = new ExnessRestAdapter({
         minPollIntervalMs: 0,
-        fetchFn: async (input) => {
-          const url = String(input);
-          if (url.includes('offer_side=A')) {
-            return new Response(
-              `cb([[${wedMs - 60_000}, 1.0802, 1.0812, 1.0800, 1.0810, 55]])`,
-              { status: 200 },
-            );
-          }
-          return new Response(
-            `cb([[${wedMs - 60_000}, 1.0800, 1.0810, 1.0798, 1.0808, 45]])`,
-            { status: 200 },
-          );
-        },
+        fetchFn: fetchSpy,
       });
 
       const bars = await adapter.fetchBackgroundBidAsk1mChunk({
@@ -138,12 +127,8 @@ describe('Chart Reliability Permanent 3-Step Architecture Upgrade', () => {
         endTimeMs: wedMs,
         limit: 10,
       });
-      expect(bars.length).toBe(1);
-      expect(bars[0].source).toBe('dukascopy_ecn_midpoint');
-      expect(bars[0].open).toBeCloseTo(1.0801, 5);
-      expect(bars[0].close).toBeCloseTo(1.0809, 5);
-      expect(bars[0].buyVolume).toBe(55);
-      expect(bars[0].sellVolume).toBe(45);
+      expect(bars).toEqual([]);
+      expect(fetchSpy).not.toHaveBeenCalled();
     });
 
     it('pre-storage quality gate drops closed holiday barcodes, clamps isolated bad-tick wicks, preserves genuine news moves, and smooths tiny mixed-source micro-gaps', () => {

@@ -188,13 +188,8 @@ export const ChartTypeGlyph: React.FC<{ type: ChartType; size?: number; color?: 
   );
 };
 
-export const DEFAULT_MOBILE_FAVORITES: readonly string[] = [
-  'BINANCE_SPOT:BTCUSDT',
-  'BINANCE_SPOT:ETHUSDT',
-  'BINANCE_SPOT:SOLUSDT',
-  'EXNESS:FOREX:XAUUSD',
-  'EXNESS:FOREX:EURUSD',
-];
+// Strict BYO-Broker Mode: start with an empty watchlist until the user connects their own broker.
+export const DEFAULT_MOBILE_FAVORITES: readonly string[] = [];
 
 export const MOBILE_CHART_TYPES: ReadonlyArray<{ id: ChartType; label: string }> = [
   { id: 'candlestick', label: 'Candles' },

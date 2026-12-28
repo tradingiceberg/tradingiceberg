@@ -19,7 +19,7 @@
  */
 
 import { isValidEmail, normalizeEmail } from './auth';
-import { fetchCloudCandles, fetchCloudQuote, type FetchLike } from './marketProxy';
+import type { FetchLike } from './marketProxy';
 import {
   checkBackgroundAlertHit,
   isFcmConfigured,
@@ -920,24 +920,9 @@ export function evaluateEdgeIndicatorAlert(
 }
 
 // ---------------------------------------------------------------------------
-// Personal Connected Broker Quote & Candle Resolution (Strictly Per-User)
+// Personal Connected Broker Quote & Candle Resolution (Strictly Per-User BYO)
+// Zero unauthenticated public / central market proxy fallback.
 // ---------------------------------------------------------------------------
-
-export function normalizeFallbackProxyTarget(
-  provider: string,
-  symbol: string,
-): { provider: string; symbol: string } {
-  const prov = provider.toUpperCase();
-  const sym = symbol.trim().toUpperCase();
-  if (prov === 'CTRADER' || prov === 'MT5' || prov === 'FOREX') {
-    return { provider: 'EXNESS_API', symbol: sym };
-  }
-  if (prov === 'DELTA' || prov === 'DELTA_EXCHANGE') {
-    const normSym = sym.endsWith('USD') && !sym.endsWith('USDT') ? `${sym}T` : sym;
-    return { provider: 'BINANCE_FUTURES', symbol: normSym };
-  }
-  return { provider: prov, symbol: sym };
-}
 
 async function resolveUserAlertQuote(
   env: WorkerEnv,
@@ -956,12 +941,13 @@ async function resolveUserAlertQuote(
         return { price: personal.price, source: personal.source || 'personal_indian_broker' };
       }
     } catch {
-      // Fall through to standard proxy
+      // Strictly BYO-only: no fallback to central FYERS or public scrapers
     }
+    return null;
   }
 
   // 2) Forex / Metals / CFDs -> User's OWN MT5 EA relay -> User's OWN cTrader Open API
-  if (prov === 'EXNESS_API' || prov === 'FOREX' || prov === 'CTRADER' || prov === 'MT5') {
+  if (prov === 'EXNESS_API' || prov === 'EXNESS' || prov === 'FOREX' || prov === 'CTRADER' || prov === 'MT5' || prov === 'MT5_BRIDGE') {
     try {
       const mt5q = await fetchPersonalMt5QuoteIfEnabled(env, userId, symbol);
       const mt5Px = Number(mt5q?.price ?? mt5q?.lastPrice ?? mt5q?.bid ?? 0);
@@ -969,7 +955,7 @@ async function resolveUserAlertQuote(
         return { price: mt5Px, source: 'personal_broker:mt5_ea' };
       }
     } catch {
-      // Fall through to cTrader
+      // Fall through to user's own cTrader session
     }
     try {
       const ctq = await fetchPersonalCTraderQuoteIfEnabled(env, userId, symbol, fetchFn);
@@ -978,20 +964,12 @@ async function resolveUserAlertQuote(
         return { price: ctPx, source: 'personal_broker:ctrader' };
       }
     } catch {
-      // Fall through to public cloud quote
+      // Strictly BYO-only: no fallback to Swissquote/Dukascopy/public proxy
     }
-  }
-
-  // 3) Standard Exchange / Cloud Proxy quote (Crypto, normalized Forex/Delta fallback)
-  try {
-    const fallbackTarget = normalizeFallbackProxyTarget(provider, symbol);
-    const q = await fetchCloudQuote(fallbackTarget, fetchFn, env);
-    if (q && Number.isFinite(q.price) && q.price > 0) {
-      return { price: q.price, source: q.source || fallbackTarget.provider.toLowerCase() };
-    }
-  } catch {
     return null;
   }
+
+  // Strict BYO-Broker policy: no unauthenticated public crypto/exchange quote fallbacks
   return null;
 }
 
@@ -1007,7 +985,7 @@ async function resolveUserAlertCandles(
   const tf = timeframe || '15m';
   const limit = 80;
 
-  if (prov === 'EXNESS_API' || prov === 'FOREX' || prov === 'CTRADER' || prov === 'MT5') {
+  if (prov === 'EXNESS_API' || prov === 'EXNESS' || prov === 'FOREX' || prov === 'CTRADER' || prov === 'MT5' || prov === 'MT5_BRIDGE') {
     try {
       const mt5c = await fetchPersonalMt5CandlesIfEnabled(env, userId, { symbol, timeframe: tf, limit });
       if (mt5c && mt5c.candles.length >= 10) {
@@ -1025,7 +1003,7 @@ async function resolveUserAlertCandles(
         };
       }
     } catch {
-      // Fall through
+      // Fall through to user's own cTrader session
     }
     try {
       const ctc = await fetchPersonalCTraderCandlesIfEnabled(env, userId, { symbol, timeframe: tf, limit }, fetchFn);
@@ -1033,23 +1011,12 @@ async function resolveUserAlertCandles(
         return { candles: ctc.candles, source: ctc.source };
       }
     } catch {
-      // Fall through
+      // Strictly BYO-only: no fallback to public proxy
     }
-  }
-
-  try {
-    const fallbackTarget = normalizeFallbackProxyTarget(provider, symbol);
-    const candles = await fetchCloudCandles(
-      { provider: fallbackTarget.provider, symbol: fallbackTarget.symbol, timeframe: tf, limit },
-      fetchFn,
-      env,
-    );
-    if (candles.length >= 4) {
-      return { candles, source: fallbackTarget.provider.toLowerCase() };
-    }
-  } catch {
     return null;
   }
+
+  // Strict BYO-Broker policy: skip evaluation when user has no personal cloud candle broker connected
   return null;
 }
 

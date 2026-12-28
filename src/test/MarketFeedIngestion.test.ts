@@ -111,7 +111,10 @@ describe('Step 1: TypeScript Market Data Ingestion, Backfill & Instrument Catalo
       return jsonResponse({ error: 'unexpected url' }, 404);
     };
 
-    const adapter = new BinanceRestAdapter({ fetchFn: mockFetch });
+    const adapter = new BinanceRestAdapter({
+      fetchFn: mockFetch,
+      getCredentials: () => ({ apiKey: 'test-bn-key', apiSecret: 'test-bn-secret' }),
+    });
     const manager = new MarketFeedManager({ storage, adapters: [adapter], enableAutoPoll: false });
     manager.start();
 
@@ -208,7 +211,10 @@ describe('Step 1: TypeScript Market Data Ingestion, Backfill & Instrument Catalo
       return jsonResponse({ error: 'not mocked' }, 404);
     };
 
-    const adapter = new BinanceRestAdapter({ fetchFn: mockFetch });
+    const adapter = new BinanceRestAdapter({
+      fetchFn: mockFetch,
+      getCredentials: () => ({ apiKey: 'test-bn-key', apiSecret: 'test-bn-secret' }),
+    });
     const manager = new MarketFeedManager({
       storage,
       adapters: [adapter],

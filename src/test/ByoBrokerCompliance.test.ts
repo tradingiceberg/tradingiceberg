@@ -1,0 +1,372 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { signJwt } from '../../cloudflare/worker/src/auth';
+import { handleWorkerRequest } from '../../cloudflare/worker/src/index';
+import type {
+  D1DatabaseLike,
+  D1PreparedStatementLike,
+  WorkerEnv,
+} from '../../cloudflare/worker/src/types';
+import { BinanceRestAdapter } from '../../electron/feeds/binance-rest-adapter';
+import { BinanceWsStreamEngine } from '../../electron/feeds/binance-ws-stream';
+import { CoinDcxRestAdapter } from '../../electron/feeds/coindcx-rest-adapter';
+import { ExnessRestAdapter } from '../../electron/feeds/exness-rest-adapter';
+import { FyersRestAdapter } from '../../electron/feeds/fyers-rest-adapter';
+import { LiveQuotesService } from '../../electron/feeds/live-quotes-service';
+import { CoinDcxWsStreamEngine } from '../../electron/feeds/multi-broker-ws-stream';
+import { MultiVenueWideBookService } from '../../electron/feeds/multi-venue-wide-book';
+import { NseScannerService } from '../../electron/feeds/nse-scanner-service';
+import { OptionChainService } from '../../electron/feeds/option-chain-service';
+import { fetchElectronEconomicNews } from '../../electron/economic-news-feed';
+import {
+  BYO_BROKER_REQUIRED_CODE,
+  classifyMarketFeedFamily,
+  hasAnyConnectedDataBroker,
+  isInstrumentAuthorizedForData,
+  setDesktopBrokerAuthSnapshot,
+} from '../services/byoFeedPolicy';
+import { fetchMultiVenueWideBook } from '../services/multiVenueDepthClient';
+import {
+  MOBILE_DEFAULT_SYMBOLS,
+  fetchMobileOhlcCandles,
+  fetchWatchlistLiveQuotes,
+  subscribeMobileLiveCandle,
+} from '../mobile/mobileMarketFeed';
+import { createWebBridge } from '../web/installWebBridge';
+
+function createFullMockD1(): D1DatabaseLike {
+  const sqlite = new DatabaseSync(':memory:');
+  const migDir = path.resolve(process.cwd(), 'cloudflare/worker/migrations');
+  const files = fs
+    .readdirSync(migDir)
+    .filter((f) => f.endsWith('.sql'))
+    .sort();
+  for (const file of files) {
+    sqlite.exec(fs.readFileSync(path.join(migDir, file), 'utf8'));
+  }
+
+  const wrapStmt = (sql: string, bound: unknown[] = []): D1PreparedStatementLike => ({
+    bind(...values: unknown[]) {
+      return wrapStmt(sql, values);
+    },
+    async first<T = Record<string, unknown>>(colName?: string): Promise<T | null> {
+      const row = sqlite.prepare(sql).get(...(bound as never[])) as Record<string, unknown> | undefined;
+      if (!row) return null;
+      return colName ? ((row[colName] as T) ?? null) : (row as T);
+    },
+    async all<T = Record<string, unknown>>() {
+      const rows = sqlite.prepare(sql).all(...(bound as never[])) as T[];
+      return { results: rows, success: true };
+    },
+    async run() {
+      sqlite.prepare(sql).run(...(bound as never[]));
+      return { success: true };
+    },
+  });
+
+  return {
+    prepare: (sql) => wrapStmt(sql),
+    async batch<T = unknown>(stmts: D1PreparedStatementLike[]): Promise<T[]> {
+      const out: T[] = [];
+      for (const s of stmts) out.push((await s.run()) as T);
+      return out;
+    },
+  };
+}
+
+class TrackingWs {
+  public static openedUrls: string[] = [];
+  public readyState = 0;
+  public onopen: (() => void) | null = null;
+  public onmessage: ((ev: { data: unknown }) => void) | null = null;
+  public onclose: (() => void) | null = null;
+  public onerror: (() => void) | null = null;
+  constructor(public readonly url: string) {
+    TrackingWs.openedUrls.push(url);
+  }
+  public send(_data: string): void {}
+  public close(): void {
+    this.readyState = 3;
+  }
+}
+
+describe('Strict BYO-Broker + User-Entered API Key Commercial Compliance (Option 1)', () => {
+  afterEach(() => {
+    TrackingWs.openedUrls = [];
+    setDesktopBrokerAuthSnapshot({
+      fyers: false,
+      coindcx: false,
+      binance: false,
+      mt5Local: false,
+      exnessGateway: false,
+    });
+    vi.restoreAllMocks();
+  });
+
+  it('Worker: retires all shared public proxy routes (410), blocks unauthenticated data (401), enforces BYO on authenticated callers (403), and isolates tick archives per user', async () => {
+    const db = createFullMockD1();
+    const jwtSecret = 'byo-compliance-jwt-secret-2026-min-32-chars';
+    const env: WorkerEnv = {
+      DB: db,
+      JWT_SECRET: jwtSecret,
+      JWT_ISSUER: 'insiderview-cloud',
+      ALLOWED_ORIGINS: '*',
+    };
+
+    const userAJwt = await signJwt(
+      { sub: 'user_alice', email: 'alice@byo.test', name: 'Alice', iss: 'insiderview-cloud' },
+      jwtSecret,
+    );
+    const userBJwt = await signJwt(
+      { sub: 'user_bob', email: 'bob@byo.test', name: 'Bob', iss: 'insiderview-cloud' },
+      jwtSecret,
+    );
+
+    const upstreamSpy = vi.fn(async () => new Response('{}', { status: 200 }));
+
+    // 1. All retired shared/central endpoints return 410 Gone with BYO_BROKER_REQUIRED
+    for (const p of [
+      '/api/market/symbols',
+      '/api/market/instruments',
+      '/api/market/buffer-stats',
+      '/api/market/deep-book?symbol=BTCUSDT',
+      '/api/market/depth?symbol=NIFTY',
+      '/api/market/stream?symbol=BTCUSDT',
+      '/api/fyers/status',
+      '/api/fyers/oauth/start',
+      '/api/options/chain?underlying=NIFTY',
+      '/api/scanner/nse-movers',
+      '/api/scanner/sector-rotation',
+      '/api/scanner/economic-news',
+      '/api/scanner/orderflow',
+    ]) {
+      const res = await handleWorkerRequest(new Request(`https://api.test${p}`), env, upstreamSpy);
+      expect(res.status, p).toBe(410);
+      const body = (await res.json()) as { ok: boolean; code: string };
+      expect(body.ok).toBe(false);
+      expect(body.code).toBe(BYO_BROKER_REQUIRED_CODE);
+    }
+
+    // 2. Unauthenticated market/cot/coindcx/archive routes fail closed with 401
+    for (const p of [
+      '/api/market/candles?provider=BINANCE_SPOT&symbol=BTCUSDT&timeframe=15m',
+      '/api/market/quote?provider=EXNESS_API&symbol=EURUSD',
+      '/api/market/tickers?provider=BINANCE_SPOT',
+      '/api/scanner/cot-report',
+      '/api/coindcx/instrument?pair=B-BTC_USDT',
+      '/api/archive/whales?instrumentId=BINANCE_SPOT:BTCUSDT',
+      '/api/archive/footprint?instrumentId=BINANCE_SPOT:BTCUSDT&timeframe=5m',
+    ]) {
+      const res = await handleWorkerRequest(new Request(`https://api.test${p}`), env, upstreamSpy);
+      expect(res.status, p).toBe(401);
+    }
+
+    // 3. Authenticated user WITHOUT connected personal broker gets 403 BYO_BROKER_REQUIRED (zero upstream calls)
+    const authCandlesRes = await handleWorkerRequest(
+      new Request('https://api.test/api/market/candles?provider=BINANCE_SPOT&symbol=BTCUSDT&timeframe=15m', {
+        headers: { Authorization: `Bearer ${userAJwt}` },
+      }),
+      env,
+      upstreamSpy,
+    );
+    expect(authCandlesRes.status).toBe(403);
+    expect(((await authCandlesRes.json()) as { code: string }).code).toBe(BYO_BROKER_REQUIRED_CODE);
+
+    const authQuoteRes = await handleWorkerRequest(
+      new Request('https://api.test/api/market/quote?provider=EXNESS_API&symbol=EURUSD', {
+        headers: { Authorization: `Bearer ${userAJwt}` },
+      }),
+      env,
+      upstreamSpy,
+    );
+    expect(authQuoteRes.status).toBe(403);
+    expect(upstreamSpy).not.toHaveBeenCalled();
+
+    // 4. Per-user tick archive isolation: Alice's whale print is readable by Alice ONLY, NEVER by Bob!
+    const tsMs = Date.now() - 60_000;
+    const postRes = await handleWorkerRequest(
+      new Request('https://api.test/api/archive/whales', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userAJwt}` },
+        body: JSON.stringify({
+          events: [
+            {
+              eventId: 'alice_whale_1',
+              instrumentId: 'BINANCE_SPOT:BTCUSDT',
+              symbol: 'BTCUSDT',
+              provider: 'BINANCE_SPOT',
+              timestampMs: tsMs,
+              price: 95000,
+              qty: 10,
+              notionalValue: 950_000,
+              side: 'BUY',
+            },
+          ],
+        }),
+      }),
+      env,
+      upstreamSpy,
+    );
+    expect(postRes.status).toBe(200);
+
+    const aliceRead = await handleWorkerRequest(
+      new Request('https://api.test/api/archive/whales?instrumentId=BINANCE_SPOT:BTCUSDT', {
+        headers: { Authorization: `Bearer ${userAJwt}` },
+      }),
+      env,
+      upstreamSpy,
+    );
+    const aliceJson = (await aliceRead.json()) as { events: Array<{ eventId: string; instrumentId: string }> };
+    expect(aliceJson.events).toHaveLength(1);
+    expect(aliceJson.events[0].eventId).toBe('alice_whale_1');
+    expect(aliceJson.events[0].instrumentId).toBe('BINANCE_SPOT:BTCUSDT');
+
+    const bobRead = await handleWorkerRequest(
+      new Request('https://api.test/api/archive/whales?instrumentId=BINANCE_SPOT:BTCUSDT', {
+        headers: { Authorization: `Bearer ${userBJwt}` },
+      }),
+      env,
+      upstreamSpy,
+    );
+    const bobJson = (await bobRead.json()) as { events: unknown[] };
+    expect(bobJson.events).toHaveLength(0);
+  });
+
+  it('Electron Main: all REST adapters, WS engines, scanners, and quote services fail closed with 0 outbound calls until user credentials exist', async () => {
+    const fetchSpy = vi.fn(async () => new Response('[]', { status: 200 }));
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    try {
+      const binance = new BinanceRestAdapter({ fetchFn: fetchSpy as unknown as typeof fetch });
+      const coindcx = new CoinDcxRestAdapter({ fetchFn: fetchSpy as unknown as typeof fetch });
+      const exness = new ExnessRestAdapter({ fetchFn: fetchSpy as unknown as typeof fetch });
+      const fyers = new FyersRestAdapter({ fetchFn: fetchSpy as unknown as typeof fetch });
+      const optionsSvc = new OptionChainService({ fetchFn: fetchSpy as unknown as typeof fetch });
+      const liveQuotes = new LiveQuotesService();
+      const wideBook = new MultiVenueWideBookService({ fetchFn: fetchSpy as unknown as typeof fetch });
+      const nseScanner = new NseScannerService();
+
+      expect(binance.hasValidCredentials()).toBe(false);
+      expect(coindcx.hasValidCredentials()).toBe(false);
+      expect(exness.hasValidCredentials()).toBe(false);
+      expect(fyers.hasValidCredentials()).toBe(false);
+
+      expect(await binance.fetchCandles({ instrumentId: 'BINANCE_SPOT:BTCUSDT', symbol: 'BTCUSDT', timeframe: '1m' })).toEqual([]);
+      expect(await coindcx.fetchCandles({ instrumentId: 'COINDCX_SPOT:BTCUSDT', symbol: 'BTCUSDT', timeframe: '1m' })).toEqual([]);
+      expect(await exness.fetchCandles({ instrumentId: 'EXNESS:FOREX:EURUSD', symbol: 'EURUSD', timeframe: '1m' })).toEqual([]);
+      expect(await fyers.fetchInstruments()).toEqual([]);
+      expect((await optionsSvc.getOptionChain({ underlying: 'NIFTY', provider: 'NSE' })).status).toBe('UNAVAILABLE');
+      expect((await optionsSvc.getOptionChain({ underlying: 'BTC', provider: 'COINDCX' })).status).toBe('UNAVAILABLE');
+      expect(await liveQuotes.getBatchQuotes(['BTCUSDT', 'EURUSD', 'NIFTY50'])).toEqual({});
+      expect(await wideBook.getWideBook({ instrumentId: 'BINANCE_SPOT:BTCUSDT', symbol: 'BTCUSDT' })).toBeNull();
+      expect((await nseScanner.getNseMovers({ universe: 'NIFTY' })).status).toBe('UNAVAILABLE');
+      expect(await fetchElectronEconomicNews()).toEqual([]);
+
+      // WebSocket engines MUST NOT open any sockets when hasValidCredentials() returns false
+      const bnWs = new BinanceWsStreamEngine({
+        webSocketCtor: TrackingWs,
+        hasValidCredentials: () => false,
+        callbacks: {
+          onCandleUpdate: () => {},
+          onTradeUpdate: () => {},
+          onOrderBookUpdate: () => {},
+          onOrderBookResyncNeeded: () => {},
+        },
+      });
+      bnWs.syncLeases([
+        {
+          instrumentId: 'BINANCE_SPOT:BTCUSDT',
+          symbol: 'BTCUSDT',
+          productType: 'SPOT',
+          timeframe: '1m',
+          includeTrades: true,
+          includeOrderBook: true,
+        },
+      ]);
+
+      const cdxWs = new CoinDcxWsStreamEngine({
+        webSocketCtor: TrackingWs,
+        hasValidCredentials: () => false,
+        callbacks: {
+          onCandleUpdate: () => {},
+          onTradeUpdate: () => {},
+          onOrderBookUpdate: () => {},
+        },
+      });
+      cdxWs.syncLeases([
+        {
+          instrumentId: 'COINDCX_SPOT:BTCUSDT',
+          symbol: 'BTCUSDT',
+          productType: 'SPOT',
+          providerPair: 'B-BTC_USDT',
+          timeframe: '1m',
+          includeTrades: true,
+          includeOrderBook: true,
+        },
+      ]);
+
+      expect(TrackingWs.openedUrls).toHaveLength(0);
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      bnWs.stop();
+      cdxWs.stop();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('Frontend / Web / Mobile: policy, WebBridge, Mobile feed, and CSP headers enforce zero unauthenticated feeds', async () => {
+    // 1. Policy classification & default locked state
+    expect(hasAnyConnectedDataBroker()).toBe(false);
+    expect(classifyMarketFeedFamily('NSE_OPT:RELIANCE:29DEC2026:1400:CE', 'RELIANCE', 'NSE')).toBe('INDIAN');
+    expect(classifyMarketFeedFamily('EXNESS:FOREX:EURUSD', 'EURUSD', 'EXNESS_API')).toBe('FOREX');
+    expect(classifyMarketFeedFamily('COINDCX_FUTURES:BTCUSDT', 'BTCUSDT', 'COINDCX')).toBe('COINDCX');
+    expect(isInstrumentAuthorizedForData('BINANCE_SPOT:BTCUSDT', 'BTCUSDT', 'BINANCE')).toBe(false);
+
+    // 2. WebBridge, Mobile feed, and WideBook make 0 network / WebSocket calls when disconnected
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 200 }));
+    const origWs = globalThis.WebSocket;
+    (globalThis as unknown as { WebSocket: unknown }).WebSocket = TrackingWs;
+    try {
+      const bridge = createWebBridge();
+      const webCandles = await bridge.candles.get({
+        instrumentId: 'BINANCE:SPOT:BTCUSDT',
+        symbol: 'BTCUSDT',
+        timeframe: '15m',
+        limit: 50,
+      });
+      expect(webCandles.candles).toHaveLength(0);
+      expect(await fetchMultiVenueWideBook({ instrumentId: 'BINANCE_SPOT:BTCUSDT', symbol: 'BTCUSDT', allowInTest: true })).toBeNull();
+
+      const btc = MOBILE_DEFAULT_SYMBOLS[0];
+      expect((await fetchMobileOhlcCandles(btc, '15m', 'https://api.test', 50, fetchSpy as unknown as typeof fetch)).candles).toEqual([]);
+      expect(await fetchWatchlistLiveQuotes([btc], 'https://api.test', fetchSpy as unknown as typeof fetch)).toEqual({});
+      const unsub = subscribeMobileLiveCandle(btc, '15m', 'https://api.test', () => null, () => {});
+      unsub();
+
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(TrackingWs.openedUrls).toHaveLength(0);
+    } finally {
+      (globalThis as unknown as { WebSocket: unknown }).WebSocket = origWs;
+    }
+
+    // 3. CSP headers in Electron & Web exclude retired unauthenticated public scraper domains
+    const electronSec = fs.readFileSync(path.resolve(process.cwd(), 'electron/security.ts'), 'utf8');
+    expect(electronSec).not.toContain('data-stream.binance.vision');
+    expect(electronSec).not.toContain('fstream.binance.com');
+    expect(electronSec).not.toContain('stream.binance.com');
+
+    const webHeaders = fs.readFileSync(path.resolve(process.cwd(), 'public/_headers'), 'utf8');
+    expect(webHeaders).not.toContain('data-api.binance.vision');
+    expect(webHeaders).not.toContain('data-stream.binance.vision');
+    expect(webHeaders).not.toContain('forex-data-feed.swissquote.com');
+    expect(webHeaders).not.toContain('api.exchange.coinbase.com');
+    expect(webHeaders).not.toContain('api.kraken.com');
+    expect(webHeaders).not.toContain('www.okx.com');
+    expect(webHeaders).not.toContain('api-pub.bitfinex.com');
+    expect(webHeaders).not.toContain('public.coindcx.com');
+  });
+});

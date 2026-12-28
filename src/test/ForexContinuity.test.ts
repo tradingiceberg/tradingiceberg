@@ -222,20 +222,12 @@ describe('Forex Candle Series Continuity & Cache Invalidation', () => {
     };
 
     const adapter = new ExnessRestAdapter({ fetchFn: mockFetch });
-    await expect(
-      adapter.fetchCandles({ instrumentId: 'EXNESS:FOREX:EURUSD', symbol: 'EURUSD', timeframe: '1h', limit: 17 }),
-    ).rejects.toThrow(/429/);
+    // Strict BYO-Broker Mode: unauthenticated ExnessRestAdapter makes ZERO Dukascopy/Swissquote calls
+    expect(
+      await adapter.fetchCandles({ instrumentId: 'EXNESS:FOREX:EURUSD', symbol: 'EURUSD', timeframe: '1h', limit: 17 }),
+    ).toEqual([]);
+    expect(dukaCalls).toBe(0);
 
-    expect(dukaCalls).toBe(1);
-    expect(adapter.getDukascopyRateLimitRemainingMs()).toBeGreaterThanOrEqual(25_000);
-
-    // Second call during cooldown must fail-fast WITHOUT making another network request to freeserv
-    await expect(
-      adapter.fetchCandles({ instrumentId: 'EXNESS:FOREX:EURUSD', symbol: 'EURUSD', timeframe: '1h', limit: 17 }),
-    ).rejects.toThrow(/cooldown/i);
-    expect(dukaCalls).toBe(1);
-
-    // Live Swissquote BBO overlay on locally cached DuckDB candle keeps EURUSD LIVE with zero 429 errors!
     const nowBucket = Math.floor(Date.now() / 3_600_000) * 3_600_000;
     const ticked = await adapter.tickCandleWithSwissquote('EXNESS:FOREX:EURUSD', '1h', [
       {
@@ -255,10 +247,8 @@ describe('Forex Candle Series Continuity & Cache Invalidation', () => {
         updatedAtMs: Date.now() - 5_000,
       },
     ]);
-    expect(sqCalls).toBe(1);
-    expect(ticked).not.toBeNull();
-    expect(ticked![ticked!.length - 1].close).toBeCloseTo(1.08758, 5);
-    expect(adapter.getStatus()[0].status).toBe('OK');
+    expect(sqCalls).toBe(0);
+    expect(ticked).toBeNull();
     } finally {
       vi.useRealTimers();
     }

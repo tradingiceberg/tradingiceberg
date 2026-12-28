@@ -211,7 +211,7 @@ describe('Allrounder-Style Separate Bottom Panel, Live Trading Desk & Trading Jo
     fireEvent.click(screen.getByTestId('broker-login-coindcx-btn'));
     expect(screen.getByTestId('trading-broker-login-modal')).toBeInTheDocument();
     expect(screen.getByTestId('trading-vault-isolation-badge')).toHaveTextContent(
-      'Separate from Chart Data API',
+      'Data + Live Trading · Encrypted Vault',
     );
     fireEvent.click(screen.getByTestId('broker-verify-connect-btn'));
     expect(useAppStore.getState().connectedTradingAccount).toBe('COINDCX');

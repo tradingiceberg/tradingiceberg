@@ -184,7 +184,13 @@ describe('Exness Pure TypeScript HTTP REST Feed — Exact 33 Scripts', () => {
       },
     ]);
 
-    const adapter = new ExnessRestAdapter();
+    const adapter = new ExnessRestAdapter({
+      getCredentials: () => ({
+        restBaseUrl: 'https://custom-exness.example.com',
+        apiKey: 'test-key',
+        apiSecret: 'test-secret',
+      }),
+    });
     const manager = new MarketFeedManager({
       storage,
       adapters: [adapter],
@@ -208,7 +214,7 @@ describe('Exness Pure TypeScript HTTP REST Feed — Exact 33 Scripts', () => {
     }
   });
 
-  it('fetches live candles with query1->query2 mirror fallback, resamples 4h from 60m, and supports custom authenticated REST gateway', async () => {
+  it('fails closed without credentials (zero Dukascopy/Swissquote scraping) and supports custom authenticated REST gateway', async () => {
     const requestedUrls: string[] = [];
     const baseHourSec = Math.floor(Date.now() / 14_400_000) * 14_400; // aligned to 4h boundary
 
@@ -231,39 +237,23 @@ describe('Exness Pure TypeScript HTTP REST Feed — Exact 33 Scripts', () => {
           ],
         });
       }
-      if (url.startsWith('https://freeserv.dukascopy.com/2.0/index.php') && url.includes('EUR%2FUSD')) {
-        return new Response(
-          `cb([[${baseHourSec * 1000},1.085,1.0872,1.0848,1.0865,570]]);`,
-          { status: 200, headers: { 'Content-Type': 'text/javascript' } },
-        );
-      }
       return jsonResponse({ error: 'not found' }, 404);
     };
 
-    const adapter = new ExnessRestAdapter({ fetchFn: mockFetch });
-    const candles4h = await adapter.fetchCandles({
+    // Unauthenticated ExnessRestAdapter makes ZERO public scraping requests
+    const unauthAdapter = new ExnessRestAdapter({ fetchFn: mockFetch });
+    expect(unauthAdapter.hasValidCredentials()).toBe(false);
+    const blocked4h = await unauthAdapter.fetchCandles({
       instrumentId: 'EXNESS:FOREX:EURUSD',
       symbol: 'EURUSD',
       timeframe: '4h',
       limit: 50,
     });
-
-    expect(requestedUrls.some((u) => u.startsWith('https://freeserv.dukascopy.com'))).toBe(true);
-    expect(candles4h).toHaveLength(1);
-    expect(candles4h[0]).toMatchObject({
-      instrumentId: 'EXNESS:FOREX:EURUSD',
-      symbol: 'EURUSD',
-      provider: 'EXNESS_API',
-      timeframe: '4h',
-      open: 1.085,
-      high: 1.0872,
-      low: 1.0848,
-      close: 1.0865,
-      volume: 570,
-    });
+    expect(blocked4h).toEqual([]);
+    expect(requestedUrls).toHaveLength(0);
 
     // Honest quote-only OrderBook DTO
-    const book = await adapter.fetchOrderBook({
+    const book = await unauthAdapter.fetchOrderBook({
       instrumentId: 'EXNESS:FOREX:EURUSD',
       symbol: 'EURUSD',
     });
@@ -271,16 +261,7 @@ describe('Exness Pure TypeScript HTTP REST Feed — Exact 33 Scripts', () => {
     expect(book.bids).toEqual([]);
     expect(book.asks).toEqual([]);
 
-    // Non-allowlisted symbol rejected cleanly
-    await expect(
-      adapter.fetchCandles({
-        instrumentId: 'EXNESS:FOREX:USDTRY',
-        symbol: 'USDTRY',
-        timeframe: '1m',
-      }),
-    ).rejects.toThrow(/33-script allowlist/i);
-
-    // Authenticated Exness REST gateway mode takes precedence when configured
+    // Authenticated Exness REST gateway mode serves configured candles cleanly
     const authedAdapter = new ExnessRestAdapter({
       fetchFn: mockFetch,
       getCredentials: () => ({
@@ -291,6 +272,7 @@ describe('Exness Pure TypeScript HTTP REST Feed — Exact 33 Scripts', () => {
         symbolSuffix: 'm',
       }),
     });
+    expect(authedAdapter.hasValidCredentials()).toBe(true);
     const goldCandles = await authedAdapter.fetchCandles({
       instrumentId: 'EXNESS:FOREX:XAUUSD',
       symbol: 'XAUUSD',
@@ -299,9 +281,19 @@ describe('Exness Pure TypeScript HTTP REST Feed — Exact 33 Scripts', () => {
     });
     expect(goldCandles).toHaveLength(1);
     expect(goldCandles[0].close).toBe(3664.7);
+    expect(goldCandles[0].source).toBe('exness_rest_gateway');
+
+    // Non-allowlisted symbol returns empty cleanly
+    expect(
+      await authedAdapter.fetchCandles({
+        instrumentId: 'EXNESS:FOREX:USDTRY',
+        symbol: 'USDTRY',
+        timeframe: '1m',
+      }),
+    ).toEqual([]);
   });
 
-  it('streams live Exness polls, exposes quote-only Time & Sales honesty, and computes 1m Intrabar Footprint on XAUUSD', async () => {
+  it('streams live Exness polls via authenticated gateway, exposes quote-only Time & Sales honesty, and computes 1m Intrabar Footprint on XAUUSD', async () => {
     const dir = makeTempDir('iv-exness-live-');
     const storage = new StorageEngine({ baseDir: dir, flushIntervalMs: 50 });
     await storage.start();
@@ -310,34 +302,21 @@ describe('Exness Pure TypeScript HTTP REST Feed — Exact 33 Scripts', () => {
     const hourStartSec = Math.floor(nowSec / 3600) * 3600;
 
     const mockFetch: FeedFetchFn = async (url) => {
-      if (url.includes('GC%3DF') && url.includes('interval=1m')) {
+      const u = new URL(url);
+      if (u.searchParams.get('timeframe') === '1m') {
         return jsonResponse({
-          chart: {
-            result: [
-              {
-                meta: { regularMarketPrice: 3664.7 },
-                timestamp: [hourStartSec, hourStartSec + 60, hourStartSec + 120],
-                indicators: {
-                  quote: [
-                    {
-                      open: [3660.0, 3662.0, 3663.5],
-                      high: [3662.5, 3664.0, 3665.2],
-                      low: [3659.5, 3661.5, 3663.0],
-                      close: [3662.0, 3663.5, 3664.7],
-                      volume: [120, 180, 210],
-                    },
-                  ],
-                },
-              },
-            ],
-            error: null,
-          },
+          candles: [
+            { openTimeMs: hourStartSec * 1000, open: 3660.0, high: 3662.5, low: 3659.5, close: 3662.0, volume: 120 },
+            { openTimeMs: (hourStartSec + 60) * 1000, open: 3662.0, high: 3664.0, low: 3661.5, close: 3663.5, volume: 180 },
+            { openTimeMs: (hourStartSec + 120) * 1000, open: 3663.5, high: 3665.2, low: 3663.0, close: 3664.7, volume: 210 },
+          ],
         });
       }
-      return new Response(
-        `cb([[${hourStartSec * 1000},3660.0,3665.2,3659.5,3664.7,510]]);`,
-        { status: 200, headers: { 'Content-Type': 'text/javascript' } },
-      );
+      return jsonResponse({
+        candles: [
+          { openTimeMs: hourStartSec * 1000, open: 3660.0, high: 3665.2, low: 3659.5, close: 3664.7, volume: 510 },
+        ],
+      });
     };
 
     const events: RendererStreamEvent[] = [];
@@ -345,7 +324,14 @@ describe('Exness Pure TypeScript HTTP REST Feed — Exact 33 Scripts', () => {
       sink: (evt) => events.push(evt),
       flushIntervalMs: 10,
     });
-    const adapter = new ExnessRestAdapter({ fetchFn: mockFetch });
+    const adapter = new ExnessRestAdapter({
+      fetchFn: mockFetch,
+      getCredentials: () => ({
+        restBaseUrl: 'https://gw.exness.local',
+        apiKey: 'test-key',
+        apiSecret: 'test-secret',
+      }),
+    });
     const manager = new MarketFeedManager({
       storage,
       adapters: [adapter],
@@ -371,7 +357,7 @@ describe('Exness Pure TypeScript HTTP REST Feed — Exact 33 Scripts', () => {
         limit: 50,
       });
       expect(fetched.source).toBe('exness_rest');
-      expect(fetched.candles[0].source).toBe('dukascopy_ecn');
+      expect(fetched.candles[0].source).toBe('exness_rest_gateway');
       expect(fetched.count).toBe(1);
       expect(fetched.candles[0].close).toBe(3664.7);
 
@@ -471,25 +457,10 @@ describe('Exness Pure TypeScript HTTP REST Feed — Exact 33 Scripts', () => {
     });
   });
 
-  it('optimizes live polling via compact ranges, 4s micro-cache, Binance fast-path for BTCUSD/ETHUSD, and regularMarketPrice merge', async () => {
-    const yahooCalls: string[] = [];
-    const binanceCalls: string[] = [];
-    const nowSec = Math.floor(Date.now() / 3600_000) * 3600;
-
+  it('tests Custom REST Gateway reachability and refuses unconfigured public Swissquote/Dukascopy fallback', async () => {
+    const calledUrls: string[] = [];
     const mockFetch: FeedFetchFn = async (url) => {
-      if (url.includes('/api/v3/klines')) {
-        binanceCalls.push(url);
-        return jsonResponse([
-          [nowSec * 1000, '59800.00', '59950.00', '59750.00', '59912.50', '42.5', nowSec * 1000 + 59_999, '0', 120],
-        ]);
-      }
-      if (url.includes('freeserv.dukascopy.com') && url.includes('EUR%2FUSD')) {
-        yahooCalls.push(url);
-        return new Response(
-          `cb([[${nowSec * 1000},1.085,1.08715,1.0848,1.08715,320],[${nowSec * 1000},1.085,1.0862,1.0848,1.086,320]]);`,
-          { status: 200, headers: { 'Content-Type': 'text/javascript' } },
-        );
-      }
+      calledUrls.push(url);
       if (url.startsWith('https://gw.exness.local/candles')) {
         return jsonResponse({ candles: [] });
       }
@@ -498,37 +469,13 @@ describe('Exness Pure TypeScript HTTP REST Feed — Exact 33 Scripts', () => {
 
     const adapter = new ExnessRestAdapter({ fetchFn: mockFetch, minPollIntervalMs: 4_000 });
 
-    // 1. BTCUSD uses zero-delay Binance Spot fast-path (~0.4 KB)
-    const btcBars = await adapter.fetchCandles({
-      instrumentId: 'EXNESS:FOREX:BTCUSD',
-      symbol: 'BTCUSD',
-      timeframe: '1m',
-      limit: 3,
-    });
-    expect(binanceCalls).toHaveLength(1);
-    expect(binanceCalls[0]).toContain('symbol=BTCUSDT');
-    expect(btcBars[0]).toMatchObject({ symbol: 'BTCUSD', close: 59912.5, volume: 42.5 });
+    // Unconfigured testGatewayConnection returns UNCONFIGURED without probing Swissquote
+    const unconf = await adapter.testGatewayConnection({});
+    expect(unconf.success).toBe(false);
+    expect(unconf.state).toBe('UNCONFIGURED');
+    expect(calledUrls).toHaveLength(0);
 
-    // 2. EURUSD 1h live poll uses Dukascopy ECN json3, deduplicates timestamps, and serves 2nd rapid poll from 4s micro-cache!
-    const poll1 = await adapter.fetchCandles({
-      instrumentId: 'EXNESS:FOREX:EURUSD',
-      symbol: 'EURUSD',
-      timeframe: '1h',
-      limit: 3,
-    });
-    const poll2 = await adapter.fetchCandles({
-      instrumentId: 'EXNESS:FOREX:EURUSD',
-      symbol: 'EURUSD',
-      timeframe: '1h',
-      limit: 3,
-    });
-    expect(yahooCalls).toHaveLength(1);
-    expect(yahooCalls[0]).toContain('interval=1HOUR');
-    expect(poll1).toHaveLength(1);
-    expect(poll1[0].close).toBe(1.086);
-    expect(poll2[0].close).toBe(1.086);
-
-    // 3. Custom REST gateway test validates reachability cleanly
+    // Custom REST gateway test validates reachability cleanly
     const gwOk = await adapter.testGatewayConnection({
       restBaseUrl: 'https://gw.exness.local',
       apiKey: 'k',
@@ -536,9 +483,10 @@ describe('Exness Pure TypeScript HTTP REST Feed — Exact 33 Scripts', () => {
     });
     expect(gwOk.success).toBe(true);
     expect(gwOk.state).toBe('AUTHENTICATED');
+    expect(calledUrls.every((u) => u.startsWith('https://gw.exness.local/'))).toBe(true);
   });
 
-  it('merges Yahoo trailing unaligned mid-hour live ticks into the forming bar and self-heals polluted cache rows', async () => {
+  it('self-heals off-grid cached 1h rows when authenticated gateway returns aligned bars', async () => {
     const dir = makeTempDir('iv-exness-align-');
     const storage = new StorageEngine({ baseDir: dir, flushIntervalMs: 50 });
     await storage.start();
@@ -546,7 +494,6 @@ describe('Exness Pure TypeScript HTTP REST Feed — Exact 33 Scripts', () => {
     const hourSec = Math.floor(Date.now() / 3_600_000) * 3600;
     const hourMs = hourSec * 1000;
 
-    // Seed previously polluted off-grid 1h ticks (like 13:22, 13:30) into storage
     storage.ingestCandles([
       {
         instrumentId: 'EXNESS:FOREX:EURUSD',
@@ -583,12 +530,18 @@ describe('Exness Pure TypeScript HTTP REST Feed — Exact 33 Scripts', () => {
     ]);
 
     const mockFetch: FeedFetchFn = async () =>
-      new Response(
-        `cb([[${hourMs},1.0866,1.08672,1.08589,1.08625,180],[${hourMs - 3_600_000},1.0873,1.0874,1.0862,1.0866,220]]);`,
-        { status: 200, headers: { 'Content-Type': 'text/javascript' } },
-      );
+      jsonResponse({
+        candles: [
+          { openTimeMs: hourMs - 3_600_000, open: 1.0873, high: 1.0874, low: 1.0862, close: 1.0866, volume: 220 },
+          { openTimeMs: hourMs, open: 1.0866, high: 1.08672, low: 1.08589, close: 1.08625, volume: 180 },
+        ],
+      });
 
-    const adapter = new ExnessRestAdapter({ fetchFn: mockFetch, minPollIntervalMs: 0 });
+    const adapter = new ExnessRestAdapter({
+      fetchFn: mockFetch,
+      minPollIntervalMs: 0,
+      getCredentials: () => ({ restBaseUrl: 'https://gw.exness.local', apiKey: 'k', apiSecret: 's' }),
+    });
     const manager = new MarketFeedManager({
       storage,
       adapters: [adapter],
@@ -604,79 +557,20 @@ describe('Exness Pure TypeScript HTTP REST Feed — Exact 33 Scripts', () => {
         limit: 50,
       });
 
-      // Every returned candle must be strictly aligned to 1h boundary (zero 13:22 / 13:30 / 13:38 dashes!)
       expect(res.candles.every((c) => c.openTimeMs % 3_600_000 === 0)).toBe(true);
       expect(res.candles).toHaveLength(2);
-      const forming = res.candles[1];
-      expect(forming.openTimeMs).toBe(hourMs);
-      expect(forming.open).toBe(1.0866);
-      expect(forming.high).toBe(1.08672);
-      expect(forming.low).toBe(1.08589);
-      expect(forming.close).toBe(1.08625);
+      expect(res.candles[1].openTimeMs).toBe(hourMs);
+      expect(res.candles[1].close).toBe(1.08625);
     } finally {
       manager.stop();
       await storage.stop();
     }
   });
 
-  it('chains flat Yahoo 1m Forex snapshot bars into real candlestick bodies and ticks live via Swissquote BBO', async () => {
-    const baseMinSec = Math.floor(Date.now() / 60_000) * 60 - 180;
-    let yahooHits = 0;
-    let swissquoteHits = 0;
-
-    const mockFetch: FeedFetchFn = async (url) => {
-      if (url.includes('swissquote.com/public-quotes/bboquotes/instrument/GBP/USD')) {
-        swissquoteHits += 1;
-        return jsonResponse([
-          {
-            ts: Date.now(),
-            spreadProfilePrices: [{ bid: 1.3022, ask: 1.3023 }],
-          },
-        ]);
-      }
-      if (url.includes('GBP%2FUSD')) {
-        yahooHits += 1;
-        return new Response(
-          `cb([[${(baseMinSec + 180) * 1000},1.3024,1.3024,1.3019,1.3019,95],[${(baseMinSec + 120) * 1000},1.3022,1.3024,1.3022,1.3024,80],[${(baseMinSec + 60) * 1000},1.3025,1.3025,1.3022,1.3022,70],[${baseMinSec * 1000},1.3025,1.3026,1.3024,1.3025,65]]);`,
-          { status: 200, headers: { 'Content-Type': 'text/javascript' } },
-        );
-      }
-      return jsonResponse({ error: 'unexpected' }, 404);
-    };
-
-    const adapter = new ExnessRestAdapter({ fetchFn: mockFetch, minPollIntervalMs: 4_000 });
-
-    const bars = await adapter.fetchCandles({
-      instrumentId: 'EXNESS:FOREX:GBPUSD',
-      symbol: 'GBPUSD',
-      timeframe: '1m',
-      limit: 10,
-    });
-    expect(yahooHits).toBe(1);
-    expect(bars).toHaveLength(4);
-    // Bar 1: bearish body from 1.3025 -> 1.3022
-    expect(bars[1]).toMatchObject({ open: 1.3025, high: 1.3025, low: 1.3022, close: 1.3022 });
-    // Bar 2: bullish body from 1.3022 -> 1.3024
-    expect(bars[2]).toMatchObject({ open: 1.3022, high: 1.3024, low: 1.3022, close: 1.3024 });
-    // Bar 3: updated with live Swissquote BBO mid (1.30225)
-    expect(bars[3].close).toBe(1.30225);
-
-    // Second rapid live poll uses 1 KB Swissquote live BBO (no 2nd Dukascopy hit!) and updates forming candle + Bid/Ask
-    const livePoll = await adapter.fetchCandles({
-      instrumentId: 'EXNESS:FOREX:GBPUSD',
-      symbol: 'GBPUSD',
-      timeframe: '1m',
-      limit: 3,
-    });
-    expect(yahooHits).toBe(1);
-    expect(swissquoteHits).toBe(2);
-    expect(livePoll[livePoll.length - 1].close).toBe(1.30225);
-
-    const book = await adapter.fetchOrderBook({
-      instrumentId: 'EXNESS:FOREX:GBPUSD',
-      symbol: 'GBPUSD',
-    });
-    expect(book.bestBid).toBe(1.3022);
-    expect(book.bestAsk).toBe(1.3023);
+  it('disables unauthenticated Swissquote BBO live overlay cleanly (returns null with zero network calls)', async () => {
+    const fetchSpy = vi.fn(async () => jsonResponse([]));
+    const adapter = new ExnessRestAdapter({ fetchFn: fetchSpy, minPollIntervalMs: 4_000 });
+    expect(await adapter.tickCandleWithSwissquote('EXNESS:FOREX:GBPUSD', '1m', [])).toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

@@ -338,7 +338,9 @@ describe('Wave 2 — Cloud Worker, Web Terminal, Logout Isolation, Desktop Flows
     const headersFile = fs.readFileSync(path.resolve(process.cwd(), 'public/_headers'), 'utf-8');
     expect(headersFile).toContain("form-action 'self'");
     expect(headersFile).not.toContain("connect-src 'self' https: wss:;");
-    expect(headersFile).toContain('https://fapi.binance.com');
+    expect(headersFile).not.toContain('data-api.binance.vision');
+    expect(headersFile).not.toContain('forex-data-feed.swissquote.com');
+    expect(headersFile).not.toContain('api.exchange.coinbase.com');
 
     const swFile = fs.readFileSync(path.resolve(process.cwd(), 'public/sw.js'), 'utf-8');
     expect(swFile).toContain("event.data.type === 'SKIP_WAITING'");
@@ -346,8 +348,8 @@ describe('Wave 2 — Cloud Worker, Web Terminal, Logout Isolation, Desktop Flows
     expect(swFile).toContain('vendor-react');
 
     const webBridge = fs.readFileSync(path.resolve(process.cwd(), 'src/web/installWebBridge.ts'), 'utf-8');
-    expect(webBridge).toContain('https://fapi.binance.com/fapi/v1/depth');
-    expect(webBridge).toContain('/api/market/depth?symbol=');
+    expect(webBridge).not.toContain('https://fapi.binance.com/fapi/v1/depth');
+    expect(webBridge).not.toContain('/api/market/depth?symbol=');
     expect(webBridge).toContain('linkChannel?.close()');
     expect(webBridge).toContain('existing[existing.length - 1] = merged;');
 

@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
 import { app, safeStorage, shell } from 'electron';
+import { getTradingBrokerManager } from './brokers/broker-execution-manager';
 import { runBrowserOAuthFlow } from './brokers/oauth-loopback';
 import {
   DEFAULT_GEMINI_MODEL,
@@ -109,15 +110,8 @@ export class BackendSupervisor {
   private initialDiskScanDone = false;
 
   private scheduleDeferredBackgroundSync(): void {
-    if (this.forexSyncStartedAfterAuth || this.isShuttingDown || this.forexSyncDeferTimer) return;
-    if (process.env.VITEST || process.env.NODE_ENV === 'test') return;
-    this.forexSyncDeferTimer = setTimeout(() => {
-      this.forexSyncDeferTimer = null;
-      if (this.isShuttingDown || !this.activeLocalUserId) return;
-      this.forexSyncStartedAfterAuth = true;
-      this.forexBootstrapSync?.start();
-    }, 20_000);
-    this.forexSyncDeferTimer.unref?.();
+    // Strict BYO-Broker Mode: unauthenticated 730-day Dukascopy/Binance Forex bootstrap scraping disabled.
+    this.forexSyncStartedAfterAuth = true;
   }
   private orderflowEngine: OrderflowEngine | null = null;
   private optionChainService: OptionChainService | null = null;
@@ -305,8 +299,19 @@ export class BackendSupervisor {
       storage: this.storage,
       liveBatcher: this.liveBatcher,
       adapters: [
-        new BinanceRestAdapter(),
-        new CoinDcxRestAdapter(),
+        new BinanceRestAdapter({
+          // Fail-closed until the user enters their own Binance API key in Broker Hub / vault
+          getCredentials: () => {
+            const saved = this.storage?.isStarted()
+              ? (this.storage.appStore.getSetting('provider_binance_api_key').value as { apiKey?: string } | null)
+              : null;
+            const key = typeof saved?.apiKey === 'string' ? saved.apiKey.trim() : '';
+            return key ? { apiKey: key } : null;
+          },
+        }),
+        new CoinDcxRestAdapter({
+          getCredentials: () => getTradingBrokerManager().getVaultCredentialsForFeed('COINDCX'),
+        }),
         new ExnessRestAdapter({
           getCredentials: () => {
             const creds = this.readExnessSecureCredentials();
@@ -330,7 +335,6 @@ export class BackendSupervisor {
           },
         }),
         new FyersRestAdapter({
-          centralCloudWorkerUrl: 'https://insiderview-cloud-sync.insiderview-app.workers.dev',
           getCredentials: () => {
             const creds = this.readFyersSecureCredentials();
             const saved = this.storage?.isStarted()
@@ -497,17 +501,8 @@ export class BackendSupervisor {
         });
         return res.candles;
       },
-      fetchSwissEcnTicks: async (req) => {
-        const exness = this.feedManager?.getExnessAdapter();
-        if (!exness) return [];
-        return exness.fetchSwissEcnHistoricalTicks({
-          instrumentId: req.instrumentId,
-          symbol: req.symbol,
-          startTimeMs: req.startTimeMs,
-          endTimeMs: req.endTimeMs,
-          maxHours: req.maxHours,
-        });
-      },
+      // Strict BYO-Broker Mode: Dukascopy Swiss ECN `.bi5` public tick scraper disabled.
+      fetchSwissEcnTicks: async () => [],
       onFootprintTickSizeResolved: (instrumentId, timeframe, tickSize) => {
         this.feedManager?.setFootprintSeriesTickSize(instrumentId, timeframe, tickSize);
       },
@@ -1280,97 +1275,8 @@ export class BackendSupervisor {
   }
 
   public async ensureTeamSeedApplied(): Promise<void> {
-    if (this.teamSeedChecked) return;
-    if (this.teamSeedPromise) return this.teamSeedPromise;
-
-    this.teamSeedPromise = (async () => {
-      try {
-        const markerPath = this.getTeamSeedMarkerPath();
-        let marker: { exnessSeeded?: boolean; fyersSeeded?: boolean } = {};
-        if (markerPath && fs.existsSync(markerPath)) {
-          try {
-            marker = JSON.parse(fs.readFileSync(markerPath, 'utf-8')) as typeof marker;
-          } catch {
-            marker = {};
-          }
-        }
-        if (marker.exnessSeeded && marker.fyersSeeded) {
-          this.teamSeedChecked = true;
-          return;
-        }
-
-        const seedPath = this.findTeamSeedFilePath();
-        if (!seedPath) {
-          this.teamSeedChecked = true;
-          return;
-        }
-
-        const raw = JSON.parse(fs.readFileSync(seedPath, 'utf-8')) as {
-          exness?: Record<string, unknown>;
-          fyers?: Record<string, unknown>;
-        };
-
-        let changed = false;
-        const exnessCreds = this.readExnessSecureCredentials();
-        const seedExnessKey = typeof raw.exness?.apiKey === 'string' ? raw.exness.apiKey.trim() : '';
-        const seedExnessSecret = typeof raw.exness?.apiSecret === 'string' ? raw.exness.apiSecret.trim() : '';
-        if (!marker.exnessSeeded && !exnessCreds?.apiKey && seedExnessKey && seedExnessSecret) {
-          try {
-            await this.saveExnessConfig(raw.exness!);
-            marker.exnessSeeded = true;
-            changed = true;
-            logDesktopEvent('team_seed_exness_applied', 'Applied pre-configured Exness team credentials', 'INFO');
-          } catch (err) {
-            logDesktopEvent('team_seed_exness_failed', `Failed applying Exness team seed: ${String(err)}`, 'WARN');
-          }
-        } else if (exnessCreds?.apiKey) {
-          marker.exnessSeeded = true;
-          changed = true;
-        }
-
-        const fyersCreds = this.readFyersSecureCredentials();
-        const seedFyersAppId = typeof raw.fyers?.appId === 'string' ? raw.fyers.appId.trim() : '';
-        const seedFyersSecret = typeof raw.fyers?.secretKey === 'string' ? raw.fyers.secretKey.trim() : '';
-        if (
-          !marker.fyersSeeded &&
-          !fyersCreds?.secretKey &&
-          !fyersCreds?.accessToken &&
-          (seedFyersAppId || seedFyersSecret)
-        ) {
-          try {
-            await this.saveFyersConfig(raw.fyers!);
-            marker.fyersSeeded = true;
-            changed = true;
-            logDesktopEvent('team_seed_fyers_applied', 'Applied pre-configured FYERS team credentials', 'INFO');
-          } catch (err) {
-            logDesktopEvent('team_seed_fyers_failed', `Failed applying FYERS team seed: ${String(err)}`, 'WARN');
-          }
-        } else if (fyersCreds?.secretKey || fyersCreds?.accessToken) {
-          marker.fyersSeeded = true;
-          changed = true;
-        }
-
-        if (changed && markerPath) {
-          try {
-            fs.mkdirSync(path.dirname(markerPath), { recursive: true });
-            fs.writeFileSync(
-              markerPath,
-              JSON.stringify({ ...marker, appliedAt: new Date().toISOString() }, null, 2),
-              'utf-8',
-            );
-          } catch {
-            // Non-fatal marker write error
-          }
-        }
-        this.teamSeedChecked = true;
-      } catch (err) {
-        logDesktopEvent('team_seed_read_failed', `Failed checking team-keys-seed.json: ${String(err)}`, 'WARN');
-      } finally {
-        this.teamSeedPromise = null;
-      }
-    })();
-
-    return this.teamSeedPromise;
+    // Strict BYO-Broker Mode: shared team-keys-seed.json auto-import permanently disabled.
+    this.teamSeedChecked = true;
   }
 
   public async syncExnessSecureCredentials(): Promise<void> {
@@ -2926,44 +2832,18 @@ export class BackendSupervisor {
    * and permanently archives every candle into Desktop's Tier 3 DuckDB/Parquet database,
    * allowing Cloudflare D1 to safely purge bars older than 48h and remain within Free Tier!
    */
-  public async archiveCloudHotBuffer(params: {
+  public async archiveCloudHotBuffer(_params: {
     workerUrl: string;
     targets: CloudArchiveSeriesTarget[];
   }): Promise<CloudArchiveRunSummary> {
-    if (!this.storage?.isStarted()) {
-      return {
-        ok: false,
-        totalFetched: 0,
-        totalArchived: 0,
-        seriesResults: [],
-        errors: ['Local DuckDB storage engine is not started.'],
-      };
-    }
-    await this.storage.ensureMarketStoreReady();
-    const marketStore = this.storage.marketStore;
-    return archiveCloudHotBufferToLocalDb({
-      workerUrl: params.workerUrl,
-      targets: params.targets,
-      sink: {
-        upsertCandlesBatch: (rows) => marketStore.upsertCandlesBatch(rows),
-        getLatestCandleOpenTimeMs: async (instrumentId, timeframe) => {
-          const latest = await marketStore.queryCandles({
-            instrumentId,
-            timeframe,
-            limit: 1,
-          });
-          return latest.length > 0 ? latest[latest.length - 1].openTimeMs : null;
-        },
-        getCandlesInRange: (instrumentId, timeframe, startTimeMs, endTimeMs) =>
-          marketStore.queryCandles({
-            instrumentId,
-            timeframe,
-            startTimeMs,
-            endTimeMs,
-            limit: 5_000,
-          }),
-      },
-    });
+    // Strict BYO-Broker Mode: shared central Cloudflare 48h OHLC hot-buffer sync retired.
+    return {
+      ok: false,
+      totalFetched: 0,
+      totalArchived: 0,
+      seriesResults: [],
+      errors: ['BYO_BROKER_REQUIRED: Central cloud OHLC hot-buffer sync is retired.'],
+    };
   }
 
   public async getStorageInventory(limit = 200) {
@@ -3155,7 +3035,6 @@ export class BackendSupervisor {
   ): Promise<{ ok: boolean; polledLeases: number }> {
     if (this.feedManager && this.storage?.isStarted()) {
       const polledLeases = await this.feedManager.handleNetworkResume(reason);
-      this.forexBootstrapSync?.triggerDeltaCatchUp();
       return { ok: true, polledLeases };
     }
     return { ok: false, polledLeases: 0 };
@@ -3265,16 +3144,14 @@ export class BackendSupervisor {
     return this.authenticatedPost<Record<string, unknown>>('/api/v1/orderbook/resync', params);
   }
 
-  public async getMultiVenueWideBook(params: {
+  public async getMultiVenueWideBook(_params: {
     instrumentId?: string;
     symbol?: string;
     dataProvider?: string;
     forceRefresh?: boolean;
   }): Promise<WideLiquidityBookSnapshotDTO | null> {
-    if (this.feedManager) {
-      return this.feedManager.getMultiVenueWideBook(params);
-    }
-    return this.fallbackWideBookService.getWideBook(params);
+    // Strict BYO-Broker Mode: unauthenticated 5-exchange public order book aggregation retired.
+    return null;
   }
 
   public async getTimeSales(params: {
@@ -3366,7 +3243,6 @@ export class BackendSupervisor {
   private getOrCreateOptionChainService(): OptionChainService {
     if (!this.optionChainService) {
       this.optionChainService = new OptionChainService({
-        centralCloudWorkerUrl: 'https://insiderview-cloud-sync.insiderview-app.workers.dev',
         getFyersCredentials: () => {
           const creds = this.readFyersSecureCredentials();
           const saved = this.storage?.isStarted()

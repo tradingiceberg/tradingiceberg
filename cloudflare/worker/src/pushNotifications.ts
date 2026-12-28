@@ -11,7 +11,7 @@
  *  - Auto-prunes stale/unregistered FCM device tokens from `push_device_tokens`
  */
 
-import { fetchCloudQuote, type FetchLike } from './marketProxy';
+import type { FetchLike } from './marketProxy';
 import type { WorkerEnv } from './types';
 
 export interface FcmServiceAccount {
@@ -47,8 +47,6 @@ interface CachedAccessToken {
 
 let cachedOAuthToken: CachedAccessToken | null = null;
 const FCM_OAUTH_SCOPE = 'https://www.googleapis.com/auth/firebase.messaging';
-const MAX_BG_ALERT_SYMBOLS_PER_TICK = 20;
-const REPEAT_ALERT_COOLDOWN_MS = 10 * 60_000;
 
 export function parseFcmServiceAccount(raw?: string): FcmServiceAccount | null {
   if (!raw || typeof raw !== 'string') return null;
@@ -396,21 +394,6 @@ export async function sendTestPushToUser(
   );
 }
 
-interface ParsedAlertTarget {
-  userId: string;
-  entityKey: string;
-  payload: Record<string, unknown>;
-  instrumentId: string;
-  provider: string;
-  symbol: string;
-  condition: string;
-  targetPrice: number;
-  triggerMode: 'once' | 'every_time';
-  message: string;
-  lastEvalPrice: number | null;
-  lastTriggeredAtMs: number;
-}
-
 export function parseProviderAndSymbolForAlert(instrumentId: string, fallbackSymbol: string): {
   provider: string;
   symbol: string;
@@ -474,230 +457,16 @@ export function checkBackgroundAlertHit(
 }
 
 /**
- * Evaluates active cloud-synced price alerts for users with registered FCM devices
- * and dispatches background push notifications via FCM HTTP v1.
+ * Legacy shared-quote background evaluator retired under Strict BYO-Broker Mode.
+ * Per-user 24/7 alerts are evaluated strictly via UserAlertEngineDO using each user's
+ * own connected broker credentials (`cloudAlertEngine.ts`).
  */
 export async function evaluateBackgroundAlertsAndPush(
-  env: WorkerEnv,
-  fetchFn: FetchLike = (input, init) => fetch(input, init),
-  nowMs = Date.now(),
+  _env: WorkerEnv,
+  _fetchFn: FetchLike = (input, init) => fetch(input, init),
+  _nowMs = Date.now(),
 ): Promise<{ checkedUsers: number; checkedAlerts: number; triggered: number; pushesSent: number }> {
-  if (!isFcmConfigured(env)) {
-    return { checkedUsers: 0, checkedAlerts: 0, triggered: 0, pushesSent: 0 };
-  }
-
-  let userRows: Array<{ user_id: string }> = [];
-  try {
-    const res = await env.DB.prepare(
-      `SELECT user_id
-         FROM push_device_tokens
-        GROUP BY user_id
-        ORDER BY MAX(updated_at_ms) DESC
-        LIMIT 90`,
-    ).all<{ user_id: string }>();
-    userRows = res.results || [];
-  } catch {
-    return { checkedUsers: 0, checkedAlerts: 0, triggered: 0, pushesSent: 0 };
-  }
-
-  if (userRows.length === 0) {
-    return { checkedUsers: 0, checkedAlerts: 0, triggered: 0, pushesSent: 0 };
-  }
-
-  const userIds = userRows.map((r) => r.user_id).filter(Boolean);
-  if (userIds.length === 0) {
-    return { checkedUsers: 0, checkedAlerts: 0, triggered: 0, pushesSent: 0 };
-  }
-  const placeholders = userIds.map(() => '?').join(', ');
-  let alertRows: Array<{ user_id: string; entity_key: string; payload_json: string }> = [];
-  try {
-    // Filter ACTIVE price alerts in SQL so triggered/disabled/indicator alerts never starve the LIMIT 400 cap
-    const res = await env.DB.prepare(
-      `SELECT user_id, entity_key, payload_json
-         FROM sync_entities
-        WHERE entity_type = 'alert'
-          AND deleted = 0
-          AND UPPER(COALESCE(json_extract(payload_json, '$.status'), 'ACTIVE')) = 'ACTIVE'
-          AND LOWER(COALESCE(json_extract(payload_json, '$.sourceKind'), 'price')) IN ('price', '')
-          AND user_id IN (${placeholders})
-        ORDER BY updated_at_ms DESC
-        LIMIT 400`,
-    )
-      .bind(...userIds)
-      .all<{ user_id: string; entity_key: string; payload_json: string }>();
-    alertRows = res.results || [];
-  } catch {
-    return { checkedUsers: userIds.length, checkedAlerts: 0, triggered: 0, pushesSent: 0 };
-  }
-
-  const activeAlerts: ParsedAlertTarget[] = [];
-  const uniqueQuoteTargets = new Map<string, { provider: string; symbol: string }>();
-
-  for (const row of alertRows) {
-    try {
-      const p = JSON.parse(row.payload_json) as Record<string, unknown>;
-      if (String(p.status || 'ACTIVE').toUpperCase() !== 'ACTIVE') continue;
-      const src = String(p.sourceKind || 'price').toLowerCase();
-      if (src !== 'price' && src !== '') continue;
-      const targetPrice = Number(p.targetPrice);
-      if (!Number.isFinite(targetPrice) || targetPrice <= 0) continue;
-      const instrumentId = String(p.instrumentId || '');
-      const instUpper = instrumentId.trim().toUpperCase();
-      // Skip option contract alerts — underlying spot quotes cannot evaluate option strike premiums
-      if (instUpper.startsWith('OPTION:') || instUpper.includes(':OPTIONS:')) continue;
-      const fallbackSym = String(p.symbol || '');
-      const { provider, symbol } = parseProviderAndSymbolForAlert(instrumentId, fallbackSym);
-      if (!symbol) continue;
-      const quoteKey = `${provider}|${symbol}`;
-      if (!uniqueQuoteTargets.has(quoteKey) && uniqueQuoteTargets.size < MAX_BG_ALERT_SYMBOLS_PER_TICK) {
-        uniqueQuoteTargets.set(quoteKey, { provider, symbol });
-      }
-      if (!uniqueQuoteTargets.has(quoteKey)) continue;
-
-      activeAlerts.push({
-        userId: row.user_id,
-        entityKey: row.entity_key,
-        payload: p,
-        instrumentId: instrumentId || `${provider}:${symbol}`,
-        provider,
-        symbol,
-        condition: String(p.condition || 'crossing_up'),
-        targetPrice,
-        triggerMode: p.triggerMode === 'every_time' ? 'every_time' : 'once',
-        message: typeof p.message === 'string' ? p.message : '',
-        lastEvalPrice:
-          typeof p.lastBgEvalPrice === 'number' && Number.isFinite(p.lastBgEvalPrice)
-            ? p.lastBgEvalPrice
-            : typeof p.lastEvaluatedPrice === 'number' && Number.isFinite(p.lastEvaluatedPrice)
-              ? p.lastEvaluatedPrice
-              : null,
-        lastTriggeredAtMs:
-          typeof p.lastTriggeredAtMs === 'number' && Number.isFinite(p.lastTriggeredAtMs)
-            ? p.lastTriggeredAtMs
-            : typeof p.triggeredAtMs === 'number' && Number.isFinite(p.triggeredAtMs)
-              ? p.triggeredAtMs
-              : 0,
-      });
-    } catch {
-      // Skip malformed alert JSON
-    }
-  }
-
-  if (activeAlerts.length === 0) {
-    return { checkedUsers: userIds.length, checkedAlerts: 0, triggered: 0, pushesSent: 0 };
-  }
-
-  const priceByKey = new Map<string, number>();
-  const targetEntries = Array.from(uniqueQuoteTargets.entries());
-  const QUOTE_BATCH_SIZE = 5;
-  for (let i = 0; i < targetEntries.length; i += QUOTE_BATCH_SIZE) {
-    const batch = targetEntries.slice(i, i + QUOTE_BATCH_SIZE);
-    const settled = await Promise.allSettled(
-      batch.map(async ([key, target]) => {
-        const q = await fetchCloudQuote(target, fetchFn, env);
-        return { key, price: q.price };
-      }),
-    );
-    for (const item of settled) {
-      if (item.status === 'fulfilled' && Number.isFinite(item.value.price) && item.value.price > 0) {
-        priceByKey.set(item.value.key, item.value.price);
-      }
-    }
-  }
-
-  let triggered = 0;
-  let pushesSent = 0;
-  const pendingDbUpdates: ReturnType<WorkerEnv['DB']['prepare']>[] = [];
-
-  for (const al of activeAlerts) {
-    const livePx = priceByKey.get(`${al.provider}|${al.symbol}`);
-    if (livePx === undefined) continue;
-    const prevSide = al.lastEvalPrice === null ? 0 : Math.sign(al.lastEvalPrice - al.targetPrice);
-    const currSide = Math.sign(livePx - al.targetPrice);
-
-    // During `every_time` cooldown, still update baseline if price flips sides so subsequent crossings aren't missed
-    if (al.triggerMode === 'every_time' && nowMs - al.lastTriggeredAtMs < REPEAT_ALERT_COOLDOWN_MS) {
-      if (currSide !== 0 && currSide !== prevSide) {
-        pendingDbUpdates.push(
-          env.DB.prepare(
-            `UPDATE sync_entities
-                SET payload_json = ?
-              WHERE user_id = ? AND entity_type = 'alert' AND entity_key = ? AND deleted = 0`,
-          ).bind(JSON.stringify({ ...al.payload, lastBgEvalPrice: livePx }), al.userId, al.entityKey),
-        );
-      }
-      continue;
-    }
-
-    const hit = checkBackgroundAlertHit(al.condition, livePx, al.targetPrice, al.lastEvalPrice);
-    if (!hit) {
-      if (al.lastEvalPrice === null || (currSide !== 0 && currSide !== prevSide)) {
-        pendingDbUpdates.push(
-          env.DB.prepare(
-            `UPDATE sync_entities
-                SET payload_json = ?
-              WHERE user_id = ? AND entity_type = 'alert' AND entity_key = ? AND deleted = 0`,
-          ).bind(JSON.stringify({ ...al.payload, lastBgEvalPrice: livePx }), al.userId, al.entityKey),
-        );
-      }
-      continue;
-    }
-
-    triggered += 1;
-    const condLabel = al.condition.replace(/_/g, ' ');
-    const pushRes = await sendPushToUserDevices(
-      env,
-      al.userId,
-      {
-        title: `Alert: ${al.symbol} @ ${livePx}`,
-        body: al.message
-          ? `${al.symbol} ${condLabel} ${al.targetPrice} — ${al.message}`
-          : `${al.symbol} ${condLabel} ${al.targetPrice} (Live ${livePx})`,
-        symbol: al.symbol,
-        instrumentId: al.instrumentId,
-        alertId: al.entityKey,
-        kind: 'price_alert',
-      },
-      fetchFn,
-    );
-    pushesSent += pushRes.sent;
-
-    // Only advance status/lastBgEvalPrice when delivery succeeded so transient FCM failures can retry next cron tick!
-    if (pushRes.sent > 0) {
-      const updatedPayload: Record<string, unknown> = {
-        ...al.payload,
-        status: al.triggerMode === 'once' ? 'TRIGGERED' : 'ACTIVE',
-        triggeredAtMs: nowMs,
-        lastTriggeredAtMs: nowMs,
-        lastBgEvalPrice: livePx,
-        updatedAtMs: nowMs,
-      };
-      pendingDbUpdates.push(
-        env.DB.prepare(
-          `UPDATE sync_entities
-              SET payload_json = ?, updated_at_ms = ?
-            WHERE user_id = ? AND entity_type = 'alert' AND entity_key = ? AND deleted = 0`,
-        ).bind(JSON.stringify(updatedPayload), nowMs, al.userId, al.entityKey),
-      );
-    }
-  }
-
-  if (pendingDbUpdates.length > 0) {
-    try {
-      for (let i = 0; i < pendingDbUpdates.length; i += 25) {
-        await env.DB.batch(pendingDbUpdates.slice(i, i + 25));
-      }
-    } catch {
-      // Non-fatal batch update error
-    }
-  }
-
-  return {
-    checkedUsers: userIds.length,
-    checkedAlerts: activeAlerts.length,
-    triggered,
-    pushesSent,
-  };
+  return { checkedUsers: 0, checkedAlerts: 0, triggered: 0, pushesSent: 0 };
 }
 
 export function __resetFcmTokenCacheForTests(): void {

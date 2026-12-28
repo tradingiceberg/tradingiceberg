@@ -47,7 +47,6 @@ import {
   type UpdateRiskCapsInput,
 } from './tier3Security';
 import { fetchTrustedGithubAssetResponse, resolveLatestReleasePayload } from './latestRelease';
-import { fetchMultiVenueDeepOrderBook } from './deepOrderBook';
 import {
   getAuthProvidersInfo,
   handleEmailOtpRequest,
@@ -59,33 +58,9 @@ import {
   pruneExpiredAuthArtifacts,
 } from './authOAuthOtp';
 import {
-  buildFyersCentralOAuthStart,
-  clearFyersCentralVaultConfig,
-  ensureCentralFyersTokenFresh,
-  exchangeFyersAuthCodeForCentralHub,
-  fetchFyersCentralDepth,
-  getCentralFyersAuthHeader,
-  getFyersCentralStatus,
-  handleFyersCentralOAuthCallback,
-  resolveCentralFyersCredentials,
-  saveFyersCentralVaultConfig,
-} from './fyersCentral';
-import {
-  CLOUD_MARKET_CATALOG,
   TOP_NSE_WATCHLIST_SYMBOLS,
-  fetchCloudBulkTickers,
-  fetchCloudCandles,
-  fetchCloudFullInstruments,
-  fetchCloudQuote,
   type FetchLike,
 } from './marketProxy';
-import {
-  getEdgeCacheTtlSec,
-  getHotOhlcBufferStats,
-  getOrRefreshHotOhlcBuffer,
-  OHLC_HOT_RETENTION_HOURS,
-  pruneExpiredOhlcBuffer,
-} from './ohlcBuffer';
 import {
   pruneExpiredTickArchive,
   queryCloudFootprintArchive,
@@ -95,19 +70,6 @@ import {
   upsertCloudWhaleArchive,
 } from './tickArchive';
 import { fetchEdgeCotReport } from './cotReport';
-import { fetchEdgeEconomicNews } from './economicNews';
-import {
-  fetchEdgeDelivery,
-  fetchEdgeEvents,
-  fetchEdgeFiiDii,
-  fetchEdgeFoBan,
-  fetchEdgeFoBuildup,
-  fetchEdgeNseMovers,
-  fetchEdgeOptionChain,
-  fetchEdgeOptionWalls,
-  fetchEdgeOrderflow,
-  fetchEdgeSectorRotation,
-} from './optionsScannerProxy';
 import {
   getTelemetryHealthSummary,
   ingestTelemetryBatch,
@@ -1142,63 +1104,57 @@ export async function handleWorkerRequest(
     );
   }
 
-  // 7. Public Market Data Edge Proxy (OHLC Candles, Live Quotes, Full Live Catalog)
-  if (pathname === '/api/market/symbols' && request.method === 'GET') {
-    return jsonResponse(
-      { ok: true, instruments: CLOUD_MARKET_CATALOG },
-      200,
+  // 7. Strict BYO-Broker Market Data Routes (Zero Public/Central Redistribution)
+  const byoRetired = (detail: string, status = 410, extra: Record<string, unknown> = {}) =>
+    jsonResponse(
+      { ok: false, code: 'BYO_BROKER_REQUIRED', error: detail, message: detail, ...extra },
+      status,
       cors,
-      { 'Cache-Control': 'public, max-age=300' },
+      { 'Cache-Control': 'private, no-store, max-age=0' },
     );
+
+  if (pathname === '/api/market/symbols' && request.method === 'GET') {
+    return byoRetired('Public market catalog has been retired. Connect your own broker to browse symbols.', 410, {
+      instruments: [],
+    });
   }
 
   if (pathname === '/api/market/instruments' && request.method === 'GET') {
-    try {
-      const catalog = await fetchCloudFullInstruments(fetchFn);
-      return jsonResponse(catalog, 200, cors, {
-        'Cache-Control': 'public, max-age=1800',
-      });
-    } catch (err) {
-      return jsonResponse(
-        { ok: false, error: err instanceof Error ? err.message : 'Instrument catalog fetch failed' },
-        502,
-        cors,
-      );
-    }
+    return byoRetired('Public instrument scraper has been retired. Connect your own broker to load instruments.', 410, {
+      instruments: [],
+    });
   }
 
   if (pathname === '/api/market/candles' && request.method === 'GET') {
-    const provider = url.searchParams.get('provider') || 'BINANCE_SPOT';
-    const symbol = url.searchParams.get('symbol') || 'BTCUSDT';
-    const pair = url.searchParams.get('pair') || undefined;
+    const claims = await authenticateRequest(request, env);
+    if (!claims?.sub) {
+      return jsonResponse(
+        { ok: false, code: 'BYO_BROKER_REQUIRED', error: 'Sign in and connect your own broker to load candles.', candles: [], count: 0 },
+        401,
+        cors,
+        { 'Cache-Control': 'private, no-store, max-age=0' },
+      );
+    }
+
+    const provider = url.searchParams.get('provider') || '';
+    const symbol = (url.searchParams.get('symbol') || '').trim();
     const timeframe = url.searchParams.get('timeframe') || '1h';
     const limit = Number(url.searchParams.get('limit') || '300');
-    const sinceMsParam = Number(url.searchParams.get('sinceMs') || '0');
-    const sinceMs = Number.isFinite(sinceMsParam) && sinceMsParam > 0 ? sinceMsParam : undefined;
     const endTimeMsParam = Number(url.searchParams.get('endTimeMs') || '0');
     const endTimeMs =
       Number.isFinite(endTimeMsParam) && endTimeMsParam > 0 ? Math.floor(endTimeMsParam) : undefined;
-    const windowMode = (url.searchParams.get('window') || '').trim().toLowerCase();
     const alignMode: 'default' | 'mobile' =
       (url.searchParams.get('align') || '').trim().toLowerCase() === 'mobile' ? 'mobile' : 'default';
-    const isIntradayTf =
-      timeframe === '1m' ||
-      timeframe === '3m' ||
-      timeframe === '5m' ||
-      timeframe === '15m' ||
-      timeframe === '30m';
     const upperProv = provider.trim().toUpperCase();
-    const use48hHotBuffer =
-      alignMode !== 'mobile' &&
-      !endTimeMs &&
-      !pair &&
-      upperProv !== 'COINDCX_FUTURES' &&
-      (windowMode === '48h' || (windowMode !== 'full' && isIntradayTf));
+
+    if (!symbol) {
+      return jsonResponse({ ok: false, error: 'Missing symbol parameter.', candles: [], count: 0 }, 400, cors, {
+        'Cache-Control': 'private, no-store, max-age=0',
+      });
+    }
 
     try {
-      const cacheSec = getEdgeCacheTtlSec(timeframe);
-
-      // Personal cTrader Open API / MT5 Cloud Bridge Forex/Metals/Indices Chart Feed (when user connected in Data or Both mode)
+      // Strictly route ONLY to the authenticated user's OWN connected broker (MT5 EA or cTrader Open API)
       if (
         upperProv === 'EXNESS_API' ||
         upperProv === 'EXNESS' ||
@@ -1207,255 +1163,166 @@ export async function handleWorkerRequest(
         upperProv === 'MT5' ||
         upperProv === 'MT5_BRIDGE'
       ) {
-        const claims = await authenticateRequest(request, env);
-        if (claims?.sub) {
-          if (upperProv !== 'CTRADER') {
-            const personalMt5 = await fetchPersonalMt5CandlesIfEnabled(env, claims.sub, {
-              symbol,
-              timeframe,
-              limit,
-              ...(endTimeMs ? { endTimeMs } : {}),
-            });
-            if (personalMt5 && personalMt5.candles.length > 0) {
-              return jsonResponse(
-                {
-                  ok: true,
-                  provider: 'MT5',
-                  symbol: personalMt5.symbol.toUpperCase(),
-                  timeframe,
-                  align: alignMode,
-                  window: endTimeMs ? 'history' : 'personal_mt5',
-                  endTimeMs: endTimeMs ?? null,
-                  source: personalMt5.source,
-                  digits: personalMt5.digits,
-                  count: personalMt5.candles.length,
-                  candles: personalMt5.candles,
-                },
-                200,
-                cors,
-                {
-                  'Cache-Control': 'private, no-store, max-age=0',
-                  'X-OHLC-Cache': 'PERSONAL_MT5',
-                },
-              );
-            }
-          }
-          const personalCt = await fetchPersonalCTraderCandlesIfEnabled(
-            env,
-            claims.sub,
-            { symbol, timeframe, limit, endTimeMs },
-            fetchFn,
-          );
-          if (personalCt && personalCt.candles.length > 0) {
+        if (upperProv !== 'CTRADER') {
+          const personalMt5 = await fetchPersonalMt5CandlesIfEnabled(env, claims.sub, {
+            symbol,
+            timeframe,
+            limit,
+            ...(endTimeMs ? { endTimeMs } : {}),
+          });
+          if (personalMt5 && personalMt5.candles.length > 0) {
             return jsonResponse(
               {
                 ok: true,
-                provider: 'CTRADER',
-                symbol: personalCt.symbol.toUpperCase(),
+                provider: 'MT5',
+                symbol: personalMt5.symbol.toUpperCase(),
                 timeframe,
                 align: alignMode,
-                window: endTimeMs ? 'history' : 'personal_ctrader',
+                window: endTimeMs ? 'history' : 'personal_mt5',
                 endTimeMs: endTimeMs ?? null,
-                source: personalCt.source,
-                digits: personalCt.digits,
-                count: personalCt.candles.length,
-                candles: personalCt.candles,
+                source: personalMt5.source,
+                digits: personalMt5.digits,
+                count: personalMt5.candles.length,
+                candles: personalMt5.candles,
               },
               200,
               cors,
               {
                 'Cache-Control': 'private, no-store, max-age=0',
-                'X-OHLC-Cache': 'PERSONAL_CTRADER',
+                'X-OHLC-Cache': 'PERSONAL_MT5',
               },
             );
           }
         }
-      }
-
-      if (use48hHotBuffer) {
-        const hot = await getOrRefreshHotOhlcBuffer(
-          env.DB,
-          { provider, symbol, timeframe, limit, sinceMs },
-          fetchFn,
+        const personalCt = await fetchPersonalCTraderCandlesIfEnabled(
           env,
+          claims.sub,
+          { symbol, timeframe, limit, endTimeMs },
+          fetchFn,
         );
-        // If weekend-closed symbol has 0 bars inside strict 48h and caller did not demand strict 48h-only,
-        // return edge-cached upstream candles without polluting D1 past the 48h retention window.
-        if (hot.candles.length === 0 && windowMode !== '48h') {
-          const fallbackCandles = await fetchCloudCandles({ provider, symbol, pair, timeframe, limit }, fetchFn, env);
+        if (personalCt && personalCt.candles.length > 0) {
           return jsonResponse(
             {
               ok: true,
-              provider: provider.toUpperCase(),
-              symbol: symbol.toUpperCase(),
+              provider: 'CTRADER',
+              symbol: personalCt.symbol.toUpperCase(),
               timeframe,
-              window: 'edge_fallback',
-              retentionHours: OHLC_HOT_RETENTION_HOURS,
-              count: fallbackCandles.length,
-              candles: fallbackCandles,
+              align: alignMode,
+              window: endTimeMs ? 'history' : 'personal_ctrader',
+              endTimeMs: endTimeMs ?? null,
+              source: personalCt.source,
+              digits: personalCt.digits,
+              count: personalCt.candles.length,
+              candles: personalCt.candles,
             },
             200,
             cors,
-            { 'Cache-Control': `public, max-age=${cacheSec}`, 'X-OHLC-Cache': 'EDGE_FALLBACK' },
+            {
+              'Cache-Control': 'private, no-store, max-age=0',
+              'X-OHLC-Cache': 'PERSONAL_CTRADER',
+            },
           );
         }
-
-        return jsonResponse(
-          {
-            ok: true,
-            provider: provider.toUpperCase(),
-            symbol: symbol.toUpperCase(),
-            timeframe,
-            window: '48h',
-            retentionHours: hot.retentionHours,
-            cutoffMs: hot.cutoffMs,
-            expiresAtMs: hot.expiresAtMs,
-            cacheStatus: hot.cacheStatus,
-            count: hot.candles.length,
-            candles: hot.candles,
-          },
-          200,
-          cors,
-          { 'Cache-Control': `public, max-age=${cacheSec}`, 'X-OHLC-Cache': hot.cacheStatus },
-        );
       }
 
-      const candles = await fetchCloudCandles(
-        { provider, symbol, pair, timeframe, limit, endTimeMs, alignMode },
-        fetchFn,
-        env,
-      );
-      const histCacheSec = endTimeMs && endTimeMs < Date.now() - 3_600_000 ? 3_600 : cacheSec;
-      return jsonResponse(
-        {
-          ok: true,
-          provider: provider.toUpperCase(),
-          symbol: symbol.toUpperCase(),
-          timeframe,
-          align: alignMode,
-          window: endTimeMs ? 'history' : 'full',
-          endTimeMs: endTimeMs ?? null,
-          count: candles.length,
-          candles,
-        },
-        200,
-        cors,
-        {
-          'Cache-Control': `public, max-age=${histCacheSec}`,
-          'X-OHLC-Cache': endTimeMs ? 'HISTORY_EDGE' : 'EDGE_FULL',
-        },
+      return byoRetired(
+        'No connected personal broker data feed available for this symbol. Connect your own broker in Broker Hub.',
+        403,
+        { candles: [], count: 0 },
       );
     } catch (err) {
       return jsonResponse(
-        { ok: false, error: err instanceof Error ? err.message : 'Market proxy fetch failed' },
+        { ok: false, error: err instanceof Error ? err.message : 'Personal broker candle fetch failed', candles: [], count: 0 },
         502,
         cors,
+        { 'Cache-Control': 'private, no-store, max-age=0' },
       );
     }
   }
 
   if (pathname === '/api/market/buffer-stats' && request.method === 'GET') {
-    const ipHash = await getHashedClientIp(request);
-    const statsRl = await checkSlidingWindowRateLimit(env, {
-      bucketKey: `market:buffer_stats:${ipHash}`,
-      maxAttempts: 30,
-      windowMs: 5 * 60 * 1000,
-      blockMs: 5 * 60 * 1000,
-    });
-    if (!statsRl.allowed) {
-      return jsonResponse({ ok: false, error: 'Too many buffer-stats requests.' }, 429, cors, {
-        'Retry-After': String(statsRl.retryAfterSec),
-      });
-    }
-    try {
-      const stats = await getHotOhlcBufferStats(env.DB);
-      return jsonResponse({ ok: true, ...stats }, 200, cors, { 'Cache-Control': 'public, max-age=60' });
-    } catch (err) {
-      return jsonResponse(
-        { ok: false, error: err instanceof Error ? err.message : 'Buffer stats unavailable' },
-        500,
-        cors,
-      );
-    }
+    return byoRetired('Shared market OHLC buffer has been retired under BYO-Broker mode.');
   }
 
   if (pathname === '/api/market/buffer/prune' && request.method === 'POST') {
-    const claims = await authenticateRequest(request, env);
-    if (!claims) {
-      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors);
-    }
-    if (!isCentralHubAdmin(env, claims)) {
-      return jsonResponse({ ok: false, error: 'Forbidden: admin access required.' }, 403, cors);
-    }
-    try {
-      const report = await pruneExpiredOhlcBuffer(env.DB);
-      return jsonResponse({ ok: true, ...report }, 200, cors);
-    } catch (err) {
-      return jsonResponse(
-        { ok: false, error: err instanceof Error ? err.message : 'Buffer prune failed' },
-        500,
-        cors,
-      );
-    }
+    return byoRetired('Shared market OHLC buffer has been retired under BYO-Broker mode.');
   }
 
   if (pathname === '/api/market/tickers' && request.method === 'GET') {
-    const scope = (url.searchParams.get('scope') || 'CRYPTO').trim().toUpperCase();
+    const claims = await authenticateRequest(request, env);
+    if (!claims?.sub) {
+      return jsonResponse(
+        { ok: false, code: 'BYO_BROKER_REQUIRED', error: 'Sign in and connect your own broker for watchlist quotes.', tickers: {}, count: 0 },
+        401,
+        cors,
+        { 'Cache-Control': 'private, no-store, max-age=0' },
+      );
+    }
+    const scope = (url.searchParams.get('scope') || '').trim().toUpperCase();
     try {
       if (scope === 'NSE') {
-        const claims = await authenticateRequest(request, env);
-        if (claims?.sub) {
-          const personal = await fetchPersonalBrokerNseBulkQuotes(
-            env,
-            claims.sub,
-            TOP_NSE_WATCHLIST_SYMBOLS,
-            fetchFn,
+        const personal = await fetchPersonalBrokerNseBulkQuotes(
+          env,
+          claims.sub,
+          TOP_NSE_WATCHLIST_SYMBOLS,
+          fetchFn,
+        );
+        if (personal && Object.keys(personal.tickers).length > 0) {
+          return jsonResponse(
+            {
+              ok: true,
+              scope: 'NSE',
+              source: personal.source,
+              count: Object.keys(personal.tickers).length,
+              tickers: personal.tickers,
+              updatedAtMs: Date.now(),
+            },
+            200,
+            cors,
+            { 'Cache-Control': 'private, no-store, max-age=0' },
           );
-          if (personal && Object.keys(personal.tickers).length >= 5) {
-            return jsonResponse(
-              {
-                ok: true,
-                scope: 'NSE',
-                source: personal.source,
-                count: Object.keys(personal.tickers).length,
-                tickers: personal.tickers,
-                updatedAtMs: Date.now(),
-              },
-              200,
-              cors,
-              { 'Cache-Control': 'private, no-store, max-age=0' },
-            );
-          }
         }
       }
-      const data = await fetchCloudBulkTickers(scope, fetchFn, env);
-      const maxAge = scope === 'NSE' ? 20 : scope === 'FOREX' ? 10 : 8;
-      return jsonResponse(data, 200, cors, { 'Cache-Control': `public, max-age=${maxAge}` });
+      return byoRetired(
+        'Connect your personal broker in Broker Hub to stream live watchlist quotes.',
+        403,
+        { scope, tickers: {}, count: 0 },
+      );
     } catch (err) {
       return jsonResponse(
-        { ok: false, error: err instanceof Error ? err.message : 'Bulk tickers fetch failed' },
+        { ok: false, error: err instanceof Error ? err.message : 'Personal broker tickers fetch failed', tickers: {}, count: 0 },
         502,
         cors,
+        { 'Cache-Control': 'private, no-store, max-age=0' },
       );
     }
   }
 
   if (pathname === '/api/market/quote' && request.method === 'GET') {
-    const provider = url.searchParams.get('provider') || 'BINANCE_SPOT';
-    const symbol = url.searchParams.get('symbol') || 'BTCUSDT';
-    const pair = url.searchParams.get('pair') || undefined;
-    const isLiveBypass = url.searchParams.get('live') === '1' || url.searchParams.get('live') === 'true';
+    const claims = await authenticateRequest(request, env);
+    if (!claims?.sub) {
+      return jsonResponse(
+        { ok: false, code: 'BYO_BROKER_REQUIRED', error: 'Sign in and connect your own broker for live quotes.' },
+        401,
+        cors,
+        { 'Cache-Control': 'private, no-store, max-age=0' },
+      );
+    }
+    const provider = url.searchParams.get('provider') || '';
+    const symbol = (url.searchParams.get('symbol') || '').trim();
+    if (!symbol) {
+      return jsonResponse({ ok: false, error: 'Missing symbol parameter.' }, 400, cors, {
+        'Cache-Control': 'private, no-store, max-age=0',
+      });
+    }
     try {
       const upperProv = provider.trim().toUpperCase();
-      if (upperProv === 'FYERS' || upperProv === 'NSE') {
-        const claims = await authenticateRequest(request, env);
-        if (claims?.sub) {
-          const personalQuote = await fetchPersonalBrokerNseQuote(env, claims.sub, symbol, fetchFn);
-          if (personalQuote) {
-            return jsonResponse(personalQuote, 200, cors, {
-              'Cache-Control': 'private, no-store, max-age=0',
-            });
-          }
+      if (upperProv === 'FYERS' || upperProv === 'NSE' || upperProv === 'BSE' || upperProv === 'MCX') {
+        const personalQuote = await fetchPersonalBrokerNseQuote(env, claims.sub, symbol, fetchFn);
+        if (personalQuote) {
+          return jsonResponse(personalQuote, 200, cors, {
+            'Cache-Control': 'private, no-store, max-age=0',
+          });
         }
       }
       if (
@@ -1466,494 +1333,90 @@ export async function handleWorkerRequest(
         upperProv === 'MT5' ||
         upperProv === 'MT5_BRIDGE'
       ) {
-        const claims = await authenticateRequest(request, env);
-        if (claims?.sub) {
-          if (upperProv !== 'CTRADER') {
-            const personalMt5Quote = await fetchPersonalMt5QuoteIfEnabled(env, claims.sub, symbol);
-            if (personalMt5Quote) {
-              return jsonResponse(personalMt5Quote, 200, cors, {
-                'Cache-Control': 'private, no-store, max-age=0',
-              });
-            }
-          }
-          const personalCtQuote = await fetchPersonalCTraderQuoteIfEnabled(env, claims.sub, symbol, fetchFn);
-          if (personalCtQuote) {
-            return jsonResponse(personalCtQuote, 200, cors, {
+        if (upperProv !== 'CTRADER') {
+          const personalMt5Quote = await fetchPersonalMt5QuoteIfEnabled(env, claims.sub, symbol);
+          if (personalMt5Quote) {
+            return jsonResponse(personalMt5Quote, 200, cors, {
               'Cache-Control': 'private, no-store, max-age=0',
             });
           }
         }
+        const personalCtQuote = await fetchPersonalCTraderQuoteIfEnabled(env, claims.sub, symbol, fetchFn);
+        if (personalCtQuote) {
+          return jsonResponse(personalCtQuote, 200, cors, {
+            'Cache-Control': 'private, no-store, max-age=0',
+          });
+        }
       }
-      const quote = await fetchCloudQuote({ provider, symbol, pair }, fetchFn, env);
-      return jsonResponse(quote, 200, cors, {
-        'Cache-Control': isLiveBypass ? 'no-store, no-cache, max-age=0' : 'public, max-age=1',
-      });
+      return byoRetired('Connect your personal broker in Broker Hub to stream live quotes for this symbol.', 403);
     } catch (err) {
       return jsonResponse(
-        { ok: false, error: err instanceof Error ? err.message : 'Quote proxy fetch failed' },
+        { ok: false, error: err instanceof Error ? err.message : 'Personal broker quote fetch failed' },
         502,
         cors,
+        { 'Cache-Control': 'private, no-store, max-age=0' },
       );
     }
   }
 
-  // 7c. Multi-Venue Wide-Range Crypto Order Book (5 Free Public Exchanges: Binance + Coinbase + Kraken + OKX + Bitfinex P2)
+  // 7b. Retired Unauthenticated Multi-Venue Deep Book, Central FYERS Hub & Public SSE Stream
   if (pathname === '/api/market/deep-book' && request.method === 'GET') {
-    const symbol = (url.searchParams.get('symbol') || '').trim();
-    if (!symbol || symbol.length > 48 || !/^[A-Za-z0-9:_-]+$/.test(symbol)) {
-      return jsonResponse({ ok: false, error: 'Invalid or missing symbol parameter.' }, 400, cors);
-    }
-    try {
-      const payload = await fetchMultiVenueDeepOrderBook(symbol, fetchFn);
-      if (!payload) {
-        return jsonResponse(
-          { ok: false, available: false, reason: 'Multi-venue deep order book is unavailable for this symbol.' },
-          200,
-          cors,
-          { 'Cache-Control': 'public, max-age=15' },
-        );
-      }
-      return jsonResponse(payload, 200, cors, {
-        'Cache-Control': 'public, max-age=8',
-      });
-    } catch (err) {
-      return jsonResponse(
-        { ok: false, available: false, reason: err instanceof Error ? err.message : 'Deep book fetch error' },
-        200,
-        cors,
-        { 'Cache-Control': 'no-store' },
-      );
-    }
+    return byoRetired('Public multi-venue order book aggregator has been retired under BYO-Broker mode.', 410, {
+      available: false,
+    });
   }
 
-  // 7b. Genuine 5-Level Exchange L2 Market Depth via Central FYERS Auto-Token Hub
   if (pathname === '/api/market/depth' && request.method === 'GET') {
-    const symbol = (url.searchParams.get('symbol') || '').trim();
-    const isLiveBypass = url.searchParams.get('live') === '1' || url.searchParams.get('live') === 'true';
-    if (!symbol) {
-      return jsonResponse({ ok: false, available: false, reason: 'Missing symbol parameter.' }, 400, cors);
-    }
-    try {
-      const depth = await fetchFyersCentralDepth(env, symbol, fetchFn);
-      if (!depth) {
-        return jsonResponse(
-          {
-            ok: false,
-            available: false,
-            reason: 'FYERS Central Hub is not connected or L2 depth is unavailable for this contract.',
-          },
-          200,
-          cors,
-          { 'Cache-Control': isLiveBypass ? 'no-store' : 'public, max-age=5' },
-        );
-      }
-      return jsonResponse(depth, 200, cors, {
-        'Cache-Control': isLiveBypass ? 'no-store, no-cache, max-age=0' : 'public, max-age=2',
-      });
-    } catch (err) {
-      return jsonResponse(
-        { ok: false, available: false, reason: err instanceof Error ? err.message : 'Depth fetch error' },
-        200,
-        cors,
-        { 'Cache-Control': 'no-store' },
-      );
-    }
-  }
-
-  // 7c. Centralized FYERS Auto-Token Cloud Hub Management (Desktop + Mobile + Web shared)
-  if (pathname === '/api/fyers/status' && request.method === 'GET') {
-    const status = await getFyersCentralStatus(env);
-    return jsonResponse({ ok: true, ...status }, 200, cors, { 'Cache-Control': 'no-store' });
-  }
-
-  if (pathname === '/api/fyers/oauth/start' && request.method === 'GET') {
-    const claims = await authenticateRequest(request, env);
-    if (!claims) {
-      return jsonResponse({ ok: false, error: 'Sign in to Insiderview Cloud Sync first.' }, 401, cors);
-    }
-    if (!isCentralHubAdmin(env, claims)) {
-      return jsonResponse({ ok: false, error: 'Admin permission required for Central FYERS Hub.' }, 403, cors);
-    }
-    const useWorkerCallback = url.searchParams.get('useWorkerCallback') === '1';
-    const out = await buildFyersCentralOAuthStart(env, url.origin, { useWorkerCallback });
-    return jsonResponse(out, out.ok ? 200 : 400, cors);
-  }
-
-  if (pathname === '/api/fyers/oauth/callback' && request.method === 'GET') {
-    return handleFyersCentralOAuthCallback(env, url, fetchFn);
-  }
-
-  if (pathname === '/api/fyers/oauth/exchange' && request.method === 'POST') {
-    const claims = await authenticateRequest(request, env);
-    if (!claims) {
-      return jsonResponse({ ok: false, error: 'Sign in to Insiderview Cloud Sync first.' }, 401, cors);
-    }
-    if (!isCentralHubAdmin(env, claims)) {
-      return jsonResponse({ ok: false, error: 'Admin permission required for Central FYERS Hub.' }, 403, cors);
-    }
-    const rl = await checkSlidingWindowRateLimit(env, {
-      bucketKey: `fyers:central:${claims.sub}`,
-      maxAttempts: 10,
-      windowMs: 15 * 60 * 1000,
-      blockMs: 15 * 60 * 1000,
+    return byoRetired('Shared central FYERS L2 depth hub has been retired. Connect your own broker.', 410, {
+      available: false,
     });
-    if (!rl.allowed) {
-      return jsonResponse({ ok: false, error: 'Too many FYERS Hub changes. Please wait.' }, 429, cors, {
-        'Retry-After': String(rl.retryAfterSec),
-      });
-    }
-    const body = await readJsonBody<{ authCodeOrUrl?: string }>(request);
-    const raw = String(body?.authCodeOrUrl || '').trim();
-    const out = await exchangeFyersAuthCodeForCentralHub(env, raw, fetchFn);
-    return jsonResponse(out, out.ok ? 200 : 400, cors);
   }
 
-  if (pathname === '/api/fyers/central-config' && request.method === 'POST') {
-    const claims = await authenticateRequest(request, env);
-    if (!claims) {
-      return jsonResponse({ ok: false, error: 'Sign in to Insiderview Cloud Sync first.' }, 401, cors);
-    }
-    if (!isCentralHubAdmin(env, claims)) {
-      return jsonResponse({ ok: false, error: 'Admin permission required for Central FYERS Hub.' }, 403, cors);
-    }
-    const rl = await checkSlidingWindowRateLimit(env, {
-      bucketKey: `fyers:central:${claims.sub}`,
-      maxAttempts: 10,
-      windowMs: 15 * 60 * 1000,
-      blockMs: 15 * 60 * 1000,
-    });
-    if (!rl.allowed) {
-      return jsonResponse({ ok: false, error: 'Too many FYERS Hub changes. Please wait.' }, 429, cors, {
-        'Retry-After': String(rl.retryAfterSec),
-      });
-    }
-    const body = await readJsonBody<{
-      appId?: string;
-      secretKey?: string;
-      fyersId?: string;
-      pin?: string;
-      totpKey?: string;
-      redirectUri?: string;
-      accessToken?: string;
-    }>(request);
-    if (!body) {
-      return jsonResponse({ ok: false, error: 'Invalid JSON body.' }, 400, cors);
-    }
-    const result = await saveFyersCentralVaultConfig(
-      env,
-      {
-        appId: String(body.appId || ''),
-        secretKey: body.secretKey ? String(body.secretKey) : undefined,
-        fyersId: body.fyersId ? String(body.fyersId) : undefined,
-        pin: body.pin ? String(body.pin) : undefined,
-        totpKey: body.totpKey ? String(body.totpKey) : undefined,
-        redirectUri: body.redirectUri ? String(body.redirectUri) : undefined,
-        accessToken: body.accessToken ? String(body.accessToken) : undefined,
-      },
-      fetchFn,
-    );
-    return jsonResponse(result, result.ok ? 200 : 400, cors);
+  if (
+    pathname === '/api/fyers/status' ||
+    pathname === '/api/fyers/oauth/start' ||
+    pathname === '/api/fyers/oauth/callback' ||
+    pathname === '/api/fyers/oauth/exchange' ||
+    pathname === '/api/fyers/central-config' ||
+    pathname === '/api/fyers/refresh'
+  ) {
+    return byoRetired('Central shared FYERS Hub has been retired. Connect your personal FYERS account via /api/brokers/connect.');
   }
 
-  if (pathname === '/api/fyers/refresh' && request.method === 'POST') {
-    const claims = await authenticateRequest(request, env);
-    if (!claims) {
-      return jsonResponse({ ok: false, error: 'Sign in to Insiderview Cloud Sync first.' }, 401, cors);
-    }
-    if (!isCentralHubAdmin(env, claims)) {
-      return jsonResponse({ ok: false, error: 'Admin permission required for Central FYERS Hub.' }, 403, cors);
-    }
-    const rl = await checkSlidingWindowRateLimit(env, {
-      bucketKey: `fyers:central:${claims.sub}`,
-      maxAttempts: 10,
-      windowMs: 15 * 60 * 1000,
-      blockMs: 15 * 60 * 1000,
-    });
-    if (!rl.allowed) {
-      return jsonResponse({ ok: false, error: 'Too many FYERS refresh attempts. Please wait.' }, 429, cors, {
-        'Retry-After': String(rl.retryAfterSec),
-      });
-    }
-    const authHeader = await getCentralFyersAuthHeader(env, fetchFn, { forceRefresh: true });
-    const status = await getFyersCentralStatus(env);
-    return jsonResponse(
-      {
-        ok: Boolean(authHeader),
-        message: authHeader
-          ? 'Central FYERS daily token refreshed and active for Desktop, Mobile & Web.'
-          : status.lastError || 'Could not refresh FYERS token. Check credentials.',
-        status,
-      },
-      authHeader ? 200 : 400,
-      cors,
-    );
-  }
-
-  if (pathname === '/api/fyers/central-config' && request.method === 'DELETE') {
-    const claims = await authenticateRequest(request, env);
-    if (!claims) {
-      return jsonResponse({ ok: false, error: 'Sign in to Insiderview Cloud Sync first.' }, 401, cors);
-    }
-    if (!isCentralHubAdmin(env, claims)) {
-      return jsonResponse({ ok: false, error: 'Admin permission required for Central FYERS Hub.' }, 403, cors);
-    }
-    const existing = await resolveCentralFyersCredentials(env);
-    if (existing?.source === 'env_secrets') {
-      return jsonResponse(
-        {
-          ok: false,
-          error: 'Central FYERS is managed by Cloudflare Worker Secrets. Remove secrets in Cloudflare Dashboard.',
-          status: await getFyersCentralStatus(env),
-        },
-        400,
-        cors,
-      );
-    }
-    const status = await clearFyersCentralVaultConfig(env);
-    return jsonResponse({ ok: true, message: 'Central FYERS Cloud Hub disconnected.', status }, 200, cors);
-  }
-
-  // Live Server-Sent Events (SSE) real-time quote push stream (packs ~36 ticks into 1 Worker request = ultra-fast & Free-Tier safe!)
   if (pathname === '/api/market/stream' && request.method === 'GET') {
-    const provider = (url.searchParams.get('provider') || 'EXNESS_API').trim().toUpperCase();
-    const symbol = (url.searchParams.get('symbol') || 'XAUUSD').trim().toUpperCase();
-    const pair = url.searchParams.get('pair') || undefined;
-    const isNse = provider === 'FYERS' || provider === 'NSE';
-    // Non-Swissquote Dukascopy commodities (USOIL / UKOIL) hit freeserv.dukascopy.com interval=TICK;
-    // throttle SSE interval >= 2.5s so live viewing never trips Dukascopy HTTP 429 rate-limits.
-    const isDukascopyTickCommodity =
-      (provider === 'EXNESS_API' || provider === 'FOREX') && (symbol === 'USOIL' || symbol === 'UKOIL');
-    const minStreamIntervalMs = isDukascopyTickCommodity ? 2_500 : isNse ? 1_200 : 350;
-    const requestedInterval = Number(
-      url.searchParams.get('intervalMs') || (isDukascopyTickCommodity ? '2500' : isNse ? '1500' : '400'),
-    );
-    const baseIntervalMs = Math.max(
-      minStreamIntervalMs,
-      Math.min(5_000, Number.isFinite(requestedInterval) ? requestedInterval : minStreamIntervalMs),
-    );
-    // Stay safely inside Cloudflare Free Tier 50-subrequest limit per invocation (each quote = 1 subrequest for Swissquote/Yahoo)
-    const maxTicks = isDukascopyTickCommodity ? 12 : isNse ? 18 : 36;
-    const encoder = new TextEncoder();
-
-    const stream = new ReadableStream<Uint8Array>({
-      async start(controller) {
-        let aborted = false;
-        const onAbort = () => {
-          aborted = true;
-          try {
-            controller.close();
-          } catch {
-            // Already closed
-          }
-        };
-        if (request.signal) {
-          if (request.signal.aborted) {
-            onAbort();
-            return;
-          }
-          request.signal.addEventListener('abort', onAbort, { once: true });
-        }
-
-        const enqueueText = (txt: string) => {
-          if (aborted) return false;
-          try {
-            controller.enqueue(encoder.encode(txt));
-            return true;
-          } catch {
-            aborted = true;
-            return false;
-          }
-        };
-
-        enqueueText('retry: 350\n\n');
-        let delayMs = baseIntervalMs;
-        let consecutiveErrors = 0;
-
-        for (let i = 0; i < maxTicks && !aborted; i += 1) {
-          const tickStart = Date.now();
-          try {
-            const quote = await fetchCloudQuote({ provider, symbol, pair }, fetchFn, env);
-            consecutiveErrors = 0;
-            delayMs = baseIntervalMs;
-            if (!enqueueText(`data: ${JSON.stringify(quote)}\n\n`)) break;
-          } catch (err) {
-            consecutiveErrors += 1;
-            const msg = err instanceof Error ? err.message : '';
-            if (msg.includes('429')) {
-              delayMs = Math.min(2_500, Math.max(1_500, delayMs * 2));
-            } else {
-              delayMs = Math.min(2_000, baseIntervalMs + consecutiveErrors * 350);
-            }
-            if (consecutiveErrors >= 4) break;
-          }
-          if (i < maxTicks - 1 && !aborted) {
-            const spent = Date.now() - tickStart;
-            const sleepMs = Math.max(120, delayMs - spent);
-            await new Promise<void>((resolve) => {
-              let settled = false;
-              const onAbort = () => {
-                if (settled) return;
-                settled = true;
-                clearTimeout(timer);
-                resolve();
-              };
-              const timer = setTimeout(() => {
-                if (settled) return;
-                settled = true;
-                request.signal?.removeEventListener('abort', onAbort);
-                resolve();
-              }, sleepMs);
-              if (request.signal) {
-                if (request.signal.aborted) {
-                  onAbort();
-                } else {
-                  request.signal.addEventListener('abort', onAbort, { once: true });
-                }
-              }
-            });
-          }
-        }
-
-        if (!aborted) {
-          enqueueText('event: rollover\ndata: {"reconnect":true}\n\n');
-          try {
-            controller.close();
-          } catch {
-            // Already closed
-          }
-        }
-      },
-    });
-
-    return new Response(stream, {
-      status: 200,
-      headers: {
-        ...SECURITY_RESPONSE_HEADERS,
-        ...cors,
-        'Content-Type': 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-cache, no-store, no-transform',
-        'X-Accel-Buffering': 'no',
-      },
-    });
+    return byoRetired('Public cloud SSE quote stream has been retired. Connect your personal broker (MT5, cTrader, Indian Broker, or Crypto API).');
   }
 
-  // 8. Real-Time Option Chain & Institutional Scanner Edge Endpoints (0 D1 reads/writes)
-  if (pathname === '/api/options/chain' && request.method === 'GET') {
-    const underlying = url.searchParams.get('underlying') || 'BTC';
-    const rawProvider = (url.searchParams.get('provider') || 'COINDCX').trim().toUpperCase();
-    const provider = rawProvider === 'NSE' || rawProvider === 'FYERS' ? rawProvider : 'COINDCX';
-    const expiry = url.searchParams.get('expiry') || '';
-    const spotRaw = Number(url.searchParams.get('spot_price') || url.searchParams.get('spotPrice') || '0');
-    const spotPrice = Number.isFinite(spotRaw) && spotRaw > 0 ? spotRaw : undefined;
-    const snap = await fetchEdgeOptionChain({ underlying, provider, expiry, spotPrice }, fetchFn, undefined, env);
-    const isCryptoOpt = provider === 'COINDCX';
-    const maxAge = snap.status === 'UNAVAILABLE' ? 5 : isCryptoOpt ? 1 : 2;
-    return jsonResponse(snap, 200, cors, { 'Cache-Control': `public, max-age=${maxAge}` });
-  }
-
-  if (pathname === '/api/scanner/option-walls' && request.method === 'GET') {
-    const market = url.searchParams.get('market') || 'ALL';
-    const thresholdPct = Number(url.searchParams.get('thresholdPct') || '1.0');
-    const wallFilter = url.searchParams.get('wallFilter') || 'ALL';
-    const data = await fetchEdgeOptionWalls({ market, thresholdPct, wallFilter }, fetchFn, env);
-    const hasRows = Array.isArray(data.results) && data.results.length > 0;
-    return jsonResponse(data, 200, cors, { 'Cache-Control': `public, max-age=${hasRows ? 15 : 5}` });
-  }
-
-  if (pathname === '/api/scanner/nse-movers' && request.method === 'GET') {
-    const universe = url.searchParams.get('universe') || 'NIFTY';
-    const limit = Number(url.searchParams.get('limit') || '10');
-    const data = await fetchEdgeNseMovers({ universe, limit }, fetchFn);
-    return jsonResponse(data, 200, cors, { 'Cache-Control': `public, max-age=${data.status === 'LIVE' ? 30 : 5}` });
-  }
-
-  if (pathname === '/api/scanner/sector-rotation' && request.method === 'GET') {
-    const timeframe = url.searchParams.get('timeframe') || '1D';
-    const data = await fetchEdgeSectorRotation({ timeframe }, fetchFn);
-    return jsonResponse(data, 200, cors, {
-      'Cache-Control': `public, max-age=${data.dataProvenance === 'EXCHANGE_REAL' ? 30 : 5}`,
-    });
-  }
-
-  if (pathname === '/api/scanner/fii-dii' && request.method === 'GET') {
-    const days = Number(url.searchParams.get('days') || '10');
-    const data = await fetchEdgeFiiDii({ days }, fetchFn);
-    return jsonResponse(data, 200, cors, {
-      'Cache-Control': `public, max-age=${data.dataProvenance === 'EXCHANGE_REAL' ? 300 : 15}`,
-    });
-  }
-
-  if (pathname === '/api/scanner/fo-buildup' && request.method === 'GET') {
-    const horizon = url.searchParams.get('horizon') || '1D';
-    const bucketFilter = url.searchParams.get('bucketFilter') || 'ALL';
-    const scope = url.searchParams.get('scope') || 'ALL';
-    const data = await fetchEdgeFoBuildup({ horizon, bucketFilter, scope }, fetchFn);
-    return jsonResponse(data, 200, cors, {
-      'Cache-Control': `public, max-age=${data.dataProvenance === 'EXCHANGE_REAL' ? 30 : 10}`,
-    });
-  }
-
-  if (pathname === '/api/scanner/delivery' && request.method === 'GET') {
-    const universe = url.searchParams.get('universe') || 'FO';
-    const minDelivPct = Number(url.searchParams.get('minDelivPct') ?? '50');
-    const rawMinVol = url.searchParams.get('minVolRatio');
-    const minVolRatio = rawMinVol !== null && rawMinVol !== '' && Number.isFinite(Number(rawMinVol)) ? Number(rawMinVol) : 1.0;
-    const signalFilter = url.searchParams.get('signalFilter') || 'ALL';
-    const data = await fetchEdgeDelivery({ universe, minDelivPct, minVolRatio, signalFilter }, fetchFn);
-    return jsonResponse(data, 200, cors, {
-      'Cache-Control': `public, max-age=${data.dataProvenance === 'EXCHANGE_REAL' ? 600 : 15}`,
-    });
-  }
-
-  if (pathname === '/api/scanner/fo-ban' && request.method === 'GET') {
-    const viewFilter = url.searchParams.get('viewFilter') || 'ALL_WATCHLIST';
-    const sortBy = url.searchParams.get('sortBy') || 'MWPL_PCT';
-    const data = await fetchEdgeFoBan({ viewFilter, sortBy }, fetchFn);
-    return jsonResponse(data, 200, cors, {
-      'Cache-Control': `public, max-age=${data.dataProvenance === 'EXCHANGE_REAL' ? 45 : 15}`,
-    });
-  }
-
-  if (pathname === '/api/scanner/events' && request.method === 'GET') {
-    const windowDays = Number(url.searchParams.get('windowDays') || '30');
-    const universe = url.searchParams.get('universe') || 'ALL';
-    const categoryFilter = url.searchParams.get('categoryFilter') || 'ALL';
-    const data = await fetchEdgeEvents({ windowDays, universe, categoryFilter }, fetchFn);
-    return jsonResponse(data, 200, cors, {
-      'Cache-Control': `public, max-age=${data.dataProvenance === 'EXCHANGE_REAL' ? 300 : 15}`,
-    });
-  }
-
-  if (pathname === '/api/scanner/orderflow' && request.method === 'GET') {
-    const market = url.searchParams.get('market') || 'CRYPTO';
-    const signalFilter = url.searchParams.get('signalFilter') || 'ALL';
-    const data = await fetchEdgeOrderflow({ market, signalFilter }, fetchFn);
-    return jsonResponse(data, 200, cors, { 'Cache-Control': 'public, max-age=10' });
-  }
-
-  if (pathname === '/api/scanner/economic-news' && request.method === 'GET') {
-    const refresh = url.searchParams.get('refresh') === 'true';
-    const items = await fetchEdgeEconomicNews(fetchFn, { refresh });
-    const payload = {
-      ok: true,
-      items,
-      source: items.length > 0 ? ('LIVE_FEED' as const) : ('UNAVAILABLE' as const),
-      updatedAtMs: Date.now(),
-    };
-    return jsonResponse(payload, 200, cors, {
-      'Cache-Control': refresh
-        ? 'no-cache'
-        : `public, max-age=${items.length > 0 ? 300 : 20}`,
+  // 8. Retired Public Option Chain & Unauthenticated Exchange Scrapers
+  if (
+    pathname === '/api/options/chain' ||
+    pathname === '/api/scanner/option-walls' ||
+    pathname === '/api/scanner/nse-movers' ||
+    pathname === '/api/scanner/sector-rotation' ||
+    pathname === '/api/scanner/fii-dii' ||
+    pathname === '/api/scanner/fo-buildup' ||
+    pathname === '/api/scanner/delivery' ||
+    pathname === '/api/scanner/fo-ban' ||
+    pathname === '/api/scanner/events' ||
+    pathname === '/api/scanner/orderflow' ||
+    pathname === '/api/scanner/economic-news'
+  ) {
+    return byoRetired('Public exchange market & options proxy has been retired. Connect your personal broker in Broker Hub.', 410, {
+      status: 'UNAVAILABLE',
     });
   }
 
   if (pathname === '/api/scanner/cot-report' && request.method === 'GET') {
+    const claims = await authenticateRequest(request, env);
+    if (!claims?.sub) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, {
+        'Cache-Control': 'private, no-store, max-age=0',
+      });
+    }
     const refresh = url.searchParams.get('refresh') === 'true';
     const data = await fetchEdgeCotReport(fetchFn, { refresh });
     return jsonResponse({ ok: true, ...data }, 200, cors, {
-      'Cache-Control': refresh
-        ? 'no-cache'
-        : `public, max-age=${data.markets.length > 0 ? 1800 : 20}`,
+      'Cache-Control': 'private, no-store, max-age=0',
     });
   }
 
@@ -3923,14 +3386,28 @@ export async function handleWorkerRequest(
     return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
   }
   if (pathname === '/api/coindcx/instrument' && request.method === 'GET') {
-    // Public CoinDCX exchange contract metadata (leverage tiers, tick/step, FX) — safe to serve for both Live & Paper Futures
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, code: 'BYO_BROKER_REQUIRED', error: 'Unauthorized' }, 401, cors, {
+        'Cache-Control': 'private, no-store, max-age=0',
+      });
+    }
+    const cdxStatus = await getCoinDcxLiveStatus(env, session.sub);
+    if (!cdxStatus.connected) {
+      return jsonResponse(
+        { ok: false, code: 'BYO_BROKER_REQUIRED', error: 'Connect your CoinDCX API key in Broker Hub first.' },
+        403,
+        cors,
+        { 'Cache-Control': 'private, no-store, max-age=0' },
+      );
+    }
     const marketType: CoinDcxMarketType =
       (url.searchParams.get('marketType') || 'FUTURES').toUpperCase() === 'SPOT' ? 'SPOT' : 'FUTURES';
     const symbol = (url.searchParams.get('symbol') || '').trim();
     const pair = (url.searchParams.get('pair') || '').trim() || undefined;
     if (!symbol && !pair) {
       return jsonResponse({ ok: false, error: 'symbol or pair query parameter is required.' }, 400, cors, {
-        'Cache-Control': 'no-store',
+        'Cache-Control': 'private, no-store, max-age=0',
       });
     }
     const marginCurrency: CoinDcxMarginCurrency =
@@ -3940,7 +3417,7 @@ export async function handleWorkerRequest(
       { ok: true, spec },
       200,
       cors,
-      { 'Cache-Control': spec.source === 'COINDCX_LIVE_SPEC' ? 'public, max-age=20' : 'no-store' },
+      { 'Cache-Control': 'private, no-store, max-age=0' },
     );
   }
   if (pathname === '/api/coindcx/disconnect' && request.method === 'DELETE') {
@@ -4615,8 +4092,14 @@ export async function handleWorkerRequest(
     });
   }
 
-  // Server-Side 30-Day Cloud Tick Archive (Whale Prints & Tick-Exact Footprint Bars)
+  // Per-User Isolated 30-Day Cloud Tick Archive (Whale Prints & Tick-Exact Footprint Bars)
   if (pathname === '/api/archive/whales' && request.method === 'GET') {
+    const claims = await authenticateRequest(request, env);
+    if (!claims?.sub) {
+      return jsonResponse({ ok: false, error: 'Authentication required to read your whale archive.' }, 401, cors, {
+        'Cache-Control': 'private, no-store, max-age=0',
+      });
+    }
     const instrumentId = (url.searchParams.get('instrumentId') || '').trim();
     if (!instrumentId) {
       return jsonResponse({ ok: false, error: 'Missing instrumentId query parameter.' }, 400, cors);
@@ -4627,10 +4110,9 @@ export async function handleWorkerRequest(
     const limitParam = Number(url.searchParams.get('limit') || '200');
     const rawSide = (url.searchParams.get('side') || '').trim().toUpperCase();
     const side = rawSide === 'BUY' || rawSide === 'SELL' ? rawSide : undefined;
-    const isLiveBypass =
-      url.searchParams.get('live') === '1' || url.searchParams.get('live') === 'true';
 
     const result = await queryCloudWhaleArchive(env.DB, {
+      userId: claims.sub,
       instrumentId,
       startTimeMs: Number.isFinite(startTimeMsParam) && startTimeMsParam > 0 ? startTimeMsParam : undefined,
       endTimeMs: Number.isFinite(endTimeMsParam) && endTimeMsParam > 0 ? endTimeMsParam : undefined,
@@ -4643,7 +4125,7 @@ export async function handleWorkerRequest(
       { ok: true, ...result },
       200,
       cors,
-      { 'Cache-Control': isLiveBypass ? 'no-store' : 'public, max-age=30' },
+      { 'Cache-Control': 'private, no-store, max-age=0' },
     );
   }
 
@@ -4667,11 +4149,19 @@ export async function handleWorkerRequest(
     if (!body || !Array.isArray(body.events)) {
       return jsonResponse({ ok: false, error: 'Expected JSON body with events array.' }, 400, cors);
     }
-    const result = await upsertCloudWhaleArchive(env.DB, body.events);
-    return jsonResponse({ ok: true, ...result, retentionDays: TICK_ARCHIVE_RETENTION_DAYS }, 200, cors);
+    const result = await upsertCloudWhaleArchive(env.DB, body.events, Date.now(), claims.sub);
+    return jsonResponse({ ok: true, ...result, retentionDays: TICK_ARCHIVE_RETENTION_DAYS }, 200, cors, {
+      'Cache-Control': 'private, no-store, max-age=0',
+    });
   }
 
   if (pathname === '/api/archive/footprint' && request.method === 'GET') {
+    const claims = await authenticateRequest(request, env);
+    if (!claims?.sub) {
+      return jsonResponse({ ok: false, error: 'Authentication required to read your footprint archive.' }, 401, cors, {
+        'Cache-Control': 'private, no-store, max-age=0',
+      });
+    }
     const instrumentId = (url.searchParams.get('instrumentId') || '').trim();
     if (!instrumentId) {
       return jsonResponse({ ok: false, error: 'Missing instrumentId query parameter.' }, 400, cors);
@@ -4680,10 +4170,9 @@ export async function handleWorkerRequest(
     const startTimeMsParam = Number(url.searchParams.get('startTimeMs') || '0');
     const endTimeMsParam = Number(url.searchParams.get('endTimeMs') || '0');
     const limitParam = Number(url.searchParams.get('limit') || '250');
-    const isLiveBypass =
-      url.searchParams.get('live') === '1' || url.searchParams.get('live') === 'true';
 
     const result = await queryCloudFootprintArchive(env.DB, {
+      userId: claims.sub,
       instrumentId,
       timeframe,
       startTimeMs: Number.isFinite(startTimeMsParam) && startTimeMsParam > 0 ? startTimeMsParam : undefined,
@@ -4695,7 +4184,7 @@ export async function handleWorkerRequest(
       { ok: true, ...result },
       200,
       cors,
-      { 'Cache-Control': isLiveBypass ? 'no-store' : 'public, max-age=30' },
+      { 'Cache-Control': 'private, no-store, max-age=0' },
     );
   }
 
@@ -4719,8 +4208,10 @@ export async function handleWorkerRequest(
     if (!body || !Array.isArray(body.bars)) {
       return jsonResponse({ ok: false, error: 'Expected JSON body with bars array.' }, 400, cors);
     }
-    const result = await upsertCloudFootprintArchive(env.DB, body.bars);
-    return jsonResponse({ ok: true, ...result, retentionDays: TICK_ARCHIVE_RETENTION_DAYS }, 200, cors);
+    const result = await upsertCloudFootprintArchive(env.DB, body.bars, Date.now(), claims.sub);
+    return jsonResponse({ ok: true, ...result, retentionDays: TICK_ARCHIVE_RETENTION_DAYS }, 200, cors, {
+      'Cache-Control': 'private, no-store, max-age=0',
+    });
   }
 
   // =========================================================================
@@ -5448,42 +4939,18 @@ export default {
     env: WorkerEnv,
     ctx?: { waitUntil?: (promise: Promise<unknown>) => void },
   ): Promise<Response> {
-    // Cloudflare Edge Cache (L1) in front of D1 & upstream APIs for public GET market/options/scanner endpoints:
-    // Absorbs repeated polls with 0 D1 row reads & 0 upstream calls so Free Tier stays virtually untouched!
-    // Never serve shared edge cache for authenticated requests (preserves personal Indian broker quote routing!).
+    // Cloudflare Edge Cache (L1): Strict BYO-Broker Mode caches ONLY public app-release metadata.
+    // Zero market/broker/archive responses ever enter shared caches.
     try {
       const url = new URL(request.url);
       const normPath = url.pathname.replace(/\/+$/, '') || '/';
       const isLiveBypass =
         url.searchParams.get('live') === '1' || url.searchParams.get('live') === 'true';
-      const hasAuthHeader = Boolean(request.headers.get('Authorization'));
-      const providerParam = (url.searchParams.get('provider') || '').trim().toUpperCase();
-      const scopeParam = (url.searchParams.get('scope') || '').trim().toUpperCase();
-      // Only bypass L1 shared edge cache when Authorization actually routes personal Indian broker quotes/tickers
-      const isPersonalBrokerRoute =
-        hasAuthHeader &&
-        ((normPath === '/api/market/quote' && (providerParam === 'FYERS' || providerParam === 'NSE')) ||
-          (normPath === '/api/market/tickers' && (scopeParam === 'NSE' || scopeParam === 'ALL' || !scopeParam)));
-      const isCacheableMarketGet =
-        request.method === 'GET' &&
-        !isPersonalBrokerRoute &&
-        (normPath === '/api/market/candles' ||
-          normPath === '/api/market/quote' ||
-          normPath === '/api/market/depth' ||
-          normPath === '/api/market/deep-book' ||
-          normPath === '/api/market/tickers' ||
-          normPath === '/api/market/symbols' ||
-          normPath === '/api/market/instruments' ||
-          normPath === '/api/market/buffer-stats' ||
-          normPath === '/api/options/chain' ||
-          normPath === '/api/app/latest-release' ||
-          normPath === '/api/coindcx/instrument' ||
-          normPath === '/api/archive/whales' ||
-          normPath === '/api/archive/footprint' ||
-          normPath.startsWith('/api/scanner/'));
+      const isCacheablePublicGet =
+        request.method === 'GET' && normPath === '/api/app/latest-release';
 
       const edgeCache =
-        isCacheableMarketGet &&
+        isCacheablePublicGet &&
         typeof caches !== 'undefined' &&
         (caches as unknown as { default?: Cache }).default
           ? (caches as unknown as { default: Cache }).default
@@ -5496,51 +4963,21 @@ export default {
           url.searchParams.get('forceRefresh') === 'true';
         const cacheUrl = new URL(url.toString());
         cacheUrl.pathname = normPath;
-        if (normPath === '/api/options/chain') {
-          // Canonicalize strictly to provider/underlying/expiry so ticking spot_price or junk params never bust L1 cache
-          const cProv = (url.searchParams.get('provider') || 'COINDCX').trim().toUpperCase();
-          const cNormProv = cProv === 'NSE' || cProv === 'FYERS' ? cProv : 'COINDCX';
-          const cUnd = (url.searchParams.get('underlying') || (cNormProv === 'COINDCX' ? 'BTC' : 'NIFTY'))
-            .trim()
-            .toUpperCase()
-            .slice(0, 32);
-          const cExp = (url.searchParams.get('expiry') || '').trim().toUpperCase().slice(0, 32);
-          const canonQs = new URLSearchParams({ provider: cNormProv, underlying: cUnd });
-          if (cExp) canonQs.set('expiry', cExp);
-          cacheUrl.search = `?${canonQs.toString()}`;
-        } else if (normPath === '/api/app/latest-release') {
-          // Canonicalize query params to prevent cache-busting DoS against GitHub API & D1
-          const rawPlat = (url.searchParams.get('platform') || '').trim().toLowerCase();
-          const canonPlat =
-            rawPlat === 'android' || rawPlat === 'windows' || rawPlat === 'web' ? rawPlat : 'all';
-          cacheUrl.search = `?platform=${canonPlat}`;
-          if (bypassRead) {
-            const ipHash = await getHashedClientIp(request);
-            const refreshRl = await checkSlidingWindowRateLimit(env, {
-              bucketKey: `release:refresh:${ipHash}`,
-              maxAttempts: 3,
-              windowMs: 60 * 1000,
-              blockMs: 60 * 1000,
-            });
-            if (!refreshRl.allowed) {
-              bypassRead = false;
-            }
-          }
-        } else {
-          cacheUrl.searchParams.delete('refresh');
-          cacheUrl.searchParams.delete('forceRefresh');
-          cacheUrl.searchParams.delete('live');
-          if (bypassRead) {
-            const ipHash = await getHashedClientIp(request);
-            const bypassRl = await checkSlidingWindowRateLimit(env, {
-              bucketKey: `edge:bypass:${ipHash}`,
-              maxAttempts: 15,
-              windowMs: 60 * 1000,
-              blockMs: 60 * 1000,
-            });
-            if (!bypassRl.allowed) {
-              bypassRead = false;
-            }
+        // Canonicalize query params to prevent cache-busting DoS against GitHub API & D1
+        const rawPlat = (url.searchParams.get('platform') || '').trim().toLowerCase();
+        const canonPlat =
+          rawPlat === 'android' || rawPlat === 'windows' || rawPlat === 'web' ? rawPlat : 'all';
+        cacheUrl.search = `?platform=${canonPlat}`;
+        if (bypassRead) {
+          const ipHash = await getHashedClientIp(request);
+          const refreshRl = await checkSlidingWindowRateLimit(env, {
+            bucketKey: `release:refresh:${ipHash}`,
+            maxAttempts: 3,
+            windowMs: 60 * 1000,
+            blockMs: 60 * 1000,
+          });
+          if (!refreshRl.allowed) {
+            bypassRead = false;
           }
         }
         const cacheKey = new Request(cacheUrl.toString(), { method: 'GET' });
@@ -5610,14 +5047,12 @@ export default {
       // Do NOT duplicate evaluateBackgroundAlertsAndPush here: `*/5 * * * *` already runs at
       // 00:00 / 06:00 / 12:00 / 18:00 UTC, so running it in both causes duplicate FCM pushes & D1 races.
       tasks.push(
-        pruneExpiredOhlcBuffer(env.DB),
         pruneExpiredTickArchive(env.DB),
         pruneExpiredAuthArtifacts(env.DB),
         pruneExpiredTelemetryEvents(env.DB),
         pruneExpiredCloudAlertDeliveries(env.DB),
         pruneSecurityTables(env),
         pruneExpiredAiQuotaRows(env.DB),
-        ensureCentralFyersTokenFresh(env),
       );
     }
     const task = Promise.allSettled(tasks).then((results) => {

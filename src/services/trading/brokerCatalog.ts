@@ -549,29 +549,8 @@ export interface BuiltInMarketDataFeed {
   accentColor: string;
 }
 
-export const BUILT_IN_DATA_FEEDS: readonly BuiltInMarketDataFeed[] = [
-  {
-    id: 'insiderview_cloud_nse',
-    name: 'Insiderview Cloud NSE Feed',
-    markets: 'NIFTY · BANKNIFTY · NSE Cash & Options',
-    capability: 'Built-in Default · Override anytime with your personal broker below',
-    accentColor: '#38BDF8',
-  },
-  {
-    id: 'binance_l2',
-    name: 'Binance Spot & USD-M Futures',
-    markets: 'BTCUSDT · ETHUSDT · All Crypto Pairs',
-    capability: 'Real-Time Trades · Footprint · L2 1000-Level Order Book',
-    accentColor: '#F59E0B',
-  },
-  {
-    id: 'exness_forex',
-    name: 'Exness / Dukascopy Institutional Feed',
-    markets: 'XAUUSD · EURUSD · USOIL · Global Indices',
-    capability: '24/5 Low-Latency Forex & Commodity Ticks (Zero Setup)',
-    accentColor: '#36D6B8',
-  },
-];
+// Strict BYO-Broker Mode: no always-on built-in third-party market feeds; users connect their own broker/API key.
+export const BUILT_IN_DATA_FEEDS: readonly BuiltInMarketDataFeed[] = [];
 
 export function getBrokerStatusBadge(
   broker: UnifiedBrokerCatalogItem,

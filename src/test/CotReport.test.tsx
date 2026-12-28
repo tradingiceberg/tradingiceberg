@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleWorkerRequest } from '../../cloudflare/worker/src/index';
+import { signJwt } from '../../cloudflare/worker/src/auth';
 import type { WorkerEnv } from '../../cloudflare/worker/src/types';
 import {
   DEFAULT_CHART_SETTINGS,
@@ -241,7 +242,18 @@ describe('CFTC Commitments of Traders (COT) Report & Chart Sub-Pane', () => {
   });
 
   it('serves official CFTC COT data via Cloudflare Worker /api/scanner/cot-report with single-flight isolate caching', async () => {
-    const fakeEnv = { DB: {} } as unknown as WorkerEnv;
+    const mockDb = {
+      prepare: () => ({
+        bind: () => ({
+          first: async () => null,
+          all: async () => ({ results: [] }),
+          run: async () => ({ success: true }),
+        }),
+        first: async () => null,
+        run: async () => ({ success: true }),
+      }),
+    };
+    const fakeEnv = { DB: mockDb, JWT_SECRET: 'cot-test-jwt-secret-2026' } as unknown as WorkerEnv;
     const mockFetch = vi.fn().mockImplementation((input: string | URL | Request) => {
       const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (urlStr.includes('6dca-aqww')) {
@@ -253,7 +265,19 @@ describe('CFTC Commitments of Traders (COT) Report & Chart Sub-Pane', () => {
       return Promise.resolve(new Response(JSON.stringify(SAMPLE_TFF_ROWS), { status: 200 }));
     });
 
-    const req = new Request('https://worker.test/api/scanner/cot-report', { method: 'GET' });
+    // Unauthenticated call is blocked (401)
+    const unauthReq = new Request('https://worker.test/api/scanner/cot-report', { method: 'GET' });
+    const unauthRes = await handleWorkerRequest(unauthReq, fakeEnv, mockFetch);
+    expect(unauthRes.status).toBe(401);
+
+    const token = await signJwt(
+      { sub: 'u_cot', email: 'cot@test.dev', name: 'COT User', iss: 'insiderview-cloud' },
+      fakeEnv.JWT_SECRET!,
+    );
+    const req = new Request('https://worker.test/api/scanner/cot-report', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+    });
     const res = await handleWorkerRequest(req, fakeEnv, mockFetch);
     expect(res.status).toBe(200);
     const body = (await res.json()) as CotReportFeedResponse & { ok: boolean };
@@ -267,7 +291,10 @@ describe('CFTC Commitments of Traders (COT) Report & Chart Sub-Pane', () => {
     await handleWorkerRequest(req, fakeEnv, mockFetch);
     expect(mockFetch.mock.calls.length).toBe(callsAfterFirst);
 
-    const refreshReq = new Request('https://worker.test/api/scanner/cot-report?refresh=true', { method: 'GET' });
+    const refreshReq = new Request('https://worker.test/api/scanner/cot-report?refresh=true', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+    });
     await handleWorkerRequest(refreshReq, fakeEnv, mockFetch);
     expect(mockFetch.mock.calls.length).toBeGreaterThan(callsAfterFirst);
   });

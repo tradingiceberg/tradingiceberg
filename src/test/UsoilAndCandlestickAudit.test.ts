@@ -248,23 +248,14 @@ describe('USOIL & Candlestick Engine Deep Audit Regressions', () => {
     });
 
     const ticked = await adapter.tickCandleWithSwissquote('EXNESS:FOREX:USOIL', '1D', seedDaily);
-    expect(tickCallCount).toBe(1);
-    expect(ticked).not.toBeNull();
-    expect(ticked![0].close).toBe(85.01);
-    expect(ticked![0].high).toBe(85.01);
+    // Strict BYO-Broker Mode: Dukascopy interval=TICK scraper is permanently disabled
+    expect(tickCallCount).toBe(0);
+    expect(ticked).toBeNull();
 
     const book = await adapter.fetchOrderBook({ instrumentId: 'EXNESS:FOREX:USOIL', symbol: 'USOIL' });
-    expect(book.bestBid).toBe(84.98);
-    expect(book.bestAsk).toBe(85.04);
-    expect(book.spread).toBeCloseTo(0.06, 5);
-
-    // Reject fabricated 0-spread rows (bid === ask)
-    const zeroSpreadAdapter = new ExnessRestAdapter({
-      minPollIntervalMs: 0,
-      fetchFn: (async () => new Response(`cb([[${nowMs}, 85.0, 85.0, 1, 1]]);`, { status: 200 })) as never,
-    });
-    const rejected = await zeroSpreadAdapter.tickCandleWithSwissquote('EXNESS:FOREX:USOIL', '1D', seedDaily);
-    expect(rejected).toBeNull();
+    expect(book.status).toBe('UNAVAILABLE');
+    expect(book.bestBid).toBeNull();
+    expect(book.bestAsk).toBeNull();
   });
 
   it('keeps TimeScale plotWidth synchronized immediately when price-axis width changes across symbols', () => {

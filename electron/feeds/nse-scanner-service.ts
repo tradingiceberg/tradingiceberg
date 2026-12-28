@@ -146,10 +146,6 @@ function formatCroreValue(valInRs: number): string {
 }
 
 export class NseScannerService {
-  private readonly timeoutMs = 8000;
-  private nseCookieHeader = '';
-  private nseCookieFetchedAtMs = 0;
-  private nseCookieInFlight: Promise<string> | null = null;
   private inFlight = new Map<string, Promise<unknown>>();
 
   private moversVariationsCache: CacheEntry<{
@@ -198,83 +194,12 @@ export class NseScannerService {
     return promise;
   }
 
-  private async fetchJson<T>(url: string, headers?: Record<string, string>, timeoutOverride?: number): Promise<T> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutOverride ?? this.timeoutMs);
-    try {
-      const res = await fetch(url, {
-        method: 'GET',
-        headers: {
-          'User-Agent': BROWSER_UA,
-          Accept: 'application/json',
-          ...(headers ?? {}),
-        },
-        signal: controller.signal,
-      });
-      if (!res.ok) {
-        await res.body?.cancel().catch(() => {});
-        throw new Error(`HTTP ${res.status}`);
-      }
-      return (await res.json()) as T;
-    } finally {
-      clearTimeout(timer);
-    }
+  private async fetchJson<T>(_url: string, _headers?: Record<string, string>, _timeoutOverride?: number): Promise<T> {
+    throw new Error('BYO_BROKER_REQUIRED: Unauthenticated public NSE/Binance scanner feeds are retired.');
   }
 
-  private async ensureNseCookie(forceRefresh = false): Promise<string> {
-    const nowMs = Date.now();
-    if (!forceRefresh && this.nseCookieHeader && nowMs - this.nseCookieFetchedAtMs < 180_000) {
-      return this.nseCookieHeader;
-    }
-    if (this.nseCookieInFlight) {
-      return this.nseCookieInFlight;
-    }
-    const task = (async () => {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), this.timeoutMs);
-      let res: Response | null = null;
-      try {
-        res = await fetch('https://www.nseindia.in/option-chain', {
-          method: 'GET',
-          headers: {
-            'User-Agent': BROWSER_UA,
-            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-            'Accept-Language': 'en-US,en;q=0.9',
-          },
-          signal: controller.signal,
-        });
-        const getSetCookie = (res.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie;
-        const rawCookies: string[] =
-          typeof getSetCookie === 'function'
-            ? getSetCookie.call(res.headers)
-            : (res.headers.get('set-cookie') || '').split(/,(?=\s*[A-Za-z0-9_-]+=)/);
-        const pairs = rawCookies
-          .map((c) => c.split(';')[0]?.trim())
-          .filter((p): p is string => Boolean(p && p.includes('=')));
-        if (pairs.length > 0) {
-          this.nseCookieHeader = pairs.join('; ');
-          this.nseCookieFetchedAtMs = Date.now();
-        } else if (forceRefresh) {
-          this.nseCookieHeader = '';
-          this.nseCookieFetchedAtMs = 0;
-        }
-      } catch {
-        if (forceRefresh) {
-          this.nseCookieHeader = '';
-          this.nseCookieFetchedAtMs = 0;
-        }
-      } finally {
-        clearTimeout(timer);
-        await res?.body?.cancel().catch(() => {});
-      }
-      return this.nseCookieHeader;
-    })().finally(() => {
-      if (this.nseCookieInFlight === task) {
-        this.nseCookieInFlight = null;
-      }
-    });
-    this.nseCookieInFlight = task;
-    return task;
+  private async ensureNseCookie(_forceRefresh = false): Promise<string> {
+    throw new Error('BYO_BROKER_REQUIRED: Unauthenticated NSE website cookie scraping is retired.');
   }
 
   private async fetchNseJson<T>(url: string): Promise<T> {

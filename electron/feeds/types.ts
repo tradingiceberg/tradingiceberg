@@ -125,6 +125,7 @@ export interface FeedProviderStatus {
 export interface MarketFeedAdapter {
   readonly id: string;
   canHandle(instrumentIdOrSymbol: string, productType?: string): boolean;
+  hasValidCredentials?(): boolean;
   getDefaultInstruments(): CatalogInstrument[];
   fetchInstruments(): Promise<CatalogInstrument[]>;
   fetchCandles(req: FeedCandleRequest): Promise<StoredCandle[]>;

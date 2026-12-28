@@ -298,10 +298,16 @@ function parsePackedWhales(
   }
 }
 
+function scopeArchiveInstrumentId(instrumentId: string, userId?: string): string {
+  const cleanUser = typeof userId === 'string' ? userId.trim().slice(0, 64) : '';
+  return cleanUser ? `user::${cleanUser}::${instrumentId}` : instrumentId;
+}
+
 export async function upsertCloudWhaleArchive(
   db: D1DatabaseLike,
   rawEvents: readonly unknown[],
   nowMs = Date.now(),
+  userId?: string,
 ): Promise<{ accepted: number; updatedBuckets: number; retentionDays: number }> {
   const cutoffMs = nowMs - TICK_ARCHIVE_RETENTION_MS;
   const maxFutureMs = nowMs + 5 * 60_000;
@@ -309,6 +315,7 @@ export async function upsertCloudWhaleArchive(
     string,
     {
       archiveKey: string;
+      scopedInstrumentId: string;
       instrumentId: string;
       symbol: string;
       provider: string;
@@ -324,11 +331,13 @@ export async function upsertCloudWhaleArchive(
     if (!clean) continue;
     accepted += 1;
     const dayBucket = toUtcDayBucket(clean.timestampMs);
-    const archiveKey = `${clean.instrumentId}::${dayBucket}`;
+    const scopedInstrumentId = scopeArchiveInstrumentId(clean.instrumentId, userId);
+    const archiveKey = `${scopedInstrumentId}::${dayBucket}`;
     let bucket = grouped.get(archiveKey);
     if (!bucket) {
       bucket = {
         archiveKey,
+        scopedInstrumentId,
         instrumentId: clean.instrumentId,
         symbol: clean.symbol,
         provider: clean.provider,
@@ -413,7 +422,7 @@ export async function upsertCloudWhaleArchive(
         )
         .bind(
           bucket.archiveKey,
-          bucket.instrumentId,
+          bucket.scopedInstrumentId,
           bucket.symbol,
           bucket.provider,
           bucket.dayBucket,
@@ -448,6 +457,7 @@ export async function upsertCloudWhaleArchive(
 export async function queryCloudWhaleArchive(
   db: D1DatabaseLike,
   params: {
+    userId?: string;
     instrumentId: string;
     startTimeMs?: number;
     endTimeMs?: number;
@@ -464,6 +474,7 @@ export async function queryCloudWhaleArchive(
   events: CloudWhaleArchiveEvent[];
 }> {
   const instrumentId = normalizeArchiveInstrumentId(params.instrumentId);
+  const scopedInstrumentId = scopeArchiveInstrumentId(instrumentId, params.userId);
   const cutoffMs = nowMs - TICK_ARCHIVE_RETENTION_MS;
   const effectiveStartMs =
     typeof params.startTimeMs === 'number' && Number.isFinite(params.startTimeMs)
@@ -499,7 +510,7 @@ export async function queryCloudWhaleArchive(
          LIMIT 32`,
       )
       .bind(
-        instrumentId,
+        scopedInstrumentId,
         nowMs,
         effectiveStartMs,
         Number.isFinite(effectiveEndMs) ? effectiveEndMs : nowMs + 86_400_000,
@@ -517,7 +528,7 @@ export async function queryCloudWhaleArchive(
   const seen = new Set<string>();
   for (let r = 0; r < rows.length; r += 1) {
     const row = rows[r];
-    const parsed = parsePackedWhales(row.events_json, row.instrument_id, row.symbol, row.provider);
+    const parsed = parsePackedWhales(row.events_json, instrumentId, row.symbol, row.provider);
     for (let i = 0; i < parsed.length; i += 1) {
       const ev = parsed[i];
       if (ev.timestampMs < effectiveStartMs || ev.timestampMs > effectiveEndMs) continue;
@@ -748,6 +759,7 @@ export async function upsertCloudFootprintArchive(
   db: D1DatabaseLike,
   rawBars: readonly unknown[],
   nowMs = Date.now(),
+  userId?: string,
 ): Promise<{ accepted: number; updatedBuckets: number; retentionDays: number }> {
   const cutoffMs = nowMs - TICK_ARCHIVE_RETENTION_MS;
   const maxFutureMs = nowMs + 5 * 60_000;
@@ -755,6 +767,7 @@ export async function upsertCloudFootprintArchive(
     string,
     {
       archiveKey: string;
+      scopedInstrumentId: string;
       instrumentId: string;
       symbol: string;
       provider: string;
@@ -772,11 +785,13 @@ export async function upsertCloudFootprintArchive(
     if (!clean) continue;
     accepted += 1;
     const dayBucket = toUtcDayBucket(clean.candleOpenMs);
-    const archiveKey = `${clean.instrumentId}::${clean.timeframe}::${dayBucket}`;
+    const scopedInstrumentId = scopeArchiveInstrumentId(clean.instrumentId, userId);
+    const archiveKey = `${scopedInstrumentId}::${clean.timeframe}::${dayBucket}`;
     let bucket = grouped.get(archiveKey);
     if (!bucket) {
       bucket = {
         archiveKey,
+        scopedInstrumentId,
         instrumentId: clean.instrumentId,
         symbol: clean.symbol,
         provider: clean.provider,
@@ -864,7 +879,7 @@ export async function upsertCloudFootprintArchive(
         )
         .bind(
           bucket.archiveKey,
-          bucket.instrumentId,
+          bucket.scopedInstrumentId,
           bucket.symbol,
           bucket.provider,
           bucket.timeframe,
@@ -901,6 +916,7 @@ export async function upsertCloudFootprintArchive(
 export async function queryCloudFootprintArchive(
   db: D1DatabaseLike,
   params: {
+    userId?: string;
     instrumentId: string;
     timeframe: string;
     startTimeMs?: number;
@@ -918,6 +934,7 @@ export async function queryCloudFootprintArchive(
   candles: CloudFootprintArchiveBar[];
 }> {
   const instrumentId = normalizeArchiveInstrumentId(params.instrumentId);
+  const scopedInstrumentId = scopeArchiveInstrumentId(instrumentId, params.userId);
   const timeframe = normalizeArchiveTimeframe(params.timeframe);
   const cutoffMs = nowMs - TICK_ARCHIVE_RETENTION_MS;
   const effectiveStartMs =
@@ -958,7 +975,7 @@ export async function queryCloudFootprintArchive(
          LIMIT 32`,
       )
       .bind(
-        instrumentId,
+        scopedInstrumentId,
         timeframe,
         nowMs,
         effectiveStartMs,
@@ -988,7 +1005,7 @@ export async function queryCloudFootprintArchive(
     if (Number.isFinite(row.tick_size) && row.tick_size > 0) tickSize = row.tick_size;
     const parsed = parsePackedFpBars(
       row.bars_json,
-      row.instrument_id,
+      instrumentId,
       row.symbol,
       row.provider,
       row.timeframe,

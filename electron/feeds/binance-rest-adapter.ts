@@ -30,6 +30,11 @@ import type {
   OrderBookSnapshotDTO,
 } from './types';
 
+export interface BinanceUserCredentials {
+  apiKey: string;
+  apiSecret?: string;
+}
+
 export interface BinanceRestAdapterOptions {
   spotBaseUrls?: string[];
   futuresBaseUrls?: string[];
@@ -39,11 +44,12 @@ export interface BinanceRestAdapterOptions {
   enableFuturesMirrorFallback?: boolean;
   fetchFn?: FeedFetchFn;
   maxCatalogSymbolsPerProduct?: number;
+  /** Required BYO user-entered Binance API key getter (adapter fails closed when null/empty). */
+  getCredentials?: () => BinanceUserCredentials | null;
 }
 
-// Prioritize `data-api.binance.vision` (AWS CloudFront CDN — unblocked globally & in India at ~160ms)
+// Strict BYO-Broker Mode: official Binance API endpoints only (anonymous data-api.binance.vision & public CoinDCX mirror disabled).
 const DEFAULT_SPOT_URLS = [
-  'https://data-api.binance.vision',
   'https://api.binance.com',
   'https://api1.binance.com',
   'https://api2.binance.com',
@@ -51,7 +57,7 @@ const DEFAULT_SPOT_URLS = [
   'https://api4.binance.com',
 ];
 const DEFAULT_FUTURES_URLS = ['https://fapi.binance.com'];
-const DEFAULT_FUTURES_MIRROR_URL = 'https://public.coindcx.com';
+const DEFAULT_FUTURES_MIRROR_URL = '';
 const HOST_CIRCUIT_BREAKER_MS = 5 * 60_000;
 const LIVE_POLL_STALE_GRACE_MS = 20_000;
 
@@ -320,6 +326,7 @@ export class BinanceRestAdapter implements MarketFeedAdapter {
   private readonly enableFuturesMirrorFallback: boolean;
   private readonly fetchFn: FeedFetchFn;
   private readonly maxCatalogSymbolsPerProduct: number;
+  private readonly getCredentials?: () => BinanceUserCredentials | null;
   private readonly deadHostUntilMs = new Map<string, number>();
   private readonly livePollCache = new Map<string, { candles: StoredCandle[]; fetchedAtMs: number }>();
   private preferredSpotUrl: string | null = null;
@@ -349,10 +356,16 @@ export class BinanceRestAdapter implements MarketFeedAdapter {
     this.futuresMirrorBaseUrl = (options?.futuresMirrorBaseUrl ?? DEFAULT_FUTURES_MIRROR_URL).replace(/\/$/, '');
     this.timeoutMs = Math.max(1500, options?.timeoutMs ?? 5000);
     this.hostCooldownMs = Math.max(5_000, options?.hostCooldownMs ?? HOST_CIRCUIT_BREAKER_MS);
-    this.enableFuturesMirrorFallback = options?.enableFuturesMirrorFallback ?? !options?.futuresBaseUrls?.length;
+    this.enableFuturesMirrorFallback = false;
     this.fetchFn = options?.fetchFn ?? ((input, init) => fetch(input, init));
     this.maxCatalogSymbolsPerProduct = Math.max(10, options?.maxCatalogSymbolsPerProduct ?? 150);
+    this.getCredentials = options?.getCredentials;
     this.activeFuturesEndpoint = this.futuresBaseUrls[0];
+  }
+
+  public hasValidCredentials(): boolean {
+    const creds = this.getCredentials?.();
+    return Boolean(creds && typeof creds.apiKey === 'string' && creds.apiKey.trim().length > 0);
   }
 
   public canHandle(instrumentIdOrSymbol: string, _productType?: string): boolean {
@@ -447,9 +460,16 @@ export class BinanceRestAdapter implements MarketFeedAdapter {
   }
 
   private async fetchRawJson<T>(url: string, timeoutMs: number): Promise<T> {
+    const apiKey = this.getCredentials?.()?.apiKey?.trim() ?? '';
+    if (!apiKey) {
+      throw new Error('BYO_BROKER_REQUIRED: Connect your Binance API key in Broker Hub to stream Binance market data.');
+    }
     const resp = await this.fetchFn(url, {
       method: 'GET',
-      headers: { Accept: 'application/json' },
+      headers: {
+        Accept: 'application/json',
+        'X-MBX-APIKEY': apiKey,
+      },
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!resp.ok) {
@@ -552,6 +572,9 @@ export class BinanceRestAdapter implements MarketFeedAdapter {
   }
 
   public async fetchInstruments(): Promise<CatalogInstrument[]> {
+    if (!this.hasValidCredentials()) {
+      return [];
+    }
     const discoveredAt = new Date().toISOString();
     const results: CatalogInstrument[] = [];
     const coreRank = new Map(CORE_CRYPTO_SEEDS.map((s, idx) => [s.symbol, idx]));
@@ -878,6 +901,9 @@ export class BinanceRestAdapter implements MarketFeedAdapter {
   }
 
   public async fetchCandles(req: FeedCandleRequest): Promise<StoredCandle[]> {
+    if (!this.hasValidCredentials()) {
+      return [];
+    }
     const target = resolveBinanceTarget(req.instrumentId || req.symbol);
     const plan = resolveBinanceFetchPlan(req.timeframe, target.productType);
     if (!plan) {
@@ -934,6 +960,9 @@ export class BinanceRestAdapter implements MarketFeedAdapter {
   }
 
   public async fetchRecentTrades(req: FeedTradesRequest): Promise<TimeSalesTick[]> {
+    if (!this.hasValidCredentials()) {
+      return [];
+    }
     const target = resolveBinanceTarget(req.instrumentId || req.symbol);
     const limit = Math.max(1, Math.min(1000, Math.floor(req.limit ?? 200)));
     const qs = new URLSearchParams({
@@ -1049,6 +1078,35 @@ export class BinanceRestAdapter implements MarketFeedAdapter {
   public async fetchOrderBook(req: FeedOrderBookRequest): Promise<OrderBookSnapshotDTO> {
     const target = resolveBinanceTarget(req.instrumentId || req.symbol);
     const requestedDepth = Math.max(5, Math.min(5_000, Math.floor(req.depth ?? 50)));
+    if (!this.hasValidCredentials()) {
+      return {
+        instrumentId: target.instrumentId,
+        symbol: target.symbol,
+        provider: target.provider,
+        productType: target.productType,
+        tickSize: 0.01,
+        status: 'UNAVAILABLE',
+        statusReason: 'Connect your Binance API key in Broker Hub to view Binance order book.',
+        sequence: null,
+        exchangeTimestampMs: null,
+        updatedAtMs: Date.now(),
+        requestedDepth,
+        supportedMaxDepth: target.productType === 'FUTURES' ? 1000 : 5000,
+        aggregationStep: req.aggregationStep ?? 0,
+        rawBidCount: 0,
+        rawAskCount: 0,
+        bestBid: null,
+        bestAsk: null,
+        spread: null,
+        spreadPct: null,
+        midpoint: null,
+        totalBidQty: 0,
+        totalAskQty: 0,
+        bids: [],
+        asks: [],
+        metrics: { snapshotCount: 0, updateCount: 0, gapResyncCount: 0, staleEventsCount: 0 },
+      };
+    }
     const binanceLimit =
       target.productType === 'FUTURES'
         ? requestedDepth <= 5

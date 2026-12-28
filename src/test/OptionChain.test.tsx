@@ -2677,12 +2677,9 @@ describe('OI-05: Full Options Chain Coverage & Dynamic Discovery', () => {
     });
 
     try {
+      // Strict BYO-Broker Mode: public unauthenticated Deribit option candle scraping is retired.
       const deribitCandles = await backendClient.fetchDeribitOptionCandles('BTC-28NOV26-90000-C', '1m', 10);
-      expect(deribitCandles).not.toBeNull();
-      expect(deribitCandles!.length).toBe(2);
-      // Verify price conversion to USD (0.016 * spot > 100)
-      expect(deribitCandles![0].close).toBeGreaterThan(100);
-      expect(deribitCandles![0].source).toBe('DERIBIT_PUBLIC_API');
+      expect(deribitCandles).toBeNull();
     } finally {
       globalThis.fetch = originalFetch;
     }

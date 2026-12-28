@@ -332,6 +332,8 @@ describe('Object Tree (Desktop + Web + Mobile), CoinDCX INR, Mobile Buy/Sell Hid
 
     const { MobileApp } = await import('../mobile/MobileApp');
     const { sharedCloudSyncClient } = await import('../services/cloudSyncClient');
+    const { setDesktopBrokerAuthSnapshot } = await import('../services/byoFeedPolicy');
+    setDesktopBrokerAuthSnapshot({ fyers: true });
     const validPayload = btoa(JSON.stringify({ sub: 'u_ux', exp: Math.floor(Date.now() / 1000) + 3600 }));
     sharedCloudSyncClient.adoptSession(`eyJhbGciOiJIUzI1NiJ9.${validPayload}.sig`, {
       id: 'u_ux',
@@ -418,5 +420,6 @@ describe('Object Tree (Desktop + Web + Mobile), CoinDCX INR, Mobile Buy/Sell Hid
     fireEvent.click(screen.getByTestId('object-tree-delete-mob_drw_1'));
     expect(screen.queryByTestId('object-tree-drawing-mob_drw_1')).not.toBeInTheDocument();
     webView.unmount();
+    setDesktopBrokerAuthSnapshot({ fyers: false });
   });
 });

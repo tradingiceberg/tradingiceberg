@@ -12,12 +12,7 @@
  *  - AI Assistant: Free built-in Insiderview Assistant + optional Gemini REST API
  */
 
-import {
-  mergeLiveEconomicCalendarFeeds,
-  parseForexFactoryFeedItems,
-  parseTradingViewEconomicEvents,
-  type EconomicNewsEvent,
-} from '../chart-engine/economic-news';
+import type { EconomicNewsEvent } from '../chart-engine/economic-news';
 import {
   buildCftcSocrataQueryPaths,
   mergeCftcRawDatasets,
@@ -28,6 +23,11 @@ import {
   sharedCloudSyncClient,
   type CloudSyncUser,
 } from '../services/cloudSyncClient';
+import {
+  BYO_BROKER_REQUIRED_MESSAGE,
+  isFamilyAuthorizedForData,
+  isInstrumentAuthorizedForData,
+} from '../services/byoFeedPolicy';
 import { CLIENT_SECURITY_REFUSAL_REPLY, checkClientSecurityGuardrail } from '../utils/aiSecurityGuard';
 import {
   DEFAULT_GEMINI_MODEL,
@@ -61,12 +61,9 @@ import type {
   BackendStatus,
   CanonicalCandle,
   CorporateEventsResponse,
-  DeliveryScanResponse,
   ExnessConfigView,
   ExnessConnectionTestResult,
-  FiiDiiFlowResponse,
   FoBanMwplResponse,
-  FoBuildupScanResponse,
   FootprintAvailability,
   FootprintLatestResponse,
   FootprintQueryResponse,
@@ -76,13 +73,9 @@ import type {
   InsiderviewBridge,
   Instrument,
   LiveBrokerId,
-  NseTopMoversResponse,
-  OptionChainSnapshot,
-  OptionWallScanResponse,
   OrderBookHistorySnapshot,
   OrderBookSnapshotView,
   OrderflowScannerResponse,
-  SectorRotationResponse,
   StorageInventoryReport,
   Timeframe,
   TimeSalesResponse,
@@ -680,7 +673,6 @@ export function createWebBridge(): InsiderviewBridge {
     }
   >();
   let eventSeq = 1;
-  let fullCatalogSyncPromise: Promise<number> | null = null;
   let fullCatalogSyncedOnce = false;
   let linkChannel: BroadcastChannel | null = null;
   const linkListeners = new Set<(payload: Record<string, unknown>) => void>();
@@ -918,17 +910,6 @@ export function createWebBridge(): InsiderviewBridge {
     },
   });
 
-  const notifyStatusListeners = () => {
-    const payload = getStatusPayload();
-    for (const cb of statusListeners) {
-      try {
-        cb(payload);
-      } catch {
-        // Ignore individual listener errors
-      }
-    }
-  };
-
   // Hydrate cached full multi-exchange catalog synchronously (0ms repeat visits!)
   const isTestEnv =
     typeof process !== 'undefined' && (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true');
@@ -958,83 +939,10 @@ export function createWebBridge(): InsiderviewBridge {
     }
   }
 
-  // Fetch full live catalog (Binance Spot/Futures + CoinDCX Spot/Futures + all 32 Forex + NSE) via Cloudflare Edge
-  const syncFullCloudCatalog = (forceRefresh = false): Promise<number> => {
-    if (isTestEnv || typeof fetch !== 'function' || typeof window === 'undefined') {
-      return Promise.resolve(catalog.length);
-    }
-    if (fullCatalogSyncPromise && !forceRefresh) {
-      return fullCatalogSyncPromise;
-    }
-    const baseUrl = getWorkerUrl().trim().replace(/\/+$/, '');
-    if (!baseUrl) return Promise.resolve(catalog.length);
-
-    const run = (async () => {
-      try {
-        const qs = forceRefresh ? '?refresh=true' : '';
-        const json = await fetchJsonWithTimeout<{
-          ok?: boolean;
-          instruments?: Array<{
-            id: string;
-            symbol: string;
-            displayName: string;
-            assetCategory: Instrument['assetCategory'];
-            baseCurrency: string;
-            quoteCurrency: string;
-            dataProvider: Instrument['dataProvider'];
-            productType: Instrument['productType'];
-            providerPair: string;
-            pipSize: number;
-            pricePrecision: number;
-          }>;
-        }>(`${baseUrl}/api/market/instruments${qs}`, 10_000);
-        if (!json?.ok || !Array.isArray(json.instruments) || json.instruments.length === 0) {
-          return catalog.length;
-        }
-        let added = 0;
-        for (const item of json.instruments) {
-          if (!item?.id || !item?.symbol) continue;
-          const built = makeInst(
-            item.id,
-            item.symbol,
-            item.displayName || item.symbol,
-            item.assetCategory || 'CRYPTO',
-            item.baseCurrency || item.symbol,
-            item.quoteCurrency || 'USDT',
-            item.dataProvider || 'BINANCE',
-            item.productType || 'SPOT',
-            item.providerPair || item.symbol,
-            typeof item.pipSize === 'number' && item.pipSize > 0 ? item.pipSize : 0.01,
-            typeof item.pricePrecision === 'number' && item.pricePrecision >= 0 ? item.pricePrecision : 2,
-          );
-          if (registerCatalogInstrument(built, true)) {
-            added += 1;
-          }
-        }
-        fullCatalogSyncedOnce = true;
-        try {
-          if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
-            localStorage.setItem(
-              WEB_CATALOG_CACHE_KEY,
-              JSON.stringify({ savedAtMs: Date.now(), instruments: catalog }),
-            );
-          }
-        } catch {
-          // Ignore quota errors
-        }
-        if (added > 0) {
-          notifyStatusListeners();
-        }
-        return catalog.length;
-      } catch {
-        return catalog.length;
-      } finally {
-        fullCatalogSyncPromise = null;
-      }
-    })();
-
-    fullCatalogSyncPromise = run;
-    return run;
+  // Strict BYO-Broker Mode: unauthenticated public catalog scraping (/api/market/instruments) retired.
+  const syncFullCloudCatalog = (_forceRefresh = false): Promise<number> => {
+    fullCatalogSyncedOnce = true;
+    return Promise.resolve(catalog.length);
   };
 
   const emptyBrokerSummary = (broker: LiveBrokerId): TradingBrokerAccountSummary => ({
@@ -1349,220 +1257,8 @@ export function createWebBridge(): InsiderviewBridge {
           typeof params.aggregationStep === 'number' && Number.isFinite(params.aggregationStep) && params.aggregationStep > 0
             ? params.aggregationStep
             : 0;
-        const provUpper = String(inst.dataProvider || '').toUpperCase();
-        const binanceTarget =
-          !isTestEnv && typeof fetch === 'function' ? resolveWebBinanceOrderflowTarget(inst) : null;
-        const isBinanceCrypto = Boolean(binanceTarget);
-        const isBinanceFutures = Boolean(binanceTarget?.isFutures);
-        const isIndianNse =
-          !isTestEnv &&
-          typeof fetch === 'function' &&
-          (provUpper === 'FYERS' || provUpper === 'NSE' || provUpper === 'BSE');
 
-        const inferTickFromLevels = (
-          bRows: ReadonlyArray<{ price: number }>,
-          aRows: ReadonlyArray<{ price: number }>,
-          fallback: number,
-        ): number => {
-          const prices: number[] = [];
-          for (let i = 0; i < Math.min(bRows.length, 20); i += 1) prices.push(bRows[i].price);
-          for (let i = 0; i < Math.min(aRows.length, 20); i += 1) prices.push(aRows[i].price);
-          if (prices.length >= 2) {
-            prices.sort((a, b) => a - b);
-            let minDiff = Infinity;
-            for (let i = 1; i < prices.length; i += 1) {
-              const d = prices[i] - prices[i - 1];
-              if (d > 1e-10 && d < minDiff) minDiff = d;
-            }
-            if (Number.isFinite(minDiff) && minDiff > 0) {
-              return Number(minDiff.toPrecision(4));
-            }
-          }
-          return fallback > 0 ? fallback : 0.01;
-        };
-
-        if (isIndianNse) {
-          const depthUrl = `${getWorkerUrl().replace(/\/+$/, '')}/api/market/depth?symbol=${encodeURIComponent(inst.symbol)}`;
-          const rawNse = await fetchJsonWithTimeout<{
-            ok?: boolean;
-            bids?: Array<{ price: number; qty?: number; quantity?: number; orders?: number }>;
-            asks?: Array<{ price: number; qty?: number; quantity?: number; orders?: number }>;
-          }>(depthUrl, 4_000);
-          if (rawNse?.ok && (Array.isArray(rawNse.bids) || Array.isArray(rawNse.asks))) {
-            const toLevels = (
-              rows: Array<{ price: number; qty?: number; quantity?: number; orders?: number }>,
-              side: 'BID' | 'ASK',
-            ) => {
-              const map = new Map<number, { qty: number; ord: number; hasOrd: boolean }>();
-              for (let i = 0; i < rows.length; i += 1) {
-                const p = Number(rows[i].price);
-                const q = Number(rows[i].quantity ?? rows[i].qty ?? 0);
-                if (!Number.isFinite(p) || p <= 0 || !Number.isFinite(q) || q <= 0) continue;
-                const bp =
-                  aggStep > 0
-                    ? Number(
-                        ((side === 'BID' ? Math.floor(p / aggStep + 1e-9) : Math.ceil(p / aggStep - 1e-9)) * aggStep).toFixed(6),
-                      )
-                    : p;
-                const ord = typeof rows[i].orders === 'number' && Number.isFinite(rows[i].orders) ? Math.trunc(rows[i].orders!) : 0;
-                const cur = map.get(bp);
-                if (cur) {
-                  cur.qty += q;
-                  cur.ord += ord;
-                  if (rows[i].orders !== undefined) cur.hasOrd = true;
-                } else {
-                  map.set(bp, { qty: q, ord, hasOrd: rows[i].orders !== undefined });
-                }
-              }
-              const sorted = Array.from(map.entries())
-                .sort((a, b) => (side === 'BID' ? b[0] - a[0] : a[0] - b[0]))
-                .slice(0, requestedDepth);
-              let cum = 0;
-              return sorted.map(([price, entry]) => {
-                cum += entry.qty;
-                return entry.hasOrd
-                  ? { price, quantity: entry.qty, total: cum, orderCount: entry.ord }
-                  : { price, quantity: entry.qty, total: cum };
-              });
-            };
-            const bids = toLevels(Array.isArray(rawNse.bids) ? rawNse.bids : [], 'BID');
-            const asks = toLevels(Array.isArray(rawNse.asks) ? rawNse.asks : [], 'ASK');
-            if (bids.length > 0 || asks.length > 0) {
-              const nowMs = Date.now();
-              const effectiveTick = aggStep > 0 ? aggStep : inferTickFromLevels(bids, asks, inst.pipSize || 0.05);
-              const bestBid = bids[0]?.price ?? null;
-              const bestAsk = asks[0]?.price ?? null;
-              const spread = bestBid !== null && bestAsk !== null ? Number(Math.max(0, bestAsk - bestBid).toFixed(4)) : null;
-              const midpoint = bestBid !== null && bestAsk !== null ? Number(((bestAsk + bestBid) * 0.5).toFixed(4)) : null;
-              const spreadPct = spread !== null && midpoint && midpoint > 0 ? Number(((spread / midpoint) * 100).toFixed(6)) : null;
-              const windowMinBidIdx = bids.length > 0 ? Math.round(bids[bids.length - 1].price / effectiveTick) : 0;
-              const windowMaxAskIdx = asks.length > 0 ? Math.round(asks[asks.length - 1].price / effectiveTick) : 0;
-              return {
-                instrumentId: inst.id,
-                symbol: inst.symbol,
-                provider: 'FYERS',
-                productType: inst.productType || 'SPOT',
-                tickSize: effectiveTick,
-                status: 'SYNCHRONIZED',
-                statusReason: null,
-                sequence: null,
-                exchangeTimestampMs: nowMs,
-                updatedAtMs: nowMs,
-                requestedDepth,
-                supportedMaxDepth: 50,
-                aggregationStep: aggStep,
-                rawBidCount: bids.length,
-                rawAskCount: asks.length,
-                bestBid,
-                bestAsk,
-                spread,
-                spreadPct,
-                midpoint,
-                totalBidQty: bids.length > 0 ? bids[bids.length - 1].total : 0,
-                totalAskQty: asks.length > 0 ? asks[asks.length - 1].total : 0,
-                bids,
-                asks,
-                depthCapability: 'SHALLOW_5',
-                windowMinBidIdx,
-                windowMaxAskIdx,
-                metrics: { snapshotCount: 1, updateCount: 1, gapResyncCount: 0, staleEventsCount: 0 },
-              };
-            }
-          }
-        }
-
-        if (isBinanceCrypto && binanceTarget) {
-          const cleanSym = binanceTarget.binanceSymbol;
-          // Binance Futures /fapi/v1/depth ONLY accepts [5, 10, 20, 50, 100, 500, 1000] (other values return HTTP 400!)
-          const snapFuturesLimit = (d: number): number =>
-            d <= 5 ? 5 : d <= 10 ? 10 : d <= 20 ? 20 : d <= 50 ? 50 : d <= 100 ? 100 : d <= 500 ? 500 : 1_000;
-          const limitsToTry = isBinanceFutures
-            ? Array.from(new Set([snapFuturesLimit(requestedDepth), 100, 50]))
-            : requestedDepth > 1_000
-              ? [Math.min(5_000, requestedDepth), 1_000, 200]
-              : [Math.min(1_000, requestedDepth), 200];
-          const depthEndpoints = isBinanceFutures
-            ? ['https://fapi.binance.com/fapi/v1/depth']
-            : ['https://data-api.binance.vision/api/v3/depth', 'https://api.binance.com/api/v3/depth'];
-          for (const depthEndpointBase of depthEndpoints) {
-          for (const lim of limitsToTry) {
-            const raw = await fetchJsonWithTimeout<{
-              lastUpdateId?: number;
-              bids?: Array<[string, string]>;
-              asks?: Array<[string, string]>;
-            }>(`${depthEndpointBase}?symbol=${encodeURIComponent(cleanSym)}&limit=${lim}`, lim > 1_000 ? 6_000 : 3_500);
-            if (raw && (Array.isArray(raw.bids) || Array.isArray(raw.asks))) {
-              const bucketSide = (
-                rows: Array<[string, string]>,
-                side: 'BID' | 'ASK',
-              ) => {
-                const map = new Map<number, number>();
-                for (let i = 0; i < rows.length; i += 1) {
-                  const p = Number(rows[i][0]);
-                  const q = Number(rows[i][1]);
-                  if (!Number.isFinite(p) || !Number.isFinite(q) || p <= 0 || q <= 0) continue;
-                  const bp =
-                    aggStep > 0
-                      ? Number(
-                          ((side === 'BID' ? Math.floor(p / aggStep) : Math.ceil(p / aggStep)) * aggStep).toFixed(8),
-                        )
-                      : p;
-                  map.set(bp, (map.get(bp) ?? 0) + q);
-                }
-                const sorted = Array.from(map.entries())
-                  .sort((a, b) => (side === 'BID' ? b[0] - a[0] : a[0] - b[0]))
-                  .slice(0, requestedDepth);
-                let cum = 0;
-                return sorted.map(([price, quantity]) => {
-                  cum += quantity;
-                  return { price, quantity, total: cum };
-                });
-              };
-              const bids = bucketSide(Array.isArray(raw.bids) ? raw.bids : [], 'BID');
-              const asks = bucketSide(Array.isArray(raw.asks) ? raw.asks : [], 'ASK');
-              if (bids.length > 0 || asks.length > 0) {
-                const nowMs = Date.now();
-                const bestBid = bids.length > 0 ? bids[0].price : null;
-                const bestAsk = asks.length > 0 ? asks[0].price : null;
-                const spread = bestBid !== null && bestAsk !== null ? Number((bestAsk - bestBid).toFixed(8)) : null;
-                const midpoint = bestBid !== null && bestAsk !== null ? Number(((bestAsk + bestBid) * 0.5).toFixed(8)) : null;
-                const spreadPct = spread !== null && midpoint && midpoint > 0 ? Number(((spread / midpoint) * 100).toFixed(6)) : null;
-                const effectiveTick =
-                  aggStep > 0 ? aggStep : inferTickFromLevels(bids, asks, inst.pipSize || 0.01);
-                return {
-                  instrumentId: inst.id,
-                  symbol: inst.symbol,
-                  provider: binanceTarget.providerTag,
-                  productType: inst.productType || (isBinanceFutures ? 'FUTURES' : 'SPOT'),
-                  tickSize: effectiveTick,
-                  status: 'SYNCHRONIZED',
-                  statusReason: null,
-                  sequence: typeof raw.lastUpdateId === 'number' ? raw.lastUpdateId : null,
-                  exchangeTimestampMs: nowMs,
-                  updatedAtMs: nowMs,
-                  requestedDepth,
-                  supportedMaxDepth: 5_000,
-                  aggregationStep: aggStep,
-                  rawBidCount: Array.isArray(raw.bids) ? raw.bids.length : 0,
-                  rawAskCount: Array.isArray(raw.asks) ? raw.asks.length : 0,
-                  bestBid,
-                  bestAsk,
-                  spread,
-                  spreadPct,
-                  midpoint,
-                  totalBidQty: bids.length > 0 ? bids[bids.length - 1].total : 0,
-                  totalAskQty: asks.length > 0 ? asks[asks.length - 1].total : 0,
-                  bids,
-                  asks,
-                  depthCapability: 'FULL_1000',
-                  metrics: { snapshotCount: 1, updateCount: 1, gapResyncCount: 0, staleEventsCount: 0 },
-                };
-              }
-            }
-          }
-          }
-        }
-
+        // Strict BYO-Broker Mode: direct unauthenticated Binance REST /depth & central FYERS /api/market/depth retired.
         return {
           instrumentId: inst.id,
           symbol: inst.symbol,
@@ -1570,7 +1266,7 @@ export function createWebBridge(): InsiderviewBridge {
           productType: inst.productType || 'SPOT',
           tickSize: aggStep > 0 ? aggStep : inst.pipSize || 0.01,
           status: 'UNAVAILABLE',
-          statusReason: 'Level 2 order book stream requires Insiderview Desktop.',
+          statusReason: BYO_BROKER_REQUIRED_MESSAGE,
           sequence: null,
           exchangeTimestampMs: null,
           updatedAtMs: null,
@@ -1598,92 +1294,14 @@ export function createWebBridge(): InsiderviewBridge {
     timesales: {
       get: async (params): Promise<TimeSalesResponse> => {
         const inst = resolveInstrument(params.instrumentId, params.symbol);
-        const provUpper = String(inst.dataProvider || '').toUpperCase();
-        const binanceTarget =
-          !isTestEnv && typeof fetch === 'function' ? resolveWebBinanceOrderflowTarget(inst) : null;
-        const isBinanceCrypto = Boolean(binanceTarget);
-        const isBinanceFutures = Boolean(binanceTarget?.isFutures);
-        const safeLimit = Math.max(1, Math.min(1000, Math.floor(params.limit ?? 100)));
-
-        if (isBinanceCrypto && binanceTarget) {
-          const cleanSym = binanceTarget.binanceSymbol;
-          const baseUrls = isBinanceFutures
-            ? ['https://fapi.binance.com/fapi/v1/aggTrades']
-            : ['https://data-api.binance.vision/api/v3/aggTrades', 'https://api.binance.com/api/v3/aggTrades'];
-          let rawTrades: Array<{
-            a?: number;
-            p?: string;
-            q?: string;
-            T?: number;
-            m?: boolean;
-          }> | null = null;
-          for (const baseUrl of baseUrls) {
-            rawTrades = await fetchJsonWithTimeout<
-              Array<{
-                a?: number; // Aggregate tradeId
-                p?: string; // Price
-                q?: string; // Quantity
-                T?: number; // Timestamp ms
-                m?: boolean; // True = buyer is maker -> aggressor is SELL
-              }>
-            >(`${baseUrl}?symbol=${encodeURIComponent(cleanSym)}&limit=${safeLimit}`, 3_500);
-            if (Array.isArray(rawTrades)) break;
-          }
-
-          if (Array.isArray(rawTrades)) {
-            const nowMs = Date.now();
-            const providerTag = binanceTarget.providerTag;
-            const trades = rawTrades
-              .map((t) => {
-                const price = Number(t.p);
-                const quantity = Number(t.q);
-                const ts = Number(t.T);
-                if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(ts)) {
-                  return null;
-                }
-                return {
-                  tradeId: String(t.a ?? `${ts}:${price}:${quantity}`),
-                  hasExplicitTradeId: typeof t.a === 'number',
-                  instrumentId: inst.id,
-                  symbol: inst.symbol,
-                  provider: providerTag,
-                  productType: inst.productType || (isBinanceFutures ? 'FUTURES' : 'SPOT'),
-                  price,
-                  quantity,
-                  timestampMs: ts,
-                  receiveTimestampMs: nowMs,
-                  aggressorSide: (t.m ? 'SELL' : 'BUY') as 'BUY' | 'SELL',
-                  isOutOfOrder: false,
-                  isDelayed: false,
-                  source: 'BINANCE_AGG_TRADES',
-                };
-              })
-              .filter((x): x is NonNullable<typeof x> => x !== null)
-              .sort((a, b) => b.timestampMs - a.timestampMs);
-
-            return {
-              instrumentId: inst.id,
-              symbol: inst.symbol,
-              provider: providerTag,
-              productType: inst.productType || (isBinanceFutures ? 'FUTURES' : 'SPOT'),
-              available: true,
-              reason: null,
-              count: trades.length,
-              trades,
-            };
-          }
-        }
-
+        // Strict BYO-Broker Mode: direct unauthenticated Binance REST /aggTrades retired.
         return {
           instrumentId: inst.id,
           symbol: inst.symbol,
           provider: inst.dataProvider,
           productType: inst.productType || 'SPOT',
           available: false,
-          reason:
-            provUpper === 'EXNESS' || provUpper === 'EXNESS_API'
-              ? 'Exness OTC Forex/CFD is a quote-only feed without exchange trade tape.'
-              : 'Live tick-by-tick Time & Sales for this feed requires Insiderview Desktop.',
+          reason: BYO_BROKER_REQUIRED_MESSAGE,
           count: 0,
           trades: [],
         };
@@ -1797,7 +1415,7 @@ export function createWebBridge(): InsiderviewBridge {
         return { refreshed: true, count: catalog.length, instruments: [...catalog] };
       },
       providerStatus: async () => ({
-        transport: activeStreams.size > 0 ? 'WEBSOCKET' : 'CLOUDFLARE_EDGE',
+        transport: activeStreams.size > 0 ? 'WEBSOCKET' : 'BYO_BROKER',
         ws: {
           activeStreams: activeStreams.size,
           ticksPerSec: 0,
@@ -1805,10 +1423,10 @@ export function createWebBridge(): InsiderviewBridge {
           sequenceGapsDetected: 0,
           reconnectCount: 0,
         },
-        BINANCE: { state: 'CONNECTED', mode: 'WEB_LIVE' },
-        COINDCX: { state: 'CONNECTED', mode: 'CLOUDFLARE_EDGE' },
-        EXNESS_API: { state: 'CONNECTED', mode: 'CLOUDFLARE_EDGE' },
-        FYERS: { state: 'CONNECTED', mode: 'CLOUDFLARE_EDGE' },
+        BINANCE: { state: isFamilyAuthorizedForData('BINANCE') ? 'CONNECTED' : 'DISCONNECTED', mode: 'BYO_API_KEY' },
+        COINDCX: { state: isFamilyAuthorizedForData('COINDCX') ? 'CONNECTED' : 'DISCONNECTED', mode: 'BYO_API_KEY' },
+        EXNESS_API: { state: isFamilyAuthorizedForData('FOREX') ? 'CONNECTED' : 'DISCONNECTED', mode: 'BYO_BROKER' },
+        FYERS: { state: isFamilyAuthorizedForData('INDIAN') ? 'CONNECTED' : 'DISCONNECTED', mode: 'BYO_BROKER' },
       }),
     },
 
@@ -1817,6 +1435,18 @@ export function createWebBridge(): InsiderviewBridge {
         const inst = resolveInstrument(params.instrumentId, params.symbol);
         const tf = (params.timeframe || '15m') as Timeframe;
         const requestedLimit = params.limit || 500;
+        if (!isInstrumentAuthorizedForData(inst.id, inst.symbol, inst.dataProvider)) {
+          return {
+            instrumentId: inst.id,
+            symbol: inst.symbol,
+            timeframe: tf,
+            count: 0,
+            candles: [],
+            gaps: [],
+            hasMoreBefore: false,
+            error: BYO_BROKER_REQUIRED_MESSAGE,
+          };
+        }
         const isLightProbe = !params.endTimeMs && requestedLimit <= 5;
         const limit = isLightProbe
           ? Math.max(2, requestedLimit)
@@ -2495,41 +2125,15 @@ export function createWebBridge(): InsiderviewBridge {
         const underlying = String(params?.underlying || 'BTC').trim().toUpperCase();
         const rawProv = String(params?.provider || 'COINDCX').trim().toUpperCase();
         const provider = rawProv === 'NSE' || rawProv === 'FYERS' ? rawProv : 'COINDCX';
-        const expiry = String(params?.expiry || '').trim();
         const spot = params?.spotPrice ?? params?.spot_price;
-        const workerBase = getWorkerUrl().replace(/\/+$/, '');
-        const qs = new URLSearchParams({ underlying, provider });
-        if (expiry) qs.set('expiry', expiry);
-        if (typeof spot === 'number' && Number.isFinite(spot) && spot > 0) {
-          qs.set('spot_price', String(spot));
-        }
-
-        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-        const timer = controller ? setTimeout(() => controller.abort(), 11_000) : null;
-        try {
-          const res = await fetch(`${workerBase}/api/options/chain?${qs.toString()}`, {
-            headers: { Accept: 'application/json' },
-            signal: controller?.signal,
-          });
-          if (res.ok) {
-            const parsed = (await res.json()) as OptionChainSnapshot;
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.status === 'string') {
-              return parsed;
-            }
-          }
-        } catch {
-          // Fall through to clean unavailable snapshot
-        } finally {
-          if (timer !== null) clearTimeout(timer);
-        }
-
+        // Strict BYO-Broker Mode: public /api/options/chain proxy retired.
         return {
           underlying,
           provider,
           spotPrice: typeof spot === 'number' && Number.isFinite(spot) && spot > 0 ? spot : 0,
           spotChange24hPct: 0,
           status: 'UNAVAILABLE',
-          statusReason: 'Unable to reach Insiderview Cloud Option Chain Edge service right now.',
+          statusReason: BYO_BROKER_REQUIRED_MESSAGE,
           coverageStatus: 'UNAVAILABLE',
           availableExpiries: [],
           availableExpiriesMeta: [],
@@ -2552,12 +2156,6 @@ export function createWebBridge(): InsiderviewBridge {
       nseMovers: async (params) => {
         const universe = String(params?.universe || 'NIFTY').trim();
         const limit = Math.max(1, Math.min(25, Math.floor(params?.limit ?? 10)));
-        const workerBase = getWorkerUrl().replace(/\/+$/, '');
-        const qs = new URLSearchParams({ universe, limit: String(limit) });
-        const parsed = await fetchJsonWithTimeout<NseTopMoversResponse>(
-          `${workerBase}/api/scanner/nse-movers?${qs.toString()}`,
-        );
-        if (parsed) return parsed;
         return {
           universe,
           limit,
@@ -2566,7 +2164,7 @@ export function createWebBridge(): InsiderviewBridge {
           status: 'UNAVAILABLE',
           source: 'CLOUDFLARE_EDGE',
           updatedAtMs: Date.now(),
-          error: 'Unable to fetch NSE Top Movers right now.',
+          error: BYO_BROKER_REQUIRED_MESSAGE,
         };
       },
 
@@ -2578,19 +2176,6 @@ export function createWebBridge(): InsiderviewBridge {
             : 'ALL') as 'ALL' | 'NSE' | 'CRYPTO';
         const thresholdPct = Math.max(0.1, Math.min(15.0, Number(params?.thresholdPct ?? 1.0) || 1.0));
         const wallFilter = String(params?.wallFilter || 'ALL').toUpperCase();
-        const workerBase = getWorkerUrl().replace(/\/+$/, '');
-        const qs = new URLSearchParams({
-          market,
-          thresholdPct: String(thresholdPct),
-          wallFilter,
-        });
-        if (params?.forceRefresh) qs.set('forceRefresh', 'true');
-        const parsed = await fetchJsonWithTimeout<OptionWallScanResponse>(
-          `${workerBase}/api/scanner/option-walls?${qs.toString()}`,
-        );
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Array.isArray(parsed.results)) {
-          return parsed;
-        }
         return {
           market,
           wallFilter,
@@ -2605,19 +2190,12 @@ export function createWebBridge(): InsiderviewBridge {
           },
           results: [],
           updatedAtMs: Date.now(),
-          error: 'Unable to scan option walls right now.',
+          error: BYO_BROKER_REQUIRED_MESSAGE,
         };
       },
 
       fiiDii: async (params) => {
         const days = Math.max(5, Math.min(30, Math.round(Number(params?.days ?? 15) || 15)));
-        const workerBase = getWorkerUrl().replace(/\/+$/, '');
-        const qs = new URLSearchParams({ days: String(days) });
-        if (params?.refresh) qs.set('refresh', 'true');
-        const parsed = await fetchJsonWithTimeout<FiiDiiFlowResponse>(
-          `${workerBase}/api/scanner/fii-dii?${qs.toString()}`,
-        );
-        if (parsed) return parsed;
         return {
           days,
           latestCashDate: null,
@@ -2638,7 +2216,7 @@ export function createWebBridge(): InsiderviewBridge {
           },
           history: [],
           dataProvenance: 'UNAVAILABLE',
-          statusReason: 'Unable to reach FII/DII Edge service right now.',
+          statusReason: BYO_BROKER_REQUIRED_MESSAGE,
           updatedAtMs: Date.now(),
         };
       },
@@ -2648,20 +2226,13 @@ export function createWebBridge(): InsiderviewBridge {
           | '1D'
           | '1W'
           | '1M';
-        const workerBase = getWorkerUrl().replace(/\/+$/, '');
-        const qs = new URLSearchParams({ timeframe });
-        if (params?.refresh) qs.set('refresh', 'true');
-        const parsed = await fetchJsonWithTimeout<SectorRotationResponse>(
-          `${workerBase}/api/scanner/sector-rotation?${qs.toString()}`,
-        );
-        if (parsed) return parsed;
         return {
           timeframe,
           benchmark: { index: 'NIFTY 50', last: 0, pct1d: 0, pct1w: 0, pct1m: 0, pct1y: 0, advances: 0, declines: 0 },
           summary: { totalSectors: 0, inflowCount: 0, outflowCount: 0, topInflowSector: null, topOutflowSector: null },
           sectors: [],
           dataProvenance: 'UNAVAILABLE',
-          statusReason: 'Unable to reach Sector Rotation Edge service right now.',
+          statusReason: BYO_BROKER_REQUIRED_MESSAGE,
           updatedAtMs: Date.now(),
         };
       },
@@ -2670,13 +2241,6 @@ export function createWebBridge(): InsiderviewBridge {
         const horizon = (params?.horizon === '5D' ? '5D' : '1D') as '1D' | '5D';
         const bucketFilter = String(params?.bucketFilter || 'ALL').toUpperCase();
         const scope = String(params?.scope || 'ALL').toUpperCase();
-        const workerBase = getWorkerUrl().replace(/\/+$/, '');
-        const qs = new URLSearchParams({ horizon, bucketFilter, scope });
-        if (params?.refresh) qs.set('refresh', 'true');
-        const parsed = await fetchJsonWithTimeout<FoBuildupScanResponse>(
-          `${workerBase}/api/scanner/fo-buildup?${qs.toString()}`,
-        );
-        if (parsed) return parsed;
         return {
           horizon,
           bucketFilter,
@@ -2686,7 +2250,7 @@ export function createWebBridge(): InsiderviewBridge {
           summary: { totalCount: 0, longBuildupCount: 0, shortCoveringCount: 0, shortBuildupCount: 0, longUnwindingCount: 0 },
           items: [],
           dataProvenance: 'UNAVAILABLE',
-          statusReason: 'Unable to reach F&O Buildup Edge service right now.',
+          statusReason: BYO_BROKER_REQUIRED_MESSAGE,
           updatedAtMs: Date.now(),
         };
       },
@@ -2696,18 +2260,6 @@ export function createWebBridge(): InsiderviewBridge {
         const minDelivPct = Math.max(10, Math.min(99, Number(params?.minDelivPct ?? 50) || 50));
         const minVolRatio = Math.max(0.1, Math.min(20, Number(params?.minVolRatio ?? 1.0) || 1.0));
         const signalFilter = String(params?.signalFilter || 'ALL').toUpperCase();
-        const workerBase = getWorkerUrl().replace(/\/+$/, '');
-        const qs = new URLSearchParams({
-          universe,
-          minDelivPct: String(minDelivPct),
-          minVolRatio: String(minVolRatio),
-          signalFilter,
-        });
-        if (params?.refresh) qs.set('refresh', 'true');
-        const parsed = await fetchJsonWithTimeout<DeliveryScanResponse>(
-          `${workerBase}/api/scanner/delivery?${qs.toString()}`,
-        );
-        if (parsed) return parsed;
         return {
           universe,
           minDelivPct,
@@ -2725,7 +2277,7 @@ export function createWebBridge(): InsiderviewBridge {
           },
           items: [],
           dataProvenance: 'UNAVAILABLE',
-          statusReason: 'Unable to reach Delivery Scanner Edge service right now.',
+          statusReason: BYO_BROKER_REQUIRED_MESSAGE,
           updatedAtMs: Date.now(),
         };
       },
@@ -2733,13 +2285,6 @@ export function createWebBridge(): InsiderviewBridge {
       foBan: async (params) => {
         const viewFilter = (params?.viewFilter || 'ALL_WATCHLIST') as FoBanMwplResponse['viewFilter'];
         const sortBy = (params?.sortBy === 'OI_SPURT' ? 'OI_SPURT' : 'MWPL_PCT') as FoBanMwplResponse['sortBy'];
-        const workerBase = getWorkerUrl().replace(/\/+$/, '');
-        const qs = new URLSearchParams({ viewFilter, sortBy });
-        if (params?.refresh) qs.set('refresh', 'true');
-        const parsed = await fetchJsonWithTimeout<FoBanMwplResponse>(
-          `${workerBase}/api/scanner/fo-ban?${qs.toString()}`,
-        );
-        if (parsed) return parsed;
         return {
           viewFilter,
           sortBy,
@@ -2757,7 +2302,7 @@ export function createWebBridge(): InsiderviewBridge {
           },
           items: [],
           dataProvenance: 'UNAVAILABLE',
-          statusReason: 'Unable to reach F&O Ban / MWPL Edge service right now.',
+          statusReason: BYO_BROKER_REQUIRED_MESSAGE,
           updatedAtMs: Date.now(),
         };
       },
@@ -2766,17 +2311,6 @@ export function createWebBridge(): InsiderviewBridge {
         const windowDays = params?.windowDays === 7 || params?.windowDays === 15 ? params.windowDays : 30;
         const universe = (params?.universe === 'FO' ? 'FO' : 'ALL') as CorporateEventsResponse['universe'];
         const categoryFilter = (params?.categoryFilter || 'ALL') as CorporateEventsResponse['categoryFilter'];
-        const workerBase = getWorkerUrl().replace(/\/+$/, '');
-        const qs = new URLSearchParams({
-          windowDays: String(windowDays),
-          universe,
-          categoryFilter,
-        });
-        if (params?.refresh) qs.set('refresh', 'true');
-        const parsed = await fetchJsonWithTimeout<CorporateEventsResponse>(
-          `${workerBase}/api/scanner/events?${qs.toString()}`,
-        );
-        if (parsed) return parsed;
         return {
           windowDays,
           universe,
@@ -2784,60 +2318,16 @@ export function createWebBridge(): InsiderviewBridge {
           summary: { totalCount: 0, foCount: 0, criticalCount: 0, resultsCount: 0, corpActionCount: 0 },
           items: [],
           dataProvenance: 'UNAVAILABLE',
-          statusReason: 'Unable to reach Corporate Events Edge service right now.',
+          statusReason: BYO_BROKER_REQUIRED_MESSAGE,
           updatedAtMs: Date.now(),
         };
       },
 
-      economicNews: async (params?: { refresh?: boolean }) => {
-        const isLocalDev =
-          typeof window !== 'undefined' &&
-          (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost');
-
-        if (isLocalDev) {
-          const now = Date.now();
-          const DAY_MS = 86_400_000;
-          const fromIso = encodeURIComponent(new Date(now - 60 * DAY_MS).toISOString());
-          const toIso = encodeURIComponent(new Date(now + 35 * DAY_MS).toISOString());
-          const tvPath = `/__tv_econ_proxy/events?from=${fromIso}&to=${toIso}&countries=US,EU,GB,JP,IN,AU,CA,CH,NZ,CN`;
-          const [tvRaw, ffThisRaw, ffNextRaw] = await Promise.all([
-            fetchJsonWithTimeout<unknown>(tvPath, 6500),
-            fetchJsonWithTimeout<unknown>('/__economic_news_proxy/ff_calendar_thisweek.json', 4500),
-            fetchJsonWithTimeout<unknown>('/__economic_news_proxy/ff_calendar_nextweek.json', 4500),
-          ]);
-          const tvEvents = parseTradingViewEconomicEvents(tvRaw);
-          const ffEvents = [
-            ...parseForexFactoryFeedItems(ffThisRaw, { includeHolidays: true }),
-            ...parseForexFactoryFeedItems(ffNextRaw, { includeHolidays: true }),
-          ];
-          const merged = mergeLiveEconomicCalendarFeeds(tvEvents, ffEvents);
-          return {
-            items: merged,
-            source: merged.length > 0 ? 'LIVE_FEED' : 'UNAVAILABLE',
-            updatedAtMs: Date.now(),
-          };
-        }
-
-        const collected: EconomicNewsEvent[] = [];
-        const seen = new Set<string>();
-        const workerBase = getWorkerUrl().replace(/\/+$/, '');
-        const qs = params?.refresh ? '?refresh=true' : '';
-        const parsed = await fetchJsonWithTimeout<{
-          items?: EconomicNewsEvent[];
-        }>(`${workerBase}/api/scanner/economic-news${qs}`, 6500);
-        if (parsed && Array.isArray(parsed.items)) {
-          for (const ev of parsed.items) {
-            if (ev && !seen.has(ev.id)) {
-              seen.add(ev.id);
-              collected.push(ev);
-            }
-          }
-        }
-
-        collected.sort((a, b) => a.timeMs - b.timeMs);
+      economicNews: async (_params?: { refresh?: boolean }) => {
+        // Strict BYO-Broker compliance: TradingView / ForexFactory economic calendar scrapers retired.
         return {
-          items: collected,
-          source: collected.length > 0 ? 'LIVE_FEED' : 'UNAVAILABLE',
+          items: [] as EconomicNewsEvent[],
+          source: 'UNAVAILABLE' as const,
           updatedAtMs: Date.now(),
         };
       },
@@ -2857,19 +2347,34 @@ export function createWebBridge(): InsiderviewBridge {
           return mergeCftcRawDatasets(legacyRaw, disaggRaw, tffRaw);
         }
 
+        const token = await sharedCloudSyncClient.ensureFreshAccessToken();
+        if (!token) {
+          return {
+            markets: [],
+            latestReportDate: null,
+            source: 'UNAVAILABLE',
+            updatedAtMs: Date.now(),
+          };
+        }
         const workerBase = getWorkerUrl().replace(/\/+$/, '');
         const qs = params?.refresh ? '?refresh=true' : '';
-        const parsed = await fetchJsonWithTimeout<CotReportFeedResponse>(
-          `${workerBase}/api/scanner/cot-report${qs}`,
-          10000,
-        );
-        if (parsed && Array.isArray(parsed.markets)) {
-          return {
-            markets: parsed.markets,
-            latestReportDate: parsed.latestReportDate ?? null,
-            source: parsed.markets.length > 0 ? 'CFTC_LIVE' : 'UNAVAILABLE',
-            updatedAtMs: parsed.updatedAtMs || Date.now(),
-          };
+        try {
+          const res = await fetch(`${workerBase}/api/scanner/cot-report${qs}`, {
+            headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+          });
+          if (res.ok) {
+            const parsed = (await res.json()) as CotReportFeedResponse;
+            if (parsed && Array.isArray(parsed.markets)) {
+              return {
+                markets: parsed.markets,
+                latestReportDate: parsed.latestReportDate ?? null,
+                source: parsed.markets.length > 0 ? 'CFTC_LIVE' : 'UNAVAILABLE',
+                updatedAtMs: parsed.updatedAtMs || Date.now(),
+              };
+            }
+          }
+        } catch {
+          // non-fatal
         }
         return {
           markets: [],
@@ -2882,13 +2387,6 @@ export function createWebBridge(): InsiderviewBridge {
       orderflow: async (params) => {
         const market = (params?.market === 'NSE' ? 'NSE' : 'CRYPTO') as 'CRYPTO' | 'NSE';
         const signalFilter = (params?.signalFilter || 'ALL') as OrderflowScannerResponse['signalFilter'];
-        const workerBase = getWorkerUrl().replace(/\/+$/, '');
-        const qs = new URLSearchParams({ market, signalFilter });
-        if (params?.refresh) qs.set('refresh', 'true');
-        const parsed = await fetchJsonWithTimeout<OrderflowScannerResponse>(
-          `${workerBase}/api/scanner/orderflow?${qs.toString()}`,
-        );
-        if (parsed) return parsed;
         return {
           market,
           signalFilter,

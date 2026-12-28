@@ -165,61 +165,71 @@ describe('Seconds & Tick Timeframes (Chart Interval Popover + Data Pipeline)', (
     expect(isBinanceWsNativeTimeframe('1s', 'FUTURES')).toBe(false);
     expect(isBinanceWsNativeTimeframe('5s', 'SPOT')).toBe(false);
 
-    // Mock 10 native 1s klines from Binance Vision and verify Futures 5s resamples to 2 clean 5s bars
+    // Mock 10 native 1s klines from authenticated personal Worker proxy and verify Futures 5s resamples to 2 clean 5s bars
+    const { setDesktopBrokerAuthSnapshot } = await import('../services/byoFeedPolicy');
+    const { sharedCloudSyncClient } = await import('../services/cloudSyncClient');
+    const validPayload = btoa(JSON.stringify({ sub: 'u_sec', exp: Math.floor(Date.now() / 1000) + 3600 }));
+    sharedCloudSyncClient.adoptSession(`eyJhbGciOiJIUzI1NiJ9.${validPayload}.sig`, {
+      id: 'u_sec',
+      email: 'sec@insiderview.app',
+      displayName: 'Sec Tester',
+    });
     const baseMs = Date.UTC(2026, 11, 28, 12, 0, 0);
-    const mockRows = Array.from({ length: 10 }, (_, idx) => [
-      baseMs + idx * 1_000,
-      String(50000 + idx),
-      String(50005 + idx),
-      String(49995 + idx),
-      String(50001 + idx),
-      '1.5',
-      baseMs + idx * 1_000 + 999,
-      '75000',
-      10,
-      '0.9',
-      '45000',
-      '0',
-    ]);
+    const mockCandles = Array.from({ length: 10 }, (_, idx) => ({
+      openTimeMs: baseMs + idx * 1_000,
+      open: 50000 + idx,
+      high: 50005 + idx,
+      low: 49995 + idx,
+      close: 50001 + idx,
+      volume: 1.5,
+      buyVolume: 0.9,
+      sellVolume: 0.6,
+      isComplete: true,
+    }));
     const fetchMock = vi.fn(async (url: string) => {
-      expect(url).toContain('data-api.binance.vision/api/v3/klines');
-      expect(url).toContain('interval=1s');
+      expect(url).toContain('/api/market/candles');
+      expect(url).toContain('timeframe=1s');
       return {
         ok: true,
         status: 200,
-        json: async () => mockRows,
+        json: async () => ({ ok: true, candles: mockCandles }),
       } as unknown as Response;
     });
 
-    const res5s = await fetchMobileOhlcCandles(BTC_FUTURES, '5s', '', 10, fetchMock);
-    expect(res5s.candles).toHaveLength(2);
-    expect(res5s.candles[0].openTimeMs).toBe(baseMs);
-    expect(res5s.candles[0].open).toBe(50000);
-    expect(res5s.candles[0].close).toBe(50005);
-    expect(res5s.candles[1].openTimeMs).toBe(baseMs + 5_000);
-    expect(res5s.candles[1].open).toBe(50005);
-    expect(res5s.candles[1].close).toBe(50010);
+    setDesktopBrokerAuthSnapshot({ binance: true, mt5Local: true });
+    try {
+      const res5s = await fetchMobileOhlcCandles(BTC_FUTURES, '5s', 'https://mock.worker.dev', 10, fetchMock);
+      expect(res5s.candles).toHaveLength(2);
+      expect(res5s.candles[0].openTimeMs).toBe(baseMs);
+      expect(res5s.candles[0].open).toBe(50000);
+      expect(res5s.candles[0].close).toBe(50005);
+      expect(res5s.candles[1].openTimeMs).toBe(baseMs + 5_000);
+      expect(res5s.candles[1].open).toBe(50005);
+      expect(res5s.candles[1].close).toBe(50010);
 
-    // Forex 1s graceful seed fallback from 1m bars when Worker lacks native 1s history
-    const fxFetchMock = vi.fn(async (url: string) => {
-      if (url.includes('timeframe=1s')) {
-        return { ok: false, status: 400, json: async () => ({ ok: false }) } as unknown as Response;
-      }
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
+      // Forex 1s graceful seed fallback from 1m bars when Worker lacks native 1s history
+      const fxFetchMock = vi.fn(async (url: string) => {
+        if (url.includes('timeframe=1s')) {
+          return { ok: false, status: 400, json: async () => ({ ok: false }) } as unknown as Response;
+        }
+        return {
           ok: true,
-          candles: [
-            { openTimeMs: baseMs - 60_000, open: 1.0800, high: 1.0810, low: 1.0795, close: 1.0806, volume: 120, isComplete: true },
-            { openTimeMs: baseMs, open: 1.0806, high: 1.0814, low: 1.0802, close: 1.0811, volume: 90, isComplete: true },
-          ],
-        }),
-      } as unknown as Response;
-    });
-    const fx1s = await fetchMobileOhlcCandles(EURUSD_FX, '1s', 'https://mock.worker.dev', 60, fxFetchMock);
-    expect(fx1s.candles.length).toBe(60);
-    expect(fx1s.candles[fx1s.candles.length - 1].close).toBeCloseTo(1.0811, 5);
+          status: 200,
+          json: async () => ({
+            ok: true,
+            candles: [
+              { openTimeMs: baseMs - 60_000, open: 1.0800, high: 1.0810, low: 1.0795, close: 1.0806, volume: 120, isComplete: true },
+              { openTimeMs: baseMs, open: 1.0806, high: 1.0814, low: 1.0802, close: 1.0811, volume: 90, isComplete: true },
+            ],
+          }),
+        } as unknown as Response;
+      });
+      const fx1s = await fetchMobileOhlcCandles(EURUSD_FX, '1s', 'https://mock.worker.dev', 60, fxFetchMock);
+      expect(fx1s.candles.length).toBe(60);
+      expect(fx1s.candles[fx1s.candles.length - 1].close).toBeCloseTo(1.0811, 5);
+    } finally {
+      setDesktopBrokerAuthSnapshot({ binance: false, mt5Local: false });
+    }
   });
 
   it('seeds 1T and 10T tick bars directly from real trade ticks with monotonic timestamps', () => {
@@ -320,7 +330,21 @@ describe('Seconds & Tick Timeframes (Chart Interval Popover + Data Pipeline)', (
       } as unknown as Response;
     });
 
-    const fxRes = await fetchMobileOhlcCandles(EURUSD_FX, '1s', 'https://old-worker.example.dev', 60, buggyWorkerFetch);
+    const { setDesktopBrokerAuthSnapshot } = await import('../services/byoFeedPolicy');
+    const { sharedCloudSyncClient } = await import('../services/cloudSyncClient');
+    const validPayload = btoa(JSON.stringify({ sub: 'u_sec2', exp: Math.floor(Date.now() / 1000) + 3600 }));
+    sharedCloudSyncClient.adoptSession(`eyJhbGciOiJIUzI1NiJ9.${validPayload}.sig`, {
+      id: 'u_sec2',
+      email: 'sec2@insiderview.app',
+      displayName: 'Sec2 Tester',
+    });
+    setDesktopBrokerAuthSnapshot({ mt5Local: true });
+    let fxRes!: Awaited<ReturnType<typeof fetchMobileOhlcCandles>>;
+    try {
+      fxRes = await fetchMobileOhlcCandles(EURUSD_FX, '1s', 'https://old-worker.example.dev', 60, buggyWorkerFetch);
+    } finally {
+      setDesktopBrokerAuthSnapshot({ mt5Local: false });
+    }
     expect(fxRes.candles).toHaveLength(60);
     // Verify 1s spacing (1000ms), NOT mismatched 1h spacing (3,600,000ms)
     expect(fxRes.candles[1].openTimeMs - fxRes.candles[0].openTimeMs).toBe(1_000);

@@ -89,7 +89,10 @@ describe('Multi-Exchange Order Book & Time & Sales Adapters (Binance, CoinDCX, F
       throw new Error(`Unexpected URL: ${url}`);
     });
 
-    const adapter = new CoinDcxRestAdapter({ fetchFn: mockFetch as unknown as typeof fetch });
+    const adapter = new CoinDcxRestAdapter({
+      fetchFn: mockFetch as unknown as typeof fetch,
+      getCredentials: () => ({ apiKey: 'test-cdx-key', apiSecret: 'test-cdx-secret' }),
+    });
 
     const book = await adapter.fetchOrderBook({
       instrumentId: 'COINDCX_FUTURES:BTCUSDT',

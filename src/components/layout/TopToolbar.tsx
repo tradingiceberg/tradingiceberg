@@ -876,7 +876,7 @@ export const TopToolbar: React.FC = () => {
                   }}
                 >
                   <span style={{ color: 'var(--text-primary)' }}>
-                    Swissquote Live BBO &amp; Dukascopy Swiss ECN (Forex, Metals &amp; Oil) · Binance Spot (BTCUSD, ETHUSD)
+                    Connect your own MT5 EA, cTrader Open API, Indian Broker, or Exchange API Key in Broker Hub for live feeds
                   </span>
                 </div>
               )}

@@ -457,7 +457,7 @@ export const ExnessSettingsModal: React.FC = () => {
                     style={{ width: '100%', height: 32, fontSize: 11.5 }}
                   />
                   <div style={{ fontSize: 10, color: '#5d606b', marginTop: 3 }}>
-                    Leave blank to use Insiderview&apos;s built-in live Forex/Metals/Energy HTTP REST feed for all 31 scripts.
+                    Enter your personal authenticated REST bridge URL (or connect MT5 EA / cTrader in Broker Hub for live Forex/CFD data).
                   </div>
                 </div>
 

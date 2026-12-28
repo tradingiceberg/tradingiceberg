@@ -360,27 +360,42 @@ describe('Mobile Big Trade Bubbles (Institutional Volume Bubbles)', () => {
     }
   });
 
-  it('preserves real Binance takerBuyBaseAssetVolume (r[9]) as buyVolume/sellVolume across fetch & resampling', async () => {
+  it('preserves real buyVolume/sellVolume across authenticated Worker fetch & mobile resampling', async () => {
+    const { setDesktopBrokerAuthSnapshot } = await import('../../services/byoFeedPolicy');
+    const { sharedCloudSyncClient } = await import('../../services/cloudSyncClient');
+    const validPayload = btoa(JSON.stringify({ sub: 'u_vb', exp: Math.floor(Date.now() / 1000) + 3600 }));
+    sharedCloudSyncClient.adoptSession(`eyJhbGciOiJIUzI1NiJ9.${validPayload}.sig`, {
+      id: 'u_vb',
+      email: 'vb@insiderview.app',
+      displayName: 'VB Tester',
+    });
+
     const btcSymbol = MOBILE_DEFAULT_SYMBOLS.find((s) => s.id === 'BINANCE_SPOT:BTCUSDT')!;
     const t0 = Date.UTC(2026, 5, 1, 0, 0, 0);
-    const mockBinanceRows = [
-      [t0, '65000', '65100', '64950', '65080', '100', t0 + 59_999, '0', 50, '72', '0', '0'],
-      [t0 + 60_000, '65080', '65200', '65040', '65180', '150', t0 + 119_999, '0', 80, '90', '0', '0'],
+    const mockWorkerCandles = [
+      { openTimeMs: t0, open: 65000, high: 65100, low: 64950, close: 65080, volume: 100, buyVolume: 72, sellVolume: 28, isComplete: true },
+      { openTimeMs: t0 + 60_000, open: 65080, high: 65200, low: 65040, close: 65180, volume: 150, buyVolume: 90, sellVolume: 60, isComplete: true },
     ];
 
-    const res = await fetchMobileOhlcCandles(
-      btcSymbol,
-      '1m',
-      '',
-      10,
-      async () =>
-        new Response(JSON.stringify(mockBinanceRows), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        }),
-    );
+    setDesktopBrokerAuthSnapshot({ binance: true });
+    let res!: Awaited<ReturnType<typeof fetchMobileOhlcCandles>>;
+    try {
+      res = await fetchMobileOhlcCandles(
+        btcSymbol,
+        '1m',
+        'https://worker.example.dev',
+        10,
+        async () =>
+          new Response(JSON.stringify({ ok: true, candles: mockWorkerCandles }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+      );
+    } finally {
+      setDesktopBrokerAuthSnapshot({ binance: false });
+    }
 
-    expect(res.source).toBe('binance_direct');
+    expect(res.source).toBe('cloudflare_proxy');
     expect(res.candles).toHaveLength(2);
     expect(res.candles[0].buyVolume).toBeCloseTo(72, 4);
     expect(res.candles[0].sellVolume).toBeCloseTo(28, 4);

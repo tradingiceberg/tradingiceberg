@@ -918,10 +918,10 @@ describe('Deep Audit & Optimization Verification — Heatmap Radar, OrderBook & 
         allowInTest: true,
       });
 
-      expect(wideBookSpy).toHaveBeenCalledTimes(1);
+      // Strict BYO-Broker Mode: public 5-exchange wide-book scraping is retired (0 IPC/HTTP calls)
+      expect(res).toBeNull();
+      expect(wideBookSpy).not.toHaveBeenCalled();
       expect(fetchSpy).not.toHaveBeenCalled();
-      expect(res?.venueCount).toBe(5);
-      expect(res?.venues).toEqual(['Binance', 'Coinbase', 'Kraken', 'OKX', 'Bitfinex']);
     } finally {
       (window as unknown as { insiderview?: unknown }).insiderview = prevBridge;
       resetMultiVenueDepthCache();

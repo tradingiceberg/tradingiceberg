@@ -350,26 +350,17 @@ describe('Wave 1 P0 Release & Security Hardening Audit', () => {
       dataProvider: 'EXNESS_API',
     });
 
-    expect(snap).not.toBeNull();
-    expect(snap!.venueCount).toBe(5);
-    expect(snap!.venues).toEqual(['Binance', 'Coinbase', 'Kraken', 'OKX', 'Bitfinex']);
-    expect(snap!.minPrice).toBeLessThanOrEqual(45_000);
-    expect(snap!.maxPrice).toBeGreaterThanOrEqual(55_000);
-    expect(snap!.bids.every((b: { price: number }) => b.price < snap!.midpoint)).toBe(true);
-    expect(snap!.asks.every((a: { price: number }) => a.price > snap!.midpoint)).toBe(true);
-    expect(seenUserAgents.every((ua) => ua.includes('Insiderview-Desktop'))).toBe(true);
+    // Strict BYO-Broker Mode: public 5-exchange scraping retired (returns null with 0 outbound calls)
+    expect(snap).toBeNull();
+    expect(calledUrls).toHaveLength(0);
+    expect(seenUserAgents).toHaveLength(0);
 
-    // 9s TTL cache prevents redundant bursts on immediate repeat calls
-    const callCountAfterFirst = calledUrls.length;
-    const cachedSnap = await svc.getWideBook({
-      instrumentId: 'BINANCE_SPOT:BTCUSDT',
-      symbol: 'BTCUSDT',
-      dataProvider: 'BINANCE_SPOT',
-    });
-    expect(cachedSnap).toEqual(snap);
-    expect(calledUrls.length).toBe(callCountAfterFirst);
+    // Electron security CSP must NOT whitelist public Binance WebSockets
+    const securitySrc = fs.readFileSync(path.resolve(process.cwd(), 'electron/security.ts'), 'utf-8');
+    expect(securitySrc).not.toContain('data-stream.binance.vision');
+    expect(securitySrc).not.toContain('fstream.binance.com');
 
-    // Electron IPC handler & preload must expose orderbook:wide-book securely without expanding renderer CSP
+    // Electron IPC handler & preload still keep typed orderbook:wide-book contract cleanly
     const ipcSrc = fs.readFileSync(path.resolve(process.cwd(), 'electron/ipc-handlers.ts'), 'utf-8');
     const preloadSrc = fs.readFileSync(path.resolve(process.cwd(), 'electron/preload.ts'), 'utf-8');
     expect(ipcSrc).toContain("'orderbook:wide-book'");

@@ -2508,6 +2508,27 @@ export class TradingBrokerExecutionManager {
       this.inFlightModifies.delete(modKey);
     }
   }
+  /**
+   * Main-process-only helper exposing a user's DPAPI-stored API credentials to
+   * Electron's local BYO market-data adapters (never exposed across IPC).
+   */
+  public getVaultCredentialsForFeed(
+    broker: TradingBrokerId,
+  ): { apiKey: string; apiSecret: string } | null {
+    try {
+      const summary = this.vault.getSafeSummary(broker);
+      const rec = this.vault.getRecord(broker);
+      const apiKey = (rec.apiKey || '').trim();
+      const apiSecret = (rec.apiSecret || '').trim();
+      if (!apiKey || !apiSecret) return null;
+      if (broker === 'COINDCX' && !summary.connected && !rec.connectedAt) {
+        return null;
+      }
+      return { apiKey, apiSecret };
+    } catch {
+      return null;
+    }
+  }
 }
 
 let sharedBrokerManager: TradingBrokerExecutionManager | null = null;

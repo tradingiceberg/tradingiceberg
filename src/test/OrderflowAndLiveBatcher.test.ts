@@ -313,7 +313,10 @@ describe('Step 2: Batched Live IPC Emitter & DuckDB Orderflow Compute Engine', (
       return new Response('{}', { status: 404 });
     };
 
-    const adapter = new BinanceRestAdapter({ fetchFn: mockFetch });
+    const adapter = new BinanceRestAdapter({
+      fetchFn: mockFetch,
+      getCredentials: () => ({ apiKey: 'test-bn-key', apiSecret: 'test-bn-secret' }),
+    });
     const manager = new MarketFeedManager({
       storage,
       adapters: [adapter],

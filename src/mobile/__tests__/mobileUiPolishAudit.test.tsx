@@ -387,10 +387,10 @@ describe('Mobile UI Polish Audit — Swipe Physics, Sparklines & Theme Contrast'
       { scopes: ['CRYPTO'] },
     );
 
-    expect(quotes['BINANCE_SPOT:BNBUSDT']?.price).toBe(612.4);
-    expect(quotes['BINANCE_SPOT:BNBUSDT']?.high).toBe(618);
-    expect(quotes['BINANCE_FUTURES:BTCUSDT']?.price).toBe(44120.5);
-    expect(quotes['BINANCE_FUTURES:BTCUSDT']?.changePct).toBe(-2.39);
+    // Strict BYO-Broker Mode: direct unauthenticated Binance Vision/Futures 24hr fallbacks are retired
+    expect(quotes['BINANCE_SPOT:BNBUSDT']).toBeUndefined();
+    expect(quotes['BINANCE_FUTURES:BTCUSDT']).toBeUndefined();
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   it('supports compact corner-aligned mobile PriceScaleModel without widening Desktop defaults', () => {

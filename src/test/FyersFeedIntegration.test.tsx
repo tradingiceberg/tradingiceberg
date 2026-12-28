@@ -125,7 +125,10 @@ describe('FYERS (NSE & BSE) Pure TypeScript HTTP REST Feed', () => {
       return jsonResponse({ error: 'unexpected url' }, 404);
     };
 
-    const adapter = new FyersRestAdapter({ fetchFn: mockFetch });
+    const adapter = new FyersRestAdapter({
+      fetchFn: mockFetch,
+      getCredentials: () => ({ appId: 'TESTAPP-100', accessToken: 'test-access-token' }),
+    });
     const manager = new MarketFeedManager({
       storage,
       adapters: [adapter],

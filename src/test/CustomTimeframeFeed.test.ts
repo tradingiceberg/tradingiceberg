@@ -87,7 +87,11 @@ describe('Custom Timeframes End-to-End Across All Pure-TypeScript Providers & St
       return jsonResponse([]);
     };
 
-    const adapter = new BinanceRestAdapter({ fetchFn: mockFetch, enableFuturesMirrorFallback: false });
+    const adapter = new BinanceRestAdapter({
+      fetchFn: mockFetch,
+      enableFuturesMirrorFallback: false,
+      getCredentials: () => ({ apiKey: 'test-bn-key', apiSecret: 'test-bn-secret' }),
+    });
 
     const bars20m = await adapter.fetchCandles({
       instrumentId: 'BINANCE_SPOT:BTCUSDT',
@@ -154,7 +158,10 @@ describe('Custom Timeframes End-to-End Across All Pure-TypeScript Providers & St
       return jsonResponse([]);
     };
 
-    const adapter = new CoinDcxRestAdapter({ fetchFn: mockFetch });
+    const adapter = new CoinDcxRestAdapter({
+      fetchFn: mockFetch,
+      getCredentials: () => ({ apiKey: 'test-cdx-key', apiSecret: 'test-cdx-secret' }),
+    });
 
     const spot20m = await adapter.fetchCandles({
       instrumentId: 'COINDCX_SPOT:BTCUSDT',
@@ -186,76 +193,60 @@ describe('Custom Timeframes End-to-End Across All Pure-TypeScript Providers & St
     expect(fut12M[1].openTimeMs).toBe(Date.UTC(2026, 0, 1));
   });
 
-  it('fetches and resamples custom timeframes (20m, 3h) on Exness Forex & Crypto Fastpath instead of falling back to 1m', async () => {
-    const requestedDukascopyIntervals: string[] = [];
-    // Deterministic Forex weekday window (Tue Dec 8 -> Wed Dec 9, 2026) so test never flakes on weekends
+  it('enforces Strict BYO-Broker mode on ExnessRestAdapter (blocks public Dukascopy/Binance Vision, serves authenticated Custom REST Gateway)', async () => {
+    const requestedUrls: string[] = [];
     const baseMs = Date.UTC(2026, 11, 8, 12, 0, 0);
 
     const mockFetch: FeedFetchFn = async (url) => {
+      requestedUrls.push(String(url));
       const u = new URL(url);
-      if (u.hostname.includes('dukascopy')) {
-        const iv = u.searchParams.get('interval') ?? '';
-        requestedDukascopyIntervals.push(iv);
-        const stepMs = iv === '5MIN' ? 300_000 : iv === '1HOUR' ? 3_600_000 : 60_000;
-        const rows = Array.from({ length: 48 }, (_, idx) => [
-          baseMs + idx * stepMs,
-          1.08 + idx * 0.0001,
-          1.085 + idx * 0.0001,
-          1.078 + idx * 0.0001,
-          1.082 + idx * 0.0001,
-          100,
-        ]);
-        return new Response(`cb(${JSON.stringify(rows)});`, { status: 200 });
-      }
-      if (u.pathname.includes('/api/v3/klines')) {
-        const iv = u.searchParams.get('interval');
-        const stepMs = iv === '5m' ? 300_000 : 3_600_000;
-        const rows = Array.from({ length: 32 }, (_, idx) => [
-          baseMs + idx * stepMs,
-          '95000',
-          '95100',
-          '94900',
-          '95050',
-          '10',
-          baseMs + (idx + 1) * stepMs - 1,
-          '1000',
-          20,
-        ]);
-        return jsonResponse(rows);
+      if (u.hostname === 'my-fx-gateway.test' && u.pathname.endsWith('/candles')) {
+        const tf = u.searchParams.get('timeframe');
+        const stepMs = tf === '3h' ? 3 * 3_600_000 : 20 * 60_000;
+        const rows = Array.from({ length: 12 }, (_, idx) => ({
+          openTimeMs: baseMs + idx * stepMs,
+          open: 1.08 + idx * 0.0001,
+          high: 1.085 + idx * 0.0001,
+          low: 1.078 + idx * 0.0001,
+          close: 1.082 + idx * 0.0001,
+          volume: 100,
+        }));
+        return jsonResponse({ candles: rows });
       }
       return jsonResponse([]);
     };
 
-    const adapter = new ExnessRestAdapter({ fetchFn: mockFetch, minPollIntervalMs: 0 });
+    // Unauthenticated adapter fails closed with ZERO public scraper requests
+    const unauthAdapter = new ExnessRestAdapter({ fetchFn: mockFetch, minPollIntervalMs: 0 });
+    expect(
+      await unauthAdapter.fetchCandles({
+        instrumentId: 'EXNESS:FOREX:EURUSD',
+        symbol: 'EURUSD',
+        timeframe: '20m',
+        limit: 50,
+      }),
+    ).toEqual([]);
+    expect(requestedUrls).toHaveLength(0);
 
-    const eurusd20m = await adapter.fetchCandles({
+    // Authenticated Custom REST Gateway serves custom timeframes cleanly
+    const authAdapter = new ExnessRestAdapter({
+      fetchFn: mockFetch,
+      minPollIntervalMs: 0,
+      getCredentials: () => ({
+        restBaseUrl: 'https://my-fx-gateway.test',
+        apiKey: 'gw_key',
+        apiSecret: 'gw_secret',
+      }),
+    });
+    const eurusd20m = await authAdapter.fetchCandles({
       instrumentId: 'EXNESS:FOREX:EURUSD',
       symbol: 'EURUSD',
       timeframe: '20m',
       limit: 50,
     });
-    expect(requestedDukascopyIntervals).toContain('5MIN');
-    expect(eurusd20m.length).toBeGreaterThanOrEqual(8);
+    expect(eurusd20m).toHaveLength(12);
     expect(eurusd20m[1].openTimeMs - eurusd20m[0].openTimeMs).toBe(20 * 60_000);
-
-    const eurusd3h = await adapter.fetchCandles({
-      instrumentId: 'EXNESS:FOREX:EURUSD',
-      symbol: 'EURUSD',
-      timeframe: '3h',
-      limit: 50,
-    });
-    expect(requestedDukascopyIntervals).toContain('1HOUR');
-    expect(eurusd3h.length).toBeGreaterThanOrEqual(10);
-    expect(eurusd3h[1].openTimeMs - eurusd3h[0].openTimeMs).toBe(3 * 3_600_000);
-
-    const btcusd20m = await adapter.fetchCandles({
-      instrumentId: 'EXNESS:FOREX:BTCUSD',
-      symbol: 'BTCUSD',
-      timeframe: '20m',
-      limit: 50,
-    });
-    expect(btcusd20m.length).toBeGreaterThanOrEqual(5);
-    expect(btcusd20m[1].openTimeMs - btcusd20m[0].openTimeMs).toBe(20 * 60_000);
+    expect(requestedUrls.every((u) => u.startsWith('https://my-fx-gateway.test/'))).toBe(true);
   });
 
   it('supports custom 20m fallback and 12M IST yearly aggregation on FYERS & DuckDB 1m resampling', async () => {
@@ -380,7 +371,10 @@ describe('Custom Timeframes End-to-End Across All Pure-TypeScript Providers & St
       ]);
     };
 
-    const adapter = new BinanceRestAdapter({ fetchFn: mockFetch });
+    const adapter = new BinanceRestAdapter({
+      fetchFn: mockFetch,
+      getCredentials: () => ({ apiKey: 'test-bn-key', apiSecret: 'test-bn-secret' }),
+    });
     const yearly = await adapter.fetchCandles({
       instrumentId: 'BINANCE:SPOT:BTCUSDT',
       symbol: 'BTCUSDT',
@@ -393,6 +387,7 @@ describe('Custom Timeframes End-to-End Across All Pure-TypeScript Providers & St
     // Multi-batch error propagation (allows mirror fallback when primary host fails)
     const failingAdapter = new BinanceRestAdapter({
       fetchFn: async () => new Response('blocked', { status: 451 }),
+      getCredentials: () => ({ apiKey: 'test-bn-key', apiSecret: 'test-bn-secret' }),
     });
     await expect(
       failingAdapter.fetchCandles({

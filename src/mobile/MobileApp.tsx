@@ -44,7 +44,6 @@ import {
 import { alertAudioManager, getAlertSoundLabel, normalizeAlertSoundType } from '../utils/alert-audio';
 import {
   isMobileMarketOpen,
-  isNseMarketOpenIst,
   parseMobileCustomTimeframeInput,
   persistMobileCustomTimeframes,
   sanitizeAndAlignMobileCandles,
@@ -1202,96 +1201,11 @@ export const MobileApp: React.FC = () => {
   );
 
   const loadFullMobileCatalog = useCallback(
-    async (forceRefresh = false) => {
-      if (!effectiveWorkerUrl || typeof fetch !== 'function') return;
-      if (forceRefresh) setCatalogRefreshing(true);
-      try {
-        const qs = forceRefresh ? '?refresh=true' : '';
-        const r = await fetch(`${effectiveWorkerUrl}/api/market/instruments${qs}`, {
-          cache: forceRefresh ? 'no-store' : 'default',
-        });
-        if (!r.ok) return;
-        const json = (await r.json()) as { ok?: boolean; instruments?: Array<Record<string, unknown>> };
-        if (!json?.ok || !Array.isArray(json.instruments) || json.instruments.length === 0) return;
-        const seen = new Set<string>();
-        for (const s of MOBILE_DEFAULT_SYMBOLS) {
-          seen.add(s.id);
-          seen.add(`${s.provider}:${s.symbol}`);
-        }
-        const merged: MobileSymbolEntry[] = [...MOBILE_DEFAULT_SYMBOLS];
-        const deferredCdxSpot: MobileSymbolEntry[] = [];
-        for (const it of json.instruments) {
-          const id = String(it.id || '');
-          const symbol = String(it.symbol || '').toUpperCase();
-          if (!id || !symbol || seen.has(id)) continue;
-          const dp = String(it.dataProvider || 'BINANCE').toUpperCase();
-          const pt = String(it.productType || 'SPOT').toUpperCase();
-          const provider: MobileSymbolEntry['provider'] =
-            dp === 'FYERS' || dp === 'NSE'
-              ? 'FYERS'
-              : dp === 'EXNESS_API'
-                ? 'EXNESS_API'
-                : dp === 'COINDCX'
-                  ? pt === 'FUTURES'
-                    ? 'COINDCX_FUTURES'
-                    : 'COINDCX_SPOT'
-                  : pt === 'FUTURES'
-                    ? 'BINANCE_FUTURES'
-                    : 'BINANCE_SPOT';
-          const aliasKey = `${provider}:${symbol}`;
-          if (seen.has(aliasKey)) continue;
-          seen.add(id);
-          seen.add(aliasKey);
-          const category: MobileSymbolEntry['category'] =
-            provider === 'FYERS'
-              ? 'INDIAN'
-              : symbol === 'XAUUSD' || symbol === 'XAGUSD' || symbol === 'USOIL'
-                ? 'METALS'
-                : provider === 'EXNESS_API'
-                  ? 'FOREX'
-                  : 'CRYPTO';
-          const entry: MobileSymbolEntry = {
-            id,
-            symbol,
-            displayName: String(it.displayName || symbol),
-            provider,
-            productType: (pt as MobileSymbolEntry['productType']) || 'SPOT',
-            category,
-            pricePrecision: Number(it.pricePrecision ?? 2),
-            pipSize: Number(it.pipSize ?? 0.01),
-            providerPair: typeof it.providerPair === 'string' ? it.providerPair : undefined,
-          };
-          // Keep CoinDCX Futures ahead of CoinDCX Spot so Futures are never buried behind 960+ Spot pairs
-          if (provider === 'COINDCX_SPOT') {
-            deferredCdxSpot.push(entry);
-          } else {
-            merged.push(entry);
-          }
-        }
-        if (deferredCdxSpot.length > 0) {
-          merged.push(...deferredCdxSpot);
-        }
-        setMobileCatalog((prev) => {
-          const customOpts = prev.filter((s) => s.productType === 'OPTIONS' && !seen.has(s.id));
-          return customOpts.length > 0 ? [...merged, ...customOpts] : merged;
-        });
-        try {
-          if (typeof localStorage !== 'undefined') {
-            localStorage.setItem(
-              MOBILE_CATALOG_CACHE_KEY,
-              JSON.stringify({ savedAtMs: Date.now(), items: merged }),
-            );
-          }
-        } catch {
-          // Ignore quota errors
-        }
-      } catch {
-        // Silent retry on next open
-      } finally {
-        if (forceRefresh) setCatalogRefreshing(false);
-      }
+    async (_forceRefresh = false) => {
+      // Strict BYO-Broker Mode: public /api/market/instruments scraper retired.
+      setCatalogRefreshing(false);
     },
-    [effectiveWorkerUrl],
+    [],
   );
 
   useEffect(() => {
@@ -5452,88 +5366,8 @@ export const MobileApp: React.FC = () => {
   }, [paperPositions]);
 
   useEffect(() => {
-    if (!isOnline || !effectiveWorkerUrl || !openOptionTargetSignature) return;
-    const targetTriples = openOptionTargetSignature.split(';;').filter(Boolean);
-    if (targetTriples.length === 0) return;
-
-    let cancelled = false;
-    let mtmInFlight = false;
-    const abortCtrl = new AbortController();
-
-    const pollOptionMtms = async () => {
-      if (mtmInFlight || cancelled) return;
-      const openOptionPositions = paperPositionsRef.current.filter(
-        (p) => p.instrumentId.startsWith('NSE_OPT:') || p.instrumentId.startsWith('COINDCX_OPT:'),
-      );
-      if (openOptionPositions.length === 0) return;
-      mtmInFlight = true;
-      try {
-
-      for (const tripleKey of targetTriples) {
-        if (cancelled || abortCtrl.signal.aborted) return;
-        const [prov, und, exp] = tripleKey.split('|');
-        if (!prov || !und) continue;
-        if (prov === 'NSE' && !isNseMarketOpenIst()) continue;
-        try {
-          const expParam = exp ? `&expiry=${encodeURIComponent(exp)}` : '';
-          const url = `${effectiveWorkerUrl}/api/options/chain?provider=${encodeURIComponent(prov)}&underlying=${encodeURIComponent(und)}${expParam}&live=1`;
-          const r = await fetch(url, { cache: 'no-store', signal: abortCtrl.signal });
-          if (!r.ok || cancelled) continue;
-          const json = (await r.json()) as {
-            status?: string;
-            strikes?: Array<{
-              strike?: number;
-              call?: { ltp?: number; bid?: number; ask?: number; expiry?: string };
-              put?: { ltp?: number; bid?: number; ask?: number; expiry?: string };
-            }>;
-          };
-          if (!json || json.status === 'UNAVAILABLE' || !Array.isArray(json.strikes) || json.strikes.length === 0) {
-            continue;
-          }
-          const updates: Record<string, WatchlistQuoteItem> = {};
-          for (const pos of openOptionPositions) {
-            const parsed = parseMobileOptionInstrumentId(pos.instrumentId);
-            const targetProv =
-              pos.optionMeta?.provider || parsed?.provider || (pos.instrumentId.startsWith('COINDCX_OPT:') ? 'COINDCX' : 'NSE');
-            const targetUnd = (pos.optionMeta?.underlying || parsed?.underlying || '').toUpperCase();
-            const targetExp = (pos.optionMeta?.expiry || parsed?.expiry || '').trim();
-            if (targetProv !== prov || targetUnd !== und) continue;
-            if (exp && targetExp && targetExp !== exp) continue;
-            const targetStrike = pos.optionMeta?.strike ?? parsed?.strike;
-            const targetSide = pos.optionMeta?.side ?? parsed?.side;
-            const row = json.strikes.find((st) => Math.abs(Number(st.strike) - Number(targetStrike)) < 0.0001);
-            const leg = targetSide === 'PUT' ? row?.put : row?.call;
-            const ltp = Number(leg?.ltp ?? 0);
-            if (Number.isFinite(ltp) && ltp > 0) {
-              const pct = pos.entryPrice > 0 ? ((ltp - pos.entryPrice) / pos.entryPrice) * 100 : 0;
-              updates[pos.instrumentId] = {
-                price: ltp,
-                changePct: pct,
-              };
-            }
-          }
-          if (!cancelled && Object.keys(updates).length > 0) {
-            setWatchlistQuotes((prev) => ({ ...prev, ...updates }));
-          }
-        } catch {
-          // Silent retry next cycle
-        }
-      }
-      } finally {
-        mtmInFlight = false;
-      }
-    };
-
-    void pollOptionMtms();
-    const timer = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      void pollOptionMtms();
-    }, 3_000);
-    return () => {
-      cancelled = true;
-      abortCtrl.abort();
-      window.clearInterval(timer);
-    };
+    // Strict BYO-Broker Mode: retired public /api/options/chain MTM poller disabled.
+    return undefined;
   }, [isOnline, effectiveWorkerUrl, openOptionTargetSignature]);
 
   const handleCloudAuth = async (e: React.FormEvent) => {

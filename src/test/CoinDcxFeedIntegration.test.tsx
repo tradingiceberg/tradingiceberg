@@ -161,7 +161,10 @@ describe('CoinDCX Pure TypeScript HTTP REST Feed & UI Integration', () => {
       return new Response('{}', { status: 404 });
     };
 
-    const adapter = new CoinDcxRestAdapter({ fetchFn: mockFetch });
+    const adapter = new CoinDcxRestAdapter({
+      fetchFn: mockFetch,
+      getCredentials: () => ({ apiKey: 'test-cdx-key', apiSecret: 'test-cdx-secret' }),
+    });
     const manager = new MarketFeedManager({
       storage,
       adapters: [adapter],
@@ -347,7 +350,10 @@ describe('CoinDCX Pure TypeScript HTTP REST Feed & UI Integration', () => {
       return new Response('{}', { status: 404 });
     };
 
-    const adapter = new CoinDcxRestAdapter({ fetchFn: mockFetch });
+    const adapter = new CoinDcxRestAdapter({
+      fetchFn: mockFetch,
+      getCredentials: () => ({ apiKey: 'test-cdx-key', apiSecret: 'test-cdx-secret' }),
+    });
     await adapter.fetchInstruments();
 
     // Hydrate non-B- prefix pair as done on cold start from SQLite

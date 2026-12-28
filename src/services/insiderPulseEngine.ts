@@ -21,6 +21,7 @@
  */
 
 import { backendClient } from './backend-client';
+import { isFamilyAuthorizedForData } from './byoFeedPolicy';
 import { useAppStore } from '../store/useAppStore';
 import type { Instrument, InstrumentTickerSnapshot } from '../types/market';
 
@@ -136,13 +137,6 @@ const WS_ENDPOINT_TIERS: readonly WsEndpointTier[] = [
     dataSource: 'BINANCE_FUTURES',
     productPrefix: 'BINANCE:FUTURES',
     buildUrl: (streams) => `wss://fstream.binance.com/stream?streams=${streams.join('/')}`,
-  },
-  {
-    label: 'Spot CloudFront',
-    includeForceOrder: false,
-    dataSource: 'BINANCE_SPOT',
-    productPrefix: 'BINANCE:SPOT',
-    buildUrl: (streams) => `wss://data-stream.binance.vision/stream?streams=${streams.join('/')}`,
   },
   {
     label: 'Spot Mirror',
@@ -961,12 +955,13 @@ class InsiderPulseEngine {
       document.addEventListener('visibilitychange', this.visibilityHandler);
     }
 
-    // 3. Lightweight background Forex/NSE quote poller so FX/NSE stay live even when Watchlist drawer is closed
+    // 3. Lightweight background quote poller strictly when the user has a connected BYO broker
     if (!this.quotePollTimer && typeof backendClient.fetchLiveQuotes === 'function') {
       const pollFxNse = () => {
         if (this.paused || this.listeners.size === 0) return;
         if (typeof document !== 'undefined' && document.hidden) return;
         if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+        if (!isFamilyAuthorizedForData('INDIAN') && !isFamilyAuthorizedForData('FOREX')) return;
         void backendClient
           .fetchLiveQuotes([...DEFAULT_PULSE_FX_NSE_SYMBOLS])
           .then((quotes) => {
@@ -1011,6 +1006,12 @@ class InsiderPulseEngine {
   }
 
   private connectBinanceWs(): void {
+    // Strict BYO-Broker Mode: never open unauthenticated public Binance WebSockets.
+    if (!isFamilyAuthorizedForData('BINANCE')) {
+      this.status = 'IDLE';
+      this.invalidateAndNotify(true);
+      return;
+    }
     if (this.ws || this.listeners.size === 0) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       this.status = 'RECONNECTING';

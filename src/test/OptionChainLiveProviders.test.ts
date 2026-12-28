@@ -139,128 +139,28 @@ describe('OptionChainService — NSE/FYERS, Deribit, CoinDCX & Math Accuracy', (
     expect(snap.contractMultiplier).toBe(1);
   });
 
-  it('fetches zero-auth NSE India v3 option chain when FYERS is not logged in', async () => {
-    const fetchMock = vi.fn(async (url: string) => {
-      if (url.endsWith('/option-chain')) {
-        return mockJsonResponse('ok', 200, { 'set-cookie': 'nsit=abc123; Path=/' });
-      }
-      if (url.includes('option-chain-contract-info')) {
-        return mockJsonResponse({ expiryDates: ['08-Dec-2026', '15-Dec-2026'] });
-      }
-      if (url.includes('option-chain-v3')) {
-        return mockJsonResponse({
-          records: {
-            underlyingValue: 25525,
-            data: [
-              {
-                strikePrice: 25500,
-                CE: { identifier: 'OPTIDXNIFTY08-12-2026CE25500.00', lastPrice: 210, buyPrice1: 209.5, sellPrice1: 210.5, impliedVolatility: 16.2, openInterest: 10000, changeinOpenInterest: 1200, totalTradedVolume: 45000 },
-                PE: { identifier: 'OPTIDXNIFTY08-12-2026PE25500.00', lastPrice: 185, buyPrice1: 184.5, sellPrice1: 185.5, impliedVolatility: 15.8, openInterest: 14000, changeinOpenInterest: 2100, totalTradedVolume: 51000 },
-              },
-            ],
-          },
-        });
-      }
-      return mockJsonResponse({}, 404);
-    });
-
+  it('returns UNAVAILABLE with zero public NSE scraping when user FYERS credentials are absent', async () => {
+    const fetchMock = vi.fn(async () => mockJsonResponse({}, 200));
     const svc = new OptionChainService({ fetchFn: fetchMock as any });
     const snap = await svc.getOptionChain({ underlying: 'NIFTY', provider: 'NSE' });
 
-    expect(snap.status).toBe('LIVE');
-    expect(snap.source).toBe('NSE_INDIA_V3_LIVE');
-    expect(snap.spotPrice).toBe(25525);
-    expect(snap.selectedExpiry).toBe('08-Dec-2026');
-    expect(snap.availableExpiries).toEqual(['08-Dec-2026', '15-Dec-2026']);
-    expect(snap.strikes[0].call.iv).toBe(16.2);
-    expect(snap.strikes[0].call.bid).toBe(209.5);
-    expect(snap.pcrRatio).toBe(1.4);
+    expect(snap.status).toBe('UNAVAILABLE');
+    expect(snap.strikes).toHaveLength(0);
+    expect(snap.statusReason).toMatch(/FYERS|Broker Hub/i);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('fetches CoinDCX crypto options BTC (inverse USD conversion) and SOL (USDC-linear) with single-flight dedup', async () => {
-    let optionsFeedCalls = 0;
-    const fetchMock = vi.fn(async (url: string) => {
-      if (url.includes('currency=BTC')) {
-        optionsFeedCalls += 1;
-        return mockJsonResponse({
-          result: [
-            { instrument_name: 'BTC-26DEC26-60000-C', underlying_price: 60000, estimated_delivery_price: 60000, bid_price: 0.05, ask_price: 0.052, mark_price: 0.051, mark_iv: 54.2, open_interest: 120, volume: 45 },
-            { instrument_name: 'BTC-26DEC26-60000-P', underlying_price: 60000, estimated_delivery_price: 60000, bid_price: 0.048, ask_price: 0.05, mark_price: 0.049, mark_iv: 55.1, open_interest: 180, volume: 60 },
-          ],
-        });
-      }
-      if (url.includes('currency=USDC')) {
-        optionsFeedCalls += 1;
-        return mockJsonResponse({
-          result: [
-            { instrument_name: 'SOL_USDC-26DEC26-140-C', underlying_price: 142, estimated_delivery_price: 142, bid_price: 8.5, ask_price: 9.0, mark_price: 8.75, mark_iv: 72.0, open_interest: 500, volume: 80 },
-            { instrument_name: 'SOL_USDC-26DEC26-140-P', underlying_price: 142, estimated_delivery_price: 142, bid_price: 6.5, ask_price: 7.0, mark_price: 6.75, mark_iv: 71.0, open_interest: 600, volume: 90 },
-          ],
-        });
-      }
-      return mockJsonResponse({ result: [] });
-    });
-
+  it('returns UNAVAILABLE with zero public Deribit/CoinDCX RT scraping under Strict BYO-Broker Mode', async () => {
+    const fetchMock = vi.fn(async () => mockJsonResponse({}, 200));
     const svc = new OptionChainService({ fetchFn: fetchMock as any, cacheTtlMs: 5000 });
 
-    // Fire 5 concurrent BTC requests -> MUST coalesce into exactly 1 options-feed network call!
-    const [btc1, btc2, btc3, btc4, btc5] = await Promise.all([
-      svc.getOptionChain({ underlying: 'BTC', provider: 'COINDCX' }),
-      svc.getOptionChain({ underlying: 'BTC', provider: 'COINDCX' }),
-      svc.getOptionChain({ underlying: 'BTC', provider: 'COINDCX' }),
-      svc.getOptionChain({ underlying: 'BTC', provider: 'COINDCX' }),
-      svc.getOptionChain({ underlying: 'BTC', provider: 'COINDCX' }),
-    ]);
-
-    expect(optionsFeedCalls).toBe(1);
-    expect(btc1.provider).toBe('COINDCX');
-    expect(btc1.exchange).toBe('COINDCX');
-    expect(btc1.spotPrice).toBe(60000);
-    expect(btc1.strikes[0].call.bid).toBe(3000); // 0.05 BTC * $60,000
-    expect(btc1.strikes[0].call.ask).toBe(3120); // 0.052 BTC * $60,000
-    expect(btc1.pcrRatio).toBe(1.5);
-    expect(btc5.spotPrice).toBe(btc2.spotPrice);
-    expect(btc3.pcrRatio).toBe(btc4.pcrRatio);
-
-    // SOL routes automatically to currency=USDC linear quotes (NOT multiplied by spot!)
+    const btc = await svc.getOptionChain({ underlying: 'BTC', provider: 'COINDCX' });
     const sol = await svc.getOptionChain({ underlying: 'SOL', provider: 'COINDCX' });
-    expect(sol.status).toBe('LIVE');
-    expect(sol.provider).toBe('COINDCX');
-    expect(sol.quoteCurrency).toBe('USDC');
-    expect(sol.strikes[0].call.bid).toBe(8.5);
-    expect(sol.strikes[0].call.ask).toBe(9.0);
-    expect(sol.pcrRatio).toBe(1.2);
-  });
 
-  it('fetches CoinDCX live underlying spot + 24h change paired with live crypto option strikes', async () => {
-    const fetchMock = vi.fn(async (url: string) => {
-      if (url.includes('public.coindcx.com')) {
-        return mockJsonResponse({
-          prices: {
-            'B-BTC_USDT': { ls: '60125.5', mp: '60120.0', pc: '2.35' },
-          },
-        });
-      }
-      if (url.includes('deribit.com')) {
-        return mockJsonResponse({
-          result: [
-            { instrument_name: 'BTC-26DEC26-60000-C', underlying_price: 60100, estimated_delivery_price: 60100, bid_price: 0.05, ask_price: 0.052, mark_price: 0.051, mark_iv: 52.0, open_interest: 200, volume: 40 },
-            { instrument_name: 'BTC-26DEC26-60000-P', underlying_price: 60100, estimated_delivery_price: 60100, bid_price: 0.045, ask_price: 0.047, mark_price: 0.046, mark_iv: 53.0, open_interest: 240, volume: 55 },
-          ],
-        });
-      }
-      return mockJsonResponse({}, 404);
-    });
-
-    const svc = new OptionChainService({ fetchFn: fetchMock as any });
-    const cdx = await svc.getOptionChain({ underlying: 'BTC', provider: 'COINDCX' });
-
-    expect(cdx.status).toBe('LIVE');
-    expect(cdx.provider).toBe('COINDCX');
-    expect(cdx.exchange).toBe('COINDCX');
-    expect(cdx.spotPrice).toBe(60125.5);
-    expect(cdx.spotChange24hPct).toBe(2.35);
-    expect(cdx.pcrRatio).toBe(1.2);
-    expect(cdx.strikes).toHaveLength(1);
+    expect(btc.status).toBe('UNAVAILABLE');
+    expect(btc.strikes).toHaveLength(0);
+    expect(sol.status).toBe('UNAVAILABLE');
+    expect(sol.strikes).toHaveLength(0);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

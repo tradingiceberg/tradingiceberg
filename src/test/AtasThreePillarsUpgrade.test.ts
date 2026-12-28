@@ -65,6 +65,7 @@ describe('ATAS 3-Pillar Institutional Upgrades (Connectivity, Storage, Performan
     const sockets: MockSocket[] = [];
     const coinDcxTicks: Array<{ timestampMs: number; price: number }> = [];
     const coinDcx = new CoinDcxWsStreamEngine({
+      hasValidCredentials: () => true,
       webSocketCtor: class extends MockSocket {
         constructor(url: string) {
           super(url);

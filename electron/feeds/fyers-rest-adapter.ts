@@ -464,9 +464,7 @@ export class FyersRestAdapter implements MarketFeedAdapter {
 
   private readonly fyersApiBaseUrl: string;
   private readonly symbolMasterBaseUrl: string;
-  private readonly centralCloudWorkerUrl: string | null;
   private readonly timeoutMs: number;
-  private centralHubStatusCache: { connected: boolean; checkedAtMs: number } | null = null;
   private readonly fetchFn: FeedFetchFn;
   private readonly getCredentials?: () => FyersCredentials | null;
   private readonly onTokenRefreshed?: (token: string, expiresAtIso: string) => void;
@@ -566,7 +564,6 @@ export class FyersRestAdapter implements MarketFeedAdapter {
     this.lastQuotes.clear();
     this.pollCache.clear();
     this.inFlightCandleRequests.clear();
-    this.centralHubStatusCache = null;
     if (!this.getTotpCooldownState().blocked) {
       this.nextTokenRefreshRetryAtMs = 0;
     }
@@ -575,9 +572,6 @@ export class FyersRestAdapter implements MarketFeedAdapter {
   constructor(options: FyersRestAdapterOptions = {}) {
     this.fyersApiBaseUrl = (options.fyersApiBaseUrl ?? DEFAULT_FYERS_API_BASE_URL).replace(/\/+$/, '');
     this.symbolMasterBaseUrl = (options.symbolMasterBaseUrl ?? DEFAULT_SYMBOL_MASTER_BASE_URL).replace(/\/+$/, '');
-    this.centralCloudWorkerUrl = options.centralCloudWorkerUrl
-      ? options.centralCloudWorkerUrl.trim().replace(/\/+$/, '') || null
-      : null;
     this.timeoutMs = Math.max(2_000, options.timeoutMs ?? 15_000);
     this.fetchFn = options.fetchFn ?? ((input, init) => fetch(input, init));
     this.getCredentials = options.getCredentials;
@@ -1383,11 +1377,24 @@ export class FyersRestAdapter implements MarketFeedAdapter {
     }
   }
 
+  public hasValidCredentials(): boolean {
+    if (this.getAuthHeader()) return true;
+    const creds = this.getCredentials?.();
+    return Boolean(
+      creds &&
+        normalizeFyersAppId(creds.appId ?? '') &&
+        (creds.accessToken?.trim() || (creds.fyersId && creds.secretKey && creds.pin && creds.totpKey)),
+    );
+  }
+
   /**
    * Fetches official FYERS NSE Cash (Stocks + Indices), BSE Indices, and NSE Futures symbol masters.
-   * Option contracts are indexed lazily in memory for `searchOptions(...)` without bloating SQLite.
+   * Strict BYO-Broker Mode: gated behind user's personal FYERS credentials (no unauthenticated startup fetch).
    */
   public async fetchInstruments(): Promise<CatalogInstrument[]> {
+    if (!this.hasValidCredentials()) {
+      return [];
+    }
     if (this.inFlightInstrumentsFetch) {
       return this.inFlightInstrumentsFetch;
     }
@@ -2155,243 +2162,7 @@ export class FyersRestAdapter implements MarketFeedAdapter {
   }
 
   // Yahoo Finance public fallback removed — FYERS adapter strictly uses FYERS v3 API
-  // (either local Desktop credentials OR the Centralized FYERS Auto-Token Cloud Hub on Cloudflare Worker).
-
-  private async isCentralCloudFyersConnected(): Promise<boolean> {
-    if (!this.centralCloudWorkerUrl) return false;
-    const nowMs = Date.now();
-    const ttlMs = this.centralHubStatusCache?.connected ? 30_000 : 5_000;
-    if (this.centralHubStatusCache && nowMs - this.centralHubStatusCache.checkedAtMs < ttlMs) {
-      return this.centralHubStatusCache.connected;
-    }
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), Math.min(this.timeoutMs, 5_000));
-      try {
-        const res = await this.fetchFn(`${this.centralCloudWorkerUrl}/api/fyers/status`, {
-          method: 'GET',
-          headers: { Accept: 'application/json', 'User-Agent': USER_AGENT },
-          signal: controller.signal,
-        });
-        if (!res.ok) {
-          this.centralHubStatusCache = { connected: false, checkedAtMs: nowMs };
-          return false;
-        }
-        const json = (await res.json()) as { connected?: boolean };
-        const connected = Boolean(json?.connected);
-        this.centralHubStatusCache = { connected, checkedAtMs: nowMs };
-        return connected;
-      } finally {
-        clearTimeout(timer);
-      }
-    } catch {
-      this.centralHubStatusCache = { connected: false, checkedAtMs: nowMs };
-      return false;
-    }
-  }
-
-  private async fetchCandlesFromCentralCloudHub(
-    target: FyersTarget,
-    fyersSymbol: string,
-    req: FeedCandleRequest,
-    limit: number,
-  ): Promise<StoredCandle[] | null> {
-    if (!this.centralCloudWorkerUrl) return null;
-    if (!(await this.isCentralCloudFyersConnected())) return null;
-    try {
-      const qs = new URLSearchParams({
-        provider: 'FYERS',
-        symbol: fyersSymbol,
-        timeframe: req.timeframe,
-        limit: String(Math.min(1_000, Math.max(10, limit))),
-      });
-      if (typeof req.endTimeMs === 'number' && Number.isFinite(req.endTimeMs) && req.endTimeMs > 0) {
-        qs.set('endTimeMs', String(Math.floor(req.endTimeMs)));
-      }
-      const url = `${this.centralCloudWorkerUrl}/api/market/candles?${qs.toString()}`;
-      const payload = await this.requestJsonWithTimeout<{
-        ok?: boolean;
-        candles?: Array<{
-          openTimeMs: number;
-          open: number;
-          high: number;
-          low: number;
-          close: number;
-          volume: number;
-          isComplete?: boolean;
-        }>;
-      }>(url);
-      if (!payload?.ok || !Array.isArray(payload.candles) || payload.candles.length === 0) {
-        return null;
-      }
-      const nowMs = Date.now();
-      const mapped: StoredCandle[] = [];
-      for (const c of payload.candles) {
-        if (
-          !c ||
-          !Number.isFinite(c.openTimeMs) ||
-          c.openTimeMs <= 0 ||
-          !Number.isFinite(c.open) ||
-          c.open <= 0 ||
-          !Number.isFinite(c.high) ||
-          c.high <= 0 ||
-          !Number.isFinite(c.low) ||
-          c.low <= 0 ||
-          !Number.isFinite(c.close) ||
-          c.close <= 0 ||
-          c.high < Math.max(c.open, c.close, c.low) ||
-          c.low > Math.min(c.open, c.close, c.high)
-        ) {
-          continue;
-        }
-        const safeVolume =
-          c.volume === undefined || c.volume === null
-            ? 0
-            : Number.isFinite(c.volume) && c.volume >= 0
-              ? c.volume
-              : -1;
-        if (safeVolume < 0) continue;
-        mapped.push({
-          instrumentId: target.instrumentId,
-          symbol: target.symbol,
-          provider: 'FYERS',
-          productType: target.productType,
-          timeframe: req.timeframe,
-          openTimeMs: c.openTimeMs,
-          open: c.open,
-          high: c.high,
-          low: c.low,
-          close: c.close,
-          volume: safeVolume,
-          isComplete: c.isComplete !== false,
-          source: 'fyers_cloud_hub',
-          updatedAtMs: nowMs,
-        });
-      }
-      if (mapped.length > 0) {
-        const last = mapped[mapped.length - 1];
-        this.lastQuotes.set(target.instrumentId, {
-          price: last.close,
-          bid: null,
-          ask: null,
-          updatedAtMs: Date.now(),
-        });
-      }
-      return mapped.slice(-limit);
-    } catch {
-      return null;
-    }
-  }
-
-  private async fetchOrderBookFromCentralCloudHub(
-    target: FyersTarget,
-    fyersSymbol: string,
-    req: FeedOrderBookRequest,
-    tickSize: number,
-  ): Promise<OrderBookSnapshotDTO | null> {
-    if (!this.centralCloudWorkerUrl) return null;
-    if (!(await this.isCentralCloudFyersConnected())) return null;
-    try {
-      const url = `${this.centralCloudWorkerUrl}/api/market/depth?provider=FYERS&symbol=${encodeURIComponent(fyersSymbol)}&live=1`;
-      const payload = await this.requestJsonWithTimeout<{
-        ok?: boolean;
-        ltp?: number;
-        totalBidQty?: number;
-        totalAskQty?: number;
-        updatedAtMs?: number;
-        bids?: Array<{ price: number; qty: number; orders: number }>;
-        asks?: Array<{ price: number; qty: number; orders: number }>;
-      }>(url);
-      if (!payload?.ok || (!payload.bids?.length && !payload.asks?.length)) {
-        return null;
-      }
-      const nowMs = Date.now();
-      const aggStep = typeof req.aggregationStep === 'number' && Number.isFinite(req.aggregationStep) && req.aggregationStep > 0 ? req.aggregationStep : 0;
-      const effectiveTick = aggStep > 0 ? aggStep : tickSize;
-      const bucketCloudSide = (
-        rows: Array<{ price: number; qty: number; orders?: number }>,
-        side: 'BID' | 'ASK',
-      ): OrderBookLevelDTO[] => {
-        const map = new Map<number, { qty: number; ord: number; hasOrd: boolean }>();
-        for (let i = 0; i < rows.length; i += 1) {
-          const p = Number(rows[i].price);
-          const q = Number(rows[i].qty);
-          if (!Number.isFinite(p) || p <= 0 || !Number.isFinite(q) || q <= 0) continue;
-          const bp =
-            aggStep > 0
-              ? Number(((side === 'BID' ? Math.floor(p / aggStep + 1e-9) : Math.ceil(p / aggStep - 1e-9)) * aggStep).toFixed(6))
-              : p;
-          const ord = typeof rows[i].orders === 'number' && Number.isFinite(rows[i].orders) ? Math.trunc(rows[i].orders!) : 0;
-          const cur = map.get(bp);
-          if (cur) {
-            cur.qty += q;
-            cur.ord += ord;
-            if (rows[i].orders !== undefined) cur.hasOrd = true;
-          } else {
-            map.set(bp, { qty: q, ord, hasOrd: rows[i].orders !== undefined });
-          }
-        }
-        const sorted = Array.from(map.entries()).sort((a, b) => (side === 'BID' ? b[0] - a[0] : a[0] - b[0]));
-        let cum = 0;
-        return sorted.map(([price, entry]) => {
-          cum += entry.qty;
-          return entry.hasOrd
-            ? { price, quantity: entry.qty, total: cum, orderCount: entry.ord }
-            : { price, quantity: entry.qty, total: cum };
-        });
-      };
-      const bids = bucketCloudSide(payload.bids ?? [], 'BID');
-      const asks = bucketCloudSide(payload.asks ?? [], 'ASK');
-      const cumBid = bids.length > 0 ? bids[bids.length - 1].total : 0;
-      const cumAsk = asks.length > 0 ? asks[asks.length - 1].total : 0;
-      const bestBid = bids[0]?.price ?? null;
-      const bestAsk = asks[0]?.price ?? null;
-      const spread = bestBid !== null && bestAsk !== null ? Math.max(0, bestAsk - bestBid) : null;
-      const midpoint = bestBid !== null && bestAsk !== null ? (bestBid + bestAsk) / 2 : payload.ltp ?? null;
-      const windowMinBidIdx = bids.length > 0 && effectiveTick > 0 ? Math.round(bids[bids.length - 1].price / effectiveTick) : 0;
-      const windowMaxAskIdx = asks.length > 0 && effectiveTick > 0 ? Math.round(asks[asks.length - 1].price / effectiveTick) : 0;
-      if (midpoint !== null) {
-        this.lastQuotes.set(target.instrumentId, {
-          price: payload.ltp ?? midpoint,
-          bid: bestBid,
-          ask: bestAsk,
-          updatedAtMs: nowMs,
-        });
-      }
-      return {
-        instrumentId: target.instrumentId,
-        symbol: target.symbol,
-        provider: 'FYERS',
-        productType: target.productType,
-        tickSize: effectiveTick,
-        status: 'SYNCHRONIZED',
-        statusReason: null,
-        sequence: null,
-        exchangeTimestampMs: payload.updatedAtMs ?? nowMs,
-        updatedAtMs: nowMs,
-        requestedDepth: Math.max(5, Math.min(50, Math.floor(req.depth ?? 5))),
-        supportedMaxDepth: 5,
-        aggregationStep: aggStep,
-        rawBidCount: bids.length,
-        rawAskCount: asks.length,
-        bestBid,
-        bestAsk,
-        spread,
-        spreadPct: spread !== null && midpoint && midpoint > 0 ? (spread / midpoint) * 100 : null,
-        midpoint,
-        totalBidQty: payload.totalBidQty ?? cumBid,
-        totalAskQty: payload.totalAskQty ?? cumAsk,
-        bids,
-        asks,
-        depthCapability: 'SHALLOW_5',
-        windowMinBidIdx,
-        windowMaxAskIdx,
-        metrics: { snapshotCount: 1, updateCount: 0, gapResyncCount: 0, staleEventsCount: 0 },
-      };
-    } catch {
-      return null;
-    }
-  }
+  // Strict BYO-Broker Mode: Central shared FYERS Cloud Hub methods permanently removed.
 
   public async fetchCandles(req: FeedCandleRequest): Promise<StoredCandle[]> {
     const target = resolveFyersTarget(req.instrumentId || req.symbol);
@@ -2464,20 +2235,7 @@ export class FyersRestAdapter implements MarketFeedAdapter {
       }
     }
 
-    // 2. Centralized FYERS Auto-Token Cloud Hub fallback (when local Desktop FYERS creds are absent or direct v3 failed)
-    if (this.centralCloudWorkerUrl) {
-      const cloudBars = await this.fetchCandlesFromCentralCloudHub(target, fyersSymbol, req, limit);
-      if (cloudBars && cloudBars.length > 0) {
-        this.status.requestsSucceeded += 1;
-        this.status.status = 'OK';
-        this.status.endpoint = this.centralCloudWorkerUrl;
-        this.status.lastSyncAt = new Date().toISOString();
-        this.status.lastError = null;
-        return cloudBars;
-      }
-    }
-
-    // Strict FYERS v3 API mode (Yahoo Finance fallback permanently removed)
+    // Strict personal FYERS v3 API mode (Central shared Cloud Hub & Yahoo Finance permanently removed)
     const cooldownState = this.getTotpCooldownState();
     const hasConfiguredApp = Boolean(normalizeFyersAppId(this.getCredentials?.()?.appId ?? ''));
     const msg =
@@ -2695,12 +2453,7 @@ export class FyersRestAdapter implements MarketFeedAdapter {
       }
     }
 
-    // Centralized FYERS Cloud Hub 5-level L2 Depth fallback when local credentials are absent
-    if (!authHeader && this.centralCloudWorkerUrl) {
-      const cloudBook = await this.fetchOrderBookFromCentralCloudHub(target, fyersSymbol, req, tickSize);
-      if (cloudBook) return cloudBook;
-    }
-
+    // Strict personal FYERS v3 mode: no central shared FYERS Cloud Hub L2 fallback.
     const cached = this.lastQuotes.get(target.instrumentId);
     const bestBid = cached?.bid ?? cached?.price ?? null;
     const bestAsk = cached?.ask ?? cached?.price ?? null;

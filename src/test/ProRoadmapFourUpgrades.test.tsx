@@ -551,21 +551,33 @@ describe('Pro Roadmap 4 Upgrades: Option Payoff, Python Pro, Mobile Orderflow & 
     );
     expect(whalePush).toEqual({ ok: true, accepted: 2 });
 
+    // Unauthenticated GET fails closed (returns []) under per-user BYO isolation
+    const unauthWhales = await fetchCloudWhaleArchive({
+      instrumentId: 'BINANCE_SPOT:BTCUSDT',
+      serverUrl: 'https://sync.test',
+      token: null,
+      fetchFn: workerFetch,
+      allowInTest: true,
+    });
+    expect(unauthWhales).toHaveLength(0);
+
     // Bar Replay strict cutoff: querying up to (pastTs + 60s) must NEVER leak recentTs!
     const replayWhales = await fetchCloudWhaleArchive({
       instrumentId: 'BINANCE_SPOT:BTCUSDT',
       endTimeMs: pastTs + 60_000,
       serverUrl: 'https://sync.test',
+      token,
       fetchFn: workerFetch,
       allowInTest: true,
     });
     expect(replayWhales).toHaveLength(1);
     expect(replayWhales[0].eventId).toBe('wh_past');
 
-    // Public GET returns both when no replay cutoff is applied
+    // Authenticated GET returns both when no replay cutoff is applied
     const allWhales = await fetchCloudWhaleArchive({
       instrumentId: 'BINANCE_SPOT:BTCUSDT',
       serverUrl: 'https://sync.test',
+      token,
       fetchFn: workerFetch,
       allowInTest: true,
     });
@@ -642,6 +654,7 @@ describe('Pro Roadmap 4 Upgrades: Option Payoff, Python Pro, Mobile Orderflow & 
       timeframe: '5m',
       endTimeMs: bar1Ms,
       serverUrl: 'https://sync.test',
+      token,
       fetchFn: workerFetch,
       allowInTest: true,
     });

@@ -1,5 +1,9 @@
 import { useEffect, useRef } from 'react';
 import { sharedCloudSyncClient } from '../../services/cloudSyncClient';
+import {
+  BYO_BROKER_REQUIRED_MESSAGE,
+  isInstrumentAuthorizedForData,
+} from '../../services/byoFeedPolicy';
 import { mergeCandlePreservingRange } from '../../utils/candle-merge';
 import {
   alignMobileCandleBucketOpenMs,
@@ -65,6 +69,17 @@ export function useMobileChartDataStream(params: UseMobileChartDataStreamParams)
 
   useEffect(() => {
     if (!isAuthenticated || !vaultReady) return;
+    if (!isInstrumentAuthorizedForData(activeSymbol.id, activeSymbol.symbol, activeSymbol.provider)) {
+      candlesRef.current = [];
+      setCandles([]);
+      setLiveActiveQuote(null);
+      setLegend(null);
+      setHasMoreHistory(false);
+      setBackfillingHistory(false);
+      setLoadingCandles(false);
+      setFeedError(BYO_BROKER_REQUIRED_MESSAGE);
+      return;
+    }
     let cancelled = false;
     let hydrateUnlockTimer: number | null = null;
     const seriesKey = `${activeSymbol.id}::${timeframe}`;

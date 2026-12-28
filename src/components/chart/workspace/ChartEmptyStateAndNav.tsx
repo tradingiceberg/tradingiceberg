@@ -14,6 +14,7 @@ import type {
   ChartType,
 } from '../../../types/market';
 import { isSecondsTimeframe } from '../../../utils/timeframe';
+import { isInstrumentAuthorizedForData } from '../../../services/byoFeedPolicy';
 
 export interface ChartEmptyStateAndNavProps {
   validCandleCount: number;
@@ -65,18 +66,22 @@ export const ChartEmptyStateAndNav: React.FC<ChartEmptyStateAndNavProps> = ({
               <div className="placeholder-title" data-testid="empty-state-title">
                 {isLoadingCandles
                   ? `Loading ${selectedSymbol} (${activeTimeframe})…`
-                  : isSecondsTimeframe(activeTimeframe)
-                    ? `Waiting for Live ${activeTimeframe} Trades`
-                    : candleLoadError && /rate-limit cooldown|cooling down|429/i.test(candleLoadError)
-                      ? `Syncing ${selectedSymbol} History…`
-                      : `Waiting for ${selectedSymbol} Market History`}
+                  : !isInstrumentAuthorizedForData(activeInstrument?.id, selectedSymbol, activeInstrument?.dataProvider)
+                    ? 'Connect Your Broker to Stream Live Data'
+                    : isSecondsTimeframe(activeTimeframe)
+                      ? `Waiting for Live ${activeTimeframe} Trades`
+                      : candleLoadError && /rate-limit cooldown|cooling down|429/i.test(candleLoadError)
+                        ? `Syncing ${selectedSymbol} History…`
+                        : `Waiting for ${selectedSymbol} Market History`}
               </div>
               <p className="placeholder-desc" data-testid="empty-state-description">
                 {isLoadingCandles
                   ? `Hydrating local DuckDB & Parquet storage for ${selectedSymbol} (${activeTimeframe})…`
-                  : isSecondsTimeframe(activeTimeframe)
-                    ? `Connected live WebSocket trades for ${selectedSymbol} build ${activeTimeframe} candles in real time as market trades execute.`
-                    : `No cached OHLCV candles yet for ${selectedSymbol} (${activeTimeframe}) in local DuckDB storage. Real exchange candles will load automatically — zero synthetic bars are ever fabricated.`}
+                  : !isInstrumentAuthorizedForData(activeInstrument?.id, selectedSymbol, activeInstrument?.dataProvider)
+                    ? `Insiderview streams market data strictly from your own connected broker (MT5 EA, cTrader Open API, Indian Brokers, or Crypto Exchange API Key). Open Broker Hub to connect a data feed for ${selectedSymbol || 'this chart'}.`
+                    : isSecondsTimeframe(activeTimeframe)
+                      ? `Connected live broker stream for ${selectedSymbol} builds ${activeTimeframe} candles in real time as trades execute.`
+                      : `No cached OHLCV candles yet for ${selectedSymbol} (${activeTimeframe}). Candles stream directly from your connected broker — zero unauthorized public feeds are used.`}
               </p>
 
               <div className="placeholder-specs">

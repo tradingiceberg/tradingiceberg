@@ -299,69 +299,34 @@ describe('Cloudflare Worker + D1 Cloud Sync & Mobile/Web Companion E2E', () => {
     expect(deskRes2.merged.alerts.map((a) => a.id)).toEqual(['al_mob_rsi']);
   });
 
-  it('serves CORS-free OHLC & Swissquote BBO via Worker proxy (with Forex weekend filtering & direct Binance fallback)', async () => {
+  it('enforces Strict BYO-Broker authorization on Worker market proxy and Mobile OHLC client (zero public scraping)', async () => {
     const env: WorkerEnv = {
       DB: createInMemoryD1(),
       JWT_SECRET: 'test-super-secret-key-for-cloudflare-worker-256bit',
       ALLOWED_ORIGINS: '*',
     };
 
-    const friOpenMs = Date.UTC(2026, 11, 11, 20, 0, 0); // Fri 20:00 UTC (open)
-    const satClosedMs = Date.UTC(2026, 11, 12, 12, 0, 0); // Sat 12:00 UTC (closed - must be stripped!)
-
-    const mockUpstream = async (url: string): Promise<Response> => {
-      if (url.includes('freeserv.dukascopy.com')) {
-        // Includes numeric `30.429` volume (must NOT false-429!) + Saturday bar (must be stripped!)
-        return new Response(
-          `cb([[${friOpenMs},43.80,43.90,43.70,43.85,30.429],[${satClosedMs},43.85,43.85,43.85,43.85,0]])`,
-          { status: 200 },
-        );
-      }
-      if (url.includes('swissquote.com')) {
-        return new Response(
-          JSON.stringify([{ ts: friOpenMs, spreadProfilePrices: [{ bid: 1.0782, ask: 1.0784 }] }]),
-          { status: 200 },
-        );
-      }
-      if (url.includes('binance.vision') || url.includes('api.binance.com')) {
-        return new Response(
-          JSON.stringify([[friOpenMs, '48000', '48200', '47900', '48150', '12.5', friOpenMs + 3_599_999]]),
-          { status: 200 },
-        );
-      }
-      return new Response('[]', { status: 404 });
+    let upstreamCalls = 0;
+    const mockUpstream = async (): Promise<Response> => {
+      upstreamCalls += 1;
+      return new Response('[]', { status: 200 });
     };
 
     const workerFetch = createWorkerFetchBridge(env, mockUpstream);
 
-    // 1. Mobile OHLC client through Cloudflare Worker for Silver (`EXNESS_API`)
+    // 1. Unconnected mobile client returns empty candles with ZERO outbound requests
     const xag = MOBILE_DEFAULT_SYMBOLS.find((s) => s.symbol === 'XAGUSD')!;
     const xagRes = await fetchMobileOhlcCandles(xag, '1h', 'https://sync.test', 100, workerFetch);
-    expect(xagRes.source).toBe('cloudflare_proxy');
-    expect(xagRes.candles).toHaveLength(1); // Saturday bar cleanly stripped!
-    expect(xagRes.candles[0].close).toBe(43.85);
+    expect(xagRes.candles).toHaveLength(0);
 
-    // 2. Worker Swissquote live BBO quote endpoint
+    // 2. Unauthenticated Worker quote & candle endpoints return 401 (no Swissquote/Dukascopy leak)
     const quoteRes = await workerFetch('https://sync.test/api/market/quote?provider=EXNESS_API&symbol=EURUSD');
-    expect(quoteRes.status).toBe(200);
-    const quoteJson = (await quoteRes.json()) as { ok: boolean; price: number; bid: number; ask: number };
-    expect(quoteJson.ok).toBe(true);
-    expect(quoteJson.price).toBeCloseTo(1.0783, 5);
+    expect(quoteRes.status).toBe(401);
 
-    // 3. Direct Binance fallback when Cloudflare Worker URL is unreachable
+    // 3. Direct unauthenticated Binance fallback is retired when no broker is connected
     const btc = MOBILE_DEFAULT_SYMBOLS.find((s) => s.id === 'BINANCE_SPOT:BTCUSDT')!;
-    const btcFallback = await fetchMobileOhlcCandles(
-      btc,
-      '1h',
-      'https://offline-worker.invalid',
-      50,
-      async (url) => {
-        if (url.includes('offline-worker.invalid')) throw new Error('Network unreachable');
-        return mockUpstream(url);
-      },
-    );
-    expect(btcFallback.source).toBe('binance_direct');
-    expect(btcFallback.candles).toHaveLength(1);
-    expect(btcFallback.candles[0].close).toBe(48150);
+    const btcBlocked = await fetchMobileOhlcCandles(btc, '1h', 'https://offline-worker.invalid', 50, mockUpstream);
+    expect(btcBlocked.candles).toHaveLength(0);
+    expect(upstreamCalls).toBe(0);
   });
 });

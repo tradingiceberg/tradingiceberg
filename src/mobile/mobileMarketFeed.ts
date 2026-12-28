@@ -40,9 +40,10 @@ import {
 import { registerMobileAppStateChange } from './mobileNativeBridge';
 import { sharedCloudSyncClient } from '../services/cloudSyncClient';
 import {
-  brokerPurposeAllowsData,
-  getSavedBrokerPurpose,
-} from '../services/trading/brokerConnectionPurpose';
+  BYO_BROKER_REQUIRED_MESSAGE,
+  isFamilyAuthorizedForData,
+  isInstrumentAuthorizedForData,
+} from '../services/byoFeedPolicy';
 
 export interface MobileSymbolEntry {
   id: string;
@@ -282,6 +283,17 @@ export async function fetchMobileOhlcCandles(
     typeof endTimeMs === 'number' && Number.isFinite(endTimeMs) && endTimeMs > 0
       ? Math.floor(endTimeMs)
       : undefined;
+
+  if (signal?.aborted) {
+    const abortErr = new Error('The operation was aborted');
+    abortErr.name = 'AbortError';
+    throw abortErr;
+  }
+
+  // Strict BYO-Broker Mode: refuse to fetch unauthenticated public market candles.
+  if (!isInstrumentAuthorizedForData(entry.id, entry.symbol, entry.provider)) {
+    return { source: 'cloudflare_proxy', candles: [] };
+  }
 
   // Custom Mobile timeframes (e.g. 2m, 7m, 10m, 45m, 3h, 2D, 2W):
   // Fetch the coarsest clean native base interval (works across Worker proxy AND direct Binance fallback)
@@ -545,17 +557,12 @@ export async function fetchMobileOhlcCandles(
     };
   }
 
-  // 1. Try Cloudflare Worker OHLC Edge Proxy first (required for CORS-free Forex/Metals & CoinDCX).
-  //    Bypass Worker for native Binance/Crypto 1s klines (direct Vision REST is faster and immune
-  //    to older Worker deployments falling back to 1h).
+  // 1. Authenticated personal broker OHLC fetch via Cloudflare Worker (MT5 / cTrader / Indian personal broker).
+  //    Strict BYO-Broker Mode: unauthenticated direct Binance REST /klines fallback permanently removed.
   const cleanWorker = cloudWorkerUrl.trim().replace(/\/+$/, '');
-  const bareEntrySym = entry.symbol.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-  const isCryptoCfd1s = entry.provider === 'EXNESS_API' && CRYPTO_247_SYMBOLS.has(bareEntrySym);
-  const bypassWorkerForDirect1s =
-    timeframe === '1s' &&
-    (entry.provider === 'BINANCE_SPOT' || entry.provider === 'BINANCE_FUTURES' || isCryptoCfd1s);
+  const cloudTok = String(sharedCloudSyncClient.getState().token || '').trim();
   let workerErrorDetail = '';
-  if (cleanWorker && !bypassWorkerForDirect1s) {
+  if (cleanWorker && cloudTok) {
     try {
       const qs = new URLSearchParams({
         provider: entry.provider,
@@ -570,27 +577,15 @@ export async function fetchMobileOhlcCandles(
       if (entry.providerPair && (entry.provider === 'COINDCX_SPOT' || entry.provider === 'COINDCX_FUTURES')) {
         qs.set('pair', entry.providerPair);
       }
-      // Use a brisk 5.5s Worker timeout for Binance Spot/Futures (which have instant direct REST fallback)
-      const workerTimeoutMs =
-        entry.provider === 'BINANCE_SPOT' || entry.provider === 'BINANCE_FUTURES' ? 5_500 : 10_000;
-      const ctraderDataEnabled = brokerPurposeAllowsData(getSavedBrokerPurpose('ctrader', 'both'));
-      const mt5DataEnabled = brokerPurposeAllowsData(getSavedBrokerPurpose('mt5', 'both'));
-      const isPersonalEligible =
-        entry.provider === 'FYERS' ||
-        entry.provider === 'NSE' ||
-        (entry.provider === 'EXNESS_API' && (ctraderDataEnabled || mt5DataEnabled));
-      const cloudTok = isPersonalEligible ? String(sharedCloudSyncClient.getState().token || '').trim() : '';
-      const candleFetchFn = cloudTok
-        ? (input: string, init?: RequestInit) =>
-            fetchFn(input, {
-              ...init,
-              headers: {
-                ...(init?.headers as Record<string, string> | undefined),
-                Authorization: `Bearer ${cloudTok}`,
-              },
-            })
-        : fetchFn;
-      const res = await fetchWithTimeout(candleFetchFn, `${cleanWorker}/api/market/candles?${qs.toString()}`, workerTimeoutMs, signal);
+      const candleFetchFn = (input: string, init?: RequestInit) =>
+        fetchFn(input, {
+          ...init,
+          headers: {
+            ...(init?.headers as Record<string, string> | undefined),
+            Authorization: `Bearer ${cloudTok}`,
+          },
+        });
+      const res = await fetchWithTimeout(candleFetchFn, `${cleanWorker}/api/market/candles?${qs.toString()}`, 10_000, signal);
       if (res.ok) {
         const json = (await res.json()) as {
           ok?: boolean;
@@ -635,8 +630,6 @@ export async function fetchMobileOhlcCandles(
             };
           });
           const workerCandles = sanitizeAndAlignMobileCandles(mappedCandles, entry, timeframe);
-          // Guard: if an older Worker deployment silently fell back to 1m/1h when asked for 1s,
-          // reject the mismatched-interval candles and fall through to 1s direct/seed path.
           const hasMismatched1sSpacing =
             timeframe === '1s' &&
             workerCandles.length >= 2 &&
@@ -657,77 +650,10 @@ export async function fetchMobileOhlcCandles(
     } catch (err) {
       if (signal?.aborted) throw err;
       workerErrorDetail = err instanceof Error ? ` (${err.message})` : '';
-      // Fall back to direct Binance public REST for Crypto
     }
   }
 
-  // 2. Direct Browser Fallback for Binance Spot, Futures & 24/7 Crypto CFDs (`BTCUSD`/`ETHUSD` on 1s)
-  if (
-    entry.provider === 'BINANCE_SPOT' ||
-    entry.provider === 'BINANCE_FUTURES' ||
-    (timeframe === '1s' && isCryptoCfd1s)
-  ) {
-    const iv = BINANCE_TF_MAP[timeframe] ?? '1h';
-    // Binance REST /klines strictly rejects limit > 1000 with HTTP 400
-    const effLimit =
-      timeframe === '12M'
-        ? Math.min(1_000, Math.max(limit * 12, 240))
-        : Math.max(10, Math.min(1_000, Math.floor(limit)));
-    const endQ = safeEndTimeMs ? `&endTime=${safeEndTimeMs}` : '';
-    const binanceSym = isCryptoCfd1s
-      ? `${bareEntrySym.replace(/USD$/, '')}USDT`
-      : entry.symbol;
-    // Binance USD-M Futures (/fapi/v1/klines) does NOT support interval=1s (HTTP 400);
-    // cleanly route 1s historical klines via Spot Vision REST (same pattern as Electron adapter).
-    const useSpotForOneSec = iv === '1s' || isCryptoCfd1s;
-    const url =
-      entry.provider === 'BINANCE_FUTURES' && !useSpotForOneSec
-        ? `https://fapi.binance.com/fapi/v1/klines?symbol=${encodeURIComponent(binanceSym)}&interval=${iv}&limit=${effLimit}${endQ}`
-        : `https://data-api.binance.vision/api/v3/klines?symbol=${encodeURIComponent(binanceSym)}&interval=${iv}&limit=${effLimit}${endQ}`;
-    const res = await fetchWithTimeout(fetchFn, url, 10_000, signal);
-    if (!res.ok) {
-      throw new Error(`Binance HTTP ${res.status}`);
-    }
-    const rows = (await res.json()) as unknown[][];
-    const nowMs = Date.now();
-    const rawCandles: CanonicalCandle[] = rows
-      .filter((r) => Array.isArray(r) && r.length >= 7)
-      .map((r) => {
-        const totalVol = Number(r[5]);
-        const rawTakerBuy = r.length >= 10 ? Number(r[9]) : NaN;
-        const hasSplit =
-          Number.isFinite(totalVol) &&
-          totalVol >= 0 &&
-          Number.isFinite(rawTakerBuy) &&
-          rawTakerBuy >= 0 &&
-          rawTakerBuy <= totalVol * 1.01;
-        const buyVol = hasSplit ? Math.min(totalVol, rawTakerBuy) : undefined;
-        const sellVol = hasSplit ? Math.max(0, totalVol - (buyVol ?? 0)) : undefined;
-        return {
-          instrumentId: entry.id,
-          symbol: entry.symbol,
-          provider: entry.provider,
-          productType: entry.productType,
-          timeframe,
-          openTimeMs: Number(r[0]),
-          open: Number(r[1]),
-          high: Number(r[2]),
-          low: Number(r[3]),
-          close: Number(r[4]),
-          volume: totalVol,
-          ...(hasSplit ? { buyVolume: buyVol, sellVolume: sellVol } : {}),
-          isComplete: Number(r[6]) <= nowMs,
-          source: 'binance_direct',
-          ingestedAt: nowIso,
-        };
-      })
-      .filter((c) => Number.isFinite(c.openTimeMs) && c.close > 0);
-    const candles = sanitizeAndAlignMobileCandles(rawCandles, entry, timeframe).slice(-limit);
-    return { source: 'binance_direct', candles };
-  }
-
-  // 3. Graceful 1s seed fallback for Forex / NSE / CoinDCX when Worker lacks native 1s history:
-  //    fetch recent 1m bars and synthesize continuous 1s seed candles so live ticks can stream seamlessly on top.
+  // 2. Graceful 1s seed fallback from user's own authenticated 1m broker bars when native 1s history is absent
   if (timeframe === '1s') {
     try {
       const minuteLimit = Math.max(15, Math.min(60, Math.ceil(limit / 60) + 4));
@@ -747,13 +673,11 @@ export async function fetchMobileOhlcCandles(
         };
       }
     } catch {
-      // Fall through to standard connection error below
+      // Fall through cleanly
     }
   }
 
-  throw new Error(
-    `Connect your Cloudflare Sync Worker URL (${cleanWorker || 'not set'}) to stream ${entry.displayName} in Mobile/Web${workerErrorDetail}.`,
-  );
+  throw new Error(`${BYO_BROKER_REQUIRED_MESSAGE}${workerErrorDetail}`);
 }
 
 export interface WatchlistQuoteItem {
@@ -816,235 +740,73 @@ export async function fetchWatchlistLiveQuotes(
   const out: Record<string, WatchlistQuoteItem> = {};
   const cleanWorker = cloudWorkerUrl.trim().replace(/\/+$/, '');
   const allowedScopes = options?.scopes && options.scopes.length > 0 ? new Set(options.scopes) : null;
+  const cleanAuthToken =
+    typeof options?.authToken === 'string' && options.authToken.trim()
+      ? options.authToken.trim()
+      : String(sharedCloudSyncClient.getState().token || '').trim();
 
-  // 1. Primary Bulk Edge Tickers (only active scopes to minimize mobile bandwidth & battery)
-  if (cleanWorker) {
-    const hasCrypto =
-      (!allowedScopes || allowedScopes.has('CRYPTO')) &&
-      entries.some(
-        (e) =>
-          e.provider === 'BINANCE_SPOT' ||
-          e.provider === 'BINANCE_FUTURES' ||
-          e.provider === 'COINDCX_SPOT' ||
-          e.provider === 'COINDCX_FUTURES',
+  // Strict BYO-Broker Mode: require authenticated user session & connected personal broker.
+  // All direct public Binance /ticker/24hr and unauthenticated Worker bulk scrapes are removed.
+  if (!cleanWorker || !cleanAuthToken) {
+    return out;
+  }
+
+  // 1. Authenticated personal Indian broker bulk NSE quotes (strictly when user linked an Indian broker)
+  const wantNse =
+    (!allowedScopes || allowedScopes.has('NSE')) &&
+    isFamilyAuthorizedForData('INDIAN') &&
+    entries.some((e) => e.provider === 'FYERS' || e.provider === 'NSE');
+  if (wantNse) {
+    try {
+      const res = await fetchWithTimeout(
+        (i, init) =>
+          fetchFn(i, {
+            ...init,
+            headers: { Accept: 'application/json', Authorization: `Bearer ${cleanAuthToken}` },
+          }),
+        `${cleanWorker}/api/market/tickers?scope=NSE`,
+        6_000,
       );
-    const hasForex =
-      (!allowedScopes || allowedScopes.has('FOREX')) &&
-      entries.some((e) => e.provider === 'EXNESS_API');
-    const hasNse =
-      (!allowedScopes || allowedScopes.has('NSE')) &&
-      entries.some((e) => e.provider === 'FYERS' || e.provider === 'NSE');
-    const scopes: Array<'CRYPTO' | 'FOREX' | 'NSE'> = [];
-    if (hasCrypto) scopes.push('CRYPTO');
-    if (hasForex) scopes.push('FOREX');
-    if (hasNse) scopes.push('NSE');
-
-    const cleanAuthToken = typeof options?.authToken === 'string' ? options.authToken.trim() : '';
-    const bulkResults = await Promise.allSettled(
-      scopes.map(async (scope) => {
-        const headers: Record<string, string> = { Accept: 'application/json' };
-        if (scope === 'NSE' && cleanAuthToken) {
-          headers.Authorization = `Bearer ${cleanAuthToken}`;
-        }
-        const res = await fetchWithTimeout(
-          (i, init) => fetchFn(i, { ...init, headers }),
-          `${cleanWorker}/api/market/tickers?scope=${scope}`,
-          6_000,
-        );
-        if (!res.ok) return null;
+      if (res.ok) {
         const json = (await res.json()) as {
           ok?: boolean;
           tickers?: Record<string, [number, number | null]>;
         };
-        return json?.ok && json.tickers ? json.tickers : null;
-      }),
-    );
-
-    const mergedMap: Record<string, [number, number | null]> = {};
-    for (const r of bulkResults) {
-      if (r.status === 'fulfilled' && r.value) {
-        Object.assign(mergedMap, r.value);
-      }
-    }
-
-    if (Object.keys(mergedMap).length > 0) {
-      for (const e of entries) {
-        const hit =
-          mergedMap[e.id] ??
-          mergedMap[`${e.provider}:${e.symbol}`] ??
-          (e.provider === 'EXNESS_API' ? mergedMap[`EXNESS:FOREX:${e.symbol}`] : undefined);
-        if (hit && Number.isFinite(hit[0]) && hit[0] > 0) {
-          out[e.id] = {
-            price: hit[0],
-            bid: null,
-            ask: null,
-            changePct: typeof hit[1] === 'number' && Number.isFinite(hit[1]) ? hit[1] : null,
-          };
+        if (json?.ok && json.tickers) {
+          for (const e of entries) {
+            const hit =
+              json.tickers[e.id] ??
+              json.tickers[`${e.provider}:${e.symbol}`];
+            if (hit && Number.isFinite(hit[0]) && hit[0] > 0) {
+              out[e.id] = {
+                price: hit[0],
+                bid: null,
+                ask: null,
+                changePct: typeof hit[1] === 'number' && Number.isFinite(hit[1]) ? hit[1] : null,
+              };
+            }
+          }
         }
       }
+    } catch {
+      // Non-fatal
     }
   }
 
-  // 2. Direct Binance Spot & Futures 24hr batch fallbacks (ensures Perps & Spot Top Rows never stay blank)
+  // 2. Individual personal-broker quote lookup ONLY for visible authorized entries (max 4, with 60s negative cache)
   const visibleSet = options?.visibleEntryIds ? new Set(options.visibleEntryIds) : null;
-  const wantCryptoScope = !allowedScopes || allowedScopes.has('CRYPTO');
-  const orderedEntries =
-    visibleSet && visibleSet.size > 0
-      ? [
-          ...entries.filter((e) => visibleSet.has(e.id)),
-          ...entries.filter((e) => !visibleSet.has(e.id)),
-        ]
-      : entries;
-  const missingSpotSymbols = wantCryptoScope
-    ? Array.from(
-        new Set(
-          orderedEntries
-            .filter(
-              (e) =>
-                !out[e.id] &&
-                (e.provider === 'BINANCE_SPOT' ||
-                  (e.provider === 'COINDCX_SPOT' && e.symbol.toUpperCase().endsWith('USDT'))),
-            )
-            .map((e) => e.symbol),
-        ),
-      )
-    : [];
-  const missingFuturesSet = wantCryptoScope
-    ? new Set(
-        orderedEntries
-          .filter(
-            (e) =>
-              !out[e.id] &&
-              e.productType !== 'OPTIONS' &&
-              (e.provider === 'BINANCE_FUTURES' || e.provider === 'COINDCX_FUTURES'),
-          )
-          .slice(0, 60)
-          .map((e) => e.symbol),
-      )
-    : new Set<string>();
-
-  await Promise.allSettled([
-    missingSpotSymbols.length > 0
-      ? (async () => {
-          try {
-            const symParam = encodeURIComponent(JSON.stringify(missingSpotSymbols.slice(0, 40)));
-            const res = await fetchWithTimeout(
-              fetchFn,
-              `https://data-api.binance.vision/api/v3/ticker/24hr?symbols=${symParam}`,
-              5_000,
-            );
-            if (!res.ok) return;
-            const rows = (await res.json()) as Array<{
-              symbol?: string;
-              lastPrice?: string;
-              bidPrice?: string;
-              askPrice?: string;
-              openPrice?: string;
-              highPrice?: string;
-              lowPrice?: string;
-              volume?: string;
-              priceChangePercent?: string;
-            }>;
-            if (!Array.isArray(rows)) return;
-            const bySym = new Map(rows.map((r) => [String(r.symbol || ''), r]));
-            for (const e of entries) {
-              if ((e.provider === 'BINANCE_SPOT' || e.provider === 'COINDCX_SPOT') && !out[e.id]) {
-                const hit = bySym.get(e.symbol);
-                if (!hit) continue;
-                const px = Number(hit.lastPrice);
-                const pct = Number(hit.priceChangePercent);
-                const bid = Number(hit.bidPrice);
-                const ask = Number(hit.askPrice);
-                const openPx = Number(hit.openPrice);
-                const highPx = Number(hit.highPrice);
-                const lowPx = Number(hit.lowPrice);
-                const vol = Number(hit.volume);
-                if (Number.isFinite(px) && px > 0) {
-                  out[e.id] = {
-                    price: px,
-                    bid: Number.isFinite(bid) && bid > 0 ? bid : null,
-                    ask: Number.isFinite(ask) && ask > 0 ? ask : null,
-                    changePct: Number.isFinite(pct) ? pct : null,
-                    volume: Number.isFinite(vol) && vol >= 0 ? vol : 0,
-                    open: Number.isFinite(openPx) && openPx > 0 ? openPx : undefined,
-                    high: Number.isFinite(highPx) && highPx > 0 ? highPx : undefined,
-                    low: Number.isFinite(lowPx) && lowPx > 0 ? lowPx : undefined,
-                  };
-                }
-              }
-            }
-          } catch {
-            // Non-fatal
-          }
-        })()
-      : Promise.resolve(),
-    missingFuturesSet.size > 0
-      ? (async () => {
-          try {
-            const res = await fetchWithTimeout(
-              fetchFn,
-              'https://fapi.binance.com/fapi/v1/ticker/24hr',
-              5_500,
-            );
-            if (!res.ok) return;
-            const rows = (await res.json()) as Array<{
-              symbol?: string;
-              lastPrice?: string;
-              openPrice?: string;
-              highPrice?: string;
-              lowPrice?: string;
-              volume?: string;
-              priceChangePercent?: string;
-            }>;
-            if (!Array.isArray(rows)) return;
-            const bySym = new Map<string, (typeof rows)[number]>();
-            for (const r of rows) {
-              const s = String(r.symbol || '');
-              if (missingFuturesSet.has(s)) bySym.set(s, r);
-            }
-            for (const e of entries) {
-              if ((e.provider === 'BINANCE_FUTURES' || e.provider === 'COINDCX_FUTURES') && !out[e.id]) {
-                const hit = bySym.get(e.symbol);
-                if (!hit) continue;
-                const px = Number(hit.lastPrice);
-                const pct = Number(hit.priceChangePercent);
-                const openPx = Number(hit.openPrice);
-                const highPx = Number(hit.highPrice);
-                const lowPx = Number(hit.lowPrice);
-                const vol = Number(hit.volume);
-                if (Number.isFinite(px) && px > 0) {
-                  out[e.id] = {
-                    price: px,
-                    bid: null,
-                    ask: null,
-                    changePct: Number.isFinite(pct) ? pct : null,
-                    volume: Number.isFinite(vol) && vol >= 0 ? vol : 0,
-                    open: Number.isFinite(openPx) && openPx > 0 ? openPx : undefined,
-                    high: Number.isFinite(highPx) && highPx > 0 ? highPx : undefined,
-                    low: Number.isFinite(lowPx) && lowPx > 0 ? lowPx : undefined,
-                  };
-                }
-              }
-            }
-          } catch {
-            // Non-fatal
-          }
-        })()
-      : Promise.resolve(),
-  ]);
-
-  // 3. Individual quote fallback ONLY for explicitly visible priority IDs (max 4, with 60s negative cache)
   const nowMs = Date.now();
   const stillMissing = visibleSet
     ? entries
         .filter((e) => {
           if (!visibleSet.has(e.id) || out[e.id]) return false;
+          if (!isInstrumentAuthorizedForData(e.id, e.symbol, e.provider)) return false;
           const blockedUntil = unsupportedQuoteFailUntilMs.get(e.id) ?? 0;
           return blockedUntil <= nowMs;
         })
         .slice(0, 4)
     : [];
-  if (cleanWorker && stillMissing.length > 0) {
+  if (stillMissing.length > 0) {
     await Promise.allSettled(
       stillMissing.map(async (e) => {
         try {
@@ -1052,18 +814,10 @@ export async function fetchWatchlistLiveQuotes(
             e.providerPair && (e.provider === 'COINDCX_SPOT' || e.provider === 'COINDCX_FUTURES')
               ? `&pair=${encodeURIComponent(e.providerPair)}`
               : '';
-          const qHeaders: Record<string, string> = { Accept: 'application/json' };
-          const ctraderDataEnabled = brokerPurposeAllowsData(getSavedBrokerPurpose('ctrader', 'both'));
-          const mt5DataEnabled = brokerPurposeAllowsData(getSavedBrokerPurpose('mt5', 'both'));
-          const isPersonalQuoteProvider =
-            e.provider === 'FYERS' ||
-            e.provider === 'NSE' ||
-            (e.provider === 'EXNESS_API' && (ctraderDataEnabled || mt5DataEnabled));
-          const cleanTok =
-            typeof options?.authToken === 'string' && options.authToken.trim()
-              ? options.authToken.trim()
-              : String(sharedCloudSyncClient.getState().token || '').trim();
-          if (isPersonalQuoteProvider && cleanTok) qHeaders.Authorization = `Bearer ${cleanTok}`;
+          const qHeaders: Record<string, string> = {
+            Accept: 'application/json',
+            Authorization: `Bearer ${cleanAuthToken}`,
+          };
           const res = await fetchWithTimeout(
             (i, init) => fetchFn(i, { ...init, headers: qHeaders }),
             `${cleanWorker}/api/market/quote?provider=${encodeURIComponent(e.provider)}&symbol=${encodeURIComponent(e.symbol)}${pairQ}`,
@@ -1158,6 +912,10 @@ export function subscribeMobileLiveCandle(
   onCandleUpdate: (candle: CanonicalCandle) => void,
   callbacks?: MobileLiveStreamCallbacks,
 ): () => void {
+  // Strict BYO-Broker Mode: refuse to open ANY public WebSocket, SSE, or unauthenticated poller.
+  if (!isInstrumentAuthorizedForData(entry.id, entry.symbol, entry.provider)) {
+    return () => {};
+  }
   let closed = false;
   const cleanWorker = cloudWorkerUrl.trim().replace(/\/+$/, '');
   const symUpper = entry.symbol.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -1292,41 +1050,12 @@ export function subscribeMobileLiveCandle(
       parsedOptStream?.provider ||
       (entry.category === 'CRYPTO' || entry.provider.startsWith('COINDCX') ? 'COINDCX' : 'NSE');
     const isCoinDcxOpt = optProvider === 'COINDCX';
-    const underlying = entry.optionMeta?.underlying || parsedOptStream?.underlying || (isCoinDcxOpt ? 'BTC' : 'NIFTY');
-    const expiry = entry.optionMeta?.expiry || parsedOptStream?.expiry || '';
-    const strike = entry.optionMeta?.strike || parsedOptStream?.strike || 0;
-    const side: 'CALL' | 'PUT' = entry.optionMeta?.side || parsedOptStream?.side || 'CALL';
     let optPollTimer: number | null = null;
     let optInFlight = false;
     let optAbort: AbortController | null = null;
-    let lastCumOptionVol: number | null = null;
-
-    // Derive exact Deribit public WS instrument (e.g. BTC-17DEC26-43750-C or SOL_USDC-17DEC26-140-C)
-    const resolveDeribitOptInstrument = (): string | null => {
-      if (!isCoinDcxOpt || !expiry || !Number.isFinite(strike) || strike <= 0) return null;
-      const base = underlying.trim().toUpperCase().replace(/(?:USDT|USD)$/i, '');
-      const isInv = base === 'BTC' || base === 'ETH';
-      const prefix = isInv ? base : `${base}_USDC`;
-      let expCode = expiry.trim().toUpperCase();
-      if (!/^\d{1,2}[A-Z]{3}\d{2}$/.test(expCode)) {
-        const parsedMs = entry.optionMeta?.expiryMs || Date.parse(expCode);
-        if (!Number.isFinite(parsedMs) || parsedMs <= 0) return null;
-        const d = new Date(parsedMs);
-        const months = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-        expCode = `${d.getUTCDate()}${months[d.getUTCMonth()]}${String(d.getUTCFullYear()).slice(-2)}`;
-      }
-      const stTok = Math.abs(strike - Math.round(strike)) < 1e-6 ? String(Math.round(strike)) : String(strike);
-      return `${prefix}-${expCode}-${stTok}-${side === 'PUT' ? 'P' : 'C'}`;
-    };
-
-    const deribitInstName = resolveDeribitOptInstrument();
-    const isInverseCoin = underlying.trim().toUpperCase().replace(/(?:USDT|USD)$/i, '') === 'BTC' ||
-      underlying.trim().toUpperCase().replace(/(?:USDT|USD)$/i, '') === 'ETH';
     let deribitWs: WebSocket | null = null;
     let deribitPingTimer: number | null = null;
     let deribitReconnectTimer: number | null = null;
-    let deribitUnsupported = false;
-    let lastDeribitWsTickMs = 0;
 
     const closeDeribitWs = () => {
       if (deribitPingTimer !== null && typeof window !== 'undefined') {
@@ -1352,195 +1081,47 @@ export function subscribeMobileLiveCandle(
     };
 
     const connectDeribitWs = () => {
-      if (closed || !appIsActive || !deribitInstName || deribitUnsupported || typeof WebSocket === 'undefined') return;
-      const isTestEnv = typeof process !== 'undefined' && (process.env?.NODE_ENV === 'test' || Boolean(process.env?.VITEST));
-      if (isTestEnv) return;
-      closeDeribitWs();
-      try {
-        const ws = new WebSocket('wss://www.deribit.com/ws/api/v2');
-        deribitWs = ws;
-        const channel = `ticker.${deribitInstName}.100ms`;
-        ws.onopen = () => {
-          if (closed || deribitWs !== ws) return;
-          try {
-            ws.send(JSON.stringify({
-              jsonrpc: '2.0',
-              id: 1,
-              method: 'public/subscribe',
-              params: { channels: [channel] },
-            }));
-          } catch {
-            // ignore send failure
-          }
-          if (typeof window !== 'undefined') {
-            deribitPingTimer = window.setInterval(() => {
-              if (closed || deribitWs !== ws || ws.readyState !== WebSocket.OPEN) return;
-              try {
-                ws.send(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'public/test', params: {} }));
-              } catch {
-                // ignore
-              }
-            }, 25_000);
-          }
-        };
-        ws.onmessage = (ev) => {
-          if (closed || deribitWs !== ws) return;
-          try {
-            const msg = JSON.parse(String(ev.data)) as {
-              error?: { code?: number; message?: string };
-              method?: string;
-              params?: {
-                data?: {
-                  mark_price?: number;
-                  last_price?: number | null;
-                  best_bid_price?: number;
-                  best_ask_price?: number;
-                  underlying_price?: number;
-                  timestamp?: number;
-                  stats?: { volume?: number };
-                };
-              };
-            };
-            if (msg.error) {
-              deribitUnsupported = true;
-              closeDeribitWs();
-              return;
-            }
-            const d = msg.method === 'subscription' ? msg.params?.data : undefined;
-            if (!d) return;
-            const rawCoinPx = Number(d.mark_price ?? d.last_price ?? 0);
-            const undPx = Number(d.underlying_price ?? 0);
-            const pxUsd = isInverseCoin ? (undPx > 0 ? rawCoinPx * undPx : 0) : rawCoinPx;
-            if (!Number.isFinite(pxUsd) || pxUsd <= 0) return;
-
-            const rawBid = Number(d.best_bid_price ?? 0);
-            const rawAsk = Number(d.best_ask_price ?? 0);
-            const bidUsd = rawBid > 0 ? (isInverseCoin ? rawBid * undPx : rawBid) : null;
-            const askUsd = rawAsk > 0 ? (isInverseCoin ? rawAsk * undPx : rawAsk) : null;
-
-            const nextCumVol = Number(d.stats?.volume);
-            let deltaVol = 0;
-            if (Number.isFinite(nextCumVol) && nextCumVol >= 0) {
-              if (lastCumOptionVol !== null && nextCumVol > lastCumOptionVol) {
-                deltaVol = nextCumVol - lastCumOptionVol;
-              }
-              lastCumOptionVol = nextCumVol;
-            }
-            lastDeribitWsTickMs = Date.now();
-            applyLivePriceTick(
-              pxUsd,
-              deltaVol,
-              Number(d.timestamp) > 0 ? Number(d.timestamp) : lastDeribitWsTickMs,
-              bidUsd,
-              askUsd,
-              'deribit_option_ws',
-            );
-            callbacks?.onStateChange?.('CONNECTED', 'WEBSOCKET');
-          } catch {
-            // ignore malformed frame
-          }
-        };
-        ws.onerror = () => {
-          if (closed || deribitWs !== ws) return;
-          try {
-            ws.close();
-          } catch {
-            // Let onclose schedule reconnect cleanly
-          }
-        };
-        ws.onclose = () => {
-          if (deribitWs !== ws) return;
-          closeDeribitWs();
-          if (!closed && appIsActive && !deribitUnsupported && typeof window !== 'undefined') {
-            deribitReconnectTimer = window.setTimeout(connectDeribitWs, 2_500);
-          }
-        };
-      } catch {
-        // Fallback REST poller below handles updates seamlessly
-      }
+      // Strict BYO-Broker Mode: unauthenticated public Deribit WS permanently retired.
+      return;
     };
 
     const pollOptionLtp = async () => {
       if (closed || !cleanWorker || !appIsActive || optInFlight) return;
       if (typeof document !== 'undefined' && document.hidden) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-      if (!isCoinDcxOpt && !isNseMarketOpenIst()) return;
-      if (isCoinDcxOpt && Date.now() - lastDeribitWsTickMs < 3_500) return;
+      if (isCoinDcxOpt || !isNseMarketOpenIst()) return;
+      const fyersSym = entry.optionMeta?.fyersContractSymbol;
+      const rawOptTok = callbacks?.getAuthToken?.() ?? callbacks?.authToken ?? sharedCloudSyncClient.getState().token;
+      const optTok = typeof rawOptTok === 'string' ? rawOptTok.trim() : '';
+      if (!fyersSym || !optTok) return;
       optInFlight = true;
       const ac = new AbortController();
       optAbort = ac;
       const timeoutId = typeof window !== 'undefined' ? window.setTimeout(() => ac.abort(), 8_000) : null;
       try {
-        const optHeaders: Record<string, string> = { Accept: 'application/json' };
-        const rawOptTok = callbacks?.getAuthToken?.() ?? callbacks?.authToken;
-        const optTok = typeof rawOptTok === 'string' ? rawOptTok.trim() : '';
-        if (optTok) optHeaders.Authorization = `Bearer ${optTok}`;
-
-        // Fast 1-symbol live FYERS quote when canonical FYERS option symbol is known
-        const fyersSym = !isCoinDcxOpt ? entry.optionMeta?.fyersContractSymbol : undefined;
-        if (fyersSym) {
-          const qRes = await fetch(
-            `${cleanWorker}/api/market/quote?provider=FYERS&symbol=${encodeURIComponent(fyersSym)}&live=1`,
-            { headers: optHeaders, signal: ac.signal },
-          );
-          if (qRes.ok && !closed) {
-            const qJson = (await qRes.json()) as {
-              ok?: boolean;
-              price?: number;
-              bid?: number | null;
-              ask?: number | null;
-              updatedAtMs?: number;
-            };
-            if (qJson?.ok && typeof qJson.price === 'number' && qJson.price > 0) {
-              applyLivePriceTick(
-                qJson.price,
-                0,
-                qJson.updatedAtMs || Date.now(),
-                typeof qJson.bid === 'number' ? qJson.bid : null,
-                typeof qJson.ask === 'number' ? qJson.ask : null,
-                'fyers_option_live',
-              );
-              callbacks?.onStateChange?.('CONNECTED', 'REST_FALLBACK');
-              return;
-            }
+        const qRes = await fetch(
+          `${cleanWorker}/api/market/quote?provider=FYERS&symbol=${encodeURIComponent(fyersSym)}&live=1`,
+          { headers: { Accept: 'application/json', Authorization: `Bearer ${optTok}` }, signal: ac.signal },
+        );
+        if (qRes.ok && !closed) {
+          const qJson = (await qRes.json()) as {
+            ok?: boolean;
+            price?: number;
+            bid?: number | null;
+            ask?: number | null;
+            updatedAtMs?: number;
+          };
+          if (qJson?.ok && typeof qJson.price === 'number' && qJson.price > 0) {
+            applyLivePriceTick(
+              qJson.price,
+              0,
+              qJson.updatedAtMs || Date.now(),
+              typeof qJson.bid === 'number' ? qJson.bid : null,
+              typeof qJson.ask === 'number' ? qJson.ask : null,
+              'fyers_option_live',
+            );
+            callbacks?.onStateChange?.('CONNECTED', 'REST_FALLBACK');
           }
-        }
-
-        const qs = new URLSearchParams({ underlying, provider: optProvider, live: '1' });
-        if (expiry) qs.set('expiry', expiry);
-        const res = await fetch(`${cleanWorker}/api/options/chain?${qs.toString()}`, {
-          headers: optHeaders,
-          cache: 'no-store',
-          signal: ac.signal,
-        });
-        if (!res.ok || closed) return;
-        const data = (await res.json()) as {
-          strikes?: Array<{
-            strike: number;
-            call?: { ltp?: number; bid?: number; ask?: number; volume?: number };
-            put?: { ltp?: number; bid?: number; ask?: number; volume?: number };
-          }>;
-        };
-        const row = data.strikes?.find((r) => Math.abs(r.strike - strike) < 0.0001);
-        const leg = side === 'CALL' ? row?.call : row?.put;
-        if (leg && typeof leg.ltp === 'number' && leg.ltp > 0) {
-          const nextCumVol = Number(leg.volume);
-          let deltaVol = 0;
-          if (Number.isFinite(nextCumVol) && nextCumVol >= 0) {
-            if (lastCumOptionVol !== null && nextCumVol > lastCumOptionVol) {
-              deltaVol = nextCumVol - lastCumOptionVol;
-            }
-            lastCumOptionVol = nextCumVol;
-          }
-          applyLivePriceTick(
-            leg.ltp,
-            deltaVol,
-            Date.now(),
-            typeof leg.bid === 'number' ? leg.bid : null,
-            typeof leg.ask === 'number' ? leg.ask : null,
-            isCoinDcxOpt ? 'coindcx_option_live' : 'nse_option_live',
-          );
-          callbacks?.onStateChange?.('CONNECTED', 'REST_FALLBACK');
         }
       } catch {
         // non-fatal
@@ -1605,7 +1186,6 @@ export function subscribeMobileLiveCandle(
   let sseSource: EventSource | null = null;
   let sseRolloverListener: ((ev: Event) => void) | null = null;
   let sseReconnectTimer: number | null = null;
-  let sseErrorStreak = 0;
 
   const isMarketClosedNow = () => {
     const now = Date.now();
@@ -1682,11 +1262,8 @@ export function subscribeMobileLiveCandle(
         const rawLiveTok =
           callbacks?.getAuthToken?.() ?? callbacks?.authToken ?? sharedCloudSyncClient.getState().token;
         const cleanLiveTok = typeof rawLiveTok === 'string' ? rawLiveTok.trim() : '';
-        const ctraderDataEnabled = brokerPurposeAllowsData(getSavedBrokerPurpose('ctrader', 'both'));
-        const mt5DataEnabled = brokerPurposeAllowsData(getSavedBrokerPurpose('mt5', 'both'));
-        const isPersonalLiveProvider =
-          isNse || (entry.provider === 'EXNESS_API' && (ctraderDataEnabled || mt5DataEnabled));
-        if (isPersonalLiveProvider && cleanLiveTok) qHeaders.Authorization = `Bearer ${cleanLiveTok}`;
+        if (!cleanLiveTok) return;
+        qHeaders.Authorization = `Bearer ${cleanLiveTok}`;
         const pollAc = typeof AbortController !== 'undefined' ? new AbortController() : null;
         quotePollAbort = pollAc;
         const res = await fetchWithTimeout(
@@ -1731,97 +1308,8 @@ export function subscribeMobileLiveCandle(
   };
 
   const startWorkerSseOrPoller = () => {
-    if (closed || !appIsActive || !cleanWorker || typeof window === 'undefined' || entry.provider === 'DERIBIT') return;
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-    if (typeof EventSource === 'undefined') {
-      startWorkerQuotePoller();
-      return;
-    }
-    if (sseSource) return;
-    if (typeof document !== 'undefined' && document.hidden) return;
-    if (isMarketClosedNow()) {
-      if (sessionWakeTimer === null) {
-        sessionWakeTimer = window.setTimeout(() => {
-          sessionWakeTimer = null;
-          if (!closed && appIsActive) startWorkerSseOrPoller();
-        }, 30_000);
-      }
-      return;
-    }
-
-    const pairQ =
-      entry.providerPair && (entry.provider === 'COINDCX_SPOT' || entry.provider === 'COINDCX_FUTURES')
-        ? `&pair=${encodeURIComponent(entry.providerPair)}`
-        : '';
-    const intervalMs = isDukascopyTickCommodity ? 2_500 : isNse ? 1500 : 400;
-    const sseUrl = `${cleanWorker}/api/market/stream?provider=${encodeURIComponent(entry.provider)}&symbol=${encodeURIComponent(entry.symbol)}${pairQ}&intervalMs=${intervalMs}`;
-
-    try {
-      const es = new EventSource(sseUrl);
-      sseSource = es;
-      es.onopen = () => {
-        if (closed || sseSource !== es) return;
-        sseErrorStreak = 0;
-        stopWorkerQuotePoller();
-        callbacks?.onStateChange?.('CONNECTED', 'REST_FALLBACK');
-      };
-      es.onmessage = (ev) => {
-        if (closed || sseSource !== es) return;
-        try {
-          const q = JSON.parse(String(ev.data)) as {
-            ok?: boolean;
-            price?: number;
-            bid?: number | null;
-            ask?: number | null;
-            updatedAtMs?: number;
-          };
-          if (!q.ok || typeof q.price !== 'number' || !Number.isFinite(q.price) || q.price <= 0) return;
-          sseErrorStreak = 0;
-          callbacks?.onStateChange?.('CONNECTED', 'REST_FALLBACK');
-          applyLivePriceTick(
-            q.price,
-            0,
-            q.updatedAtMs ?? Date.now(),
-            q.bid ?? null,
-            q.ask ?? null,
-            'cloudflare_sse',
-          );
-        } catch {
-          // Ignore non-JSON SSE keepalives
-        }
-      };
-      const onRollover = () => {
-        if (closed || sseSource !== es) return;
-        stopWorkerSseStream();
-        if (!appIsActive || typeof window === 'undefined') return;
-        sseReconnectTimer = window.setTimeout(() => {
-          sseReconnectTimer = null;
-          if (!closed && appIsActive) startWorkerSseOrPoller();
-        }, 120);
-      };
-      sseRolloverListener = onRollover;
-      es.addEventListener('rollover', onRollover);
-      es.onerror = () => {
-        if (closed || sseSource !== es) return;
-        stopWorkerSseStream();
-        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-          callbacks?.onStateChange?.('RECONNECTING', 'REST_FALLBACK');
-          return;
-        }
-        sseErrorStreak += 1;
-        if (sseErrorStreak >= 2) {
-          startWorkerQuotePoller();
-        }
-        if (!appIsActive || typeof window === 'undefined') return;
-        const retryDelay = Math.min(8_000, 450 * Math.pow(2, Math.min(sseErrorStreak - 1, 4)));
-        sseReconnectTimer = window.setTimeout(() => {
-          sseReconnectTimer = null;
-          if (!closed && appIsActive) startWorkerSseOrPoller();
-        }, retryDelay);
-      };
-    } catch {
-      startWorkerQuotePoller();
-    }
+    // Strict BYO-Broker Mode: public /api/market/stream SSE retired — use authenticated personal-broker quote poller only.
+    startWorkerQuotePoller();
   };
 
   const stopAllEdgeFallbacks = () => {
@@ -1829,25 +1317,20 @@ export function subscribeMobileLiveCandle(
     stopWorkerQuotePoller();
   };
 
-  // --- Build Direct Push WebSocket Candidate Chain (Port-443 Trade-by-Trade Streams!) ---
+  // --- Strict BYO-Broker Push WebSocket Selection (ZERO unauthenticated public exchange failovers!) ---
   const wsCandidates: WsKind[] = [];
-  const effectiveCryptoSym = isCryptoCfd ? `${symUpper}T` : symUpper; // BTCUSD -> BTCUSDT
-  const isUsdtCrypto = effectiveCryptoSym.endsWith('USDT');
+  const effectiveCryptoSym = symUpper;
 
   if (typeof WebSocket !== 'undefined') {
-    if (entry.provider === 'BINANCE_SPOT' || isCryptoCfd) {
+    if (entry.provider === 'BINANCE_SPOT' && isFamilyAuthorizedForData('BINANCE')) {
       wsCandidates.push('binance_vision_spot');
-      if (isUsdtCrypto) wsCandidates.push('bybit_spot', 'okx_spot');
-    } else if (entry.provider === 'BINANCE_FUTURES') {
-      // Bybit Linear works natively in India (~900ms, 25+ trades/s); Binance fstream works globally
-      if (isUsdtCrypto) wsCandidates.push('bybit_linear', 'binance_futures', 'okx_swap');
-      else wsCandidates.push('binance_futures');
-    } else if (entry.provider === 'COINDCX_SPOT') {
+    } else if (entry.provider === 'BINANCE_FUTURES' && isFamilyAuthorizedForData('BINANCE')) {
+      wsCandidates.push('binance_futures');
+    } else if (
+      (entry.provider === 'COINDCX_SPOT' || entry.provider === 'COINDCX_FUTURES') &&
+      isFamilyAuthorizedForData('COINDCX')
+    ) {
       wsCandidates.push('coindcx_ws');
-      if (isUsdtCrypto) wsCandidates.push('binance_vision_spot', 'bybit_spot', 'okx_spot');
-    } else if (entry.provider === 'COINDCX_FUTURES') {
-      wsCandidates.push('coindcx_ws');
-      if (isUsdtCrypto) wsCandidates.push('bybit_linear', 'okx_swap');
     }
   }
 
@@ -1964,7 +1447,7 @@ export function subscribeMobileLiveCandle(
         const streams = useKline
           ? `${symLower}@aggTrade/${symLower}@kline_${timeframe === '1s' ? '1s' : iv}`
           : `${symLower}@aggTrade`;
-        wsUrl = `wss://data-stream.binance.vision/stream?streams=${streams}`;
+        wsUrl = `wss://stream.binance.com:9443/stream?streams=${streams}`;
       } else if (kind === 'binance_futures') {
         // Binance USD-M Futures WS does not support @kline_1s; build 1s..45s and Tick bars directly from @aggTrade.
         const useKline = timeframe !== '12M' && !isSecondsTf && !isTickTf;

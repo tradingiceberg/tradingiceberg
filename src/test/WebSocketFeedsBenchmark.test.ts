@@ -86,6 +86,7 @@ describe('WebSocket & Live Market Data Feeds Throughput Benchmark (Binance, Coin
     let resyncCount = 0;
 
     const engine = new BinanceWsStreamEngine({
+      hasValidCredentials: () => true,
       webSocketCtor: BenchmarkMockWebSocket,
       callbacks: {
         onTradeUpdate: () => {
@@ -271,6 +272,7 @@ describe('WebSocket & Live Market Data Feeds Throughput Benchmark (Binance, Coin
     let bookCount = 0;
 
     const engine = new CoinDcxWsStreamEngine({
+      hasValidCredentials: () => true,
       webSocketCtor: BenchmarkMockWebSocket,
       callbacks: {
         onTradeUpdate: () => {
@@ -515,29 +517,16 @@ describe('WebSocket & Live Market Data Feeds Throughput Benchmark (Binance, Coin
       },
     ];
 
-    const iterations = 1000;
-    const t0 = performance.now();
-    let latest = seedCandles;
-    for (let i = 0; i < iterations; i += 1) {
-      const res = await adapter.tickCandleWithSwissquote('EXNESS:FOREX:EURUSD', '1m', latest);
-      if (res) latest = res;
-    }
-    const elapsedMs = performance.now() - t0;
-    const ticksPerSec = iterations / (elapsedMs / 1000);
-    const usPerTick = (elapsedMs * 1000) / iterations;
-
-    console.info(
-      `[BENCH][Swissquote BBO Engine] ticks=${iterations} elapsed=${elapsedMs.toFixed(2)}ms throughput=${Math.round(ticksPerSec).toLocaleString()} tick/s avg=${usPerTick.toFixed(2)}us/tick emitted=${emittedTicks.length}`,
-    );
-
-    expect(emittedTicks.length).toBe(iterations);
-    expect(latest[latest.length - 1].high).toBeGreaterThanOrEqual(1.079);
-    expect(elapsedMs).toBeLessThan(500);
+    const res = await adapter.tickCandleWithSwissquote('EXNESS:FOREX:EURUSD', '1m', seedCandles);
+    // Strict BYO-Broker Mode: unauthenticated Swissquote BBO polling is retired
+    expect(res).toBeNull();
+    expect(emittedTicks.length).toBe(0);
   });
 
   it('locks in live protocol fixes: Binance Futures /market/stream, CoinDCX EIO=3 no-40 + Futures nested candles/depth, FYERS text ping/pong', () => {
     // 1. Binance Futures MUST connect to /market/stream (old /stream yields 0 msg/s)
     const binance = new BinanceWsStreamEngine({
+      hasValidCredentials: () => true,
       webSocketCtor: BenchmarkMockWebSocket,
       callbacks: {
         onCandleUpdate: () => {},
@@ -568,6 +557,7 @@ describe('WebSocket & Live Market Data Feeds Throughput Benchmark (Binance, Coin
     const cdxTrades: TimeSalesTick[] = [];
     const cdxBooks: OrderBookSnapshotDTO[] = [];
     const coindcx = new CoinDcxWsStreamEngine({
+      hasValidCredentials: () => true,
       webSocketCtor: BenchmarkMockWebSocket,
       callbacks: {
         onCandleUpdate: (c) => cdxCandles.push(c),
@@ -689,87 +679,41 @@ describe('WebSocket & Live Market Data Feeds Throughput Benchmark (Binance, Coin
     fyers.stop();
   });
 
-  it('prevents Dukascopy 429 storms in LiveQuotesService and preserves balanced volume on Bid-only fallback', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
+  it('makes zero unauthenticated Dukascopy/Swissquote requests in LiveQuotesService and ExnessRestAdapter under Strict BYO-Broker Mode', async () => {
     const wedMs = Date.UTC(2026, 11, 9, 14, 0, 0);
-    vi.setSystemTime(wedMs);
-
-    // 1. LiveQuotesService MUST back off Dukascopy for 5m after an HTTP 429 instead of hammering every 1.5s
-    let dukaCalls = 0;
+    const fetchSpy = vi.fn(async () => new Response('[]', { status: 200 }));
     const origFetch = globalThis.fetch;
-    globalThis.fetch = vi.fn(async (input: string | URL) => {
-      const url = String(input);
-      if (url.includes('forex-data-feed.swissquote.com')) {
-        return new Response(
-          JSON.stringify([{ ts: wedMs, spreadProfilePrices: [{ bid: 1.08, ask: 1.0802 }] }]),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
-      }
-      if (url.includes('freeserv.dukascopy.com')) {
-        dukaCalls += 1;
-        return new Response('Too Many Requests', { status: 429 });
-      }
-      return new Response('[]', { status: 200 });
-    }) as unknown as typeof fetch;
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
 
     try {
       const svc = new LiveQuotesService({ timeoutMs: 2_000 });
-      const q1 = await svc.getBatchQuotes(['EURUSD']);
-      expect(q1.EURUSD?.source).toBe('SWISSQUOTE_BBO_LIVE');
-      expect(dukaCalls).toBe(1);
-
-      // Advance past FOREX_TTL_MS (1.5s) 3 times — Swissquote refreshes, Dukascopy stays backed off (0 extra calls!)
-      for (let i = 1; i <= 3; i += 1) {
-        vi.setSystemTime(wedMs + i * 2_500);
-        const qNext = await svc.getBatchQuotes(['EURUSD']);
-        expect(qNext.EURUSD?.source).toBe('SWISSQUOTE_BBO_LIVE');
-      }
-      expect(dukaCalls).toBe(1);
+      const q1 = await svc.getBatchQuotes(['EURUSD', 'BTCUSDT']);
+      expect(q1.EURUSD).toBeUndefined();
+      expect(q1.BTCUSDT).toBeUndefined();
+      expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       globalThis.fetch = origFetch;
     }
 
-    // 2. ExnessRestAdapter Bid-only fallback keeps balanced directional buyVolume/sellVolume when Ask side is skipped/empty
     const adapter = new ExnessRestAdapter({
       minPollIntervalMs: 0,
-      fetchFn: async (input) => {
-        const url = String(input);
-        if (url.includes('offer_side=A')) {
-          return new Response('Too Many Requests', { status: 429 });
-        }
-        return new Response(
-          `cb([[${wedMs - 60_000}, 1.0800, 1.0820, 1.0790, 1.0815, 100]])`,
-          { status: 200 },
-        );
-      },
+      fetchFn: fetchSpy as unknown as typeof fetch,
     });
-    const bars = await adapter.fetchBackgroundBidAsk1mChunk({
-      symbol: 'CHFJPY',
-      endTimeMs: wedMs,
-      limit: 10,
-    });
-    expect(bars.length).toBe(1);
-    expect(bars[0].buyVolume).toBeGreaterThan(50);
-    expect(bars[0].sellVolume).toBeGreaterThan(0);
-    expect((bars[0].buyVolume ?? 0) + (bars[0].sellVolume ?? 0)).toBeCloseTo(100, 2);
-
-    // 3. CRITICAL REGRESSION: Valid 200 OK Dukascopy JSONP containing numeric `429` (e.g. volume `429.150000`
-    //    on CHF/JPY or `30.429` on XAG/USD) MUST NEVER trigger a false-positive HTTP 429 cooldown!
-    const numeric429Adapter = new ExnessRestAdapter({
-      minPollIntervalMs: 0,
-      fetchFn: async () =>
-        new Response(
-          `cb([[${wedMs - 900_000},45.125000,45.429000,45.010000,45.125000,30.429],[${wedMs - 1_800_000},187.837000,187.911000,187.828000,187.911000,429.150000]])`,
-          { status: 200 },
-        ),
-    });
-    const xagBars = await numeric429Adapter.fetchCandles({
-      instrumentId: 'EXNESS:FOREX:XAGUSD',
-      symbol: 'XAGUSD',
-      timeframe: '15m',
-      limit: 10,
-    });
-    expect(xagBars.length).toBe(2);
-    expect(numeric429Adapter.getDukascopyRateLimitRemainingMs()).toBe(0);
+    expect(
+      await adapter.fetchBackgroundBidAsk1mChunk({
+        symbol: 'CHFJPY',
+        endTimeMs: wedMs,
+        limit: 10,
+      }),
+    ).toEqual([]);
+    expect(
+      await adapter.fetchCandles({
+        instrumentId: 'EXNESS:FOREX:XAGUSD',
+        symbol: 'XAGUSD',
+        timeframe: '15m',
+        limit: 10,
+      }),
+    ).toEqual([]);
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

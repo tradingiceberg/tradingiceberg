@@ -6,6 +6,7 @@ import { PanelErrorBoundary } from './components/layout/PanelErrorBoundary';
 import { StartupSplash } from './components/startup/StartupSplash';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 import { backendClient } from './services/backend-client';
+import { setDesktopBrokerAuthSnapshot } from './services/byoFeedPolicy';
 import { historicalDataManager } from './services/historical-data-manager';
 import { rendererFrameCapController } from './utils/frameRateLimiter';
 import { persistUiSessionSnapshot, useAppStore } from './store/useAppStore';
@@ -506,6 +507,45 @@ const AppContent: React.FC = () => {
       }
     };
   }, [authState]);
+
+  const providerConfigVersion = useAppStore((s) => s.providerConfigVersion);
+  const tradingBrokerVaultVersion = useAppStore((s) => s.tradingBrokerVaultVersion);
+
+  // Hydrate Desktop Electron personal broker connection state into BYO Feed Policy
+  useEffect(() => {
+    if (authState !== 'AUTHENTICATED') {
+      setDesktopBrokerAuthSnapshot({
+        fyers: false,
+        coindcx: false,
+        binance: false,
+        mt5Local: false,
+        exnessGateway: false,
+      });
+      return;
+    }
+    const bridge = typeof window !== 'undefined' ? window.insiderview : undefined;
+    if (!bridge || bridge.__isWebRuntime) return;
+    let cancelled = false;
+    void (async () => {
+      const [fyersCfg, exnessCfg, accounts, mt5Stat] = await Promise.all([
+        bridge.fyers?.getConfig?.().catch(() => null),
+        bridge.exness?.getConfig?.().catch(() => null),
+        bridge.tradingBroker?.listAccounts?.().catch(() => null),
+        bridge.mt5Bridge?.getStatus?.().catch(() => null),
+      ]);
+      if (cancelled) return;
+      const mt5Obj = mt5Stat as { running?: boolean; eaOnline?: boolean } | null | undefined;
+      setDesktopBrokerAuthSnapshot({
+        fyers: Boolean(fyersCfg?.hasSession || accounts?.FYERS?.connected),
+        coindcx: Boolean(accounts?.COINDCX?.connected || accounts?.COINDCX?.hasApiCredentials),
+        mt5Local: Boolean(mt5Obj?.running && mt5Obj?.eaOnline),
+        exnessGateway: Boolean(exnessCfg?.restBaseUrl && exnessCfg?.isReady),
+      });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authState, providerConfigVersion, tradingBrokerVaultVersion]);
 
   // Defer updater metadata + GitHub check until after user authenticates (zero network contention on Login screen)
   useEffect(() => {

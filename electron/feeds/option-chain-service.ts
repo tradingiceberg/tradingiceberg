@@ -1,27 +1,10 @@
 /**
  * High-Performance Pure TypeScript Real-Time Option Chain Service
- * (Zero Python sidecars, Zero WebSockets, Zero Synthetic Random Data).
+ * (Strict BYO-Broker Mode: Zero public scrapers, Zero synthetic random data).
  *
- * Supported Providers (Strictly Only):
- *  1. FYERS / NSE India:
- *     - Primary (when FYERS OAuth credentials are configured): Official FYERS API v3
- *       `GET https://api-t1.fyers.in/data/options-chain-v3`
- *     - Zero-Auth Live Fallback: Official NSE India v3 API
- *       `https://www.nseindia.in/api/option-chain-contract-info` +
- *       `https://www.nseindia.in/api/option-chain-v3` (with cached session cookies)
- *  2. Deribit:
- *     - Official Public v2 API `GET https://www.deribit.com/api/v2/public/get_book_summary_by_currency`
- *     - Supports inverse BTC / ETH options AND USDC-linear SOL, XRP, AVAX, TRX, HYPE options.
- *  3. CoinDCX:
- *     - Live real-time CoinDCX Futures/Spot underlying price + 24h change from
- *       `https://public.coindcx.com/market_data/v3/current_prices/futures/rt`,
- *       paired with live Deribit exchange strikes/IV/OI (honestly disclosed, since
- *       CoinDCX's public REST API does not expose native options contracts).
- *
- * Performance & Reliability:
- *  - 2s short-TTL response cache + single-flight in-flight deduplication
- *  - Raw currency/expiry caching so expiry switches are instant (~0ms)
- *  - Strict 7s AbortSignal timeout per HTTP request
+ * Supported Providers:
+ *  - FYERS / NSE India (when user connects their personal FYERS OAuth account):
+ *    Official FYERS API v3 `GET https://api-t1.fyers.in/data/options-chain-v3`
  *  - Exact Black-Scholes Greeks, Newton-Bisection IV solver, Max Pain, PCR,
  *    OI Support/Resistance Walls, and Dealer GEX / Gamma Flip calculations.
  */
@@ -123,10 +106,6 @@ export interface OptionChainServiceOptions {
 
 const DEFAULT_TIMEOUT_MS = 7_000;
 const DEFAULT_CACHE_TTL_MS = 2_000;
-const NSE_COOKIE_TTL_MS = 240_000;
-const NSE_INFO_TTL_MS = 60_000;
-const DERIBIT_RAW_TTL_MS = 2_000;
-const COINDCX_RT_TTL_MS = 2_000;
 
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -147,8 +126,6 @@ const MONTH_MAP: Record<string, number> = {
 };
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
-
-const NSE_INDEX_SET = new Set(['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY', 'NIFTYNXT50']);
 
 const FYERS_INDEX_MAP: Record<string, string> = {
   NIFTY: 'NSE:NIFTY50-INDEX',
@@ -565,16 +542,6 @@ function roundNum(val: number, decimals: number): number {
   return Math.round(val * factor) / factor;
 }
 
-/** Parse Deribit expiry code like `26DEC26` or `4DEC26` -> UTC ms at 08:00 UTC. */
-function parseDeribitExpiryMs(code: string): number {
-  const m = code.trim().toUpperCase().match(/^(\d{1,2})([A-Z]{3})(\d{2})$/);
-  if (!m) return Date.now() + 86_400_000;
-  const day = parseInt(m[1], 10);
-  const mon = MONTH_MAP[m[2]] ?? 0;
-  const year = 2000 + parseInt(m[3], 10);
-  return Date.UTC(year, mon, day, 8, 0, 0);
-}
-
 /** Parse NSE expiry string like `08-Dec-2026` or `08-12-2026` -> UTC ms at 10:00 UTC (15:30 IST). */
 function parseNseExpiryMs(dateStr: string): number {
   const clean = dateStr.trim();
@@ -633,21 +600,6 @@ function resolveFyersOptionSymbol(underlying: string): string {
 // Raw Provider Types
 // ============================================================================
 
-interface DeribitBookSummaryItem {
-  instrument_name?: string;
-  underlying_price?: number;
-  estimated_delivery_price?: number;
-  bid_price?: number | null;
-  ask_price?: number | null;
-  last?: number | null;
-  mark_price?: number | null;
-  mark_iv?: number | null;
-  open_interest?: number | null;
-  volume?: number | null;
-  price_change?: number | null;
-  creation_timestamp?: number;
-}
-
 interface FyersOptionChainLeg {
   symbol?: string;
   option_type?: string;
@@ -670,21 +622,6 @@ interface FyersExpiryEntry {
   expiry_flag?: string;
 }
 
-interface NseLegRaw {
-  identifier?: string;
-  strikePrice?: number;
-  expiryDate?: string;
-  openInterest?: number;
-  changeinOpenInterest?: number;
-  pchangeinOpenInterest?: number;
-  totalTradedVolume?: number;
-  impliedVolatility?: number;
-  lastPrice?: number;
-  buyPrice1?: number;
-  sellPrice1?: number;
-  underlyingValue?: number;
-}
-
 // ============================================================================
 // OptionChainService Implementation
 // ============================================================================
@@ -692,22 +629,12 @@ interface NseLegRaw {
 export class OptionChainService {
   private readonly fetchFn: FeedFetchFn;
   private readonly getFyersCredentials?: () => FyersCredentials | null;
-  private readonly centralCloudWorkerUrl: string | null;
   private readonly timeoutMs: number;
   private readonly cacheTtlMs: number;
 
   private readonly snapshotCache = new Map<string, { atMs: number; data: OptionChainSnapshotDTO }>();
   private readonly inFlightRequests = new Map<string, Promise<OptionChainSnapshotDTO>>();
 
-  private readonly deribitCurrencyCache = new Map<string, { atMs: number; items: DeribitBookSummaryItem[] }>();
-  private readonly deribitInFlight = new Map<string, Promise<DeribitBookSummaryItem[]>>();
-
-  private coindcxPricesCache: { atMs: number; prices: Record<string, { ls?: string | number; mp?: string | number; pc?: string | number }> } | null = null;
-  private coindcxInFlight: Promise<Record<string, { ls?: string | number; mp?: string | number; pc?: string | number }>> | null = null;
-
-  private nseCookieCache: { atMs: number; cookie: string } | null = null;
-  private nseCookieInFlight: Promise<string> | null = null;
-  private readonly nseExpiryInfoCache = new Map<string, { atMs: number; expiryDates: string[] }>();
   private readonly fyersExpiryCache = new Map<
     string,
     { atMs: number; entries: Array<OptionExpiryMetaDTO & { timestamp?: string | number }> }
@@ -726,18 +653,12 @@ export class OptionChainService {
   constructor(options: OptionChainServiceOptions = {}) {
     this.fetchFn = options.fetchFn ?? ((input, init) => fetch(input, init));
     this.getFyersCredentials = options.getFyersCredentials;
-    this.centralCloudWorkerUrl = options.centralCloudWorkerUrl
-      ? options.centralCloudWorkerUrl.trim().replace(/\/+$/, '') || null
-      : null;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
   }
 
   public clearCache(): void {
     this.snapshotCache.clear();
-    this.deribitCurrencyCache.clear();
-    this.coindcxPricesCache = null;
-    this.nseExpiryInfoCache.clear();
     this.fyersExpiryCache.clear();
   }
 
@@ -824,7 +745,13 @@ export class OptionChainService {
         if (provider === 'FYERS' || provider === 'NSE') {
           snapshot = await this.fetchNseOrFyersOptionChain(underlying, expiry, params.spot_price);
         } else {
-          snapshot = await this.fetchCoinDcxOptionChain(underlying, expiry, params.spot_price);
+          // Strict BYO-Broker Mode: public Deribit & CoinDCX RT scraping removed.
+          snapshot = this.createUnavailableSnapshot(
+            underlying,
+            provider,
+            `Connect your own broker account in Broker Hub to stream live ${underlying} options.`,
+            params.spot_price,
+          );
         }
 
         if (snapshot.status !== 'UNAVAILABLE') {
@@ -890,44 +817,11 @@ export class OptionChainService {
       }
     }
 
-    // Priority 2: Centralized FYERS Auto-Token Cloud Hub (if configured on Cloudflare Worker)
-    if (this.centralCloudWorkerUrl) {
-      try {
-        const qs = new URLSearchParams({ provider: 'NSE', underlying });
-        if (requestedExpiry) qs.set('expiry', requestedExpiry);
-        if (typeof spotHint === 'number' && Number.isFinite(spotHint) && spotHint > 0) {
-          qs.set('spot_price', String(spotHint));
-        }
-        const res = await this.fetchFn(`${this.centralCloudWorkerUrl}/api/options/chain?${qs.toString()}`, {
-          headers: { Accept: 'application/json', 'User-Agent': BROWSER_UA },
-          signal: AbortSignal.timeout(Math.min(this.timeoutMs, 8_000)),
-        });
-        if (res.ok) {
-          const snap = (await res.json()) as OptionChainSnapshotDTO;
-          if (
-            snap &&
-            snap.status === 'LIVE' &&
-            snap.source === 'FYERS_V3_CENTRAL_LIVE' &&
-            Array.isArray(snap.strikes) &&
-            snap.strikes.length > 0
-          ) {
-            return snap;
-          }
-        }
-      } catch {
-        // Fall through cleanly to direct NSE Public v3
-      }
-    }
-
-    const nseResult = await this.fetchNsePublicV3OptionChain(underlying, requestedExpiry, spotHint);
-    if (nseResult && nseResult.strikes.length > 0) {
-      return nseResult;
-    }
-
+    // Strict BYO-Broker Mode: Central Cloud Hub & NSE website scrapers permanently removed.
     return this.createUnavailableSnapshot(
       underlying,
       authHeader ? 'FYERS' : 'NSE',
-      `NSE / FYERS live option chain is currently unavailable for ${underlying}. Connect FYERS API in Account Settings for uninterrupted broker feed.`,
+      `Connect your personal FYERS broker account in Broker Hub to load live ${underlying} Option Chain.`,
       spotHint,
     );
   }
@@ -1180,618 +1074,6 @@ export class OptionChainService {
     }
   }
 
-  private async ensureNseCookie(forceRefresh = false): Promise<string> {
-    const nowMs = Date.now();
-    if (!forceRefresh && this.nseCookieCache && nowMs - this.nseCookieCache.atMs < NSE_COOKIE_TTL_MS) {
-      return this.nseCookieCache.cookie;
-    }
-    if (this.nseCookieInFlight) {
-      return this.nseCookieInFlight;
-    }
-
-    this.nseCookieInFlight = (async () => {
-      try {
-        const res = await this.fetchFn('https://www.nseindia.in/option-chain', {
-          headers: {
-            'User-Agent': BROWSER_UA,
-            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-            'Accept-Language': 'en-US,en;q=0.9',
-          },
-          signal: AbortSignal.timeout(this.timeoutMs),
-        });
-        const setCookieFn = (res.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie;
-        const rawList = typeof setCookieFn === 'function'
-          ? setCookieFn.call(res.headers)
-          : (res.headers.get('set-cookie') ? [res.headers.get('set-cookie')!] : []);
-        const cookie = rawList
-          .map((c) => c.split(';')[0].trim())
-          .filter(Boolean)
-          .join('; ');
-        if (cookie) {
-          this.nseCookieCache = { atMs: Date.now(), cookie };
-        } else if (forceRefresh) {
-          this.nseCookieCache = null;
-        }
-        return cookie;
-      } catch {
-        if (forceRefresh) {
-          this.nseCookieCache = null;
-          return '';
-        }
-        return this.nseCookieCache?.cookie ?? '';
-      } finally {
-        this.nseCookieInFlight = null;
-      }
-    })();
-
-    return this.nseCookieInFlight;
-  }
-
-  private async fetchNseJson<T>(url: string, retryOn401 = true): Promise<T | null> {
-    const cookie = await this.ensureNseCookie(false);
-    const res = await this.fetchFn(url, {
-      headers: {
-        'User-Agent': BROWSER_UA,
-        Accept: 'application/json, text/plain, */*',
-        'Accept-Language': 'en-US,en;q=0.9',
-        Referer: 'https://www.nseindia.in/option-chain',
-        ...(cookie ? { Cookie: cookie } : {}),
-      },
-      signal: AbortSignal.timeout(this.timeoutMs),
-    });
-
-    if ((res.status === 401 || res.status === 403) && retryOn401) {
-      await this.ensureNseCookie(true);
-      return this.fetchNseJson<T>(url, false);
-    }
-    if (!res.ok) return null;
-    try {
-      return (await res.json()) as T;
-    } catch {
-      return null;
-    }
-  }
-
-  private async fetchNsePublicV3OptionChain(
-    underlying: string,
-    requestedExpiry: string,
-    spotHint?: number,
-  ): Promise<OptionChainSnapshotDTO | null> {
-    try {
-      const nowMs = Date.now();
-      const cachedInfo = this.nseExpiryInfoCache.get(underlying);
-      let expiryDates: string[] = [];
-
-      if (cachedInfo && nowMs - cachedInfo.atMs < NSE_INFO_TTL_MS) {
-        expiryDates = cachedInfo.expiryDates;
-      } else {
-        const info = await this.fetchNseJson<{ expiryDates?: string[] }>(
-          `https://www.nseindia.in/api/option-chain-contract-info?symbol=${encodeURIComponent(underlying)}`,
-        );
-        expiryDates = Array.isArray(info?.expiryDates) ? info!.expiryDates.filter(Boolean) : [];
-        if (expiryDates.length > 0) {
-          this.nseExpiryInfoCache.set(underlying, { atMs: nowMs, expiryDates });
-        }
-      }
-
-      if (expiryDates.length === 0) return null;
-
-      const selectedExpiry =
-        requestedExpiry &&
-        expiryDates.find(
-          (e) =>
-            e.toUpperCase() === requestedExpiry.toUpperCase() ||
-            formatExpiryReadable(parseNseExpiryMs(e)).toUpperCase() === requestedExpiry.toUpperCase(),
-        )
-          ? expiryDates.find(
-              (e) =>
-                e.toUpperCase() === requestedExpiry.toUpperCase() ||
-                formatExpiryReadable(parseNseExpiryMs(e)).toUpperCase() === requestedExpiry.toUpperCase(),
-            )!
-          : expiryDates[0];
-
-      const isIndex = NSE_INDEX_SET.has(underlying);
-      const v3Type = isIndex ? 'Indices' : 'Equities';
-      const ocUrl = `https://www.nseindia.in/api/option-chain-v3?type=${v3Type}&symbol=${encodeURIComponent(
-        underlying,
-      )}&expiry=${encodeURIComponent(selectedExpiry)}`;
-
-      const oc = await this.fetchNseJson<{
-        records?: {
-          underlyingValue?: number;
-          timestamp?: string;
-          data?: Array<{ strikePrice?: number; expiryDates?: string; CE?: NseLegRaw; PE?: NseLegRaw }>;
-        };
-      }>(ocUrl);
-
-      const rawRows = oc?.records?.data;
-      if (!Array.isArray(rawRows) || rawRows.length === 0) return null;
-
-      const spotPrice =
-        Number.isFinite(Number(oc?.records?.underlyingValue)) && Number(oc!.records!.underlyingValue) > 0
-          ? Number(oc!.records!.underlyingValue)
-          : Number.isFinite(Number(spotHint)) && Number(spotHint) > 0
-            ? Number(spotHint)
-            : 0;
-
-      const expMs = parseNseExpiryMs(selectedExpiry);
-      const selectedFormatted = formatExpiryReadable(expMs);
-      const dte = computeDte(expMs, nowMs);
-      const contractMultiplier = NSE_LOT_SIZE_MAP[underlying] ?? 1;
-
-      const validRawRows = rawRows
-        .filter((r) => typeof r.strikePrice === 'number' && Number.isFinite(r.strikePrice) && r.strikePrice > 0)
-        .sort((a, b) => (a.strikePrice ?? 0) - (b.strikePrice ?? 0));
-
-      if (validRawRows.length === 0) return null;
-
-      let closestStrike = validRawRows[0].strikePrice!;
-      let minDiff = Number.POSITIVE_INFINITY;
-      for (const r of validRawRows) {
-        const diff = Math.abs(r.strikePrice! - spotPrice);
-        if (diff < minDiff) {
-          minDiff = diff;
-          closestStrike = r.strikePrice!;
-        }
-      }
-
-      const riskFreeRate = 0.065;
-      const rows: OptionStrikeRowDTO[] = validRawRows.map((r) => {
-        const strike = r.strikePrice!;
-        const call = this.buildLegQuote({
-          symbol: r.CE?.identifier || `OPT${isIndex ? 'IDX' : 'STK'}${underlying}${selectedExpiry}CE${strike.toFixed(2)}`,
-          strike,
-          side: 'CALL',
-          expiry: selectedExpiry,
-          expiryDateFormatted: selectedFormatted,
-          dte,
-          spotPrice,
-          ltp: Number(r.CE?.lastPrice ?? 0),
-          bid: Number(r.CE?.buyPrice1 ?? 0),
-          ask: Number(r.CE?.sellPrice1 ?? 0),
-          exchangeIvPct: Number(r.CE?.impliedVolatility ?? 0),
-          oi: Number(r.CE?.openInterest ?? 0),
-          oiChange: Number(r.CE?.changeinOpenInterest ?? 0),
-          oiChangePct: Number(r.CE?.pchangeinOpenInterest ?? 0),
-          volume: Number(r.CE?.totalTradedVolume ?? 0),
-          riskFreeRate,
-        });
-        const put = this.buildLegQuote({
-          symbol: r.PE?.identifier || `OPT${isIndex ? 'IDX' : 'STK'}${underlying}${selectedExpiry}PE${strike.toFixed(2)}`,
-          strike,
-          side: 'PUT',
-          expiry: selectedExpiry,
-          expiryDateFormatted: selectedFormatted,
-          dte,
-          spotPrice,
-          ltp: Number(r.PE?.lastPrice ?? 0),
-          bid: Number(r.PE?.buyPrice1 ?? 0),
-          ask: Number(r.PE?.sellPrice1 ?? 0),
-          exchangeIvPct: Number(r.PE?.impliedVolatility ?? 0),
-          oi: Number(r.PE?.openInterest ?? 0),
-          oiChange: Number(r.PE?.changeinOpenInterest ?? 0),
-          oiChangePct: Number(r.PE?.pchangeinOpenInterest ?? 0),
-          volume: Number(r.PE?.totalTradedVolume ?? 0),
-          riskFreeRate,
-        });
-        return {
-          strike,
-          isAtm: strike === closestStrike,
-          distanceFromSpotPct: spotPrice > 0 ? roundNum(((strike - spotPrice) / spotPrice) * 100, 2) : 0,
-          call,
-          put,
-        };
-      });
-
-      const expiryMeta: OptionExpiryMetaDTO[] = expiryDates.slice(0, 12).map((code) => {
-        const ms = parseNseExpiryMs(code);
-        return {
-          code,
-          formatted: formatExpiryReadable(ms),
-          dte: computeDte(ms, nowMs),
-        };
-      });
-
-      const analytics = computeChainAnalytics(rows, spotPrice, contractMultiplier);
-      return {
-        underlying,
-        provider: 'NSE',
-        exchange: 'NSE',
-        spotPrice: roundNum(spotPrice, 2),
-        spotChange24hPct: 0,
-        status: 'LIVE',
-        statusReason: null,
-        coverageStatus: 'FULL',
-        availableExpiries: expiryMeta.map((m) => m.code),
-        availableExpiriesMeta: expiryMeta,
-        selectedExpiry,
-        dte,
-        strikes: rows,
-        totalCallOi: analytics.totalCallOi,
-        totalPutOi: analytics.totalPutOi,
-        pcrRatio: analytics.pcrRatio,
-        maxPainStrike: analytics.maxPainStrike,
-        gammaFlipStrike: analytics.gammaFlipStrike,
-        estimatedGammaFlipStrike: analytics.gammaFlipStrike,
-        callGammaWallStrike: analytics.callOiWallStrike,
-        callGexWallStrike: analytics.callGexWallStrike,
-        putGammaWallStrike: analytics.putOiWallStrike,
-        putGexWallStrike: analytics.putGexWallStrike,
-        netGexUsd: analytics.netGexUsd,
-        contractMultiplier,
-        quoteCurrency: 'INR',
-        updatedAtMs: nowMs,
-        source: 'NSE_INDIA_V3_LIVE',
-        dataProvenance: 'EXCHANGE_REAL',
-        isStale: false,
-        priceStatus: 'LIVE',
-        ivStatus: 'LIVE',
-        oiStatus: 'LIVE',
-        gexStatus: 'MODELLED',
-        providerTimestampMs: nowMs,
-        observationTimeStatus: 'CONFIRMED',
-      };
-    } catch {
-      return null;
-    }
-  }
-
-  // ==========================================================================
-  // 2. Deribit Real-Time Public v2 Option Chain (BTC, ETH, SOL, XRP, AVAX...)
-  // ==========================================================================
-
-  private async fetchDeribitCurrencySummary(currency: string): Promise<DeribitBookSummaryItem[]> {
-    const key = currency.toUpperCase();
-    const nowMs = Date.now();
-    const cached = this.deribitCurrencyCache.get(key);
-    if (cached && nowMs - cached.atMs < DERIBIT_RAW_TTL_MS) {
-      return cached.items;
-    }
-
-    const existing = this.deribitInFlight.get(key);
-    if (existing) return existing;
-
-    const p = (async () => {
-      try {
-        const url = `https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=${encodeURIComponent(
-          key,
-        )}&kind=option`;
-        const res = await this.fetchFn(url, {
-          headers: { Accept: 'application/json', 'User-Agent': BROWSER_UA },
-          signal: AbortSignal.timeout(this.timeoutMs),
-        });
-        if (!res.ok) {
-          return cached && Date.now() - cached.atMs < 300_000 ? cached.items : [];
-        }
-        const json = (await res.json()) as { result?: DeribitBookSummaryItem[] };
-        const items = Array.isArray(json?.result) ? json.result : [];
-        if (items.length > 0) {
-          this.setBoundedCache(this.deribitCurrencyCache, key, { atMs: Date.now(), items }, 12);
-        }
-        return items;
-      } catch {
-        return cached && Date.now() - cached.atMs < 300_000 ? cached.items : [];
-      } finally {
-        this.deribitInFlight.delete(key);
-      }
-    })();
-
-    this.deribitInFlight.set(key, p);
-    return p;
-  }
-
-  private async fetchDeribitOptionChain(
-    underlying: string,
-    requestedExpiry: string,
-    spotHint?: number,
-    overrideMeta?: {
-      provider: string;
-      exchange: string;
-      source: string;
-      statusReason: string | null;
-      overrideSpot?: number;
-      overrideChangePct?: number;
-    },
-  ): Promise<OptionChainSnapshotDTO> {
-    const isInverseCcy = underlying === 'BTC' || underlying === 'ETH';
-    const apiCurrency = isInverseCcy ? underlying : 'USDC';
-    const expectedPrefix = isInverseCcy ? `${underlying}-` : `${underlying}_USDC-`;
-    const items = await this.fetchDeribitCurrencySummary(apiCurrency);
-
-    const matching = items.filter((it) => {
-      const name = String(it.instrument_name || '').toUpperCase();
-      return name.startsWith(expectedPrefix);
-    });
-
-    if (matching.length === 0) {
-      return this.createUnavailableSnapshot(
-        underlying,
-        overrideMeta?.provider ?? 'DERIBIT',
-        `Deribit does not currently list active options contracts for ${underlying}. Supported crypto options: BTC, ETH, SOL, XRP, AVAX, TRX, HYPE.`,
-        overrideMeta?.overrideSpot ?? spotHint,
-      );
-    }
-
-    const nowMs = Date.now();
-    const expirySet = new Set<string>();
-    const parsedLegs: Array<{
-      item: DeribitBookSummaryItem;
-      expiryCode: string;
-      strike: number;
-      side: 'CALL' | 'PUT';
-    }> = [];
-
-    for (const item of matching) {
-      const name = String(item.instrument_name || '').toUpperCase();
-      // Format: BTC-26DEC26-90000-C or SOL_USDC-26DEC26-140-C
-      const parts = name.split('-');
-      if (parts.length < 4) continue;
-      const expiryCode = parts[1];
-      const strike = Number(parts[2]);
-      const sideToken = parts[3];
-      if (!Number.isFinite(strike) || strike <= 0) continue;
-      if (sideToken !== 'C' && sideToken !== 'P') continue;
-      expirySet.add(expiryCode);
-      parsedLegs.push({
-        item,
-        expiryCode,
-        strike,
-        side: sideToken === 'C' ? 'CALL' : 'PUT',
-      });
-    }
-
-    const sortedExpiries = Array.from(expirySet).sort(
-      (a, b) => parseDeribitExpiryMs(a) - parseDeribitExpiryMs(b),
-    );
-    if (sortedExpiries.length === 0) {
-      return this.createUnavailableSnapshot(
-        underlying,
-        overrideMeta?.provider ?? 'DERIBIT',
-        `No valid expiries returned by Deribit for ${underlying}.`,
-        overrideMeta?.overrideSpot ?? spotHint,
-      );
-    }
-
-    const selectedExpiry =
-      requestedExpiry &&
-      sortedExpiries.find(
-        (e) =>
-          e.toUpperCase() === requestedExpiry.toUpperCase() ||
-          formatExpiryReadable(parseDeribitExpiryMs(e)).toUpperCase() === requestedExpiry.toUpperCase(),
-      )
-        ? sortedExpiries.find(
-            (e) =>
-              e.toUpperCase() === requestedExpiry.toUpperCase() ||
-              formatExpiryReadable(parseDeribitExpiryMs(e)).toUpperCase() === requestedExpiry.toUpperCase(),
-          )!
-        : sortedExpiries[0];
-
-    const selectedLegs = parsedLegs.filter((l) => l.expiryCode === selectedExpiry);
-    const expMs = parseDeribitExpiryMs(selectedExpiry);
-    const selectedFormatted = formatExpiryReadable(expMs);
-    const dte = computeDte(expMs, nowMs);
-
-    // Extract underlying spot price (prefer live overrideSpot for CoinDCX mode, else Deribit estimated_delivery_price / underlying_price)
-    let deribitSpot = 0;
-    for (const leg of selectedLegs) {
-      const est = Number(leg.item.estimated_delivery_price ?? leg.item.underlying_price ?? 0);
-      if (Number.isFinite(est) && est > 0) {
-        deribitSpot = est;
-        break;
-      }
-    }
-    const spotPrice =
-      overrideMeta?.overrideSpot && Number.isFinite(overrideMeta.overrideSpot) && overrideMeta.overrideSpot > 0
-        ? overrideMeta.overrideSpot
-        : deribitSpot > 0
-          ? deribitSpot
-          : Number.isFinite(Number(spotHint)) && Number(spotHint) > 0
-            ? Number(spotHint)
-            : 0;
-
-    // For inverse BTC/ETH options, Deribit quotes premiums in BTC/ETH -> convert to USD via underlying_price
-    const priceToUsd = (coinVal: number | null | undefined, undPrice: number | undefined): number => {
-      const v = Number(coinVal ?? 0);
-      if (!Number.isFinite(v) || v <= 0) return 0;
-      if (!isInverseCcy) return v;
-      const mult = Number.isFinite(Number(undPrice)) && Number(undPrice) > 0 ? Number(undPrice) : spotPrice;
-      return v * mult;
-    };
-
-    const byStrike = new Map<number, { call?: DeribitBookSummaryItem; put?: DeribitBookSummaryItem }>();
-    for (const leg of selectedLegs) {
-      let bucket = byStrike.get(leg.strike);
-      if (!bucket) {
-        bucket = {};
-        byStrike.set(leg.strike, bucket);
-      }
-      if (leg.side === 'CALL') bucket.call = leg.item;
-      else bucket.put = leg.item;
-    }
-
-    const sortedStrikes = Array.from(byStrike.keys()).sort((a, b) => a - b);
-    let closestStrike = sortedStrikes[0];
-    let minDiff = Number.POSITIVE_INFINITY;
-    for (const st of sortedStrikes) {
-      const diff = Math.abs(st - spotPrice);
-      if (diff < minDiff) {
-        minDiff = diff;
-        closestStrike = st;
-      }
-    }
-
-    const riskFreeRate = 0.0;
-    const rows: OptionStrikeRowDTO[] = sortedStrikes.map((strike) => {
-      const pair = byStrike.get(strike)!;
-      const cItem = pair.call;
-      const pItem = pair.put;
-      const cUnd = Number(cItem?.underlying_price ?? deribitSpot);
-      const pUnd = Number(pItem?.underlying_price ?? deribitSpot);
-
-      const call = this.buildLegQuote({
-        symbol: cItem?.instrument_name || `${expectedPrefix}${selectedExpiry}-${strike}-C`,
-        strike,
-        side: 'CALL',
-        expiry: selectedExpiry,
-        expiryDateFormatted: selectedFormatted,
-        dte,
-        spotPrice,
-        ltp: priceToUsd(cItem?.mark_price ?? cItem?.last, cUnd),
-        bid: priceToUsd(cItem?.bid_price, cUnd),
-        ask: priceToUsd(cItem?.ask_price, cUnd),
-        exchangeIvPct: Number(cItem?.mark_iv ?? 0),
-        oi: Number(cItem?.open_interest ?? 0),
-        oiChange: 0,
-        oiChangePct: 0,
-        volume: Number(cItem?.volume ?? 0),
-        riskFreeRate,
-      });
-
-      const put = this.buildLegQuote({
-        symbol: pItem?.instrument_name || `${expectedPrefix}${selectedExpiry}-${strike}-P`,
-        strike,
-        side: 'PUT',
-        expiry: selectedExpiry,
-        expiryDateFormatted: selectedFormatted,
-        dte,
-        spotPrice,
-        ltp: priceToUsd(pItem?.mark_price ?? pItem?.last, pUnd),
-        bid: priceToUsd(pItem?.bid_price, pUnd),
-        ask: priceToUsd(pItem?.ask_price, pUnd),
-        exchangeIvPct: Number(pItem?.mark_iv ?? 0),
-        oi: Number(pItem?.open_interest ?? 0),
-        oiChange: 0,
-        oiChangePct: 0,
-        volume: Number(pItem?.volume ?? 0),
-        riskFreeRate,
-      });
-
-      return {
-        strike,
-        isAtm: strike === closestStrike,
-        distanceFromSpotPct: spotPrice > 0 ? roundNum(((strike - spotPrice) / spotPrice) * 100, 2) : 0,
-        call,
-        put,
-      };
-    });
-
-    const expiryMeta: OptionExpiryMetaDTO[] = sortedExpiries.map((code) => {
-      const ms = parseDeribitExpiryMs(code);
-      return {
-        code,
-        formatted: formatExpiryReadable(ms),
-        dte: computeDte(ms, nowMs),
-      };
-    });
-
-    const analytics = computeChainAnalytics(rows, spotPrice, 1);
-    const providerTs = Number(selectedLegs[0]?.item.creation_timestamp) || nowMs;
-
-    return {
-      underlying,
-      provider: overrideMeta?.provider ?? 'DERIBIT',
-      exchange: overrideMeta?.exchange ?? 'DERIBIT',
-      spotPrice: roundNum(spotPrice, spotPrice >= 100 ? 2 : 4),
-      spotChange24hPct: roundNum(overrideMeta?.overrideChangePct ?? 0, 2),
-      status: 'LIVE',
-      statusReason: overrideMeta?.statusReason ?? null,
-      coverageStatus: 'FULL',
-      availableExpiries: expiryMeta.map((m) => m.code),
-      availableExpiriesMeta: expiryMeta,
-      selectedExpiry,
-      dte,
-      strikes: rows,
-      totalCallOi: analytics.totalCallOi,
-      totalPutOi: analytics.totalPutOi,
-      pcrRatio: analytics.pcrRatio,
-      maxPainStrike: analytics.maxPainStrike,
-      gammaFlipStrike: analytics.gammaFlipStrike,
-      estimatedGammaFlipStrike: analytics.gammaFlipStrike,
-      callGammaWallStrike: analytics.callOiWallStrike,
-      callGexWallStrike: analytics.callGexWallStrike,
-      putGammaWallStrike: analytics.putOiWallStrike,
-      putGexWallStrike: analytics.putGexWallStrike,
-      netGexUsd: analytics.netGexUsd,
-      contractMultiplier: 1,
-      quoteCurrency: isInverseCcy ? 'USD' : 'USDC',
-      updatedAtMs: nowMs,
-      source: overrideMeta?.source ?? 'DERIBIT_PUBLIC_V2_LIVE',
-      dataProvenance: 'EXCHANGE_REAL',
-      isStale: false,
-      priceStatus: 'LIVE',
-      ivStatus: 'LIVE',
-      oiStatus: 'LIVE',
-      gexStatus: 'LIVE',
-      providerTimestampMs: providerTs,
-      observationTimeStatus: 'CONFIRMED',
-    };
-  }
-
-  // ==========================================================================
-  // 3. CoinDCX Live Spot/Futures Anchor + Deribit Real-Time Option Chain
-  // ==========================================================================
-
-  private async fetchCoinDcxRtPrices(): Promise<
-    Record<string, { ls?: string | number; mp?: string | number; pc?: string | number }>
-  > {
-    const nowMs = Date.now();
-    if (this.coindcxPricesCache && nowMs - this.coindcxPricesCache.atMs < COINDCX_RT_TTL_MS) {
-      return this.coindcxPricesCache.prices;
-    }
-    if (this.coindcxInFlight) return this.coindcxInFlight;
-
-    this.coindcxInFlight = (async () => {
-      try {
-        const res = await this.fetchFn('https://public.coindcx.com/market_data/v3/current_prices/futures/rt', {
-          headers: { Accept: 'application/json', 'User-Agent': BROWSER_UA },
-          signal: AbortSignal.timeout(this.timeoutMs),
-        });
-        if (!res.ok) return this.coindcxPricesCache?.prices ?? {};
-        const json = (await res.json()) as {
-          prices?: Record<string, { ls?: string | number; mp?: string | number; pc?: string | number }>;
-        };
-        const prices = json?.prices && typeof json.prices === 'object' ? json.prices : {};
-        if (Object.keys(prices).length > 0) {
-          this.coindcxPricesCache = { atMs: Date.now(), prices };
-        }
-        return prices;
-      } catch {
-        return this.coindcxPricesCache?.prices ?? {};
-      } finally {
-        this.coindcxInFlight = null;
-      }
-    })();
-
-    return this.coindcxInFlight;
-  }
-
-  private async fetchCoinDcxOptionChain(
-    underlying: string,
-    requestedExpiry: string,
-    spotHint?: number,
-  ): Promise<OptionChainSnapshotDTO> {
-    // Prefetch live CoinDCX underlying price & Deribit option summary truly concurrently
-    const [prices] = await Promise.all([
-      this.fetchCoinDcxRtPrices(),
-      this.fetchDeribitCurrencySummary(underlying),
-    ]);
-    const pairKey = `B-${underlying}_USDT`;
-    const quote = prices[pairKey];
-    const cdxSpot = Number(quote?.ls ?? quote?.mp ?? 0);
-    const cdxChangePct = Number(quote?.pc ?? 0);
-
-    return this.fetchDeribitOptionChain(underlying, requestedExpiry, spotHint, {
-      provider: 'COINDCX',
-      exchange: 'COINDCX',
-      source: 'COINDCX_OPTIONS_LIVE',
-      statusReason:
-        cdxSpot > 0
-          ? 'Live CoinDCX underlying spot/futures price synced with live crypto options strikes, IV & OI.'
-          : 'Live CoinDCX crypto options chain.',
-      overrideSpot: Number.isFinite(cdxSpot) && cdxSpot > 0 ? cdxSpot : undefined,
-      overrideChangePct: Number.isFinite(cdxChangePct) ? cdxChangePct : 0,
-    });
-  }
 
   // ==========================================================================
   // Shared Option Contract Quote Builder (Real Exchange Data + Exact BS Greeks)

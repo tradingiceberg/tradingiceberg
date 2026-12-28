@@ -360,11 +360,12 @@ export async function fetchCoinDcxInstrumentSpecClient(
       if (params.marketType === 'FUTURES' && params.marginCurrency) {
         qs.set('marginCurrency', params.marginCurrency);
       }
-      // Public endpoint — omit Authorization so Cloudflare Edge L1 cache absorbs repeated lookups cleanly
+      const authToken = await sharedCloudSyncClient.ensureFreshAccessToken();
+      if (!authToken) return null;
       const res = await fetchCoinDcxJsonWithTimeout<{ ok?: boolean; spec?: CoinDcxInstrumentSpec }>(
         `${cleanBase(workerUrl)}/api/coindcx/instrument?${qs.toString()}`,
         {
-          headers: { Accept: 'application/json' },
+          headers: { Accept: 'application/json', Authorization: `Bearer ${authToken}` },
           cache: 'no-store',
         },
         10_000,

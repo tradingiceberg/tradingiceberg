@@ -123,7 +123,7 @@ export const LiquidityRadarSettingsModal: React.FC<LiquidityRadarSettingsModalPr
     {
       key: 'showLiquidations',
       label: 'Crypto Liquidation Diamonds (Shorts / Longs)',
-      desc: 'Live Binance Futures @forceOrder cascade diamonds with Shorts/Longs USD callouts (zero API key)',
+      desc: 'Live crypto liquidation cascade diamonds (requires user-connected exchange API key)',
       dot: '#F43F5E',
     },
     {

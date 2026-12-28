@@ -173,7 +173,8 @@ describe('Deep Audit Fixes Verification (5 Subsystems)', () => {
       }),
       envNoAdmins as any,
     );
-    expect(pruneRes.status).toBe(401);
+    // Shared market buffer prune endpoint is retired under Strict BYO-Broker Mode (410 Gone)
+    expect(pruneRes.status).toBe(410);
 
     const telemetryRes = await worker.fetch(
       new Request('https://insiderview-cloud-sync.insiderview-app.workers.dev/api/telemetry/summary', {

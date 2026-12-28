@@ -23,10 +23,7 @@ import {
 import { calculateMobileEntryFeeAndMargin } from '../services/trading/MobilePaperBrokerEngine';
 import { triggerMobileHaptic } from './mobileNativeBridge';
 import { useSheetSwipeDismiss } from './useSheetSwipeDismiss';
-import {
-  fetchFyersCentralDepthFromWorker,
-  type FyersCentralDepthResponse,
-} from '../services/fyersCentralClient';
+import type { FyersCentralDepthResponse } from '../services/fyersCentralClient';
 
 export interface MobileOptionStrikeSheetProps {
   palette: MobilePalette;
@@ -106,62 +103,9 @@ export const MobileOptionStrikeSheet: React.FC<MobileOptionStrikeSheetProps> = m
   const effectiveLiveMarket = isOnline && isLiveMarket;
   const leg = activeSide === 'CALL' ? row.call : row.put;
 
-  // Fetch & poll genuine 5-level Exchange L2 Market Depth from Central FYERS Hub when NSE contract is open & online
+  // Strict BYO-Broker Mode: Central shared FYERS L2 depth poller retired.
   useEffect(() => {
     setLiveFyersDepth(null);
-    if (!isNse || !workerBaseUrl || !isOnline || !depthOpen) return;
-    const rawSym = String(leg.symbol || '').trim();
-    if (!rawSym || !/^(?:NSE|BSE|MCX):/i.test(rawSym)) return;
-
-    let cancelled = false;
-    let timerId: number | null = null;
-    let activeAbort: AbortController | null = null;
-
-    const pullDepth = async () => {
-      if (cancelled) return;
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      activeAbort?.abort();
-      const controller = new AbortController();
-      activeAbort = controller;
-      try {
-        const res = await fetchFyersCentralDepthFromWorker(workerBaseUrl, rawSym, controller.signal, effectiveLiveMarket);
-        if (!cancelled && res) {
-          setLiveFyersDepth(res);
-        }
-      } catch {
-        // Non-fatal network error — retry on next poll
-      }
-      if (!cancelled && effectiveLiveMarket && typeof window !== 'undefined') {
-        if (timerId !== null) window.clearTimeout(timerId);
-        timerId = window.setTimeout(() => {
-          void pullDepth();
-        }, 2_000);
-      }
-    };
-
-    const onVisibilityChange = () => {
-      if (cancelled || typeof document === 'undefined') return;
-      if (document.visibilityState === 'visible') {
-        if (timerId !== null && typeof window !== 'undefined') {
-          window.clearTimeout(timerId);
-          timerId = null;
-        }
-        void pullDepth();
-      }
-    };
-
-    void pullDepth();
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onVisibilityChange);
-    }
-    return () => {
-      cancelled = true;
-      activeAbort?.abort();
-      if (timerId !== null && typeof window !== 'undefined') window.clearTimeout(timerId);
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', onVisibilityChange);
-      }
-    };
   }, [isNse, workerBaseUrl, isOnline, depthOpen, effectiveLiveMarket, leg.symbol]);
 
   const lotSize = useMemo(

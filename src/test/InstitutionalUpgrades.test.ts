@@ -293,6 +293,7 @@ describe('Point 2: L2SequenceBook, BinanceWsStreamEngine & Hybrid MarketFeedMana
     const gapHeals: string[] = [];
 
     const engine = new BinanceWsStreamEngine({
+      hasValidCredentials: () => true,
       webSocketCtor: MockWebSocket,
       callbacks: {
         onCandleUpdate: (c) => candles.push(c),
@@ -390,6 +391,7 @@ describe('Point 2: L2SequenceBook, BinanceWsStreamEngine & Hybrid MarketFeedMana
     );
     const mockAdapter: MarketFeedAdapter = {
       id: 'BINANCE',
+      hasValidCredentials: () => true,
       canHandle: (id) => id.toUpperCase().includes('BTCUSDT') || id.toUpperCase().startsWith('BINANCE'),
       getDefaultInstruments: () => [],
       fetchInstruments: async () => [],

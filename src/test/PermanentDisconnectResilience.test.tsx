@@ -11,57 +11,16 @@ import { StorageEngine } from '../../electron/storage/storage-engine';
 import { useAppStore } from '../store/useAppStore';
 
 describe('Permanent Disconnect & ISP Timeout Resilience', () => {
-  it('seamlessly fails over BINANCE_FUTURES and BINANCE_SPOT when fapi.binance.com & api.binance.com time out, and trips circuit breaker', async () => {
-    let fapiCalls = 0;
-    let blockedApiCalls = 0;
+  it('enforces user-entered Binance API credentials (no unauthenticated Vision/CoinDCX mirrors) and sends X-MBX-APIKEY', async () => {
+    const seenUrls: string[] = [];
+    const seenKeys: Array<string | null> = [];
     const nowMs = 1_760_000_120_000;
 
-    const mockFetch = vi.fn(async (url: string) => {
-      if (url.startsWith('https://fapi.binance.com')) {
-        fapiCalls += 1;
-        throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
-      }
-      if (url.startsWith('https://api.binance.com')) {
-        blockedApiCalls += 1;
-        throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
-      }
-      if (url.includes('public.coindcx.com/market_data/candlesticks')) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            s: 'ok',
-            data: [
-              { time: nowMs - 120_000, open: 59600, high: 59640, low: 59580, close: 59620, volume: 120 },
-              { time: nowMs - 60_000, open: 59620, high: 59650, low: 59610, close: 59635, volume: 95 },
-              { time: nowMs, open: 59635, high: 59660, low: 59625, close: 59655, volume: 40 },
-            ],
-          }),
-        } as unknown as Response;
-      }
-      if (url.includes('public.coindcx.com/market_data/v3/orderbook/B-BTC_USDT-futures')) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            ts: nowMs,
-            vs: 888,
-            bids: { '59654.0': '2.5', '59653.0': '4.0' },
-            asks: { '59655.0': '1.8', '59656.0': '3.2' },
-          }),
-        } as unknown as Response;
-      }
-      if (url.includes('public.coindcx.com/market_data/trade_history')) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => [
-            { id: 'f1', p: 59655.0, q: 0.45, T: nowMs, m: false },
-            { id: 'f2', p: 59654.0, q: 0.30, T: nowMs - 500, m: true },
-          ],
-        } as unknown as Response;
-      }
-      if (url.startsWith('https://data-api.binance.vision/api/v3/klines')) {
+    const mockFetch = vi.fn(async (url: string, init?: RequestInit) => {
+      seenUrls.push(url);
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      seenKeys.push(headers['X-MBX-APIKEY'] ?? null);
+      if (url.startsWith('https://api.binance.com/api/v3/klines')) {
         return {
           ok: true,
           status: 200,
@@ -71,7 +30,40 @@ describe('Permanent Disconnect & ISP Timeout Resilience', () => {
           ],
         } as unknown as Response;
       }
-      if (url.startsWith('https://data-api.binance.vision/api/v3/exchangeInfo')) {
+      if (url.startsWith('https://fapi.binance.com/fapi/v1/klines')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [
+            [nowMs - 120_000, '59600', '59640', '59580', '59620', '120', nowMs - 60_001, '0', 50, '60'],
+            [nowMs - 60_000, '59620', '59650', '59610', '59635', '95', nowMs - 1, '0', 40, '50'],
+            [nowMs, '59635', '59660', '59625', '59655', '40', nowMs + 59_999, '0', 25, '22'],
+          ],
+        } as unknown as Response;
+      }
+      if (url.startsWith('https://fapi.binance.com/fapi/v1/depth')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            lastUpdateId: 888,
+            bids: [['59654.0', '2.5'], ['59653.0', '4.0']],
+            asks: [['59655.0', '1.8'], ['59656.0', '3.2']],
+          }),
+        } as unknown as Response;
+      }
+      if (url.startsWith('https://fapi.binance.com/fapi/v1/aggTrades')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [
+            { a: 1, p: '59655.0', q: '0.45', T: nowMs, m: false },
+            { a: 2, p: '59654.0', q: '0.30', T: nowMs - 500, m: true },
+          ],
+        } as unknown as Response;
+      }
+      if (url.includes('/exchangeInfo')) {
+        const isFut = url.includes('fapi.binance.com');
         return {
           ok: true,
           status: 200,
@@ -80,6 +72,7 @@ describe('Permanent Disconnect & ISP Timeout Resilience', () => {
               {
                 symbol: 'BTCUSDT',
                 status: 'TRADING',
+                ...(isFut ? { contractType: 'PERPETUAL', marginAsset: 'USDT' } : {}),
                 baseAsset: 'BTC',
                 quoteAsset: 'USDT',
                 pricePrecision: 2,
@@ -96,12 +89,28 @@ describe('Permanent Disconnect & ISP Timeout Resilience', () => {
       throw new Error(`Unexpected URL: ${url}`);
     });
 
-    const adapter = new BinanceRestAdapter({
+    // Unauthenticated BinanceRestAdapter MUST fail closed (0 HTTP requests)
+    const unauthAdapter = new BinanceRestAdapter({
       fetchFn: mockFetch as unknown as typeof fetch,
       timeoutMs: 2000,
     });
+    expect(
+      await unauthAdapter.fetchCandles({
+        instrumentId: 'BINANCE_SPOT:BTCUSDT',
+        symbol: 'BTCUSDT',
+        timeframe: '1m',
+        limit: 2,
+      }),
+    ).toEqual([]);
+    expect(seenUrls).toHaveLength(0);
 
-    // 1. Spot prioritizes unblocked data-api.binance.vision FIRST (0 calls to blocked api.binance.com!)
+    // Authenticated BinanceRestAdapter hits official api.binance.com / fapi.binance.com with user's X-MBX-APIKEY
+    const adapter = new BinanceRestAdapter({
+      fetchFn: mockFetch as unknown as typeof fetch,
+      timeoutMs: 2000,
+      getCredentials: () => ({ apiKey: 'user_bn_key_123', apiSecret: 'user_bn_secret_456' }),
+    });
+
     const spotCandles = await adapter.fetchCandles({
       instrumentId: 'BINANCE_SPOT:BTCUSDT',
       symbol: 'BTCUSDT',
@@ -109,27 +118,17 @@ describe('Permanent Disconnect & ISP Timeout Resilience', () => {
       limit: 2,
     });
     expect(spotCandles).toHaveLength(2);
-    expect(blockedApiCalls).toBe(0);
 
-    // 2. Futures fails over seamlessly on first fapi timeout & trips 5-minute circuit breaker
-    const futCandles1 = await adapter.fetchCandles({
+    const futCandles = await adapter.fetchCandles({
       instrumentId: 'BINANCE_FUTURES:BTCUSDT',
       symbol: 'BTCUSDT',
       timeframe: '1m',
       limit: 3,
     });
-    expect(futCandles1).toHaveLength(3);
-    expect(futCandles1[2].provider).toBe('BINANCE_FUTURES');
-    expect(futCandles1[2].close).toBe(59655);
-    expect(fapiCalls).toBe(1);
+    expect(futCandles).toHaveLength(3);
+    expect(futCandles[2].provider).toBe('BINANCE_FUTURES');
+    expect(futCandles[2].close).toBe(59655);
 
-    // 3. Subsequent Futures candles, orderbook, and trades skip fapi.binance.com completely (fapiCalls stays 1!)
-    const futCandles2 = await adapter.fetchCandles({
-      instrumentId: 'BINANCE_FUTURES:BTCUSDT',
-      symbol: 'BTCUSDT',
-      timeframe: '1m',
-      limit: 3,
-    });
     const futBook = await adapter.fetchOrderBook({
       instrumentId: 'BINANCE_FUTURES:BTCUSDT',
       symbol: 'BTCUSDT',
@@ -140,16 +139,15 @@ describe('Permanent Disconnect & ISP Timeout Resilience', () => {
       symbol: 'BTCUSDT',
       limit: 10,
     });
-    expect(futCandles2).toHaveLength(3);
     expect(futBook.status).toBe('SYNCHRONIZED');
     expect(futBook.bestBid).toBe(59654);
     expect(futTrades).toHaveLength(2);
-    expect(fapiCalls).toBe(1); // Circuit breaker prevented every subsequent timeout!
 
-    // 4. Catalog discovery still populates BOTH BINANCE_SPOT and BINANCE_FUTURES when fapi is blocked
     const instruments = await adapter.fetchInstruments();
     expect(instruments.some((i) => i.id === 'BINANCE_SPOT:BTCUSDT')).toBe(true);
     expect(instruments.some((i) => i.id === 'BINANCE_FUTURES:BTCUSDT')).toBe(true);
+    expect(seenUrls.some((u) => u.includes('data-api.binance.vision') || u.includes('public.coindcx.com'))).toBe(false);
+    expect(seenKeys.every((k) => k === 'user_bn_key_123')).toBe(true);
   });
 
   it('isolates OrderBook/Trades poll errors from chart status and auto-heals multi-bar candle gaps via candles_reconciled', async () => {
@@ -518,6 +516,7 @@ describe('Permanent Disconnect & ISP Timeout Resilience', () => {
     const adapter = new CoinDcxRestAdapter({
       fetchFn: mockFetch as unknown as typeof fetch,
       timeoutMs: 2_000,
+      getCredentials: () => ({ apiKey: 'test-cdx-key', apiSecret: 'test-cdx-secret' }),
     });
 
     // 1. First attempt returns 502 -> automatically retried (attempts becomes 2) and succeeds invisibly!
@@ -672,6 +671,7 @@ describe('Permanent Disconnect & ISP Timeout Resilience', () => {
     const fakeCandleMs = targetEndMs - 3_600_000;
 
     const adapter = new CoinDcxRestAdapter({
+      getCredentials: () => ({ apiKey: 'test-cdx-key', apiSecret: 'test-cdx-secret' }),
       fetchFn: async (input) => {
         requestedUrls.push(String(input));
         return new Response(

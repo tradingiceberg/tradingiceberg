@@ -2070,110 +2070,12 @@ export class BackendCommunicationClient {
     return { count: localEvents.length, source: localSource, events: localEvents };
   }
 
-  public async fetchDeribitOptionCandles(symbol: string, timeframe: string, limit = 350): Promise<CanonicalCandle[] | null> {
-    try {
-      const resolutionMap: Record<string, string> = {
-        '1m': '1',
-        '3m': '3',
-        '5m': '5',
-        '15m': '15',
-        '30m': '30',
-        '1h': '60',
-        '2h': '120',
-        '4h': '240',
-        '12h': '720',
-        '1d': '1D',
-      };
-      const resolution = resolutionMap[timeframe] || '1';
-      const cleanSym = symbol.replace(/^OPTION:/, '');
-      const parsed = parseOptionContract(cleanSym);
-      const instName = cleanSym;
-      const now = Date.now();
-      const intervalMs = timeframe === '1d' ? 86400000 : (timeframe === '1h' ? 3600000 : (timeframe === '15m' ? 900000 : 60000));
-      const spanMs = (limit || 350) * intervalMs;
-      const startMs = now - spanMs;
-
-      const url = `https://www.deribit.com/api/v2/public/get_tradingview_chart_data?instrument_name=${encodeURIComponent(instName)}&start_timestamp=${startMs}&end_timestamp=${now}&resolution=${resolution}`;
-      const res = await fetch(url);
-      if (!res.ok) return null;
-      const data = await res.json();
-      const result = data?.result;
-      if (result && result.status === 'ok' && Array.isArray(result.ticks) && result.ticks.length > 0) {
-        const isUsdc = instName.includes('_USDC');
-        const und = (parsed.underlying || 'BTC').toUpperCase().replace(/USDT|USD/g, '');
-        const storeSnap = useAppStore.getState().tickerSnapshots;
-
-        // 1. Check if we have an authoritative option LTP from cached metadata or store
-        const cachedMeta = getOptionStrikeMeta(cleanSym) || getOptionStrikeMeta(symbol);
-        const optLtpFromStore = storeSnap[symbol]?.lastPrice || storeSnap[`OPTION:${symbol}`]?.lastPrice || storeSnap[cleanSym]?.lastPrice;
-        const targetOptionLtp = (cachedMeta?.ltp && cachedMeta.ltp > 0) ? cachedMeta.ltp : (optLtpFromStore && optLtpFromStore > 0) ? optLtpFromStore : undefined;
-
-        // 2. Resolve underlying spot price accurately across all exchange formats
-        const spotCandidates = [
-          storeSnap[`BINANCE:SPOT:${und}USDT`]?.lastPrice,
-          storeSnap[`${und}USDT`]?.lastPrice,
-          storeSnap[und]?.lastPrice,
-        ];
-        let liveSpot = spotCandidates.find((p) => typeof p === 'number' && p > 0);
-
-        if (!liveSpot) {
-          for (const [k, v] of Object.entries(storeSnap)) {
-            if ((k.includes(und) || k.includes(`${und}USDT`)) && v?.lastPrice && v.lastPrice > 0) {
-              if (!k.includes('-C') && !k.includes('-P') && !k.startsWith('OPTION:')) {
-                liveSpot = v.lastPrice;
-                break;
-              }
-            }
-          }
-        }
-
-        const fallbackSpot = und === 'ETH' ? 3100 : (und === 'SOL' ? 140 : 61500);
-        const spotToUse = liveSpot && liveSpot > 0 ? liveSpot : fallbackSpot;
-
-        // If Deribit gives coin price (BTC), multiplier converts BTC price to USD.
-        // If targetOptionLtp is known from Option Chain, anchor multiplier directly to targetOptionLtp!
-        const lastRawCoin = result.close && result.close.length > 0 ? result.close[result.close.length - 1] : 0;
-        let multiplier = isUsdc ? 1.0 : spotToUse;
-        if (!isUsdc && targetOptionLtp && lastRawCoin > 0) {
-          multiplier = targetOptionLtp / lastRawCoin;
-        }
-
-        const candles: CanonicalCandle[] = [];
-        for (let i = 0; i < result.ticks.length; i++) {
-          const o = Number((result.open[i] * multiplier).toFixed(2));
-          const h = Number((result.high[i] * multiplier).toFixed(2));
-          const l = Number((result.low[i] * multiplier).toFixed(2));
-          const c = Number((result.close[i] * multiplier).toFixed(2));
-          const v = Number((result.volume[i] ?? 0).toFixed(4));
-          candles.push({
-            instrumentId: `OPTION:${symbol}`,
-            symbol: symbol,
-            timeframe: timeframe as any,
-            openTimeMs: result.ticks[i],
-            open: o,
-            high: Math.max(o, c, h),
-            low: Math.max(0.01, Math.min(o, c, l)),
-            close: c,
-            volume: v,
-            isComplete: true,
-            source: 'DERIBIT_PUBLIC_API',
-            ingestedAt: new Date(result.ticks[i]).toISOString(),
-          });
-        }
-
-        // Guarantee that latest candle close exactly matches targetOptionLtp
-        if (targetOptionLtp && targetOptionLtp > 0 && candles.length > 0) {
-          const lastCandle = candles[candles.length - 1];
-          lastCandle.close = Number(targetOptionLtp.toFixed(2));
-          lastCandle.high = Math.max(lastCandle.high, lastCandle.close);
-          lastCandle.low = Math.max(0.01, Math.min(lastCandle.low, lastCandle.close));
-        }
-
-        return candles;
-      }
-    } catch {
-      // Deribit public API offline or symbol not on Deribit
-    }
+  public async fetchDeribitOptionCandles(
+    _symbol: string,
+    _timeframe: string,
+    _limit = 350,
+  ): Promise<CanonicalCandle[] | null> {
+    // Strict BYO-Broker Mode: unauthenticated public Deribit API scraping retired.
     return null;
   }
 

@@ -264,8 +264,8 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
         : ctraderStatus?.connected && ctraderStatus.connectionPurpose !== 'trading'
           ? `cTrader (${ctraderStatus.environment.toUpperCase()})`
           : vaultSummaries.FYERS?.connected
-            ? 'FYERS Data + Cloud'
-            : 'Insiderview Cloud (Default)';
+            ? 'FYERS Personal'
+            : 'Not Connected (Connect Broker)';
 
   const handleSetPrimaryDataFeed = async (brokerId: IndianBrokerId, brokerName: string) => {
     const cs = sharedCloudSyncClient.getState();

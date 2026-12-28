@@ -388,13 +388,28 @@ describe('MobileOptionChainScreen Smooth-Scroll Full Greeks & Dhan Strike Sheet'
       iv: 58.2,
     });
 
-    const result = await fetchMobileOhlcCandles(
-      cdxStrikeEntry,
-      '15m',
-      'https://worker.example.dev',
-      12,
-      mockFetch as unknown as typeof fetch,
-    );
+    // Authorize user's personal CoinDCX API key + JWT so BYO-Broker policy permits CoinDCX option candles
+    const { setDesktopBrokerAuthSnapshot } = await import('../services/byoFeedPolicy');
+    const { sharedCloudSyncClient } = await import('../services/cloudSyncClient');
+    const validPayload = btoa(JSON.stringify({ sub: 'u_opt', exp: Math.floor(Date.now() / 1000) + 3600 }));
+    sharedCloudSyncClient.adoptSession(`eyJhbGciOiJIUzI1NiJ9.${validPayload}.sig`, {
+      id: 'u_opt',
+      email: 'opt@insiderview.app',
+      displayName: 'Opt Tester',
+    });
+    setDesktopBrokerAuthSnapshot({ coindcx: true });
+    let result!: Awaited<ReturnType<typeof fetchMobileOhlcCandles>>;
+    try {
+      result = await fetchMobileOhlcCandles(
+        cdxStrikeEntry,
+        '15m',
+        'https://worker.example.dev',
+        12,
+        mockFetch as unknown as typeof fetch,
+      );
+    } finally {
+      setDesktopBrokerAuthSnapshot({ coindcx: false });
+    }
 
     expect(result.candles.length).toBeGreaterThan(0);
     expect(result.candles[0].instrumentId).toBe('COINDCX_OPT:BTC:18DEC2026:95000:CE');

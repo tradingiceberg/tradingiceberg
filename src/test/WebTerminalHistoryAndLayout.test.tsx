@@ -71,11 +71,13 @@ function makeBar(ts: number, close: number): CanonicalCandle {
 }
 
 describe('Web Terminal Historical Pagination, IndexedDB Cache & Responsive Desktop/Mobile UI', () => {
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
+    const { setDesktopBrokerAuthSnapshot } = await import('../services/byoFeedPolicy');
+    setDesktopBrokerAuthSnapshot({ binance: false, fyers: false, coindcx: false, mt5Local: false, exnessGateway: false });
   });
 
-  it('routes endTimeMs historical pagination through Cloudflare Worker without touching D1 48h buffer (Crypto & Forex)', async () => {
+  it('blocks unauthenticated historical proxy calls without touching D1 48h buffer (Strict BYO-Broker Mode)', async () => {
     const d1 = createInMemoryD1();
     const env: WorkerEnv = {
       DB: d1,
@@ -87,24 +89,6 @@ describe('Web Terminal Historical Pagination, IndexedDB Cache & Responsive Deskt
     const capturedUrls: string[] = [];
     const upstreamFetch = async (input: string): Promise<Response> => {
       capturedUrls.push(input);
-      if (input.includes('binance')) {
-        const endMs = Number(new URL(input).searchParams.get('endTime') || Date.now());
-        const rows = [
-          [endMs - 1_800_000, '47000', '47100', '46900', '47050', '12.5', endMs - 900_001],
-          [endMs - 900_000, '47050', '47200', '47000', '47180', '18.2', endMs - 1],
-        ];
-        return new Response(JSON.stringify(rows), { status: 200 });
-      }
-      if (input.includes('dukascopy')) {
-        const tsParam = Number(new URL(input).searchParams.get('timestamp') || Date.now());
-        // Wednesday timestamps so weekend filter keeps them
-        const wedMs = Date.UTC(2025, 5, 4, 10, 0, 0);
-        const rows = [
-          [wedMs - 3_600_000, 2320.1, 2325.4, 2318.2, 2324.8, 150],
-          [Math.min(wedMs, tsParam), 2324.8, 2328.0, 2323.0, 2326.5, 190],
-        ];
-        return new Response(`cb(${JSON.stringify(rows)})`, { status: 200 });
-      }
       return new Response('[]', { status: 200 });
     };
 
@@ -123,15 +107,14 @@ describe('Web Terminal Historical Pagination, IndexedDB Cache & Responsive Deskt
         ),
       targetEndMs,
     );
-    expect(btcHist.source).toBe('cloudflare_proxy');
-    expect(btcHist.candles).toHaveLength(2);
-    expect(capturedUrls[0]).toContain(`endTime=${targetEndMs}`);
+    expect(btcHist.candles).toHaveLength(0);
+    expect(capturedUrls).toHaveLength(0);
 
     // Verify 48h D1 hot buffer stayed completely untouched (0 rows written!)
     const rowCount = await d1.prepare('SELECT COUNT(*) AS cnt FROM ohlc_hot_buffer').first<{ cnt: number }>('cnt');
     expect(rowCount).toBe(0);
 
-    // Forex/Gold Dukascopy historical pagination
+    // Unauthenticated Forex/Gold pagination fails closed with 401 (zero Dukascopy scraping)
     const goldEntry = MOBILE_DEFAULT_SYMBOLS.find((s) => s.symbol === 'XAUUSD')!;
     const goldRes = await handleWorkerRequest(
       new Request(
@@ -140,13 +123,8 @@ describe('Web Terminal Historical Pagination, IndexedDB Cache & Responsive Deskt
       env,
       upstreamFetch,
     );
-    expect(goldRes.status).toBe(200);
-    expect(goldRes.headers.get('X-OHLC-Cache')).toBe('HISTORY_EDGE');
-    const goldJson = (await goldRes.json()) as { ok: boolean; window: string; candles: unknown[] };
-    expect(goldJson.ok).toBe(true);
-    expect(goldJson.window).toBe('history');
-    expect(goldJson.candles.length).toBeGreaterThanOrEqual(2);
-    expect(capturedUrls.some((u) => u.includes('dukascopy') && u.includes(`timestamp=${targetEndMs}`))).toBe(true);
+    expect(goldRes.status).toBe(401);
+    expect(capturedUrls).toHaveLength(0);
   });
 
   it('merges prepended older history with exact prependedCount and persists cleanly in web cache', async () => {
@@ -199,7 +177,9 @@ describe('Web Terminal Historical Pagination, IndexedDB Cache & Responsive Deskt
     expect(screen.queryByTestId('web-mobile-header')).not.toBeInTheDocument();
     unauthRender.unmount();
 
-    // Sign in with a valid unexpired JWT to unlock workspace
+    // Sign in with a valid unexpired JWT + connected broker to unlock workspace & live chart feed
+    const { setDesktopBrokerAuthSnapshot } = await import('../services/byoFeedPolicy');
+    setDesktopBrokerAuthSnapshot({ binance: true });
     const validPayload = btoa(JSON.stringify({ sub: 'u_mob', exp: Math.floor(Date.now() / 1000) + 3600 }));
     sharedCloudSyncClient.adoptSession(`eyJhbGciOiJIUzI1NiJ9.${validPayload}.sig`, {
       id: 'u_mob',
@@ -558,6 +538,8 @@ describe('Web Terminal Historical Pagination, IndexedDB Cache & Responsive Deskt
 
     const { MobileApp } = await import('../mobile/MobileApp');
     const { sharedCloudSyncClient } = await import('../services/cloudSyncClient');
+    const { setDesktopBrokerAuthSnapshot } = await import('../services/byoFeedPolicy');
+    setDesktopBrokerAuthSnapshot({ binance: true });
     const validPayload = btoa(JSON.stringify({ sub: 'u_drw', exp: Math.floor(Date.now() / 1000) + 3600 }));
     sharedCloudSyncClient.adoptSession(`eyJhbGciOiJIUzI1NiJ9.${validPayload}.sig`, {
       id: 'u_drw',

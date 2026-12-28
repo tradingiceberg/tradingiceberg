@@ -31,6 +31,11 @@ import type {
   OrderBookSnapshotDTO,
 } from './types';
 
+export interface CoinDcxUserCredentials {
+  apiKey: string;
+  apiSecret: string;
+}
+
 export interface CoinDcxRestAdapterOptions {
   apiBaseUrl?: string;
   publicBaseUrl?: string;
@@ -38,6 +43,8 @@ export interface CoinDcxRestAdapterOptions {
   fetchFn?: FeedFetchFn;
   maxSpotSymbols?: number;
   maxFuturesSymbols?: number;
+  /** Required BYO user-entered CoinDCX API key/secret getter (adapter fails closed when absent). */
+  getCredentials?: () => CoinDcxUserCredentials | null;
 }
 
 const DEFAULT_API_BASE_URL = 'https://api.coindcx.com';
@@ -372,6 +379,7 @@ export class CoinDcxRestAdapter implements MarketFeedAdapter {
   private readonly fetchFn: FeedFetchFn;
   private readonly maxSpotSymbols: number;
   private readonly maxFuturesSymbols: number;
+  private readonly getCredentials?: () => CoinDcxUserCredentials | null;
 
   private readonly pairLookup = new Map<string, string>();
   private readonly snapshotCounters = new Map<string, number>();
@@ -406,6 +414,7 @@ export class CoinDcxRestAdapter implements MarketFeedAdapter {
     this.fetchFn = options?.fetchFn ?? ((input, init) => fetch(input, init));
     this.maxSpotSymbols = Math.max(20, options?.maxSpotSymbols ?? 1_500);
     this.maxFuturesSymbols = Math.max(20, options?.maxFuturesSymbols ?? 600);
+    this.getCredentials = options?.getCredentials;
 
     for (const seed of CORE_COINDCX_SEEDS) {
       this.pairLookup.set(`COINDCX_SPOT:${seed.symbol}`, seed.spotPair);
@@ -530,7 +539,21 @@ export class CoinDcxRestAdapter implements MarketFeedAdapter {
     throw lastErr;
   }
 
+  public hasValidCredentials(): boolean {
+    const creds = this.getCredentials?.();
+    return Boolean(
+      creds &&
+        typeof creds.apiKey === 'string' &&
+        creds.apiKey.trim().length > 0 &&
+        typeof creds.apiSecret === 'string' &&
+        creds.apiSecret.trim().length > 0,
+    );
+  }
+
   public async fetchInstruments(): Promise<CatalogInstrument[]> {
+    if (!this.hasValidCredentials()) {
+      return [];
+    }
     const [spotRes, futRes] = await Promise.allSettled([
       this.fetchSpotInstruments(),
       this.fetchFuturesInstruments(),
@@ -711,6 +734,9 @@ export class CoinDcxRestAdapter implements MarketFeedAdapter {
   }
 
   public async fetchCandles(req: FeedCandleRequest): Promise<StoredCandle[]> {
+    if (!this.hasValidCredentials()) {
+      return [];
+    }
     const target = this.resolveRequestTarget(req.instrumentId, req.symbol);
     const maxPerRequest = target.productType === 'FUTURES' ? 15_000 : 1_000;
     const limit = Math.max(1, Math.min(maxPerRequest, Math.floor(req.limit ?? 500)));
@@ -992,6 +1018,9 @@ export class CoinDcxRestAdapter implements MarketFeedAdapter {
   }
 
   public async fetchRecentTrades(req: FeedTradesRequest): Promise<TimeSalesTick[]> {
+    if (!this.hasValidCredentials()) {
+      return [];
+    }
     const target = this.resolveRequestTarget(req.instrumentId, req.symbol);
     const limit = Math.max(1, Math.min(100, Math.floor(req.limit ?? 50)));
     const stats = target.productType === 'FUTURES' ? this.futuresStats : this.spotStats;
@@ -1081,6 +1110,35 @@ export class CoinDcxRestAdapter implements MarketFeedAdapter {
     const target = this.resolveRequestTarget(req.instrumentId, req.symbol);
     const requestedDepth = Math.max(5, Math.min(50, Math.floor(req.depth ?? 25)));
     const aggregationStep = req.aggregationStep && req.aggregationStep > 0 ? req.aggregationStep : 0;
+    if (!this.hasValidCredentials()) {
+      return {
+        instrumentId: target.instrumentId,
+        symbol: target.symbol,
+        provider: target.provider,
+        productType: target.productType,
+        tickSize: 0.01,
+        status: 'UNAVAILABLE',
+        statusReason: 'Connect your CoinDCX API key in Broker Hub to view CoinDCX order book.',
+        sequence: null,
+        exchangeTimestampMs: null,
+        updatedAtMs: Date.now(),
+        requestedDepth,
+        supportedMaxDepth: 50,
+        aggregationStep,
+        rawBidCount: 0,
+        rawAskCount: 0,
+        bestBid: null,
+        bestAsk: null,
+        spread: null,
+        spreadPct: null,
+        midpoint: null,
+        totalBidQty: 0,
+        totalAskQty: 0,
+        bids: [],
+        asks: [],
+        metrics: { snapshotCount: 0, updateCount: 0, gapResyncCount: 0, staleEventsCount: 0 },
+      };
+    }
     const stats = target.productType === 'FUTURES' ? this.futuresStats : this.spotStats;
 
     type RawBookPayload = {

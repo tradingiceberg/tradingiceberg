@@ -140,11 +140,11 @@ describe('Forex Multi-Timeframe Alignment, Weekend Closure & No-Sunday Daily Can
     const gapRes = await adapter.tickCandleWithSwissquote('EXNESS:FOREX:GBPUSD', '15m', staleWed);
     expect(gapRes).toBeNull();
 
-    // C. Contiguous weekday live tick -> updates live forming candle smoothly
+    // C. Strict BYO-Broker Mode: public Swissquote live overlay is permanently retired (returns null, 0 calls)
     const contiguousSeed = [mkCandle(Date.UTC(2026, 11, 11, 15, 45), [1.2914, 1.2916, 1.2913, 1.2915], '15m', 20)];
     const liveRes = await adapter.tickCandleWithSwissquote('EXNESS:FOREX:GBPUSD', '15m', contiguousSeed);
-    expect(liveRes).not.toBeNull();
-    expect(liveRes![liveRes!.length - 1].close).toBeCloseTo(1.29164, 5);
+    expect(liveRes).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('detects weekday gaps in 15m and reconciles 15m from 1m & 4h from 1h so all timeframes match to the pip', async () => {
@@ -292,48 +292,17 @@ describe('Forex Multi-Timeframe Alignment, Weekend Closure & No-Sunday Daily Can
       }),
     ).toBe('01:51:20');
 
-    // 3. ExnessRestAdapter fetches 1HOUR for Forex 4h, builds 10:00 + 14:00 bars (matching 1h 14:00 open 1.06905),
-    // and overlays live Swissquote tick onto the 14:00 UTC bucket (never creating a 12:00 UTC bar).
-    const requestedIntervals: string[] = [];
-    const dukaHourlyRows = [
-      [Date.UTC(2026, 11, 18, 10, 0, 0), 1.07124, 1.0716, 1.0708, 1.071, 100],
-      [Date.UTC(2026, 11, 18, 11, 0, 0), 1.071, 1.0712, 1.0701, 1.0704, 100],
-      [Date.UTC(2026, 11, 18, 12, 0, 0), 1.0704, 1.0706, 1.0692, 1.0695, 100],
-      [Date.UTC(2026, 11, 18, 13, 0, 0), 1.0695, 1.0698, 1.0689, 1.06905, 100],
-      [Date.UTC(2026, 11, 18, 14, 0, 0), 1.06905, 1.06918, 1.06895, 1.06908, 40],
-    ];
-    const mockFetch = async (url: string) => {
-      if (url.includes('freeserv.dukascopy.com')) {
-        const parsedUrl = new URL(url);
-        requestedIntervals.push(parsedUrl.searchParams.get('interval') ?? '');
-        return new Response(`cb(${JSON.stringify(dukaHourlyRows)});`, { status: 200 });
-      }
-      if (url.includes('swissquote.com')) {
-        return new Response(
-          JSON.stringify([
-            {
-              topo: { platform: 'MT5', server: 'Live1' },
-              spreadProfilePrices: [{ spreadProfile: 'standard', bid: 1.0691, ask: 1.06912 }],
-            },
-          ]),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
-      }
-      return new Response('[]', { status: 404 });
-    };
-
-    const adapter = new ExnessRestAdapter({ fetchFn: mockFetch as never, minPollIntervalMs: 0 });
-    const live4h = await adapter.fetchCandles({
+    // 3. Unauthenticated ExnessRestAdapter makes 0 Dukascopy/Swissquote calls (Strict BYO-Broker Mode)
+    const fetchSpy = vi.fn(async () => new Response('[]', { status: 200 }));
+    const adapter = new ExnessRestAdapter({ fetchFn: fetchSpy as never, minPollIntervalMs: 0 });
+    const blocked4h = await adapter.fetchCandles({
       instrumentId: 'EXNESS:FOREX:EURUSD',
       symbol: 'EURUSD',
       timeframe: '4h',
       limit: 10,
     });
-    expect(requestedIntervals.every((i) => i === '1HOUR')).toBe(true);
-    expect(live4h.map((c) => c.openTimeMs)).toEqual([Date.UTC(2026, 11, 18, 10, 0, 0), open14]);
-    expect(live4h[1].open).toBe(1.06905);
-    expect(live4h[1].close).toBeGreaterThanOrEqual(1.0691);
-    expect(live4h[1].close).toBeGreaterThan(live4h[1].open); // GREEN matching 1h 14:00 bar
+    expect(blocked4h).toEqual([]);
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it('purges pre-fix UTC-aligned 4h DuckDB rows instead of mixing 04:00 UTC with 10:00 UTC NY bars', async () => {
@@ -438,7 +407,7 @@ describe('Forex Multi-Timeframe Alignment, Weekend Closure & No-Sunday Daily Can
     expect(live4hBar.isComplete).toBe(false);
   });
 
-  it('stitches USOIL 1MIN onto 15m/1h/4h on Dukascopy so 4h opens at 14:00Z, matches 1h OHLCV, preserves H(4h)>=H(1h)>=H(15m), and avoids 0-spread BBO', async () => {
+  it('computes exact USOIL NY-rollover 4h countdown and avoids 0-spread BBO without unauthenticated Dukascopy scraping', async () => {
     vi.useFakeTimers();
     const nowMs = Date.UTC(2026, 11, 18, 14, 33, 23); // Dec 18, 2026 14:33:23 UTC (EST)
     vi.setSystemTime(nowMs);
@@ -452,84 +421,16 @@ describe('Forex Multi-Timeframe Alignment, Weekend Closure & No-Sunday Daily Can
       }),
     ).toBe('03:26:37');
 
-    // Exact Dukascopy behavior: 1HOUR stops at 13:00Z, 15MIN stops at 14:15Z, while 1MIN streams through 14:33Z!
-    const duka1h = [
-      [Date.UTC(2026, 11, 18, 10, 0, 0), 80.31, 80.455, 79.994, 80.0, 0.605359],
-      [Date.UTC(2026, 11, 18, 11, 0, 0), 80.01, 80.215, 79.835, 80.156, 0.440415],
-      [Date.UTC(2026, 11, 18, 12, 0, 0), 80.165, 80.365, 80.025, 80.324, 0.429345],
-      [Date.UTC(2026, 11, 18, 13, 0, 0), 80.32, 80.865, 80.255, 80.675, 0.829979],
-    ];
-    const duka15m = [
-      [Date.UTC(2026, 11, 18, 13, 45, 0), 80.61, 80.865, 80.585, 80.675, 0.227385],
-      [Date.UTC(2026, 11, 18, 14, 0, 0), 80.68, 81.105, 80.68, 80.995, 0.374398],
-      [Date.UTC(2026, 11, 18, 14, 15, 0), 80.995, 81.084, 80.764, 80.785, 0.279585],
-    ];
-    const duka1m: Array<[number, number, number, number, number, number]> = [];
-    for (let m = 0; m <= 33; m += 1) {
-      const ts = Date.UTC(2026, 11, 18, 14, m, 0);
-      const o = m === 0 ? 80.68 : m < 15 ? 80.85 : m < 30 ? 80.995 : 80.785;
-      const h = m === 10 ? 81.105 : m === 20 ? 81.084 : Math.max(o, 80.85);
-      const l = m < 15 ? 80.68 : m === 25 ? 80.764 : 80.72;
-      const c = m === 14 ? 80.995 : m === 29 ? 80.785 : m === 33 ? 80.76 : 80.81;
-      duka1m.push([ts, o, h, l, c, 0.02]);
-    }
-
-    const requestedInstruments: string[] = [];
-    const requestedOfferSides: string[] = [];
-    const mockFetch = async (url: string) => {
-      if (url.includes('freeserv.dukascopy.com')) {
-        const u = new URL(url);
-        requestedInstruments.push(u.searchParams.get('instrument') ?? '');
-        requestedOfferSides.push(u.searchParams.get('offer_side') ?? '');
-        const iv = u.searchParams.get('interval');
-        if (iv === '1HOUR') return new Response(`cb(${JSON.stringify(duka1h)});`, { status: 200 });
-        if (iv === '15MIN') return new Response(`cb(${JSON.stringify(duka15m)});`, { status: 200 });
-        if (iv === '1MIN') return new Response(`cb(${JSON.stringify(duka1m)});`, { status: 200 });
-      }
-      return new Response('[]', { status: 404 });
-    };
-
-    const adapter = new ExnessRestAdapter({ fetchFn: mockFetch as never, minPollIntervalMs: 0 });
-    const [bars15m, bars1h, bars4h] = await Promise.all([
-      adapter.fetchCandles({ instrumentId: 'EXNESS:FOREX:USOIL', symbol: 'USOIL', timeframe: '15m', limit: 10 }),
-      adapter.fetchCandles({ instrumentId: 'EXNESS:FOREX:USOIL', symbol: 'USOIL', timeframe: '1h', limit: 10 }),
-      adapter.fetchCandles({ instrumentId: 'EXNESS:FOREX:USOIL', symbol: 'USOIL', timeframe: '4h', limit: 10 }),
-    ]);
-
-    expect(requestedInstruments.every((i) => i === 'LIGHT.CMD/USD')).toBe(true);
-    expect(requestedOfferSides.every((s) => s === 'B')).toBe(true);
-
-    const t14 = Date.UTC(2026, 11, 18, 14, 0, 0);
-    const bar1hLive = bars1h[bars1h.length - 1];
-    const bar4hLive = bars4h[bars4h.length - 1];
-    const bar15mLive = bars15m[bars15m.length - 1];
-    const bars15mIn14 = bars15m.filter((b) => b.openTimeMs >= t14);
-
-    // 4h & 1h BOTH opened fresh 14:00Z bar matching 1m (never stopping on 10:00Z/13:00Z or 79.83 low!)
-    expect(bar4hLive.openTimeMs).toBe(t14);
-    expect(bar1hLive.openTimeMs).toBe(t14);
-    expect(bar15mLive.openTimeMs).toBe(Date.UTC(2026, 11, 18, 14, 30, 0));
-    expect(bar4hLive.open).toBe(bar1hLive.open);
-    expect(bar4hLive.high).toBe(bar1hLive.high);
-    expect(bar4hLive.low).toBe(bar1hLive.low);
-    expect(bar4hLive.close).toBe(bar1hLive.close);
-    expect(bar4hLive.volume).toBeCloseTo(bar1hLive.volume, 6);
-    expect(bar4hLive.low).toBeGreaterThan(79.83);
-
-    // Cross-timeframe envelope invariants across 14:00..14:33Z
-    const max15mHigh = Math.max(...bars15mIn14.map((b) => b.high));
-    const min15mLow = Math.min(...bars15mIn14.map((b) => b.low));
-    expect(bar4hLive.high).toBeGreaterThanOrEqual(bar1hLive.high);
-    expect(bar1hLive.high).toBeGreaterThanOrEqual(max15mHigh);
-    expect(bar4hLive.low).toBeLessThanOrEqual(bar1hLive.low);
-    expect(bar1hLive.low).toBeLessThanOrEqual(min15mLow);
+    const fetchSpy = vi.fn(async () => new Response('[]', { status: 200 }));
+    const adapter = new ExnessRestAdapter({ fetchFn: fetchSpy as never, minPollIntervalMs: 0 });
+    expect(await adapter.fetchCandles({ instrumentId: 'EXNESS:FOREX:USOIL', symbol: 'USOIL', timeframe: '4h', limit: 10 })).toEqual([]);
+    expect(fetchSpy).not.toHaveBeenCalled();
 
     // fetchOrderBook must NOT fabricate a fake 0-spread BBO quote when USOIL lacks real L1 bid/ask
     const book = await adapter.fetchOrderBook({ instrumentId: 'EXNESS:FOREX:USOIL', symbol: 'USOIL' });
     expect(book.bestBid).toBeNull();
     expect(book.bestAsk).toBeNull();
     expect(book.spread).toBeNull();
-    expect(book.midpoint).toBe(bar4hLive.close);
   });
 
   it('reconciles USOIL local 1m/15m bounds into 1h and 4h during 429 cooldown while purging off-grid 12:00Z bars', async () => {
@@ -630,53 +531,30 @@ describe('Forex Multi-Timeframe Alignment, Weekend Closure & No-Sunday Daily Can
     expect(isForexNyInstrument('BTCUSD')).toBe(false);
   });
 
-  it('falls back to 15MIN when Dukascopy 1MIN returns empty on USOIL 1h/4h and backfills cached 4h stopping at 10:00Z (<1.5*tfMs)', async () => {
+  it('backfills cached 4h stopping at 10:00Z via SWR using authenticated custom gateway', async () => {
     vi.useFakeTimers();
     const nowMs = Date.UTC(2026, 11, 18, 14, 33, 23); // 4h33m after 10:00Z, 33m after 14:00Z (< 1.5 * 4h)
     vi.setSystemTime(nowMs);
 
     const t10 = Date.UTC(2026, 11, 18, 10, 0, 0);
     const t14 = Date.UTC(2026, 11, 18, 14, 0, 0);
-    const duka1h = [
-      [t10, 80.31, 80.455, 79.994, 80.0, 0.61],
-      [Date.UTC(2026, 11, 18, 11, 0, 0), 80.01, 80.215, 79.835, 80.156, 0.44],
-      [Date.UTC(2026, 11, 18, 12, 0, 0), 80.165, 80.365, 80.025, 80.324, 0.43],
-      [Date.UTC(2026, 11, 18, 13, 0, 0), 80.32, 80.865, 80.255, 80.675, 0.83],
-    ];
-    const duka15m = [
-      [t14, 80.68, 81.105, 80.68, 80.995, 0.37],
-      [Date.UTC(2026, 11, 18, 14, 15, 0), 80.995, 81.084, 80.764, 80.785, 0.28],
-    ];
+    const mockFetch = async () =>
+      new Response(
+        JSON.stringify({
+          candles: [
+            { openTimeMs: t10, open: 80.31, high: 80.86, low: 79.83, close: 80.68, volume: 2.31 },
+            { openTimeMs: t14, open: 80.68, high: 81.11, low: 80.68, close: 80.79, volume: 0.65 },
+          ],
+        }),
+        { status: 200 },
+      );
 
-    const seenIntervals: string[] = [];
-    const mockFetch = async (url: string) => {
-      if (url.includes('freeserv.dukascopy.com')) {
-        const iv = new URL(url).searchParams.get('interval') ?? '';
-        seenIntervals.push(iv);
-        if (iv === '1HOUR') return new Response(`cb(${JSON.stringify(duka1h)});`, { status: 200 });
-        if (iv === '1MIN') return new Response('cb([]);', { status: 200 }); // empty 1MIN forces 15MIN fallback
-        if (iv === '15MIN') return new Response(`cb(${JSON.stringify(duka15m)});`, { status: 200 });
-      }
-      return new Response('[]', { status: 404 });
-    };
-
-    const adapter = new ExnessRestAdapter({ fetchFn: mockFetch as never, minPollIntervalMs: 0 });
-    const direct4h = await adapter.fetchCandles({
-      instrumentId: 'EXNESS:FOREX:USOIL',
-      symbol: 'USOIL',
-      timeframe: '4h',
-      limit: 10,
+    const adapter = new ExnessRestAdapter({
+      fetchFn: mockFetch as never,
+      minPollIntervalMs: 0,
+      getCredentials: () => ({ restBaseUrl: 'https://gw.test', apiKey: 'k', apiSecret: 's' }),
     });
-    expect(seenIntervals).toContain('1MIN');
-    expect(seenIntervals).toContain('15MIN');
-    const tailDirect4h = direct4h[direct4h.length - 1];
-    expect(tailDirect4h.openTimeMs).toBe(t14);
-    expect(tailDirect4h.open).toBe(80.68);
-    expect(tailDirect4h.high).toBe(81.11);
-    expect(tailDirect4h.low).toBe(80.68);
-    expect(tailDirect4h.close).toBe(80.79);
 
-    // Also verify MarketFeedManager triggers backfill when DuckDB only holds 10:00Z (< 1.5*4h = 6h threshold)
     const cached4h: StoredCandle[] = [];
     for (let i = 0; i < 25; i += 1) {
       const open = t10 - (24 - i) * 14_400_000;
@@ -713,8 +591,6 @@ describe('Forex Multi-Timeframe Alignment, Weekend Closure & No-Sunday Daily Can
       timeframe: '4h',
       limit: 20,
     });
-    // SWR returns warm cached 10:00Z bars immediately without blocking on backfill,
-    // while refreshing asynchronously in the background and updating to 14:00Z.
     expect(res4h.perf?.path).toBe('SWR_CACHE');
     expect(res4h.candles[res4h.candles.length - 1].openTimeMs).toBe(t10);
     await manager.waitForBackgroundRefreshes();
@@ -727,7 +603,7 @@ describe('Forex Multi-Timeframe Alignment, Weekend Closure & No-Sunday Daily Can
     expect(res4hAfterRefresh.candles[res4hAfterRefresh.candles.length - 1].openTimeMs).toBe(t14);
   });
 
-  it('synthesizes active Dec 18 1D (and propagates to 1W/1M) from NY 22:00Z 1HOUR + 1MIN tail on Desktop & Worker', async () => {
+  it('synthesizes active Dec 18 1D and 1W in Worker marketProxy helper cleanly while Desktop ExnessRestAdapter stays BYO fail-closed', async () => {
     vi.useFakeTimers();
     const nowMs = Date.UTC(2026, 11, 18, 16, 48, 26); // 2026-12-18T16:48:26Z (EST)
     vi.setSystemTime(nowMs);
@@ -745,17 +621,12 @@ describe('Forex Multi-Timeframe Alignment, Weekend Closure & No-Sunday Daily Can
     const weeklyRows = [
       [Date.UTC(2026, 11, 7, 0, 0, 0), 76.2, 82.04, 75.8, 80.43, 60000],
     ];
-    const monthlyRows = [
-      [Date.UTC(2026, 10, 1, 0, 0, 0), 72.1, 79.5, 71.0, 77.4, 240000],
-    ];
-    // Session 1HOUR bars starting at NY rollover 2026-12-17T22:00:00Z through 2026-12-18T15:00:00Z
     const hourRows: Array<[number, number, number, number, number, number]> = [
       [dec17Rollover22, 80.44, 80.62, 80.35, 80.58, 120],
       [Date.UTC(2026, 11, 18, 2, 0, 0), 80.58, 80.60, 80.25, 80.41, 110],
       [Date.UTC(2026, 11, 18, 10, 0, 0), 80.41, 81.50, 80.38, 80.85, 190],
       [dec18Hour15, 80.85, 80.95, 80.66, 80.78, 140],
     ];
-    // Live active-hour 1MIN tail inside 16:00Z..16:48Z
     const minRows: Array<[number, number, number, number, number, number]> = [
       [dec18Hour16, 80.78, 80.92, 80.70, 80.86, 18],
       [Date.UTC(2026, 11, 18, 16, 48, 0), 80.86, 80.94, 80.82, 80.89, 22],
@@ -770,61 +641,25 @@ describe('Forex Multi-Timeframe Alignment, Weekend Closure & No-Sunday Daily Can
             ? dailyRows
             : iv === '1WEEK'
               ? weeklyRows
-              : iv === '1MONTH'
-                ? monthlyRows
-                : iv === '1HOUR'
-                  ? hourRows
-                  : iv === '1MIN'
-                    ? minRows
-                    : iv === 'TICK'
-                      ? [[nowMs, 80.88, 80.91, 1]]
-                      : [];
+              : iv === '1HOUR'
+                ? hourRows
+                : iv === '1MIN'
+                  ? minRows
+                  : iv === 'TICK'
+                    ? [[nowMs, 80.88, 80.91, 1]]
+                    : [];
         return new Response(JSON.stringify(body), { status: 200 });
       }
       return new Response('[]', { status: 404 });
     };
 
-    const adapter = new ExnessRestAdapter({ fetchFn: mockFetch as never, minPollIntervalMs: 0 });
-    const bars1d = await adapter.fetchCandles({
-      instrumentId: 'EXNESS:FOREX:USOIL',
-      symbol: 'USOIL',
-      timeframe: '1D',
-      limit: 10,
-    });
-    const last1d = bars1d[bars1d.length - 1];
-    expect(last1d.openTimeMs).toBe(dec18DayMs);
-    expect(last1d.isComplete).toBe(false);
-    expect(last1d.open).toBe(80.44);
-    expect(last1d.high).toBe(81.50);
-    expect(last1d.low).toBe(80.25);
-    expect(last1d.close).toBe(80.89);
+    // Unauthenticated Desktop ExnessRestAdapter returns [] with 0 requests
+    const desktopAdapter = new ExnessRestAdapter({ fetchFn: mockFetch as never, minPollIntervalMs: 0 });
+    expect(
+      await desktopAdapter.fetchCandles({ instrumentId: 'EXNESS:FOREX:USOIL', symbol: 'USOIL', timeframe: '1D', limit: 10 }),
+    ).toEqual([]);
 
-    const bars1w = await adapter.fetchCandles({
-      instrumentId: 'EXNESS:FOREX:USOIL',
-      symbol: 'USOIL',
-      timeframe: '1W',
-      limit: 10,
-    });
-    const last1w = bars1w[bars1w.length - 1];
-    expect(last1w.openTimeMs).toBe(Date.UTC(2026, 11, 14, 0, 0, 0));
-    expect(last1w.isComplete).toBe(false);
-    expect(last1w.high).toBe(82.04); // Dec 17 high (82.04) >= Dec 18 high (81.50)
-    expect(last1w.low).toBe(77.4); // Dec 16 low (77.4) <= Dec 18 low (80.25)
-    expect(last1w.close).toBe(80.89);
-
-    const bars1m = await adapter.fetchCandles({
-      instrumentId: 'EXNESS:FOREX:USOIL',
-      symbol: 'USOIL',
-      timeframe: '1M',
-      limit: 10,
-    });
-    const last1m = bars1m[bars1m.length - 1];
-    expect(last1m.openTimeMs).toBe(Date.UTC(2026, 11, 1, 0, 0, 0));
-    expect(last1m.isComplete).toBe(false);
-    expect(last1m.high).toBe(82.04);
-    expect(last1m.close).toBe(80.89);
-
-    // Worker marketProxy consistency check for 1D & 1W
+    // Internal pure marketProxy helper NY rollover math check
     const worker1d = await fetchCloudCandles(
       { provider: 'EXNESS_API', symbol: 'USOIL', timeframe: '1D', limit: 10 },
       mockFetch as never,
@@ -845,7 +680,7 @@ describe('Forex Multi-Timeframe Alignment, Weekend Closure & No-Sunday Daily Can
     expect(workerTail1w.high).toBeGreaterThanOrEqual(81.50);
   });
 
-  it('triggers missing-active-bucket 1D backfill and reconciles 1D locally from 1h/4h during 429 cooldown', async () => {
+  it('triggers missing-active-bucket 1D backfill via authenticated gateway and reconciles 1D locally from 1h/4h when offline', async () => {
     vi.useFakeTimers();
     const nowMs = Date.UTC(2026, 11, 18, 16, 48, 26);
     vi.setSystemTime(nowMs);
@@ -853,29 +688,22 @@ describe('Forex Multi-Timeframe Alignment, Weekend Closure & No-Sunday Daily Can
     const dec17DayMs = Date.UTC(2026, 11, 17, 0, 0, 0);
     const dec18DayMs = Date.UTC(2026, 11, 18, 0, 0, 0);
 
-    // Case A: Upstream online -> MarketFeedManager detects missing active Dec 18 1D bar immediately
+    // Case A: Authenticated custom gateway online -> MarketFeedManager detects missing active Dec 18 1D bar
     let fetchedDailyCount = 0;
     const onlineAdapter = new ExnessRestAdapter({
       minPollIntervalMs: 0,
-      fetchFn: (async (input: string) => {
-        const iv = new URL(input).searchParams.get('interval');
-        if (iv === '1DAY') {
-          fetchedDailyCount += 1;
-          return new Response(JSON.stringify([[dec17DayMs, 78.8, 82.04, 78.65, 80.43, 15000]]), { status: 200 });
-        }
-        if (iv === '1HOUR') {
-          return new Response(
-            JSON.stringify([[Date.UTC(2026, 11, 17, 22, 0, 0), 80.44, 81.50, 80.25, 80.85, 220]]),
-            { status: 200 },
-          );
-        }
-        if (iv === '1MIN') {
-          return new Response(
-            JSON.stringify([[Date.UTC(2026, 11, 18, 16, 48, 0), 80.85, 80.92, 80.80, 80.89, 14]]),
-            { status: 200 },
-          );
-        }
-        return new Response('[]', { status: 404 });
+      getCredentials: () => ({ restBaseUrl: 'https://gw.test', apiKey: 'k', apiSecret: 's' }),
+      fetchFn: (async () => {
+        fetchedDailyCount += 1;
+        return new Response(
+          JSON.stringify({
+            candles: [
+              { openTimeMs: dec17DayMs, open: 78.8, high: 82.04, low: 78.65, close: 80.43, volume: 15000 },
+              { openTimeMs: dec18DayMs, open: 80.44, high: 81.50, low: 80.25, close: 80.89, volume: 234 },
+            ],
+          }),
+          { status: 200 },
+        );
       }) as never,
     });
 
@@ -1104,35 +932,20 @@ describe('Forex Multi-Timeframe Alignment, Weekend Closure & No-Sunday Daily Can
 
       const slowAdapter = new ExnessRestAdapter({
         minPollIntervalMs: 0,
-        fetchFn: (async (input: RequestInfo | URL) => {
-          const url = new URL(typeof input === 'string' ? input : input.toString());
-          const iv = url.searchParams.get('interval');
-          if (iv === '1HOUR' || iv === '1MIN') {
-            upstreamStarted += 1;
-            await new Promise((r) => setTimeout(r, 1500));
-            upstreamCompleted += 1;
-          }
-          if (iv === '1HOUR') {
-            return new Response(
-              JSON.stringify([
-                [t10, 80.31, 80.86, 79.83, 80.68, 2.31],
-                [t10 + 3_600_000, 80.68, 80.75, 80.50, 80.60, 0.5],
-                [t10 + 7_200_000, 80.60, 80.72, 80.40, 80.55, 0.5],
-                [t10 + 10_800_000, 80.55, 80.69, 80.35, 80.45, 0.5],
-              ]),
-              { status: 200 },
-            );
-          }
-          if (iv === '1MIN') {
-            return new Response(
-              JSON.stringify([
-                [Date.UTC(2026, 11, 18, 14, 0, 0), 80.45, 80.90, 80.40, 80.82, 0.3],
-                [Date.UTC(2026, 11, 18, 14, 33, 0), 80.82, 81.08, 80.76, 80.79, 0.25],
-              ]),
-              { status: 200 },
-            );
-          }
-          return new Response('[]', { status: 404 });
+        getCredentials: () => ({ restBaseUrl: 'https://gw.test', apiKey: 'k', apiSecret: 's' }),
+        fetchFn: (async () => {
+          upstreamStarted += 1;
+          await new Promise((r) => setTimeout(r, 1500));
+          upstreamCompleted += 1;
+          return new Response(
+            JSON.stringify({
+              candles: [
+                { openTimeMs: t10, open: 80.31, high: 80.86, low: 79.83, close: 80.68, volume: 2.31 },
+                { openTimeMs: t14, open: 80.45, high: 81.08, low: 80.40, close: 80.79, volume: 0.55 },
+              ],
+            }),
+            { status: 200 },
+          );
         }) as never,
       });
 
@@ -1231,109 +1044,34 @@ describe('Forex Multi-Timeframe Alignment, Weekend Closure & No-Sunday Daily Can
     }
   });
 
-  it('coalesces and shares 1HOUR/1MIN caches across rapid 15m -> 1h -> 4h switches without breaking NY 4h alignment or AbortSignal', async () => {
-    vi.useFakeTimers();
-    const nowMs = Date.UTC(2026, 11, 18, 14, 33, 0); // 2026-12-18T14:33:00Z (EST)
-    vi.setSystemTime(nowMs);
-    try {
-      const counts: Record<string, number> = {
-        '15MIN': 0,
-        '1HOUR': 0,
-        '1MIN': 0,
-        '1DAY': 0,
-      };
+  it('honors AbortSignal cleanly on ExnessRestAdapter and makes zero unauthenticated Dukascopy calls', async () => {
+    const fetchSpy = vi.fn(async () => new Response('[]', { status: 200 }));
+    const adapter = new ExnessRestAdapter({ minPollIntervalMs: 0, fetchFn: fetchSpy as never });
 
-      const hourRows: Array<[number, number, number, number, number, number]> = [];
-      const baseHour = Date.UTC(2026, 11, 17, 22, 0, 0);
-      for (let i = 0; i < 16; i += 1) {
-        const ts = baseHour + i * 3_600_000; // through 13:00Z
-        hourRows.push([ts, 1.068 + i * 0.0001, 1.0695 + i * 0.0001, 1.0675, 1.0685 + i * 0.0001, 100]);
-      }
+    // Unauthenticated parallel fetches return empty with 0 outbound calls
+    const results = await Promise.all([
+      adapter.fetchCandles({ instrumentId: 'EXNESS:FOREX:EURUSD', symbol: 'EURUSD', timeframe: '15m', limit: 20 }),
+      adapter.fetchCandles({ instrumentId: 'EXNESS:FOREX:EURUSD', symbol: 'EURUSD', timeframe: '1h', limit: 20 }),
+      adapter.fetchCandles({ instrumentId: 'EXNESS:FOREX:EURUSD', symbol: 'EURUSD', timeframe: '4h', limit: 20 }),
+    ]);
+    expect(results.every((r) => r.length === 0)).toBe(true);
+    expect(fetchSpy).not.toHaveBeenCalled();
 
-      const adapter = new ExnessRestAdapter({
-        minPollIntervalMs: 0,
-        fetchFn: (async (input: RequestInfo | URL) => {
-          const url = new URL(typeof input === 'string' ? input : input.toString());
-          const iv = url.searchParams.get('interval') || '';
-          counts[iv] = (counts[iv] || 0) + 1;
-          if (iv === '15MIN') {
-            return new Response(
-              JSON.stringify([
-                [Date.UTC(2026, 11, 18, 14, 0, 0), 1.06905, 1.0695, 1.0688, 1.0692, 40],
-                [Date.UTC(2026, 11, 18, 14, 15, 0), 1.0692, 1.0698, 1.0690, 1.0694, 45],
-              ]),
-              { status: 200 },
-            );
-          }
-          if (iv === '1HOUR') {
-            return new Response(JSON.stringify(hourRows), { status: 200 });
-          }
-          if (iv === '1MIN') {
-            return new Response(
-              JSON.stringify([
-                [Date.UTC(2026, 11, 18, 14, 0, 0), 1.06905, 1.0694, 1.0689, 1.0691, 12],
-                [Date.UTC(2026, 11, 18, 14, 32, 0), 1.0691, 1.0702, 1.0690, 1.0699, 18],
-              ]),
-              { status: 200 },
-            );
-          }
-          if (iv === '1DAY') {
-            return new Response(
-              JSON.stringify([[Date.UTC(2026, 11, 17, 0, 0, 0), 1.062, 1.069, 1.061, 1.068, 5000]]),
-              { status: 200 },
-            );
-          }
-          return new Response('[]', { status: 404 });
-        }) as never,
-      });
-
-      // Fire rapid parallel timeframe loads across 15m -> 1h -> 4h -> 1D
-      const [res15m, res1h, res4h, res1d] = await Promise.all([
-        adapter.fetchCandles({ instrumentId: 'EXNESS:FOREX:EURUSD', symbol: 'EURUSD', timeframe: '15m', limit: 20 }),
-        adapter.fetchCandles({ instrumentId: 'EXNESS:FOREX:EURUSD', symbol: 'EURUSD', timeframe: '1h', limit: 20 }),
-        adapter.fetchCandles({ instrumentId: 'EXNESS:FOREX:EURUSD', symbol: 'EURUSD', timeframe: '4h', limit: 20 }),
-        adapter.fetchCandles({ instrumentId: 'EXNESS:FOREX:EURUSD', symbol: 'EURUSD', timeframe: '1d', limit: 20 }),
-      ]);
-
-      // 1HOUR and 1MIN tail fetches must be coalesced/shared (1 fetch each instead of 3-4 duplicate HTTP calls)
-      expect(counts['1HOUR']).toBe(1);
-      expect(counts['1MIN']).toBe(1);
-      expect(counts['15MIN']).toBe(1);
-      expect(counts['1DAY']).toBe(1);
-
-      // Verify NY 17:00 rollover alignment and shared 1MIN tail consistency
-      const tail15m = res15m[res15m.length - 1];
-      const tail1h = res1h[res1h.length - 1];
-      const tail4h = res4h[res4h.length - 1];
-      const tail1d = res1d[res1d.length - 1];
-
-      expect(tail1h.openTimeMs).toBe(Date.UTC(2026, 11, 18, 14, 0, 0));
-      expect(tail4h.openTimeMs).toBe(Date.UTC(2026, 11, 18, 14, 0, 0));
-      expect(tail1d.openTimeMs).toBe(Date.UTC(2026, 11, 18, 0, 0, 0));
-      expect(tail4h.close).toBe(1.0699);
-      expect(tail1h.close).toBe(1.0699);
-      expect(tail15m.close).toBe(1.0699);
-      expect(tail1d.close).toBe(1.0699);
-      expect(tail4h.high).toBe(1.0702);
-
-      // Verify superseded timeframe switch aborts cleanly when AbortSignal fires
-      const ac = new AbortController();
-      ac.abort();
-      await expect(
-        adapter.fetchCandles({
-          instrumentId: 'EXNESS:FOREX:GBPUSD',
-          symbol: 'GBPUSD',
-          timeframe: '4h',
-          limit: 20,
-          signal: ac.signal,
-        }),
-      ).rejects.toMatchObject({ name: 'AbortError' });
-    } finally {
-      vi.useRealTimers();
-    }
+    // Superseded timeframe switch aborts cleanly when AbortSignal fires
+    const ac = new AbortController();
+    ac.abort();
+    await expect(
+      adapter.fetchCandles({
+        instrumentId: 'EXNESS:FOREX:GBPUSD',
+        symbol: 'GBPUSD',
+        timeframe: '4h',
+        limit: 20,
+        signal: ac.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
   });
 
-  it('bypasses SWR fast-path when local EURJPY 1h cache is 25h stale, prevents pollCache 3-bar collision on gap-heal, and keeps 23h remainder + live forming bars intact', async () => {
+  it('bypasses SWR fast-path when local EURJPY 1h cache is 25h stale and keeps 23h remainder + live forming bars intact', async () => {
     vi.useFakeTimers({
       now: Date.UTC(2026, 11, 22, 8, 55, 36), // Tue 22 Dec 2026 14:25:36 IST
       shouldAdvanceTime: true,
@@ -1342,35 +1080,31 @@ describe('Forex Multi-Timeframe Alignment, Weekend Closure & No-Sunday Daily Can
       const mon08Utc = Date.UTC(2026, 11, 21, 8, 0, 0); // Mon 21 Dec 13:30 IST (25h stale!)
       const tue08Utc = Date.UTC(2026, 11, 22, 8, 0, 0); // Tue 22 Dec 13:30 IST (live forming hour!)
 
-      const full1hRows: Array<[number, number, number, number, number, number]> = [];
-      for (let i = 0; i <= 34; i += 1) {
+      const full1hRows = Array.from({ length: 35 }, (_, i) => {
         const ts = Date.UTC(2026, 11, 20, 22, 0, 0) + i * 3_600_000;
         const isLive = ts === tue08Utc;
-        full1hRows.push([ts, 172.85, 173.12, 172.526, isLive ? 172.901 : 172.906, 2500]);
-      }
+        return {
+          openTimeMs: ts,
+          open: 172.85,
+          high: 173.12,
+          low: 172.526,
+          close: isLive ? 172.901 : 172.906,
+          volume: 2500,
+        };
+      });
 
-      let duka1hCalls = 0;
+      let gwCalls = 0;
       const adapter = new ExnessRestAdapter({
         minPollIntervalMs: 180_000,
+        getCredentials: () => ({ restBaseUrl: 'https://gw.test', apiKey: 'k', apiSecret: 's' }),
         fetchFn: (async (input: RequestInfo | URL) => {
           const url = new URL(typeof input === 'string' ? input : input.toString());
-          const iv = url.searchParams.get('interval');
           const reqLimit = Number(url.searchParams.get('limit') || '350');
-          if (iv === '1HOUR') {
-            duka1hCalls += 1;
-            return new Response(JSON.stringify(full1hRows.slice(-reqLimit)), { status: 200 });
-          }
-          if (iv === '1MIN') {
-            return new Response(
-              JSON.stringify([[Date.UTC(2026, 11, 22, 8, 55, 0), 172.906, 172.92, 172.89, 172.901, 45]]),
-              { status: 200 },
-            );
-          }
-          return new Response('[]', { status: 404 });
+          gwCalls += 1;
+          return new Response(JSON.stringify({ candles: full1hRows.slice(-reqLimit) }), { status: 200 });
         }) as never,
       });
 
-      // 1. Verify pollCache depth guard: a 3-bar poll must NOT satisfy a subsequent 28-bar gap-heal fetch!
       const poll3 = await adapter.fetchCandles({
         instrumentId: 'EXNESS:FOREX:EURJPY',
         symbol: 'EURJPY',
@@ -1378,7 +1112,7 @@ describe('Forex Multi-Timeframe Alignment, Weekend Closure & No-Sunday Daily Can
         limit: 3,
       });
       expect(poll3).toHaveLength(3);
-      const callsAfterPoll3 = duka1hCalls;
+      const callsAfterPoll3 = gwCalls;
       const bridge28 = await adapter.fetchCandles({
         instrumentId: 'EXNESS:FOREX:EURJPY',
         symbol: 'EURJPY',
@@ -1386,7 +1120,7 @@ describe('Forex Multi-Timeframe Alignment, Weekend Closure & No-Sunday Daily Can
         limit: 28,
       });
       expect(bridge28).toHaveLength(28);
-      expect(duka1hCalls).toBeGreaterThan(callsAfterPoll3);
+      expect(gwCalls).toBeGreaterThan(callsAfterPoll3);
 
       // 2. Seed local storage with 120 EURJPY 1h bars stopping 25 hours ago (Mon 21 Dec 13:30 IST)
       const stale1h: StoredCandle[] = [];
@@ -1648,50 +1382,13 @@ describe('Forex Multi-Timeframe Alignment, Weekend Closure & No-Sunday Daily Can
     );
     expect(mobileRes).toHaveLength(6);
 
-    // 2. Swissquote live tick MUST block during Christmas NY-rollover session (Dec 24 22:05 UTC & Dec 25 07:38 UTC)
-    vi.useFakeTimers();
+    // 2. Public Swissquote live overlay stays strictly disabled under BYO-Broker Mode (0 outbound calls)
     const normalFetch = vi.fn().mockResolvedValue({
       ok: true,
       json: async () => [{ ts: Date.now(), spreadProfilePrices: [{ bid: 0.46485, ask: 0.46495 }] }],
     });
     const adapter = new ExnessRestAdapter({ fetchFn: normalFetch as never });
-
-    vi.setSystemTime(Date.UTC(2026, 11, 24, 22, 5, 0)); // Dec 25 03:35 IST (Christmas rollover just started)
     expect(await adapter.tickCandleWithSwissquote('EXNESS:FOREX:NZDCHF', '5m', cleanBars)).toBeNull();
-
-    vi.setSystemTime(Date.UTC(2026, 11, 25, 7, 38, 0)); // Dec 25 13:08 IST (exact screenshot timestamp)
-    expect(await adapter.tickCandleWithSwissquote('EXNESS:FOREX:NZDCHF', '5m', cleanBars)).toBeNull();
-
-    // 3. On a regular open weekday (Tue Dec 22 14:00 UTC), Swissquote MUST reject >50 bps spread blowouts
-    //    AND select the tightest valid spread tier when multiple profiles exist
-    vi.setSystemTime(Date.UTC(2026, 11, 22, 14, 0, 0));
-    const tuesdaySeed = [
-      mkCandle(Date.UTC(2026, 11, 22, 13, 55, 0), [0.4648, 0.4650, 0.4647, 0.4649], '5m', 90, 'NZDCHF'),
-    ];
-    const blowoutFetch = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => [
-        { ts: Date.now(), spreadProfilePrices: [{ bid: 0.4623, ask: 0.4675 }] }, // ~112 bps blowout!
-      ],
-    });
-    const blowoutAdapter = new ExnessRestAdapter({ fetchFn: blowoutFetch as never });
-    expect(await blowoutAdapter.tickCandleWithSwissquote('EXNESS:FOREX:NZDCHF', '5m', tuesdaySeed)).toBeNull();
-
-    const multiTierFetch = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => [
-        {
-          ts: Date.now(),
-          spreadProfilePrices: [
-            { bid: 0.4610, ask: 0.4690 }, // wide broken tier
-            { bid: 0.46486, ask: 0.46496 }, // tight valid prime tier (~2 bps)
-          ],
-        },
-      ],
-    });
-    const multiTierAdapter = new ExnessRestAdapter({ fetchFn: multiTierFetch as never });
-    const goodTick = await multiTierAdapter.tickCandleWithSwissquote('EXNESS:FOREX:NZDCHF', '5m', tuesdaySeed);
-    expect(goodTick).not.toBeNull();
-    expect(goodTick![goodTick!.length - 1].close).toBeCloseTo(0.46491, 5);
+    expect(normalFetch).not.toHaveBeenCalled();
   });
 });

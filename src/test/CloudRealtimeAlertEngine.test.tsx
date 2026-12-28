@@ -10,7 +10,6 @@ import {
   evaluateUserCloudAlerts,
   getUserCloudAlertChannels,
   listUserCloudAlertHistory,
-  normalizeFallbackProxyTarget,
   saveUserCloudAlertChannels,
   validateSafeAlertWebhookUrl,
   type CloudAlertDeliveryRecord,
@@ -534,36 +533,46 @@ describe('24/7 Cloud Real-Time Alert Engine (Per-User SQLite DO + Multi-Channel 
     const wsBroadcasts: CloudAlertDeliveryRecord[] = [];
     const env: WorkerEnv = {
       DB: db,
-      JWT_SECRET: 'do-test-jwt',
-      VAULT_MASTER_KEY: 'do-test-vmk',
+      JWT_SECRET: 'do-test-jwt-secret-2026-min-16',
+      VAULT_MASTER_KEY: 'do-test-vmk-secret-2026-min-16',
     };
 
-    const mockFetch = vi.fn(async () =>
-      new Response(
-        JSON.stringify({
-          symbol: 'BTCUSDT',
-          lastPrice: '98500.50',
-          price: '98500.50',
-          bidPrice: '98500.00',
-          askPrice: '98501.00',
-          priceChangePercent: '1.50',
-        }),
-        { status: 200 },
-      ),
+    const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('api.kite.trade/user/profile')) {
+        return new Response(JSON.stringify({ status: 'success', data: { user_name: 'DO User' } }), { status: 200 });
+      }
+      if (url.includes('api.kite.trade/quote')) {
+        return new Response(
+          JSON.stringify({
+            status: 'success',
+            data: { 'NSE:RELIANCE': { last_price: 2985.5, ohlc: { close: 2940 }, volume: 50000 } },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+    await connectUserBroker(
+      env,
+      'user_do',
+      { brokerId: 'zerodha', mode: 'manual', credentials: { apiKey: 'zk_do', accessToken: 'zt_do' } },
+      'https://edge.test',
+      mockFetch,
     );
-    syncEntities.set('user_do::alert::btc_1', {
+    syncEntities.set('user_do::alert::rel_1', {
       user_id: 'user_do',
       entity_type: 'alert',
-      entity_key: 'btc_1',
+      entity_key: 'rel_1',
       deleted: 0,
       updated_at_ms: Date.now(),
       payload_json: JSON.stringify({
-        id: 'btc_1',
-        instrumentId: 'BINANCE:SPOT:BTCUSDT',
-        symbol: 'BTCUSDT',
+        id: 'rel_1',
+        instrumentId: 'FYERS:STOCK:RELIANCE',
+        symbol: 'RELIANCE',
         sourceKind: 'price',
         condition: 'greater_than',
-        targetPrice: 98000,
+        targetPrice: 2950,
         triggerMode: 'once',
         status: 'ACTIVE',
       }),
@@ -579,7 +588,7 @@ describe('24/7 Cloud Real-Time Alert Engine (Per-User SQLite DO + Multi-Channel 
     const tick = await controller.runTick(undefined, 1_750_000_002_000);
     expect(tick.triggered).toBe(1);
     expect(wsBroadcasts).toHaveLength(1);
-    expect(wsBroadcasts[0].symbol).toBe('BTCUSDT');
+    expect(wsBroadcasts[0].symbol).toBe('RELIANCE');
     // Since the single 'once' alert triggered, 0 active alerts remain -> DO disarms & deletes alarm ($0 idle)
     expect(tick.armed).toBe(false);
     expect(getScheduledAlarmMs()).toBeNull();
@@ -734,12 +743,7 @@ describe('24/7 Cloud Real-Time Alert Engine (Per-User SQLite DO + Multi-Channel 
     expect(validateSafeAlertWebhookUrl('https://hooks.example.com:6379/redis').ok).toBe(false);
     expect(validateSafeAlertWebhookUrl('https://hooks.example.com:8443/alerts').ok).toBe(true);
 
-    // 2) Provider fallback normalization (cTrader/MT5 -> EXNESS_API, Delta -> BINANCE_FUTURES)
-    expect(normalizeFallbackProxyTarget('CTRADER', 'EURUSD')).toEqual({ provider: 'EXNESS_API', symbol: 'EURUSD' });
-    expect(normalizeFallbackProxyTarget('MT5', 'XAUUSD')).toEqual({ provider: 'EXNESS_API', symbol: 'XAUUSD' });
-    expect(normalizeFallbackProxyTarget('DELTA', 'BTCUSD')).toEqual({ provider: 'BINANCE_FUTURES', symbol: 'BTCUSDT' });
-
-    // 3) Direct zero-crossing math handles arbitrary magnitudes without offset overflow
+    // 2) Direct zero-crossing math handles arbitrary magnitudes without offset overflow
     expect(checkZeroCrossingCondition('crossing_up', -5_000_000, 12_000_000)).toBe(true);
     expect(checkZeroCrossingCondition('crossing_down', 2_500_000, -100)).toBe(true);
     expect(checkZeroCrossingCondition('crossing_up', 100, 200)).toBe(false);
@@ -795,11 +799,31 @@ describe('24/7 Cloud Real-Time Alert Engine (Per-User SQLite DO + Multi-Channel 
       VAULT_MASTER_KEY: 'sf-test-vmk-secret-2026',
     };
     let fetchCount = 0;
-    const slowFetch = vi.fn(async () => {
-      fetchCount += 1;
-      await new Promise((r) => setTimeout(r, 15));
-      return new Response(JSON.stringify({ lastPrice: '99500', price: '99500' }), { status: 200 });
+    const slowFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('api.kite.trade/user/profile')) {
+        return new Response(JSON.stringify({ status: 'success', data: { user_name: 'SF User' } }), { status: 200 });
+      }
+      if (url.includes('api.kite.trade/quote')) {
+        fetchCount += 1;
+        await new Promise((r) => setTimeout(r, 15));
+        return new Response(
+          JSON.stringify({
+            status: 'success',
+            data: { 'NSE:RELIANCE': { last_price: 2995, ohlc: { close: 2940 }, volume: 50000 } },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
     });
+    await connectUserBroker(
+      env,
+      'user_sf',
+      { brokerId: 'zerodha', mode: 'manual', credentials: { apiKey: 'zk_sf', accessToken: 'zt_sf' } },
+      'https://edge.test',
+      slowFetch,
+    );
     syncEntities.set('user_sf::alert::sf_1', {
       user_id: 'user_sf',
       entity_type: 'alert',
@@ -808,11 +832,11 @@ describe('24/7 Cloud Real-Time Alert Engine (Per-User SQLite DO + Multi-Channel 
       updated_at_ms: Date.now(),
       payload_json: JSON.stringify({
         id: 'sf_1',
-        instrumentId: 'BINANCE:SPOT:BTCUSDT',
-        symbol: 'BTCUSDT',
+        instrumentId: 'FYERS:STOCK:RELIANCE',
+        symbol: 'RELIANCE',
         sourceKind: 'price',
         condition: 'greater_than',
-        targetPrice: 99000,
+        targetPrice: 2950,
         triggerMode: 'once',
         status: 'ACTIVE',
       }),

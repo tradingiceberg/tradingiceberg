@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useMemo, useState } from 'react';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -186,6 +186,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
   const [deltaLeverage, setDeltaLeverage] = useState('5');
   const [deltaBusy, setDeltaBusy] = useState(false);
   const [deltaFeedback, setDeltaFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const deltaMutationEpochRef = useRef(0);
 
   // Mobile cTrader Open API v2 Connect state (24/7 Cloud Forex/Gold/Indices — works even when laptop is off)
   const [ctraderConnectOpen, setCtraderConnectOpen] = useState(false);
@@ -257,6 +258,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
     setMobileDataFeedMsg(null);
 
     let active = true;
+    const hydrateDeltaEpoch = deltaMutationEpochRef.current;
     void resolveFreshWorkerContext().then(async ({ baseUrl, token }) => {
       if (!active || !baseUrl || !token) return;
       const unified = await sharedCloudBrokerSyncManager.refresh({
@@ -266,7 +268,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
       });
       if (!active) return;
       if (unified) {
-        if (allowCoinDcxRealTrading && unified.delta) {
+        if (allowCoinDcxRealTrading && unified.delta && deltaMutationEpochRef.current === hydrateDeltaEpoch) {
           setDeltaStatus(unified.delta);
           if (unified.delta.environment) setDeltaEnv(unified.delta.environment);
           if (unified.delta.defaultLeverage) setDeltaLeverage(String(unified.delta.defaultLeverage));
@@ -294,7 +296,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
         fetchMt5CloudStatus(baseUrl, token),
       ]);
       if (!active) return;
-      if (deltaSt) {
+      if (deltaSt && deltaMutationEpochRef.current === hydrateDeltaEpoch) {
         setDeltaStatus(deltaSt);
         if (deltaSt.environment) setDeltaEnv(deltaSt.environment);
         if (deltaSt.defaultLeverage) setDeltaLeverage(String(deltaSt.defaultLeverage));
@@ -468,6 +470,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
         setDeltaFeedback({ ok: false, text: res.error || 'Delta Exchange API verification failed.' });
         return;
       }
+      deltaMutationEpochRef.current += 1;
       if (res.status) setDeltaStatus(res.status);
       void sharedCloudBrokerSyncManager.syncBrokerPurpose('delta', deltaPurpose, {
         workerUrl: baseUrl,
@@ -511,6 +514,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
       if (!token) return;
       const res = await disconnectDeltaExchangeApi(baseUrl, token);
       if (res.ok) {
+        deltaMutationEpochRef.current += 1;
         setDeltaStatus(null);
         void sharedCloudBrokerSyncManager.refresh({
           force: true,
@@ -2133,7 +2137,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                       (mobilePrimaryOverride &&
                         brokerConnections.find((c) => c.brokerId === mobilePrimaryOverride && c.connected)) ||
                       brokerConnections.find((c) => c.connected && c.isPrimary);
-                    return activePrimary ? `${activePrimary.shortName} (NSE)` : 'Insiderview Cloud';
+                    return activePrimary ? `${activePrimary.shortName} (NSE)` : 'Connect Broker';
                   })()}
                 </strong>
               </button>

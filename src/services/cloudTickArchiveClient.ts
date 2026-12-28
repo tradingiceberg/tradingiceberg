@@ -117,6 +117,7 @@ export async function fetchCloudWhaleArchive(params: {
   side?: 'BUY' | 'SELL';
   limit?: number;
   serverUrl?: string;
+  token?: string | null;
   fetchFn?: FetchFn;
   allowInTest?: boolean;
   signal?: AbortSignal;
@@ -156,10 +157,17 @@ export async function fetchCloudWhaleArchive(params: {
     }
   }
 
+  const token =
+    params.token !== undefined
+      ? params.token
+      : await sharedCloudSyncClient.ensureFreshAccessToken();
+  if (!token) return [];
+
   const { signal, cleanup } = createTimeoutAbortSignal(params.signal);
   try {
     const res = await fn(`${resolveCloudArchiveBaseUrl(params.serverUrl)}/api/archive/whales?${qs.toString()}`, {
       method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
       signal,
     });
     if (!res.ok) return [];
@@ -223,6 +231,7 @@ export async function fetchCloudFootprintArchive(params: {
   endTimeMs?: number;
   limit?: number;
   serverUrl?: string;
+  token?: string | null;
   fetchFn?: FetchFn;
   allowInTest?: boolean;
   signal?: AbortSignal;
@@ -259,10 +268,17 @@ export async function fetchCloudFootprintArchive(params: {
     }
   }
 
+  const token =
+    params.token !== undefined
+      ? params.token
+      : await sharedCloudSyncClient.ensureFreshAccessToken();
+  if (!token) return { tickSize: 0.01, candles: [] };
+
   const { signal, cleanup } = createTimeoutAbortSignal(params.signal);
   try {
     const res = await fn(`${resolveCloudArchiveBaseUrl(params.serverUrl)}/api/archive/footprint?${qs.toString()}`, {
       method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
       signal,
     });
     if (!res.ok) return { tickSize: 0.01, candles: [] };

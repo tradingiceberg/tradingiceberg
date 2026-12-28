@@ -294,6 +294,12 @@ export class MarketFeedManager {
     this.wsEngine = shouldEnableWs
       ? new BinanceWsStreamEngine({
           webSocketCtor: options.webSocketCtor,
+          hasValidCredentials: () => {
+            const binance = this.getBinanceAdapter();
+            if (binance) return binance.hasValidCredentials();
+            const custom = this.adapters.find((a) => a.id === 'BINANCE');
+            return custom?.hasValidCredentials ? custom.hasValidCredentials() : false;
+          },
           callbacks: {
             onCandleUpdate: (candle, isClosed) => {
               if (!this.storage.isStarted()) return;
@@ -382,6 +388,12 @@ export class MarketFeedManager {
     this.coinDcxWsEngine = shouldEnableWs
       ? new CoinDcxWsStreamEngine({
           webSocketCtor: options.webSocketCtor,
+          hasValidCredentials: () => {
+            const cdx = this.getCoinDcxAdapter();
+            if (cdx) return cdx.hasValidCredentials();
+            const custom = this.adapters.find((a) => a.id === 'COINDCX');
+            return custom?.hasValidCredentials ? custom.hasValidCredentials() : false;
+          },
           callbacks: {
             onCandleUpdate: (candle, isClosed) => {
               if (!this.storage.isStarted()) return;
@@ -603,6 +615,20 @@ export class MarketFeedManager {
     this.ensureDefaultCatalogSeeded();
   }
 
+  public getBinanceAdapter(): BinanceRestAdapter | null {
+    for (const adapter of this.adapters) {
+      if (adapter instanceof BinanceRestAdapter) return adapter;
+    }
+    return null;
+  }
+
+  public getCoinDcxAdapter(): CoinDcxRestAdapter | null {
+    for (const adapter of this.adapters) {
+      if (adapter instanceof CoinDcxRestAdapter) return adapter;
+    }
+    return null;
+  }
+
   public getFyersAdapter(): FyersRestAdapter | null {
     for (const adapter of this.adapters) {
       if (adapter instanceof FyersRestAdapter) return adapter;
@@ -615,6 +641,18 @@ export class MarketFeedManager {
       if (adapter instanceof ExnessRestAdapter) return adapter;
     }
     return null;
+  }
+
+  /**
+   * Re-evaluate WebSocket leases and adapter states immediately whenever a user
+   * connects or disconnects a BYO broker / exchange API key.
+   */
+  public onBrokerAuthChanged(): void {
+    for (const adapter of this.adapters) {
+      adapter.resetCircuitBreakers?.();
+    }
+    this.orderBookCache.clear();
+    this.syncWsLeases();
   }
 
   public stop(): void {
@@ -1225,7 +1263,10 @@ export class MarketFeedManager {
     this.ensureDefaultCatalogSeeded();
     const fetchedAll: CatalogInstrument[] = [];
 
-    const settled = await Promise.allSettled(this.adapters.map((a) => a.fetchInstruments()));
+    const authorizedAdapters = this.adapters.filter((a) =>
+      typeof a.hasValidCredentials === 'function' ? a.hasValidCredentials() : true,
+    );
+    const settled = await Promise.allSettled(authorizedAdapters.map((a) => a.fetchInstruments()));
     for (const res of settled) {
       if (res.status === 'fulfilled' && res.value.length > 0) {
         fetchedAll.push(...res.value);
@@ -2994,27 +3035,20 @@ export class MarketFeedManager {
     });
     const newestLocalMs = local.ticks.length > 0 ? local.ticks[0].timestampMs : 0;
     const isStale = newestLocalMs === 0 || Date.now() - newestLocalMs > 5_000;
-    const isExnessBinanceCrypto =
-      instrumentId.startsWith('EXNESS:') && (symbol === 'BTCUSD' || symbol === 'ETHUSD');
-    const upstreamTradeInstrumentId = isExnessBinanceCrypto ? `BINANCE_SPOT:${symbol}T` : instrumentId;
-    const upstreamTradeSymbol = isExnessBinanceCrypto ? `${symbol}T` : symbol;
-    const adapter = this.findAdapter(upstreamTradeInstrumentId);
+    const adapter = this.findAdapter(instrumentId);
+    const adapterAuthed =
+      adapter && (typeof adapter.hasValidCredentials !== 'function' || adapter.hasValidCredentials());
 
-    if (!hasTimeRange && params.seedRecent !== false && adapter && (local.ticks.length < Math.min(limit, 10) || isStale)) {
+    if (!hasTimeRange && params.seedRecent !== false && adapter && adapterAuthed && (local.ticks.length < Math.min(limit, 10) || isStale)) {
       const flightKey = `${instrumentId}::${limit}`;
       let inflight = this.inFlightTradeBackfills.get(flightKey);
       if (!inflight) {
         inflight = adapter
           .fetchRecentTrades({
-            instrumentId: upstreamTradeInstrumentId,
-            symbol: upstreamTradeSymbol,
+            instrumentId,
+            symbol,
             limit: Math.min(limit, 500),
           })
-          .then((ticks) =>
-            isExnessBinanceCrypto
-              ? ticks.map((t) => ({ ...t, instrumentId, symbol, provider: 'BINANCE_SPOT' }))
-              : ticks,
-          )
           .finally(() => {
             this.inFlightTradeBackfills.delete(flightKey);
           });
@@ -3047,17 +3081,14 @@ export class MarketFeedManager {
 
     const provider =
       local.ticks[0]?.provider ??
-      (isExnessBinanceCrypto
-        ? 'BINANCE_SPOT'
-        : instrumentId.startsWith('EXNESS:')
-          ? 'EXNESS_API'
-          : instrumentId.includes(':')
-            ? instrumentId.split(':')[0]
+      (instrumentId.startsWith('EXNESS:')
+        ? 'EXNESS_API'
+        : instrumentId.includes(':')
+          ? instrumentId.split(':')[0]
             : 'LOCAL');
     const productType = this.inferProductType(instrumentId, provider);
     const isExnessQuoteOnly =
-      !isExnessBinanceCrypto &&
-      (adapter?.id === 'EXNESS_API' || provider === 'EXNESS_API' || provider === 'EXNESS');
+      adapter?.id === 'EXNESS_API' || provider === 'EXNESS_API' || provider === 'EXNESS';
     const isFyers = adapter?.id === 'FYERS' || provider === 'FYERS';
     const fyersAdapter = isFyers ? this.getFyersAdapter() : null;
     const fyersUnauthed = isFyers && (!fyersAdapter || !fyersAdapter.hasActiveAuth());
@@ -3211,27 +3242,15 @@ export class MarketFeedManager {
       return cached.snapshot;
     }
 
-    const isExnessBinanceCrypto =
-      instrumentId.startsWith('EXNESS:') && (symbol === 'BTCUSD' || symbol === 'ETHUSD');
-    const upstreamBookInstrumentId = isExnessBinanceCrypto ? `BINANCE_SPOT:${symbol}T` : instrumentId;
-    const upstreamBookSymbol = isExnessBinanceCrypto ? `${symbol}T` : symbol;
-    const adapter = this.findAdapter(upstreamBookInstrumentId);
-    if (adapter) {
+    const adapter = this.findAdapter(instrumentId);
+    if (adapter && (typeof adapter.hasValidCredentials !== 'function' || adapter.hasValidCredentials())) {
       try {
-        const rawSnapshot = await adapter.fetchOrderBook({
-          instrumentId: upstreamBookInstrumentId,
-          symbol: upstreamBookSymbol,
+        const snapshot = await adapter.fetchOrderBook({
+          instrumentId,
+          symbol,
           depth,
           aggregationStep,
         });
-        const snapshot: OrderBookSnapshotDTO = isExnessBinanceCrypto
-          ? {
-              ...rawSnapshot,
-              instrumentId,
-              symbol,
-              provider: 'BINANCE_SPOT',
-            }
-          : rawSnapshot;
         if (aggregationStep <= 0) {
           this.captureDepthSnapshot(snapshot);
         }
@@ -3657,6 +3676,9 @@ export class MarketFeedManager {
       eligibleEntries.map(async (entry) => {
         const adapter = this.findAdapter(entry.instrumentId);
         if (!adapter) return;
+        if (typeof adapter.hasValidCredentials === 'function' && !adapter.hasValidCredentials()) {
+          return;
+        }
         this.inFlightLeases.add(entry.key);
         try {
           const provider = entry.instrumentId.startsWith('EXNESS:')
@@ -4168,35 +4190,16 @@ export class MarketFeedManager {
             }
           };
 
-          const isExnessBinanceCrypto =
-            entry.instrumentId.startsWith('EXNESS:') &&
-            (entry.symbol === 'BTCUSD' || entry.symbol === 'ETHUSD');
-
-          // 2. Recent Trades Poll (Fault-Isolated + Concurrent: wider catch-up after reconnect/wake)
+          // 2. Recent Trades Poll (Fault-Isolated + Concurrent: strictly via authenticated adapter)
           const tradesTask = async (): Promise<void> => {
             if (!shouldPollTrades || !isLeaseActive()) return;
             try {
               const tradeLimit = hadOutage ? 200 : 50;
-              const upstreamTradeInst = isExnessBinanceCrypto
-                ? `BINANCE_SPOT:${entry.symbol}T`
-                : entry.instrumentId;
-              const upstreamTradeSym = isExnessBinanceCrypto ? `${entry.symbol}T` : entry.symbol;
-              const tradeAdapter = isExnessBinanceCrypto
-                ? this.findAdapter(upstreamTradeInst) ?? adapter
-                : adapter;
-              const rawTicks = await tradeAdapter.fetchRecentTrades({
-                instrumentId: upstreamTradeInst,
-                symbol: upstreamTradeSym,
+              const ticks = await adapter.fetchRecentTrades({
+                instrumentId: entry.instrumentId,
+                symbol: entry.symbol,
                 limit: tradeLimit,
               });
-              const ticks = isExnessBinanceCrypto
-                ? rawTicks.map((t) => ({
-                    ...t,
-                    instrumentId: entry.instrumentId,
-                    symbol: entry.symbol,
-                    provider: 'BINANCE_SPOT',
-                  }))
-                : rawTicks;
               if (!isLeaseActive()) return;
               const freshTicks = this.filterNewTicks(entry.instrumentId, ticks);
               if (freshTicks.length > 0) {
@@ -4217,27 +4220,12 @@ export class MarketFeedManager {
           const bookTask = async (): Promise<void> => {
             if (!shouldPollBook || !isLeaseActive()) return;
             try {
-              const pollDepth = isBinanceLease || isExnessBinanceCrypto ? 500 : 50;
-              const upstreamBookInst = isExnessBinanceCrypto
-                ? `BINANCE_SPOT:${entry.symbol}T`
-                : entry.instrumentId;
-              const upstreamBookSym = isExnessBinanceCrypto ? `${entry.symbol}T` : entry.symbol;
-              const bookAdapter = isExnessBinanceCrypto
-                ? this.findAdapter(upstreamBookInst) ?? adapter
-                : adapter;
-              const rawBook = await bookAdapter.fetchOrderBook({
-                instrumentId: upstreamBookInst,
-                symbol: upstreamBookSym,
+              const pollDepth = isBinanceLease ? 500 : 50;
+              const book = await adapter.fetchOrderBook({
+                instrumentId: entry.instrumentId,
+                symbol: entry.symbol,
                 depth: pollDepth,
               });
-              const book: OrderBookSnapshotDTO = isExnessBinanceCrypto
-                ? {
-                    ...rawBook,
-                    instrumentId: entry.instrumentId,
-                    symbol: entry.symbol,
-                    provider: 'BINANCE_SPOT',
-                  }
-                : rawBook;
               if (!isLeaseActive()) return;
               if (book.status === 'UNAVAILABLE' && book.bids.length === 0 && book.asks.length === 0) {
                 return;

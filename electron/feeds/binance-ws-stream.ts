@@ -537,6 +537,8 @@ export interface BinanceWsStreamEngineOptions {
   leaseSwitchDebounceMs?: number;
   spotWsBaseUrl?: string;
   futuresWsBaseUrl?: string;
+  /** Mandatory BYO user credential gate — fails closed (zero WS connections) unless true. */
+  hasValidCredentials?: () => boolean;
 }
 
 export class BinanceWsStreamEngine {
@@ -547,6 +549,7 @@ export class BinanceWsStreamEngine {
   private readonly leaseSwitchDebounceMs: number;
   private readonly spotWsBaseUrl: string;
   private readonly futuresWsBaseUrl: string;
+  private readonly hasValidCredentials?: () => boolean;
 
   private readonly leases = new Map<string, WsLeaseSpec>();
   private readonly books = new Map<string, L2SequenceBook>();
@@ -576,9 +579,9 @@ export class BinanceWsStreamEngine {
     this.staleTimeoutMs = Math.max(5_000, options.staleTimeoutMs ?? 30_000);
     this.connectTimeoutMs = Math.max(1_000, options.connectTimeoutMs ?? DEFAULT_BINANCE_CONNECT_TIMEOUT_MS);
     this.leaseSwitchDebounceMs = Math.max(0, options.leaseSwitchDebounceMs ?? DEFAULT_BINANCE_LEASE_DEBOUNCE_MS);
-    // Use Port-443 Binance Vision public stream first (fast & unblocked globally including India), failing over to :9443
-    this.spotWsBaseUrl = options.spotWsBaseUrl ?? 'wss://data-stream.binance.vision/stream';
-    // Binance USD-M Futures moved live public market streams from /stream (silent 0 msg/s) to /market/stream
+    this.hasValidCredentials = options.hasValidCredentials;
+    // Strict BYO-Broker Mode: official Binance endpoint only (no anonymous data-stream.binance.vision mirror).
+    this.spotWsBaseUrl = options.spotWsBaseUrl ?? 'wss://stream.binance.com:9443/stream';
     this.futuresWsBaseUrl = options.futuresWsBaseUrl ?? 'wss://fstream.binance.com/market/stream';
 
     this.endpoints = {
@@ -624,8 +627,33 @@ export class BinanceWsStreamEngine {
     return this.books.get(instrumentId.toUpperCase())?.isSynced() ?? false;
   }
 
+  private isAuthorized(): boolean {
+    return Boolean(this.hasValidCredentials?.());
+  }
+
   public syncLeases(activeLeases: readonly WsLeaseSpec[]): void {
     if (this.stopped || !this.wsCtor) return;
+    if (!this.isAuthorized()) {
+      this.leases.clear();
+      this.books.clear();
+      this.resyncCooldownMs.clear();
+      this.lastInstrumentEventMs.clear();
+      for (const pt of ['SPOT', 'FUTURES'] as const) {
+        const ep = this.endpoints[pt];
+        if (ep.leaseSwitchTimer) {
+          clearTimeout(ep.leaseSwitchTimer);
+          ep.leaseSwitchTimer = null;
+        }
+        if (ep.reconnectTimer) {
+          clearTimeout(ep.reconnectTimer);
+          ep.reconnectTimer = null;
+        }
+        this.closeSocket(ep);
+        ep.state = 'IDLE';
+        ep.streamsKey = '';
+      }
+      return;
+    }
 
     this.leases.clear();
     const activeInstruments = new Set<string>();
@@ -869,13 +897,9 @@ export class BinanceWsStreamEngine {
   }
 
   private connectEndpoint(ep: EndpointConnection, streamsKey: string): void {
-    if (this.stopped || !this.wsCtor || !streamsKey) return;
+    if (this.stopped || !this.wsCtor || !streamsKey || !this.isAuthorized()) return;
     this.clearHandshakeTimer(ep);
-    const spotBase =
-      ep.reconnectAttempts % 2 === 1 && this.spotWsBaseUrl === 'wss://data-stream.binance.vision/stream'
-        ? 'wss://stream.binance.com:9443/stream'
-        : this.spotWsBaseUrl;
-    const base = ep.productType === 'FUTURES' ? this.futuresWsBaseUrl : spotBase;
+    const base = ep.productType === 'FUTURES' ? this.futuresWsBaseUrl : this.spotWsBaseUrl;
     const url = `${base}?streams=${streamsKey}`;
     ep.state = ep.hadPreviousConnection ? 'RECONNECTING' : 'CONNECTING';
 

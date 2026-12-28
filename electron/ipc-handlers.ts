@@ -1794,6 +1794,23 @@ export function registerIpcHandlers(
           `Blocked cloudFetch path '${parsed.pathname}': only /api/* endpoints are allowed.`,
         );
       }
+      const normCloudPath = parsed.pathname.replace(/\/+$/, '');
+      const isBlockedLegacyPublicPath =
+        normCloudPath.startsWith('/api/fyers/') ||
+        normCloudPath.startsWith('/api/options/') ||
+        (normCloudPath.startsWith('/api/scanner/') && normCloudPath !== '/api/scanner/cot-report') ||
+        normCloudPath === '/api/market/stream' ||
+        normCloudPath === '/api/market/deep-book' ||
+        normCloudPath === '/api/market/depth' ||
+        normCloudPath === '/api/market/symbols' ||
+        normCloudPath === '/api/market/instruments' ||
+        normCloudPath === '/api/market/buffer-stats' ||
+        normCloudPath === '/api/market/buffer/prune';
+      if (isBlockedLegacyPublicPath) {
+        throw new IpcSecurityError(
+          `BYO_BROKER_REQUIRED: Retired public/central market endpoint '${normCloudPath}' is blocked.`,
+        );
+      }
 
       const method = String(params?.method || 'GET').trim().toUpperCase();
       if (!CLOUD_FETCH_ALLOWED_METHODS.has(method)) {

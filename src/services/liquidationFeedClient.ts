@@ -13,6 +13,7 @@ import {
   type LiquidationEvent,
 } from '../chart-engine/heatmap-ribbon';
 import { extractCryptoBaseForMultiVenue } from './multiVenueDepthClient';
+import { isFamilyAuthorizedForData } from './byoFeedPolicy';
 
 const STORAGE_PREFIX = 'insiderview:liq_clusters:v1:';
 const MAX_BACKOFF_MS = 30_000;
@@ -283,6 +284,8 @@ class LiquidationFeedClient {
   }
 
   private connectWebSocket(channel: BaseAssetLiqChannel): void {
+    // Strict BYO-Broker Mode: never open unauthenticated public Binance Futures @forceOrder WebSocket.
+    if (!isFamilyAuthorizedForData('BINANCE')) return;
     if (channel.closed || typeof WebSocket === 'undefined') return;
     if (typeof document !== 'undefined' && document.hidden) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;

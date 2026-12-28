@@ -80,20 +80,31 @@ describe('Full Insiderview Desktop App Running Natively on Web Browser (TradingV
     };
 
     const upstreamFetch = async (input: string): Promise<Response> => {
-      if (input.includes('binance') || input.includes('coindcx') || input.includes('kucoin')) {
+      if (input.includes('/api/market/candles')) {
         const now = Math.floor(Date.now() / 900_000) * 900_000;
-        const rows = Array.from({ length: 20 }, (_, i) => {
+        const candles = Array.from({ length: 20 }, (_, i) => {
           const ts = now - (20 - i) * 900_000;
           const o = 48000 + i * 20;
-          return [ts, String(o), String(o + 40), String(o - 30), String(o + 15), '150.5', ts + 899_999];
+          return {
+            openTimeMs: ts,
+            open: o,
+            high: o + 40,
+            low: o - 30,
+            close: o + 15,
+            volume: 150.5,
+            isComplete: true,
+          };
         });
-        return new Response(JSON.stringify(rows), { status: 200 });
+        return new Response(JSON.stringify({ ok: true, candles }), { status: 200 });
       }
       return new Response('[]', { status: 200 });
     };
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/market/candles')) {
+        return upstreamFetch(url);
+      }
       if (url.includes('/api/')) {
         return handleWorkerRequest(
           new Request(url, { method: init?.method, headers: init?.headers, body: init?.body }),
@@ -134,13 +145,20 @@ describe('Full Insiderview Desktop App Running Natively on Web Browser (TradingV
     const ws = await bridge.workspace!.getAll();
     expect(ws.settings.workspace_profile?.value).toEqual({ theme: 'light', activeTimeframe: '1h' });
 
-    // Candles + Browser Volume Profile + Delta Profile
-    const candlesRes = await bridge.candles.get({
-      instrumentId: 'BINANCE:SPOT:BTCUSDT',
-      symbol: 'BTCUSDT',
-      timeframe: '15m',
-      limit: 20,
-    });
+    // Candles + Browser Volume Profile + Delta Profile (requires connected personal broker under BYO mode)
+    const { setDesktopBrokerAuthSnapshot } = await import('../services/byoFeedPolicy');
+    setDesktopBrokerAuthSnapshot({ binance: true });
+    let candlesRes!: Awaited<ReturnType<typeof bridge.candles.get>>;
+    try {
+      candlesRes = await bridge.candles.get({
+        instrumentId: 'BINANCE:SPOT:BTCUSDT',
+        symbol: 'BTCUSDT',
+        timeframe: '15m',
+        limit: 20,
+      });
+    } finally {
+      setDesktopBrokerAuthSnapshot({ binance: false });
+    }
     expect(candlesRes.candles.length).toBe(20);
     expect(candlesRes.hasMoreBefore).toBe(true);
 
@@ -239,15 +257,28 @@ describe('Full Insiderview Desktop App Running Natively on Web Browser (TradingV
     expect(sessionRes.authenticated).toBe(false);
     expect(sharedCloudSyncClient.getState().token).toBeNull();
 
-    // 2. Transient historical backfill error must preserve hasMoreBefore: true so user can retry on next scroll
-    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Temporary Wi-Fi drop'));
-    const failedHist = await bridge.candles.get({
-      instrumentId: 'BINANCE:SPOT:BTCUSDT',
-      symbol: 'BTCUSDT',
-      timeframe: '15m',
-      limit: 100,
-      endTimeMs: Date.UTC(2025, 0, 1),
+    // 2. Transient historical backfill error with connected broker must preserve hasMoreBefore: true so user can retry
+    const { setDesktopBrokerAuthSnapshot } = await import('../services/byoFeedPolicy');
+    const validPayload = btoa(JSON.stringify({ sub: 'u2', exp: Math.floor(Date.now() / 1000) + 3600 }));
+    sharedCloudSyncClient.adoptSession(`eyJhbGciOiJIUzI1NiJ9.${validPayload}.sig`, {
+      id: 'u2',
+      email: 'retry@insiderview.app',
+      displayName: 'Retry',
     });
+    setDesktopBrokerAuthSnapshot({ binance: true });
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Temporary Wi-Fi drop'));
+    let failedHist!: Awaited<ReturnType<typeof bridge.candles.get>>;
+    try {
+      failedHist = await bridge.candles.get({
+        instrumentId: 'BINANCE:SPOT:BTCUSDT',
+        symbol: 'BTCUSDT',
+        timeframe: '15m',
+        limit: 100,
+        endTimeMs: Date.UTC(2025, 0, 1),
+      });
+    } finally {
+      setDesktopBrokerAuthSnapshot({ binance: false });
+    }
     expect(failedHist.count).toBe(0);
     expect(failedHist.hasMoreBefore).toBe(true);
 

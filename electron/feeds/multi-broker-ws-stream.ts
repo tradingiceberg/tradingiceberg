@@ -164,6 +164,7 @@ export class CoinDcxWsStreamEngine {
   private readonly wsCtor: WebSocketCtorLike | null;
   private readonly wsUrl: string;
   private readonly connectTimeoutMs: number;
+  private readonly hasValidCredentials?: () => boolean;
   private readonly leases = new Map<string, CoinDcxWsLease>();
   private readonly pairToLease = new Map<string, CoinDcxWsLease>();
   private readonly depthBooks = new Map<
@@ -198,6 +199,7 @@ export class CoinDcxWsStreamEngine {
     webSocketCtor?: WebSocketCtorLike | null;
     wsUrl?: string;
     connectTimeoutMs?: number;
+    hasValidCredentials?: () => boolean;
   }) {
     this.callbacks = options.callbacks;
     this.wsCtor =
@@ -208,6 +210,11 @@ export class CoinDcxWsStreamEngine {
           : null;
     this.wsUrl = options.wsUrl ?? 'wss://stream.coindcx.com/socket.io/?EIO=3&transport=websocket';
     this.connectTimeoutMs = Math.max(1_000, options.connectTimeoutMs ?? DEFAULT_MULTI_BROKER_CONNECT_TIMEOUT_MS);
+    this.hasValidCredentials = options.hasValidCredentials;
+  }
+
+  private isAuthorized(): boolean {
+    return Boolean(this.hasValidCredentials?.());
   }
 
   public isInstrumentFresh(instrumentId: string, maxAgeMs = 8_000): boolean {
@@ -217,6 +224,20 @@ export class CoinDcxWsStreamEngine {
 
   public syncLeases(activeLeases: readonly CoinDcxWsLease[]): void {
     if (this.stopped || !this.wsCtor) return;
+    if (!this.isAuthorized()) {
+      this.leases.clear();
+      this.pairToLease.clear();
+      this.joinedChannels.clear();
+      this.depthBooks.clear();
+      this.lastInstrumentEventMs.clear();
+      if (this.reconnectTimer) {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
+      this.closeSocket();
+      this.state = 'IDLE';
+      return;
+    }
     this.leases.clear();
     this.pairToLease.clear();
     const activeInsts = new Set<string>();
@@ -337,7 +358,7 @@ export class CoinDcxWsStreamEngine {
   }
 
   private connect(): void {
-    if (this.stopped || !this.wsCtor || this.joinedChannels.size === 0) return;
+    if (this.stopped || !this.wsCtor || this.joinedChannels.size === 0 || !this.isAuthorized()) return;
     this.clearHandshakeTimer();
     this.state = this.hadPreviousConnection ? 'RECONNECTING' : 'CONNECTING';
     let ws: WsLike;

@@ -248,13 +248,26 @@ describe('Mobile Custom Timeframes & Running Trade SL/TP Projected P&L', () => {
         });
       });
 
-      const res = await fetchMobileOhlcCandles(
-        BTC_SYMBOL,
-        '10m',
-        'https://worker.example.com',
-        50,
-        mockFetch,
-      );
+      const { setDesktopBrokerAuthSnapshot } = await import('../services/byoFeedPolicy');
+      const validPayload = btoa(JSON.stringify({ sub: 'u_cust_tf', exp: Math.floor(Date.now() / 1000) + 3600 }));
+      sharedCloudSyncClient.adoptSession(`eyJhbGciOiJIUzI1NiJ9.${validPayload}.sig`, {
+        id: 'u_cust_tf',
+        email: 'tf@insiderview.app',
+        displayName: 'TF Tester',
+      });
+      setDesktopBrokerAuthSnapshot({ binance: true });
+      let res!: Awaited<ReturnType<typeof fetchMobileOhlcCandles>>;
+      try {
+        res = await fetchMobileOhlcCandles(
+          BTC_SYMBOL,
+          '10m',
+          'https://worker.example.com',
+          50,
+          mockFetch,
+        );
+      } finally {
+        setDesktopBrokerAuthSnapshot({ binance: false });
+      }
       expect(requestedUrls[0]).toContain('timeframe=5m');
       expect(res.candles).toHaveLength(3);
       expect(res.candles[0].timeframe).toBe('10m');

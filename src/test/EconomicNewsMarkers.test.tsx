@@ -630,44 +630,12 @@ describe('High-Impact Economic News & Event Markers', () => {
 
     const req = new Request('https://worker.test/api/scanner/economic-news', { method: 'GET' });
     const res = await handleWorkerRequest(req, fakeEnv, mockFetch);
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { ok: boolean; source: string; items: EconomicNewsEvent[] };
-    expect(body.ok).toBe(true);
-    expect(body.source).toBe('LIVE_FEED');
-    // 2 TradingView events (Interest Rate + Core PCE deduplicated with FF) + 1 EUR Bank Holiday = 3 total
-    expect(body.items.length).toBe(3);
-    expect(body.items[0].shortTitle).toBe('FOMC');
-    expect(body.items[0].actual).toBe('4.25%');
-    expect(body.items[1].title).toBe('Core PCE Price Index MoM');
-    expect(body.items[1].actual).toBe('0.2%');
-    expect(body.items[1].forecast).toBe('0.2%');
-    expect(body.items[1].previous).toBe('0.3%');
-    expect(body.items[2].impact).toBe('holiday');
-    expect(body.items[2].isAllDay).toBe(true);
-
-    // Chart marker filter excludes Bank Holidays automatically
-    const chartEvents = filterEconomicNewsEvents(body.items, {
-      symbol: 'EURUSD',
-      impactFilter: 'all',
-      currencyScope: 'all_major',
-      showPast: true,
-    });
-    expect(chartEvents.length).toBe(2);
-    expect(chartEvents[0].actual).toBe('4.25%');
-    expect(chartEvents[1].actual).toBe('0.2%');
-
-    // Second request with same fetchFn hits isolate cache (zero extra upstream calls); ?refresh=true bypasses it
-    const callsAfterFirst = mockFetch.mock.calls.length;
-    const cachedRes = await handleWorkerRequest(req, fakeEnv, mockFetch);
-    expect(cachedRes.status).toBe(200);
-    expect(mockFetch.mock.calls.length).toBe(callsAfterFirst);
-
-    const refreshReq = new Request('https://worker.test/api/scanner/economic-news?refresh=true', {
-      method: 'GET',
-    });
-    const refreshRes = await handleWorkerRequest(refreshReq, fakeEnv, mockFetch);
-    expect(refreshRes.status).toBe(200);
-    expect(mockFetch.mock.calls.length).toBeGreaterThan(callsAfterFirst);
+    // Strict BYO-Broker Mode: TradingView/ForexFactory economic news scraper route retired (410 Gone)
+    expect(res.status).toBe(410);
+    const body = (await res.json()) as { ok: boolean; code: string };
+    expect(body.ok).toBe(false);
+    expect(body.code).toBe('BYO_BROKER_REQUIRED');
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   it('persists Forex Factory filters across remount, opens Settings modal directly inside EconomicCalendarPanel, triggers armed release alerts, and prioritizes High-Impact events with data in chart clusters', async () => {
