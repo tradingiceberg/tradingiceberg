@@ -448,11 +448,11 @@ jobs:
       - name: Warm Cloudflare Edge Latest Release Cache Immediately
         shell: bash
         run: |
-          curl -fsSL "https://insiderview-cloud-sync.insiderview-app.workers.dev/api/app/latest-release?refresh=true" | head -c 300 || true
+          curl -fsSL "https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev/api/app/latest-release?refresh=true" | head -c 300 || true
           echo ""
-          curl -fsSL "https://insiderview-cloud-sync.insiderview-app.workers.dev/api/app/latest-release?platform=android&refresh=true" | head -c 300 || true
+          curl -fsSL "https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev/api/app/latest-release?platform=android&refresh=true" | head -c 300 || true
           echo ""
-          curl -fsSL "https://insiderview-cloud-sync.insiderview-app.workers.dev/api/app/latest-release?platform=windows&refresh=true" | head -c 300 || true
+          curl -fsSL "https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev/api/app/latest-release?platform=windows&refresh=true" | head -c 300 || true
           echo ""
 
       - name: Mirror Release to legacy ibsvishal16/insiderview-releases (optional)

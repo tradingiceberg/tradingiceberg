@@ -4982,7 +4982,7 @@ export class BackendSupervisor {
     }
 
     const rawServerUrl = String(
-      params?.serverUrl || 'https://insiderview-cloud-sync.insiderview-app.workers.dev',
+      params?.serverUrl || 'https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev',
     )
       .trim()
       .replace(/\/+$/, '');
@@ -5077,7 +5077,7 @@ export class BackendSupervisor {
 
   private resolveSafeCloudAuthOrigin(rawServerUrl?: string): URL | null {
     const clean = String(
-      rawServerUrl || 'https://insiderview-cloud-sync.insiderview-app.workers.dev',
+      rawServerUrl || 'https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev',
     )
       .trim()
       .replace(/\/+$/, '');

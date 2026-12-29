@@ -141,7 +141,10 @@ function isTrustedSha256Url(rawUrl?: string | null): boolean {
     if (host === 'github.com' || host === 'www.github.com') {
       return lowerPath.startsWith(`/${GITHUB_RELEASES_OWNER}/${GITHUB_RELEASES_REPO}/releases/download/`.toLowerCase());
     }
-    return host === 'insiderview-cloud-sync.insiderview-app.workers.dev';
+    return (
+      host === 'tradingiceberg-cloud-sync.tradingiceberg.workers.dev' ||
+      host === 'insiderview-cloud-sync.insiderview-app.workers.dev'
+    );
   } catch {
     return false;
   }

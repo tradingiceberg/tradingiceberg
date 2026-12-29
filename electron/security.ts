@@ -20,7 +20,11 @@ export function isAllowedApplicationNavigation(candidate: string, isDev: boolean
 }
 
 export const DEFAULT_CLOUD_WORKER_ORIGIN =
-  'https://insiderview-cloud-sync.insiderview-app.workers.dev';
+  'https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev';
+
+const LEGACY_PINNED_CLOUD_WORKER_ORIGINS = [
+  'https://insiderview-cloud-sync.insiderview-app.workers.dev',
+];
 
 const ALLOWED_APP_WEB_ORIGINS = new Set<string>([
   'https://tradingiceberg.com',
@@ -37,7 +41,10 @@ const ALLOWED_APP_WEB_ORIGINS = new Set<string>([
 ]);
 
 export function getPinnedWorkerOrigins(): string[] {
-  const origins = new Set<string>([DEFAULT_CLOUD_WORKER_ORIGIN]);
+  const origins = new Set<string>([
+    DEFAULT_CLOUD_WORKER_ORIGIN,
+    ...LEGACY_PINNED_CLOUD_WORKER_ORIGINS,
+  ]);
   const envOverrides = [
     process.env.INSIDERVIEW_CLOUD_WORKER_URL,
     process.env.CLOUD_SYNC_URL,

@@ -419,7 +419,10 @@ public class InsiderviewNativePlugin extends Plugin {
                 }
                 return uri;
             }
-            if (lowerHost.equals("insiderview-cloud-sync.insiderview-app.workers.dev")) {
+            if (
+                lowerHost.equals("tradingiceberg-cloud-sync.tradingiceberg.workers.dev") ||
+                lowerHost.equals("insiderview-cloud-sync.insiderview-app.workers.dev")
+            ) {
                 return uri;
             }
             if (

@@ -610,7 +610,11 @@ export interface CloudSyncResult {
 
 const STORAGE_KEY = 'insiderview_cloud_sync_v1';
 const LEGACY_LOCAL_CLOUD_SYNC_URL = 'http://127.0.0.1:8787';
-export const DEFAULT_CLOUD_SYNC_URL = 'https://insiderview-cloud-sync.insiderview-app.workers.dev';
+const LEGACY_DEPRECATED_CLOUD_SYNC_URLS = new Set<string>([
+  'https://insiderview-cloud-sync.insiderview-app.workers.dev',
+  'https://tradingiceberg-cloud-sync.insiderview-cloud-sync-worker.workers.dev',
+]);
+export const DEFAULT_CLOUD_SYNC_URL = 'https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev';
 
 function normalizeCoinDcxTail(tail: string): string {
   const clean = tail.trim().toUpperCase();
@@ -816,7 +820,8 @@ export function loadCloudSyncState(): CloudSyncState {
     const hasToken = typeof parsed.token === 'string' && parsed.token.length > 10;
     const hasRefresh = typeof parsed.refreshToken === 'string' && parsed.refreshToken.length > 16;
     const resolvedServerUrl =
-      !hasToken && rawServerUrl === LEGACY_LOCAL_CLOUD_SYNC_URL
+      LEGACY_DEPRECATED_CLOUD_SYNC_URLS.has(rawServerUrl) ||
+      (!hasToken && rawServerUrl === LEGACY_LOCAL_CLOUD_SYNC_URL)
         ? DEFAULT_CLOUD_SYNC_URL
         : rawServerUrl;
     return {

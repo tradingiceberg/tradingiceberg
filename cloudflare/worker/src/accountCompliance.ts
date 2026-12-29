@@ -627,7 +627,7 @@ function sanitizeSafeHttpOrigin(rawOrigin: string): string {
   } catch {
     // Fallback below
   }
-  return 'https://insiderview-cloud-sync.insiderview-app.workers.dev';
+  return 'https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev';
 }
 
 function wrapLegalHtml(title: string, bodyHtml: string): string {

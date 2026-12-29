@@ -69,7 +69,7 @@ export default defineConfig(({ command }) => ({
     open: '/mobile.html',
     proxy: {
       '/__cloud_proxy': {
-        target: 'https://insiderview-cloud-sync.insiderview-app.workers.dev',
+        target: 'https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev',
         changeOrigin: true,
         rewrite: (p) => p.replace(/^\/__cloud_proxy/, ''),
       },

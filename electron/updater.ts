@@ -89,7 +89,7 @@ const GENERIC_VERSION_RE = /(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\.exe$/i;
 export const DEFAULT_GITHUB_OWNER = 'ibsvishal16';
 export const DEFAULT_GITHUB_REPO = 'insiderview';
 const LEGACY_GITHUB_REPO = 'insiderview-releases';
-const EDGE_LATEST_RELEASE_URL = 'https://insiderview-cloud-sync.insiderview-app.workers.dev/api/app/latest-release';
+const EDGE_LATEST_RELEASE_URL = 'https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev/api/app/latest-release';
 
 export function isTrustedOfficialGithubRepo(owner: string, repo: string): boolean {
   const cleanOwner = String(owner || '').trim().toLowerCase();
