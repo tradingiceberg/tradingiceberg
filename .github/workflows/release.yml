@@ -409,14 +409,14 @@ jobs:
     steps:
       - name: Download Windows Artifact
         if: needs.build-windows.result == 'success'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: windows-release
           path: release-bundle
 
       - name: Download Android Artifact
         if: needs.build-android.result == 'success'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: android-release
           path: release-bundle
