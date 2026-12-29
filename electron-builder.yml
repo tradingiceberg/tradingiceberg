@@ -54,5 +54,5 @@ nsis:
   shortcutName: TradingIceberg Desktop
 publish:
   - provider: github
-    owner: ibsvishal16
-    repo: insiderview
+    owner: tradingiceberg
+    repo: tradingiceberg

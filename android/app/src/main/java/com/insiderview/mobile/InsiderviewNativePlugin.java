@@ -283,7 +283,7 @@ public class InsiderviewNativePlugin extends Plugin {
         "cycript",
     };
     private static final Pattern GITHUB_RELEASE_ASSET_PATH_PATTERN = Pattern.compile(
-        "^/ibsvishal16/insiderview/releases/download/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\\.(?:apk|txt|sha256)$",
+        "^/(?:tradingiceberg/tradingiceberg|ibsvishal16/insiderview)/releases/download/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\\.(?:apk|txt|sha256)$",
         Pattern.CASE_INSENSITIVE
     );
     private static final Pattern SHA256_SUM_LINE_PATTERN = Pattern.compile(

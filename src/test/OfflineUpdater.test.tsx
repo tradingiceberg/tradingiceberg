@@ -234,7 +234,7 @@ releaseNotes: |
       appName: 'Insiderview Desktop',
       isPackaged: true,
     });
-    expect(service.getState().githubRepo).toBe('ibsvishal16/insiderview');
+    expect(service.getState().githubRepo).toBe('tradingiceberg/tradingiceberg');
     expect(service.getState().autoCheckGithub).toBe(true);
 
     const exeBytes = Buffer.from('GITHUB_RELEASE_NSIS_INSTALLER_V040');

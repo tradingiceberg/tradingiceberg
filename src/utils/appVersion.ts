@@ -11,8 +11,8 @@ export const APP_VERSION: string =
     ? __APP_VERSION__.trim()
     : '0.2.0-beta.59';
 
-export const GITHUB_RELEASES_OWNER = 'ibsvishal16';
-export const GITHUB_RELEASES_REPO = 'insiderview';
+export const GITHUB_RELEASES_OWNER = 'tradingiceberg';
+export const GITHUB_RELEASES_REPO = 'tradingiceberg';
 export const WEB_APP_PRODUCTION_URL = 'https://tradingiceberg-web.tradingiceberg.workers.dev';
 
 const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;

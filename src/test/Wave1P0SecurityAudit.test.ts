@@ -165,6 +165,7 @@ describe('Wave 1 P0 Release & Security Hardening Audit', () => {
   it('locks packaged auto-updater to official repo, requires SHA-512 manifest, and enforces Authenticode before launch', async () => {
     const updater = await import(/* @vite-ignore */ updaterModulePath);
 
+    expect(updater.isTrustedOfficialGithubRepo('tradingiceberg', 'tradingiceberg')).toBe(true);
     expect(updater.isTrustedOfficialGithubRepo('ibsvishal16', 'insiderview')).toBe(true);
     expect(updater.isTrustedOfficialGithubRepo('ibsvishal16', 'insiderview-releases')).toBe(true);
     expect(updater.isTrustedOfficialGithubRepo('attacker', 'insiderview')).toBe(false);
@@ -178,11 +179,11 @@ describe('Wave 1 P0 Release & Security Hardening Audit', () => {
     const lockedSvc = new updater.OfflineUpdaterService({
       userDataPath: tempDir,
       currentVersion: '0.2.0',
-      appName: 'Insiderview Desktop',
+      appName: 'TradingIceberg Desktop',
       isPackaged: true,
       enforceOfficialRepo: true,
     });
-    expect(lockedSvc.getState().githubRepo).toBe('ibsvishal16/insiderview');
+    expect(lockedSvc.getState().githubRepo).toBe('tradingiceberg/tradingiceberg');
 
     // Attempt to repoint to untrusted repo must fail closed
     const blockedRepo = await lockedSvc.setGithubConfig({
@@ -190,7 +191,7 @@ describe('Wave 1 P0 Release & Security Hardening Audit', () => {
     });
     expect(blockedRepo.status).toBe('error');
     expect(blockedRepo.error).toMatch(/Untrusted update repository blocked/i);
-    expect(blockedRepo.githubRepo).toBe('ibsvishal16/insiderview');
+    expect(blockedRepo.githubRepo).toBe('tradingiceberg/tradingiceberg');
 
     // Fail closed when latest.yml returns HTTP 500
     const releaseCheckFetch = vi.fn(async (url: string) => {
@@ -203,9 +204,9 @@ describe('Wave 1 P0 Release & Security Hardening Audit', () => {
             tagName: 'v0.3.0',
             version: '0.3.0',
             windows: {
-              fileName: 'Insiderview Desktop Setup 0.3.0.exe',
-              downloadUrl: 'https://github.com/ibsvishal16/insiderview/releases/download/v0.3.0/setup.exe',
-              latestYmlUrl: 'https://github.com/ibsvishal16/insiderview/releases/download/v0.3.0/latest.yml',
+              fileName: 'TradingIceberg Desktop Setup 0.3.0.exe',
+              downloadUrl: 'https://github.com/tradingiceberg/tradingiceberg/releases/download/v0.3.0/setup.exe',
+              latestYmlUrl: 'https://github.com/tradingiceberg/tradingiceberg/releases/download/v0.3.0/latest.yml',
               sizeBytes: 100,
             },
           }),

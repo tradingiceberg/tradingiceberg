@@ -4589,8 +4589,8 @@ export async function handleWorkerRequest(
   if (pathname === '/api/app/latest-release' && request.method === 'GET') {
     const platform = url.searchParams.get('platform');
     const resolved = await resolveLatestReleasePayload(env, fetchFn, {
-      owner: 'ibsvishal16',
-      repo: 'insiderview',
+      owner: 'tradingiceberg',
+      repo: 'tradingiceberg',
       platform,
     });
     let responsePayload = resolved.payload;
@@ -4600,7 +4600,8 @@ export async function handleWorkerRequest(
       (platform || '').trim().toLowerCase() === 'android' &&
       (url.hostname.toLowerCase() === 'insiderview-cloud-sync.insiderview-app.workers.dev' ||
         url.hostname.toLowerCase().startsWith('tradingiceberg-cloud-sync.')) &&
-      resolved.payload.android?.downloadUrl?.startsWith('https://github.com/ibsvishal16/insiderview/releases/download/')
+      (resolved.payload.android?.downloadUrl?.startsWith('https://github.com/tradingiceberg/tradingiceberg/releases/download/') ||
+        resolved.payload.android?.downloadUrl?.startsWith('https://github.com/ibsvishal16/insiderview/releases/download/'))
     ) {
       const tag = resolved.payload.tagName;
       const version = tag.replace(/^v/i, '').trim();
@@ -4676,8 +4677,8 @@ export async function handleWorkerRequest(
     }
 
     const assetName = pathname === '/api/app/android-apk' ? requestedFile : 'SHA256SUMS.txt';
-    const upstreamUrl = `https://github.com/ibsvishal16/insiderview/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(assetName)}`;
-    const upstreamRes = await fetchTrustedGithubAssetResponse(fetchFn, upstreamUrl, 'ibsvishal16', 'insiderview', {
+    const upstreamUrl = `https://github.com/tradingiceberg/tradingiceberg/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(assetName)}`;
+    const upstreamRes = await fetchTrustedGithubAssetResponse(fetchFn, upstreamUrl, 'tradingiceberg', 'tradingiceberg', {
       accept: pathname === '/api/app/android-apk' ? 'application/vnd.android.package-archive, */*' : 'text/plain, */*',
       timeoutMs: 15_000,
     });

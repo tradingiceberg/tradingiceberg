@@ -259,14 +259,14 @@ jobs:
               echo "::error title=Android Gradle Release Failed::$ERR_SUMMARY"
               exit $GRADLE_EC
             fi
-            cp android/app/build/outputs/apk/direct/release/app-direct-release.apk "android-dist/Insiderview-Mobile-${RELEASE_VERSION}.apk"
-            cp android/app/build/outputs/bundle/playRelease/app-play-release.aab "android-play-dist/Insiderview-Mobile-${RELEASE_VERSION}-play.aab"
-            echo "Signed Direct APK ready: android-dist/Insiderview-Mobile-${RELEASE_VERSION}.apk"
-            echo "Signed Play Store AAB ready: android-play-dist/Insiderview-Mobile-${RELEASE_VERSION}-play.aab"
+            cp android/app/build/outputs/apk/direct/release/app-direct-release.apk "android-dist/TradingIceberg-Mobile-${RELEASE_VERSION}.apk"
+            cp android/app/build/outputs/bundle/playRelease/app-play-release.aab "android-play-dist/TradingIceberg-Mobile-${RELEASE_VERSION}-play.aab"
+            echo "Signed Direct APK ready: android-dist/TradingIceberg-Mobile-${RELEASE_VERSION}.apk"
+            echo "Signed Play Store AAB ready: android-play-dist/TradingIceberg-Mobile-${RELEASE_VERSION}-play.aab"
           else
             echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set — building unsigned debug APK instead. Run 'npm run release:secrets-guide' locally to configure release signing."
             (cd android && ./gradlew assembleDirectDebug --no-daemon)
-            cp android/app/build/outputs/apk/direct/debug/app-direct-debug.apk "android-dist/Insiderview-Mobile-${RELEASE_VERSION}-debug.apk"
+            cp android/app/build/outputs/apk/direct/debug/app-direct-debug.apk "android-dist/TradingIceberg-Mobile-${RELEASE_VERSION}-debug.apk"
           fi
 
       - name: Upload Android APK Artifact
@@ -428,11 +428,11 @@ jobs:
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Publish Unified Release to ibsvishal16/insiderview
+      - name: Publish Unified Release to tradingiceberg/tradingiceberg
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.verify.outputs.tag }}
-          name: Insiderview ${{ needs.verify.outputs.tag }} (Web + Desktop + Android)
+          name: TradingIceberg ${{ needs.verify.outputs.tag }} (Web + Desktop + Android)
           prerelease: ${{ needs.verify.outputs.is_prerelease == 'true' }}
           generate_release_notes: true
           body: |

@@ -78,24 +78,24 @@ describe('Unified 3-Platform Release & Auto-Update System (Web + Desktop + Andro
             name: 'Insiderview v0.2.0-beta.5',
             body: 'Candle continuity & unified 3-platform update support.',
             published_at: '2026-12-15T10:00:00Z',
-            html_url: 'https://github.com/ibsvishal16/insiderview/releases/tag/v0.2.0-beta.5',
+            html_url: 'https://github.com/tradingiceberg/tradingiceberg/releases/tag/v0.2.0-beta.5',
             draft: false,
             prerelease: true,
             assets: [
               {
                 name: 'Insiderview.Desktop.Setup.0.2.0-beta.5.exe',
                 size: 110_000_000,
-                browser_download_url: 'https://github.com/ibsvishal16/insiderview/releases/download/v0.2.0-beta.5/Insiderview.Desktop.Setup.0.2.0-beta.5.exe',
+                browser_download_url: 'https://github.com/tradingiceberg/tradingiceberg/releases/download/v0.2.0-beta.5/Insiderview.Desktop.Setup.0.2.0-beta.5.exe',
               },
               {
                 name: 'latest.yml',
                 size: 420,
-                browser_download_url: 'https://github.com/ibsvishal16/insiderview/releases/download/v0.2.0-beta.5/latest.yml',
+                browser_download_url: 'https://github.com/tradingiceberg/tradingiceberg/releases/download/v0.2.0-beta.5/latest.yml',
               },
               {
                 name: 'Insiderview-Mobile-0.2.0-beta.5.apk',
                 size: 1_200_000,
-                browser_download_url: 'https://github.com/ibsvishal16/insiderview/releases/download/v0.2.0-beta.5/Insiderview-Mobile-0.2.0-beta.5.apk',
+                browser_download_url: 'https://github.com/tradingiceberg/tradingiceberg/releases/download/v0.2.0-beta.5/Insiderview-Mobile-0.2.0-beta.5.apk',
               },
             ],
           },
@@ -146,7 +146,7 @@ describe('Unified 3-Platform Release & Auto-Update System (Web + Desktop + Andro
             version: '0.2.0-beta.5',
             android: {
               fileName: 'Insiderview-Mobile-0.2.0-beta.5.apk',
-              downloadUrl: 'https://github.com/ibsvishal16/insiderview/releases/download/v0.2.0-beta.5/Insiderview-Mobile-0.2.0-beta.5.apk',
+              downloadUrl: 'https://github.com/tradingiceberg/tradingiceberg/releases/download/v0.2.0-beta.5/Insiderview-Mobile-0.2.0-beta.5.apk',
               sizeBytes: 1_250_000,
             },
           }),
@@ -258,7 +258,7 @@ describe('Unified 3-Platform Release & Auto-Update System (Web + Desktop + Andro
             version: '0.2.0-beta.18',
             android: {
               fileName: 'Insiderview-Mobile-0.2.0-beta.18.apk',
-              downloadUrl: 'https://github.com/ibsvishal16/insiderview/releases/download/v0.2.0-beta.18/Insiderview-Mobile-0.2.0-beta.18.apk',
+              downloadUrl: 'https://github.com/tradingiceberg/tradingiceberg/releases/download/v0.2.0-beta.18/Insiderview-Mobile-0.2.0-beta.18.apk',
               sizeBytes: 1_210_000,
             },
           }),
@@ -380,13 +380,13 @@ describe('Unified 3-Platform Release & Auto-Update System (Web + Desktop + Andro
   <entry>
     <id>tag:github.com,2008:Repository/123/v0.2.0-beta.34</id>
     <updated>2026-12-16T12:00:00Z</updated>
-    <link rel="alternate" type="text/html" href="https://github.com/ibsvishal16/insiderview/releases/tag/v0.2.0-beta.34"/>
+    <link rel="alternate" type="text/html" href="https://github.com/tradingiceberg/tradingiceberg/releases/tag/v0.2.0-beta.34"/>
     <title>Insiderview v0.2.0-beta.34 (Web + Desktop + Android)</title>
   </entry>
   <entry>
     <id>tag:github.com,2008:Repository/123/v0.2.0-beta.29</id>
     <updated>2026-12-16T09:00:00Z</updated>
-    <link rel="alternate" type="text/html" href="https://github.com/ibsvishal16/insiderview/releases/tag/v0.2.0-beta.29"/>
+    <link rel="alternate" type="text/html" href="https://github.com/tradingiceberg/tradingiceberg/releases/tag/v0.2.0-beta.29"/>
     <title>Insiderview v0.2.0-beta.29</title>
   </entry>
 </feed>`;
@@ -536,7 +536,7 @@ describe('Unified 3-Platform Release & Auto-Update System (Web + Desktop + Andro
       apkDownloadUrl: 'https://example.com/b34.apk',
       apkFileName: 'Insiderview-Mobile-0.2.0-beta.34.apk',
       apkSizeBytes: 1_600_000,
-      releaseUrl: 'https://github.com/ibsvishal16/insiderview/releases/tag/v0.2.0-beta.34',
+      releaseUrl: 'https://github.com/tradingiceberg/tradingiceberg/releases/tag/v0.2.0-beta.34',
       releaseNotes: null,
       publishedAt: null,
       checkedAtIso: new Date().toISOString(),

@@ -125,8 +125,8 @@ function decodeXmlEntities(raw: string): string {
  */
 export function parseGithubReleasesAtom(
   xml: string,
-  owner = 'ibsvishal16',
-  repo = 'insiderview',
+  owner = 'tradingiceberg',
+  repo = 'tradingiceberg',
 ): AtomReleaseEntry[] {
   const entries: AtomReleaseEntry[] = [];
   const seen = new Set<string>();
@@ -778,8 +778,8 @@ export async function resolveLatestReleasePayload(
     platform?: string | null;
   },
 ): Promise<{ status: number; payload: UnifiedLatestReleasePayload | { ok: false; error: string } }> {
-  const owner = opts?.owner || 'ibsvishal16';
-  const repo = opts?.repo || 'insiderview';
+  const owner = opts?.owner || 'tradingiceberg';
+  const repo = opts?.repo || 'tradingiceberg';
   const webOrigin = (env.WEB_APP_ORIGIN || 'https://tradingiceberg-web.tradingiceberg.workers.dev').trim();
   const rawPlat = (opts?.platform || 'all').toLowerCase().trim();
   const platform: ReleasePlatformTarget =

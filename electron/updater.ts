@@ -86,17 +86,22 @@ interface PersistedUpdateConfig {
 const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 const INSTALLER_VERSION_RE = /(?:setup[-_ ]?|(?:tradingiceberg|insiderview)[-_ ]?desktop[-_ ]?)(?:setup[-_ ]?)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\.exe$/i;
 const GENERIC_VERSION_RE = /(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\.exe$/i;
-export const DEFAULT_GITHUB_OWNER = 'ibsvishal16';
-export const DEFAULT_GITHUB_REPO = 'insiderview';
-const LEGACY_GITHUB_REPO = 'insiderview-releases';
+export const DEFAULT_GITHUB_OWNER = 'tradingiceberg';
+export const DEFAULT_GITHUB_REPO = 'tradingiceberg';
+const LEGACY_GITHUB_OWNER = 'ibsvishal16';
+const LEGACY_GITHUB_REPO = 'insiderview';
+const LEGACY_GITHUB_MIRROR_REPO = 'insiderview-releases';
 const EDGE_LATEST_RELEASE_URL = 'https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev/api/app/latest-release';
 
 export function isTrustedOfficialGithubRepo(owner: string, repo: string): boolean {
   const cleanOwner = String(owner || '').trim().toLowerCase();
   const cleanRepo = String(repo || '').trim().toLowerCase();
+  if (cleanOwner === DEFAULT_GITHUB_OWNER && cleanRepo === DEFAULT_GITHUB_REPO) {
+    return true;
+  }
   return (
-    cleanOwner === DEFAULT_GITHUB_OWNER &&
-    (cleanRepo === DEFAULT_GITHUB_REPO || cleanRepo === LEGACY_GITHUB_REPO)
+    cleanOwner === LEGACY_GITHUB_OWNER &&
+    (cleanRepo === LEGACY_GITHUB_REPO || cleanRepo === LEGACY_GITHUB_MIRROR_REPO)
   );
 }
 
@@ -759,11 +764,16 @@ export class OfflineUpdaterService {
         if ('githubRepo' in raw) {
           const parsedRepo =
             typeof raw.githubRepo === 'string' && raw.githubRepo.trim() ? raw.githubRepo.trim() : null;
-          // Transparently migrate old default `ibsvishal16/insiderview-releases` -> unified `ibsvishal16/insiderview`
-          this.githubRepo =
-            this.githubOwner === DEFAULT_GITHUB_OWNER && parsedRepo === LEGACY_GITHUB_REPO
-              ? DEFAULT_GITHUB_REPO
-              : parsedRepo;
+          // Transparently migrate old `ibsvishal16/insiderview*` -> unified `tradingiceberg/tradingiceberg`
+          if (
+            this.githubOwner === LEGACY_GITHUB_OWNER &&
+            (parsedRepo === LEGACY_GITHUB_REPO || parsedRepo === LEGACY_GITHUB_MIRROR_REPO)
+          ) {
+            this.githubOwner = DEFAULT_GITHUB_OWNER;
+            this.githubRepo = DEFAULT_GITHUB_REPO;
+          } else {
+            this.githubRepo = parsedRepo;
+          }
         }
         if (typeof raw.githubToken === 'string' && raw.githubToken.trim()) {
           this.githubToken = raw.githubToken.trim();

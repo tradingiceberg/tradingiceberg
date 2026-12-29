@@ -179,17 +179,17 @@ function printSecretsGuide() {
   const hasKeystore = fs.existsSync(path.join(ROOT, 'android', 'insiderview-release-upload.jks'));
   console.log(`
 ========================================================================
-  Insiderview Unified 3-Platform Auto-Release — GitHub Secrets Setup
+  TradingIceberg Unified 3-Platform Auto-Release — GitHub Secrets Setup
 ========================================================================
-Repo: https://github.com/ibsvishal16/insiderview/settings/secrets/actions
+Repo: https://github.com/tradingiceberg/tradingiceberg/settings/secrets/actions
 
-Add these secrets ONCE so pushing ANY git tag (e.g. "v0.2.0-beta.5")
+Add these secrets ONCE so pushing ANY git tag (e.g. "v0.2.0-beta.64")
 updates Web + Cloudflare Worker + Windows Desktop .exe + Android APK
 automatically in one pipeline:
 
-1) CLOUDFLARE (Web Pages + Edge Worker auto-deploy):
-   - CLOUDFLARE_ACCOUNT_ID = 5b2de38071214bf97fc53ad62ae2ea34
-   - CLOUDFLARE_API_TOKEN  = <Cloudflare API Token with Workers Scripts:Edit + Cloudflare Pages:Edit>
+1) CLOUDFLARE (Web Workers Static Assets + Edge Worker auto-deploy):
+   - CLOUDFLARE_ACCOUNT_ID = 134828dbbbf5ac22dad46a21c7a07c5a
+   - CLOUDFLARE_API_TOKEN  = <Cloudflare API Token with Workers Scripts:Edit + D1:Edit>
 
 2) ANDROID RELEASE SIGNING & FIREBASE FCM (Signed Direct APK + Google Play AAB):
    - ANDROID_KEYSTORE_BASE64        = <base64 of android/insiderview-release-upload.jks>
@@ -428,9 +428,9 @@ function main() {
         `chore(release): bump all 3 platforms to ${tagName}`,
       ]);
     }
-    runStep(`Create git tag ${tagName}`, 'git', ['tag', '-a', tagName, '-m', `Insiderview Unified Release ${tagName}`]);
+    runStep(`Create git tag ${tagName}`, 'git', ['tag', '-a', tagName, '-m', `TradingIceberg Unified Release ${tagName}`]);
     runStep('Push branch and release tag to GitHub', 'git', ['push', 'origin', 'HEAD', '--follow-tags']);
-    console.log(`\nUnified release ${tagName} pushed! Watch progress at: https://github.com/ibsvishal16/insiderview/actions`);
+    console.log(`\nUnified release ${tagName} pushed! Watch progress at: https://github.com/tradingiceberg/tradingiceberg/actions`);
   }
 }
 
