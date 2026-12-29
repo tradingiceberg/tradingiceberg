@@ -68,6 +68,7 @@ export function buildAboutPlainText(info: AppAboutInfo): string {
 export const AboutModal: React.FC = () => {
   const isOpen = useAppStore((s) => s.isAboutModalOpen);
   const setIsOpen = useAppStore((s) => s.setAboutModalOpen);
+  const openLegalModal = useAppStore((s) => s.openLegalModal);
   const appTheme = useAppStore((s) => s.appTheme);
   const updaterVersion = useAppStore((s) => s.updaterState?.currentVersion || APP_VERSION);
 
@@ -287,6 +288,51 @@ export const AboutModal: React.FC = () => {
               >
                 {infoLines.map((line) => (
                   <div key={line}>{line}</div>
+                ))}
+              </div>
+
+              <div
+                data-testid="about-modal-legal-links"
+                style={{
+                  marginTop: 14,
+                  paddingTop: 10,
+                  borderTop: `1px solid ${isLight ? '#ECEEF2' : '#1E2738'}`,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 10,
+                  flexWrap: 'wrap',
+                  fontSize: 11.5,
+                }}
+              >
+                {(
+                  [
+                    ['disclaimer', 'Risk Disclaimer'],
+                    ['terms', 'Terms'],
+                    ['privacy', 'Privacy'],
+                    ['refund', 'Refund Policy'],
+                  ] as const
+                ).map(([tab, label]) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    data-testid={`about-legal-link-${tab}`}
+                    onClick={() => {
+                      setIsOpen(false);
+                      openLegalModal(tab);
+                    }}
+                    style={{
+                      background: 'transparent',
+                      border: 'none',
+                      padding: 0,
+                      color: headingBlue,
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      textDecoration: 'underline',
+                    }}
+                  >
+                    {label}
+                  </button>
                 ))}
               </div>
             </div>

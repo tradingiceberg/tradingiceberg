@@ -57,12 +57,21 @@ export interface UnifiedCloudBrokerSyncState {
   primaryIndianDataBroker: string | null;
   coindcx: CoinDcxLiveStatus;
   delta: DeltaLiveStatus;
+  binance?: {
+    connected: boolean;
+    verified: boolean;
+    maskedKey: string | null;
+    geoRestrictedEdge?: boolean;
+    connectedAtMs: number | null;
+    updatedAtMs: number | null;
+  };
   ctrader: CTraderLiveStatus;
   mt5: Mt5CloudStatus;
   connectedBrokerIds: UnifiedBrokerId[];
   activeDataBrokers: {
     indian: string | null;
     forex: 'mt5' | 'ctrader' | null;
+    binance?: boolean;
   };
 }
 

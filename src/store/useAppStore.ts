@@ -385,6 +385,7 @@ export const useAppStore = create<AppState>((set, get) => {
   updaterState: null,
   dismissedUpdateVersion: null,
   isAboutModalOpen: false,
+  legalModalTab: null,
   isUserManualModalOpen: false,
   isPythonStudioOpen: false,
   pythonStudioInitialMode: 'indicator',

@@ -425,6 +425,9 @@ export interface AppState {
   dismissUpdateBanner: (version: string) => void;
   isAboutModalOpen: boolean;
   setAboutModalOpen: (open: boolean) => void;
+  legalModalTab: import('../services/legalCompliance').LegalDocTab | null;
+  openLegalModal: (tab?: import('../services/legalCompliance').LegalDocTab) => void;
+  closeLegalModal: () => void;
   isUserManualModalOpen: boolean;
   setUserManualModalOpen: (open: boolean) => void;
   isPythonStudioOpen: boolean;

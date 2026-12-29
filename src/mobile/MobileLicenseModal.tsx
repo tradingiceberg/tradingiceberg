@@ -50,6 +50,7 @@ import {
   type PendingCheckoutRecord,
 } from '../services/billingClient';
 import { registerMobileAppStateChange } from './mobileNativeBridge';
+import type { LegalDocTab } from '../services/legalCompliance';
 
 export interface MobileLicenseModalProps {
   open: boolean;
@@ -57,6 +58,7 @@ export interface MobileLicenseModalProps {
   isLightTheme: boolean;
   featureHint?: LicenseFeatureId | null;
   onEnterSimulationMode?: () => void;
+  onOpenLegal?: (tab: LegalDocTab) => void;
 }
 
 function hasActiveCloudSession(cs = sharedCloudSyncClient.getState()): boolean {
@@ -81,6 +83,7 @@ export const MobileLicenseModal: React.FC<MobileLicenseModalProps> = ({
   isLightTheme,
   featureHint = null,
   onEnterSimulationMode,
+  onOpenLegal,
 }) => {
   const snapshot = useLicenseSnapshot();
   const [cloudConnected, setCloudConnected] = useState<boolean>(() => hasActiveCloudSession());
@@ -1247,6 +1250,57 @@ export const MobileLicenseModal: React.FC<MobileLicenseModalProps> = ({
                       </div>
                     </div>
                   ))}
+              </div>
+            )}
+
+            {/* Commercial Legal & 7-Day Refund Links */}
+            {onOpenLegal && (
+              <div
+                data-testid="mobile-license-legal-footer"
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  background: cardBg,
+                  border: `1px solid ${border}`,
+                  fontSize: 11,
+                  color: muted,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <span>
+                  Analytical software only (not SEBI investment advice). Protected by our 7-day refund policy.
+                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                  {(
+                    [
+                      ['terms', 'Terms'],
+                      ['privacy', 'Privacy'],
+                      ['refund', 'Refund Policy'],
+                      ['disclaimer', 'Risk Disclaimer'],
+                    ] as const
+                  ).map(([tab, label]) => (
+                    <button
+                      key={tab}
+                      type="button"
+                      data-testid={`mobile-license-legal-${tab}`}
+                      onClick={() => onOpenLegal(tab)}
+                      style={{
+                        background: 'transparent',
+                        border: 'none',
+                        padding: 0,
+                        color: '#3B82F6',
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        textDecoration: 'underline',
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
           </div>

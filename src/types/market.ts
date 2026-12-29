@@ -4211,6 +4211,35 @@ export interface InsiderviewBridge {
     testConnection: (payload?: Partial<ExnessConfigPayload>) => Promise<ExnessConnectionTestResult>;
     disconnect: () => Promise<ExnessConfigView>;
   };
+  binance?: {
+    getConfig: () => Promise<{
+      configured: boolean;
+      verified: boolean;
+      maskedApiKey: string;
+      updatedAt: string | null;
+      lastError: string | null;
+    }>;
+    saveConfig: (payload: { apiKey: string; skipLiveVerify?: boolean }) => Promise<{
+      configured: boolean;
+      verified: boolean;
+      maskedApiKey: string;
+      updatedAt: string | null;
+      lastError: string | null;
+    }>;
+    testConnection: (payload?: { apiKey?: string }) => Promise<{
+      success: boolean;
+      verified: boolean;
+      host?: string;
+      message: string;
+    }>;
+    disconnect: () => Promise<{
+      configured: boolean;
+      verified: boolean;
+      maskedApiKey: string;
+      updatedAt: string | null;
+      lastError: string | null;
+    }>;
+  };
   fyers?: {
     getConfig: () => Promise<FyersConfigView>;
     saveConfig: (payload: Partial<FyersConfigPayload>) => Promise<FyersConfigView>;

@@ -13,6 +13,7 @@ import {
   LogOut,
   Maximize2,
   Moon,
+  Scale,
   Search,
   Settings,
   Shield,
@@ -64,6 +65,7 @@ export const UserProfileMenu: React.FC = () => {
   );
   const setUpdateModalOpen = useAppStore((s) => s.setUpdateModalOpen);
   const setAboutModalOpen = useAppStore((s) => s.setAboutModalOpen);
+  const openLegalModal = useAppStore((s) => s.openLegalModal);
   const setUserManualModalOpen = useAppStore((s) => s.setUserManualModalOpen);
   const setAiAssistantOpen = useAppStore((s) => s.setAiAssistantOpen);
   const isZenMode = useAppStore((s) => s.isZenMode);
@@ -548,6 +550,20 @@ export const UserProfileMenu: React.FC = () => {
           >
             <BookOpen size={15} color={appTheme === 'light' ? '#2563EB' : '#60A5FA'} />
             <span>User Manual</span>
+          </button>
+
+          <button
+            type="button"
+            className="profile-menu-item"
+            data-testid="menu-legal-compliance-btn"
+            onMouseEnter={() => setActiveSub(null)}
+            onClick={() => {
+              setIsOpen(false);
+              openLegalModal('disclaimer');
+            }}
+          >
+            <Scale size={15} color={appTheme === 'light' ? '#D97706' : '#F59E0B'} />
+            <span>Legal, Risk &amp; Refund Policy</span>
           </button>
 
           <button

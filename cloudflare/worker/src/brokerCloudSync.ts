@@ -32,6 +32,10 @@ import {
   updateMt5CloudPurpose,
   type Mt5CloudStatus,
 } from './mt5Bridge';
+import {
+  getBinanceByoStatus,
+  type BinanceByoStatusView,
+} from './binanceByo';
 
 export type UnifiedCloudBrokerId =
   | 'fyers'
@@ -46,6 +50,7 @@ export type UnifiedCloudBrokerId =
   | 'sahi'
   | 'coindcx'
   | 'delta'
+  | 'binance'
   | 'ctrader'
   | 'mt5';
 
@@ -64,6 +69,7 @@ const VALID_UNIFIED_BROKER_IDS = new Set<string>([
   'sahi',
   'coindcx',
   'delta',
+  'binance',
   'ctrader',
   'mt5',
 ]);
@@ -254,12 +260,14 @@ export interface UnifiedCloudBrokerSyncState {
   primaryIndianDataBroker: string | null;
   coindcx: CoinDcxLiveStatusView;
   delta: DeltaLiveStatusView;
+  binance: BinanceByoStatusView;
   ctrader: Awaited<ReturnType<typeof getCTraderLiveStatus>>;
   mt5: Mt5CloudStatus;
   connectedBrokerIds: UnifiedCloudBrokerId[];
   activeDataBrokers: {
     indian: string | null;
     forex: 'mt5' | 'ctrader' | null;
+    binance: boolean;
   };
 }
 
@@ -272,7 +280,7 @@ export async function buildUnifiedBrokerSyncState(
   userId: string,
   originUrl: string | null = null,
 ): Promise<UnifiedCloudBrokerSyncState> {
-  const [purposes, indian, coindcx, delta, ctrader, mt5] = await Promise.all([
+  const [purposes, indian, coindcx, delta, binance, ctrader, mt5] = await Promise.all([
     listUserBrokerPurposes(env, userId).catch(() => ({} as Record<string, CloudBrokerPurpose>)),
     listUserBrokerConnections(env, userId).catch(() => []),
     getCoinDcxLiveStatus(env, userId).catch(() => ({
@@ -292,6 +300,13 @@ export async function buildUnifiedBrokerSyncState(
       maskedKey: null,
       environment: 'india' as const,
       defaultLeverage: 5,
+      connectedAtMs: null,
+      updatedAtMs: null,
+    })),
+    getBinanceByoStatus(env, userId).catch(() => ({
+      connected: false,
+      verified: false,
+      maskedKey: null,
       connectedAtMs: null,
       updatedAtMs: null,
     })),
@@ -345,6 +360,7 @@ export async function buildUnifiedBrokerSyncState(
   }
   if (coindcx.connected) connectedBrokerIds.push('coindcx');
   if (delta.connected) connectedBrokerIds.push('delta');
+  if (binance.connected) connectedBrokerIds.push('binance');
   if (ctrader.connected) connectedBrokerIds.push('ctrader');
   if (mt5.connected) connectedBrokerIds.push('mt5');
 
@@ -373,12 +389,14 @@ export async function buildUnifiedBrokerSyncState(
     primaryIndianDataBroker,
     coindcx,
     delta,
+    binance,
     ctrader,
     mt5,
     connectedBrokerIds,
     activeDataBrokers: {
       indian: primaryIndianDataBroker,
       forex: activeForexData,
+      binance: Boolean(binance.connected),
     },
   };
 }

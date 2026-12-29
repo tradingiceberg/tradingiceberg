@@ -183,6 +183,11 @@ import {
 import { MobileBrokerHubModal } from './MobileBrokerHubModal';
 import { MobileBrokerConnectModal } from './MobileBrokerConnectModal';
 import { MobileLicenseModal } from './MobileLicenseModal';
+import { LegalComplianceModal } from '../components/legal/LegalComplianceModal';
+import {
+  shouldShowFirstLaunchLegalGate,
+  type LegalDocTab,
+} from '../services/legalCompliance';
 import { sharedLicenseManager, useLicenseSnapshot } from '../services/licenseManager';
 import type { LicenseFeatureId } from '../services/licensePolicy';
 import {
@@ -316,6 +321,10 @@ export const MobileApp: React.FC = () => {
   const [chartType, setChartTypeRaw] = useState<ChartType>(initial.chartType);
   const [licenseModalOpen, setLicenseModalOpen] = useState(false);
   const [licenseFeatureHint, setLicenseFeatureHint] = useState<LicenseFeatureId | null>(null);
+  const [legalModalTab, setLegalModalTab] = useState<LegalDocTab | null>(null);
+  const [mobileLegalGateOpen, setMobileLegalGateOpen] = useState<boolean>(() =>
+    shouldShowFirstLaunchLegalGate(sharedCloudSyncClient.getState().user?.id ?? null),
+  );
   const licenseSnapshot = useLicenseSnapshot();
   const openLicenseModal = useCallback((hint?: LicenseFeatureId | null) => {
     setLicenseFeatureHint(hint ?? null);
@@ -8337,7 +8346,33 @@ export const MobileApp: React.FC = () => {
           setLicenseFeatureHint(null);
           setSimulationModeActive(true);
         }}
+        onOpenLegal={(tab) => {
+          setLicenseModalOpen(false);
+          setLegalModalTab(tab);
+        }}
       />
+
+      {/* ==================== MOBILE FIRST-LAUNCH LEGAL GATE & ON-DEMAND POLICY READER ==================== */}
+      {mobileLegalGateOpen && (
+        <LegalComplianceModal
+          open
+          mode="gate"
+          initialTab="disclaimer"
+          isLightTheme={isLight}
+          userId={cloudState.user?.id ?? null}
+          onAccept={() => setMobileLegalGateOpen(false)}
+        />
+      )}
+      {!mobileLegalGateOpen && legalModalTab && (
+        <LegalComplianceModal
+          open
+          mode="reader"
+          initialTab={legalModalTab}
+          isLightTheme={isLight}
+          userId={cloudState.user?.id ?? null}
+          onClose={() => setLegalModalTab(null)}
+        />
+      )}
 
       {/* ==================== DESKTOP-WEB BROKER HUB & DIRECT BROKER CONNECT MODALS ==================== */}
       {isDesktopWeb && desktopWebBrokerHubOpen && (

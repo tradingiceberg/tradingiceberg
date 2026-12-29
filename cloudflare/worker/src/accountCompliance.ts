@@ -479,6 +479,7 @@ function wrapLegalHtml(title: string, bodyHtml: string): string {
     <nav class="nav">
       <a href="/privacy">Privacy Policy</a>
       <a href="/terms">Terms &amp; Financial Disclaimer</a>
+      <a href="/refund">Refund &amp; Cancellation Policy</a>
       <a href="/account-delete">Delete Account &amp; Data</a>
     </nav>
   </main>
@@ -490,48 +491,81 @@ export function renderPrivacyPolicyHtml(workerOrigin: string): string {
   const origin = escapeHtml(workerOrigin.replace(/\/+$/, ''));
   return wrapLegalHtml(
     'Privacy Policy',
-    `<p>Effective Date: December 16, 2026 · Applies to Insiderview Mobile (Android), Insiderview Web, and Insiderview Desktop.</p>
+    `<p>Effective Date: December 29, 2026 · Version 2026-12-v1 · Applies to Insiderview Desktop, Insiderview Web, and Insiderview Mobile (Android).</p>
     <div class="card">
-      <strong>Summary:</strong> We collect only the minimum data needed to authenticate your account, sync your charts/alerts across your own devices, and securely store optional broker API connections you explicitly configure. We <strong>never sell</strong> your personal data or share it with third-party advertisers.
+      <strong>Summary:</strong> We collect only the minimum data needed to authenticate your account, sync your charts/alerts across your own devices, process commercial plan upgrades, and securely store optional broker API connections you explicitly configure. We <strong>never sell</strong> your personal data or share it with third-party advertisers.
     </div>
     <h2>1. Data We Collect</h2>
     <ul>
-      <li><strong>Account Information:</strong> Email address, display name, and salted PBKDF2-SHA256 password hash (or Google OAuth subject verification), plus transactional OTP delivery via Resend when Email OTP login or password reset is requested.</li>
+      <li><strong>Account Information:</strong> Email address, display name, and salted PBKDF2-SHA256 password hash (or Google OAuth subject verification), plus transactional OTP/receipt email delivery via Resend.</li>
       <li><strong>User Workspace Data:</strong> Watchlists, chart drawings, indicator layouts, price alerts, and simulated paper-trading balances/positions synced across your devices.</li>
-      <li><strong>Optional Broker Connections:</strong> If you manually connect your own broker API (Dhan, Upstox, FYERS, Zerodha, Angel One, Motilal Oswal, Groww, Samco, 5paisa, Sahi, CoinDCX, or Delta Exchange), your credentials/tokens are encrypted at rest with <strong>AES-256-GCM</strong> using per-user HKDF-derived keys and are used solely to authenticate market data or explicitly authorized order execution requests for your session.</li>
+      <li><strong>Optional Bring-Your-Own (BYO) Broker Connections:</strong> If you manually connect your own broker or exchange API (FYERS, Dhan, Zerodha, Upstox, Angel One, Motilal Oswal, Groww, Samco, 5paisa, Sahi, CoinDCX, Delta Exchange, Binance Read-Only API Key, cTrader Open API, or MetaTrader 5 Bridge), credentials/tokens are encrypted at rest with <strong>Windows DPAPI</strong> locally on Desktop and <strong>AES-256-GCM</strong> (per-user HKDF keys) in our Cloud Vault, and are used strictly for your own market data or explicitly authorized order execution requests.</li>
+      <li><strong>Commercial Billing &amp; Licensing Records:</strong> Plan upgrades are processed by <strong>Razorpay (INR)</strong> or <strong>Stripe (USD)</strong>. Insiderview never receives or stores card numbers, CVVs, or UPI PINs; we store only order IDs, invoice numbers, plan tier/expiry metadata, and bound device seat leases.</li>
       <li><strong>Optional AI Market-Tape &amp; Voice Processing:</strong> When you invoke Insiderview AI Analyst or Voice Talk, sanitized market-tape summaries or voice audio clips are processed ephemerally via Cloudflare Workers AI (LLM / Whisper) and are never used to train models or persisted beyond quota counters.</li>
       <li><strong>Security Audit Logs, Push Tokens &amp; Crash Diagnostics:</strong> Tamper-evident security audit logs (login devices, risk-cap changes, broker connect/order summaries), optional Firebase Cloud Messaging (FCM) device token (for background price alerts), and PII-scrubbed startup/crash metrics (no passwords, JWTs, emails, or API keys are ever logged).</li>
     </ul>
     <h2>2. Encryption &amp; Security</h2>
-    <p>All traffic uses HTTPS/TLS encryption in transit. Cloud sync sessions use short-lived HS256 JWTs with rotating refresh tokens, Android local backups are disabled (<code>allowBackup=false</code>), and optional broker credentials are encrypted with AES-256-GCM.</p>
+    <p>All traffic uses HTTPS/TLS encryption in transit. Cloud sync sessions use short-lived HS256 JWTs with rotating refresh tokens, Android local backups are disabled (<code>allowBackup=false</code>), Desktop secrets use Windows DPAPI with user-only ACLs, and Cloud broker vaults use per-user AES-256-GCM encryption.</p>
     <h2>3. Data Retention, Portability Export &amp; Permanent Account Deletion</h2>
-    <p>Crash diagnostics are pruned automatically after 14 days. Under GDPR and India&apos;s DPDP Act, you may export your cloud data via <code>GET ${origin}/api/auth/account/export</code> (authenticated) or permanently delete your account and all cloud-synced data at any time:</p>
+    <p>Crash diagnostics are pruned automatically after 14 days. Under GDPR and India&apos;s DPDP Act, you may export your cloud data via <code>GET ${origin}/api/auth/account/export</code> (authenticated) or permanently delete your account and all cloud-synced data at any time (statutory billing accounting rows are anonymized per GDPR Art. 17):</p>
     <ul>
       <li><strong>In-App (Android / Web / Desktop):</strong> Open <em>Menu -&gt; Legal &amp; Account -&gt; Delete Account &amp; Cloud Data</em>.</li>
       <li><strong>Web Portal (even after uninstalling the app):</strong> Visit <a href="${origin}/account-delete">${origin}/account-delete</a>.</li>
     </ul>
     <h2>4. Grievance Officer &amp; Contact (India DPDP Act §13)</h2>
-    <p>Privacy, data portability, or grievance requests: <a href="mailto:support@insiderview.app">support@insiderview.app</a> · DPDP Grievance Officer: <a href="mailto:grievance@insiderview.app">grievance@insiderview.app</a> (response SLA within 7 business days).</p>`,
+    <p>Privacy, data portability, or grievance requests: <a href="mailto:support@insiderview.app">support@insiderview.app</a> · Billing: <a href="mailto:billing@insiderview.app">billing@insiderview.app</a> · DPDP Grievance Officer: <a href="mailto:grievance@insiderview.app">grievance@insiderview.app</a> (response SLA within 7 business days).</p>`,
   );
 }
 
 export function renderTermsAndDisclaimerHtml(): string {
   return wrapLegalHtml(
     'Terms of Service & Financial Disclaimer',
-    `<p>Effective Date: December 26, 2026</p>
+    `<p>Effective Date: December 29, 2026 · Version 2026-12-v1</p>
     <div class="card warn">
-      <strong>IMPORTANT FINANCIAL &amp; PAPER TRADING DISCLAIMER:</strong><br/>
-      Insiderview provides technical charting, market scanners, option-chain analytics, AI-assisted market tape commentary, and <strong>100% simulated Paper Trading</strong> strictly for educational and analytical purposes (Google Play Android builds support simulated Paper Trading and BYO market-data connectivity only).
-      Insiderview is <strong>NOT</strong> a SEBI-registered investment advisor, research analyst, or stock broker. Nothing in this app constitutes buy/sell recommendations, financial advice, or guaranteed profits. Backtested or Monte Carlo quantitative results are hypothetical and do not guarantee future performance.
+      <strong>IMPORTANT SEBI &amp; GLOBAL FINANCIAL NON-ADVISORY DISCLAIMER:</strong><br/>
+      Insiderview is independent technical charting, orderflow visualization, scanner, option-chain analytics, and workflow software provided strictly for informational, analytical, and educational purposes.
+      Insiderview is <strong>NOT</strong> a SEBI-registered investment advisor, research analyst, portfolio manager, stock exchange, or stock broker. Nothing inside Insiderview (including charts, indicators, scanners, Footprint/Heatmap visuals, backtests, or AI commentary) constitutes investment advice, trade recommendations, signals, or guaranteed returns. Hypothetical, backtested, or simulated results do not guarantee future performance.
     </div>
-    <h2>1. Simulated Paper Trading &amp; Optional BYO Live Execution</h2>
-    <p>All paper trading accounts (NSE INR, Exness USD, CoinDCX INR, Binance USD) use virtual funds only. Brokerage fees, slippage, and Black-Scholes time decay estimates are mathematical simulations and may differ from live exchange executions. Where optional Bring-Your-Own (BYO) live order routing is enabled (Insiderview Desktop, Web, and Direct APK), all real-money orders are initiated solely by you using your own exchange/broker API keys and you bear 100% of market, leverage, and liquidation risk.</p>
-    <h2>2. Bring-Your-Own (BYO) Broker Connectivity</h2>
-    <p>Users may optionally connect their own broker APIs (Dhan, Upstox, FYERS, Zerodha, Angel One, Motilal Oswal, Groww, Samco, 5paisa, Sahi, CoinDCX, Delta Exchange, MT5) using their own credentials or official broker login. You are solely responsible for complying with your broker's API terms of service, exchange rules, and credential security (keep Withdrawals disabled on exchange API keys). You may disconnect and wipe any stored broker credentials at any time.</p>
-    <h2>3. Market Data Accuracy</h2>
-    <p>Real-time and delayed market feeds depend on third-party exchanges and broker APIs. Insiderview does not guarantee uninterrupted uptime or zero-latency accuracy during extreme market volatility.</p>
-    <h2>4. Acceptable Use</h2>
-    <p>You agree not to abuse API rate limits, redistribute exchange data commercially without proper licensing, or attempt unauthorized access to other users' workspaces.</p>`,
+    <h2>1. Strict Bring-Your-Own-Broker (BYO) Data &amp; Simulation Mode</h2>
+    <p>Insiderview operates in strict <strong>BYO-Broker mode</strong> and does <strong>not</strong> sell, sublicense, or redistribute live third-party exchange feeds. When no personal broker or Read-Only API key is connected, Insiderview may run in <strong>Simulation Mode</strong> using 100% locally synthesized mathematical price data clearly badged as simulated. Live market data streams exclusively from personal brokerage or exchange accounts you explicitly authorize (e.g. FYERS, Dhan, Zerodha, Upstox, Angel One, Motilal Oswal, Groww, Samco, 5paisa, Sahi, CoinDCX, Delta Exchange, Binance Read-Only API Key, cTrader Open API, or MetaTrader 5 EA Bridge).</p>
+    <h2>2. Simulated Paper Trading &amp; Optional BYO Live Execution</h2>
+    <p>All paper trading wallets (NSE INR, Exness USD, CoinDCX INR, Binance USD) provide <strong>100% simulated Paper Trading</strong> using virtual funds only and mathematical fee/slippage models that may differ from live exchange fills (Google Play Android builds support simulated Paper Trading and BYO read-only market-data connectivity only). Where optional BYO live order routing is enabled on Desktop, Web, or Direct APK, all real-money orders are initiated solely by you via your own broker/exchange credentials and you bear 100% of market, leverage, margin, and liquidation risk.</p>
+    <h2>3. Broker API Compliance &amp; Key Safety</h2>
+    <p>You are solely responsible for complying with your broker&apos;s and exchange&apos;s API terms of service, regional eligibility rules, and credential security. For crypto market data (such as Binance Read-Only API keys), enable <strong>Reading ONLY</strong> and keep Trading and Withdrawals strictly disabled. You may disconnect and wipe any stored credentials at any time.</p>
+    <h2>4. Commercial Licenses, Device Seats &amp; Billing</h2>
+    <p>Paid subscriptions and license passes (Pro, Institutional, Lifetime) grant a personal, non-transferable license subject to your plan&apos;s concurrent device seat limit (with 72-hour offline grace verification). Account sharing, seat circumvention, automated scraping, or commercial redistribution of exchange data without proper exchange licensing is strictly prohibited. Billing refunds and cancellations are governed by our <a href="/refund">Refund &amp; Cancellation Policy</a>.</p>
+    <h2>5. Limitation of Liability &amp; Uptime</h2>
+    <p>Insiderview is provided &ldquo;AS IS&rdquo; without warranties of uninterrupted uptime or zero-latency execution during extreme market volatility, exchange outages, or broker API failures. To the maximum extent permitted by applicable law, Insiderview&apos;s aggregate liability shall not exceed the subscription fees paid by you in the preceding 3 months.</p>`,
+  );
+}
+
+export function renderRefundPolicyHtml(): string {
+  return wrapLegalHtml(
+    'Refund & Cancellation Policy',
+    `<p>Effective Date: December 29, 2026 · Version 2026-12-v1</p>
+    <div class="card">
+      <strong>Fair Commercial Guarantee:</strong> Insiderview offers a free tier and zero-cost Simulation Mode so you can evaluate charting, Footprint, Heatmap, and workspace workflows before upgrading. Paid upgrades via <strong>Razorpay (INR)</strong> and <strong>Stripe (USD)</strong> are covered by our transparent 7-day refund policy below.
+    </div>
+    <h2>1. 7-Day Refund Eligibility</h2>
+    <ul>
+      <li><strong>Eligible Purchases:</strong> First-time paid upgrades (Pro Monthly/Yearly, Institutional Monthly/Yearly, or Lifetime Pass) purchased directly through Insiderview&apos;s Razorpay or Stripe checkout are eligible for a full refund within <strong>7 calendar days</strong> of the payment date if the software does not meet your expectations or if you experience an unresolved technical issue preventing core use.</li>
+      <li><strong>Duplicate or Accidental Charges:</strong> Verified duplicate charges or billing errors are refunded 100% regardless of plan tier.</li>
+      <li><strong>Non-Eligible Cases:</strong> Requests submitted after 7 calendar days of purchase, accounts suspended for Terms of Service abuse or seat-sharing fraud, or repeated refund cycling across the same account/payment method are not eligible.</li>
+    </ul>
+    <h2>2. How to Request a Refund</h2>
+    <p>Email <a href="mailto:billing@insiderview.app">billing@insiderview.app</a> (or <a href="mailto:support@insiderview.app">support@insiderview.app</a>) from your registered Insiderview account email with:</p>
+    <ul>
+      <li>Your Insiderview Invoice Number (e.g. <code>INV-YYYYMMDD-XXXXXX</code>, visible in <em>License &amp; Plan -&gt; Orders &amp; Invoices</em>).</li>
+      <li>Payment gateway used (Razorpay UPI/Card or Stripe) and brief reason for the request.</li>
+    </ul>
+    <h2>3. Processing Timeline &amp; Entitlement Revocation</h2>
+    <ul>
+      <li><strong>Review SLA:</strong> Refund requests are reviewed within 2 business days.</li>
+      <li><strong>Payout Timeline:</strong> Once approved, refunds are initiated immediately via Razorpay or Stripe to your original payment method and typically settle within <strong>5–7 business days</strong> depending on your bank or card issuer.</li>
+      <li><strong>Automatic License Adjustment:</strong> Upon refund completion (or payment dispute/chargeback), the refunded order&apos;s plan duration is automatically deducted from your account entitlement (reverting to remaining non-refunded days or the Free tier, and releasing excess device seats).</li>
+    </ul>
+    <h2>4. Plan Cancellations</h2>
+    <p>Insiderview checkout passes grant fixed-duration entitlements (30-day Monthly, 365-day Yearly, or perpetual Lifetime) with no hidden lock-in contracts. If you enabled any recurring billing mandate, you may cancel anytime prior to renewal to stop future charges while retaining access until the end of your paid period.</p>`,
   );
 }
 

@@ -16,6 +16,7 @@ import { sharedCloudBrokerSyncManager } from './services/trading/cloudBrokerSync
 import { sharedCloudSyncClient } from './services/cloudSyncClient';
 import { sharedLicenseManager } from './services/licenseManager';
 import { enforceLicenseEntitlementsOnWorkspace } from './services/licenseWorkspaceGuard';
+import { shouldShowFirstLaunchLegalGate } from './services/legalCompliance';
 import { isSimulationModeActive } from './services/simulationFeedEngine';
 import {
   autoStartSimulationIfNoBrokerConnected,
@@ -53,6 +54,7 @@ const ExnessSettingsModal = lazyWithRetry(() => import('./components/settings/Ex
 const LicenseManagerModal = lazyWithRetry(() => import('./components/settings/LicenseManagerModal').then((module) => ({ default: module.LicenseManagerModal })), { name: 'LicenseManagerModal' });
 const AppUpdateModal = lazyWithRetry(() => import('./components/settings/AppUpdateModal').then((module) => ({ default: module.AppUpdateModal })), { name: 'AppUpdateModal' });
 const AboutModal = lazyWithRetry(() => import('./components/help/AboutModal').then((module) => ({ default: module.AboutModal })), { name: 'AboutModal' });
+const LegalComplianceModal = lazyWithRetry(() => import('./components/legal/LegalComplianceModal').then((module) => ({ default: module.LegalComplianceModal })), { name: 'LegalComplianceModal' });
 const UserManualModal = lazyWithRetry(() => import('./components/help/UserManualModal').then((module) => ({ default: module.UserManualModal })), { name: 'UserManualModal' });
 const PythonStudioModal = lazyWithRetry(() => import('./components/scripts/PythonStudioModal').then((module) => ({ default: module.PythonStudioModal })), { name: 'PythonStudioModal' });
 const AiAssistantModal = lazyWithRetry(() => import('./components/ai/AiAssistantModal').then((module) => ({ default: module.AiAssistantModal })), { name: 'AiAssistantModal' });
@@ -380,6 +382,8 @@ const AppContent: React.FC = () => {
   const isLicenseModalOpen = useAppStore((s) => s.isLicenseModalOpen);
   const isUpdateModalOpen = useAppStore((s) => s.isUpdateModalOpen);
   const isAboutModalOpen = useAppStore((s) => s.isAboutModalOpen);
+  const legalModalTab = useAppStore((s) => s.legalModalTab);
+  const closeLegalModal = useAppStore((s) => s.closeLegalModal);
   const isUserManualModalOpen = useAppStore((s) => s.isUserManualModalOpen);
   const isPythonStudioOpen = useAppStore((s) => s.isPythonStudioOpen);
   const isAiAssistantOpen = useAppStore((s) => s.isAiAssistantOpen);
@@ -402,6 +406,15 @@ const AppContent: React.FC = () => {
     new URLSearchParams(window.location.search).get('popout') === '1';
   const [splashFinished, setSplashFinished] = useState(isPopoutWindow);
   const [authInitialMode, setAuthInitialMode] = useState<'login' | 'register'>('login');
+  const [legalGateRequired, setLegalGateRequired] = useState(false);
+
+  useEffect(() => {
+    if (authState === 'AUTHENTICATED' && !isPopoutWindow) {
+      setLegalGateRequired(shouldShowFirstLaunchLegalGate(currentUserId));
+    } else {
+      setLegalGateRequired(false);
+    }
+  }, [authState, currentUserId, isPopoutWindow]);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
   );
@@ -607,9 +620,10 @@ const AppContent: React.FC = () => {
 
     const syncDesktopAuth = async () => {
       if (!isDesktopElectron || !bridge) return;
-      const [fyersCfg, exnessCfg, accounts, mt5Stat] = await Promise.all([
+      const [fyersCfg, exnessCfg, binanceCfg, accounts, mt5Stat] = await Promise.all([
         bridge.fyers?.getConfig?.().catch(() => null),
         bridge.exness?.getConfig?.().catch(() => null),
+        bridge.binance?.getConfig?.().catch(() => null),
         bridge.tradingBroker?.listAccounts?.().catch(() => null),
         bridge.mt5Bridge?.getStatus?.().catch(() => null),
       ]);
@@ -618,6 +632,7 @@ const AppContent: React.FC = () => {
       setDesktopBrokerAuthSnapshot({
         fyers: Boolean(fyersCfg?.hasSession || accounts?.FYERS?.connected),
         coindcx: Boolean(accounts?.COINDCX?.connected || accounts?.COINDCX?.hasApiCredentials),
+        binance: Boolean(binanceCfg?.configured),
         mt5Local: Boolean(mt5Obj?.running && mt5Obj?.eaOnline),
         exnessGateway: Boolean(exnessCfg?.hasApiKey && exnessCfg?.hasApiSecret && exnessCfg?.restBaseUrl && exnessCfg?.isReady),
       });
@@ -2046,6 +2061,34 @@ const AppContent: React.FC = () => {
           <PanelErrorBoundary panelName="About Insiderview" variant="modal" onDismiss={() => useAppStore.getState().setAboutModalOpen(false)}>
             <Suspense fallback={null}>
               <AboutModal />
+            </Suspense>
+          </PanelErrorBoundary>
+        )}
+        {legalGateRequired && (
+          <PanelErrorBoundary panelName="Legal & Risk Disclaimer" variant="modal">
+            <Suspense fallback={null}>
+              <LegalComplianceModal
+                open
+                mode="gate"
+                initialTab="disclaimer"
+                isLightTheme={appTheme === 'light'}
+                userId={currentUserId}
+                onAccept={() => setLegalGateRequired(false)}
+              />
+            </Suspense>
+          </PanelErrorBoundary>
+        )}
+        {!legalGateRequired && legalModalTab && (
+          <PanelErrorBoundary panelName="Legal & Compliance" variant="modal" onDismiss={closeLegalModal}>
+            <Suspense fallback={null}>
+              <LegalComplianceModal
+                open
+                mode="reader"
+                initialTab={legalModalTab}
+                isLightTheme={appTheme === 'light'}
+                userId={currentUserId}
+                onClose={closeLegalModal}
+              />
             </Suspense>
           </PanelErrorBoundary>
         )}

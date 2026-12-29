@@ -531,6 +531,22 @@ export function registerIpcHandlers(
     return await supervisor.disconnectExness();
   });
 
+  handleSecure('binance:get-config', async () => {
+    return await supervisor.getBinanceConfig();
+  });
+
+  handleSecure('binance:save-config', async (_event, payload: Record<string, unknown>) => {
+    return await supervisor.saveBinanceConfig(payload);
+  });
+
+  handleSecure('binance:test-connection', async (_event, payload?: Record<string, unknown>) => {
+    return await supervisor.testBinanceConnection(payload);
+  });
+
+  handleSecure('binance:disconnect', async () => {
+    return await supervisor.disconnectBinance();
+  });
+
   handleSecure('fyers:get-config', async () => {
     return await supervisor.getFyersConfig();
   });

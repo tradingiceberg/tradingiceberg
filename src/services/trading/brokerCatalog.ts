@@ -22,6 +22,7 @@ export type UnifiedBrokerId =
   | 'sahi'
   | 'coindcx'
   | 'delta'
+  | 'binance'
   | 'ctrader'
   | 'mt5';
 
@@ -63,7 +64,7 @@ export const PAPER_TRADING_BANNER = Object.freeze({
   title: 'Paper Trading by Insiderview',
   badge: 'LIVE' as const,
   subtitle:
-    'Practice strategies with live market data across 4 isolated wallets (NSE INR, Exness USD, CoinDCX INR, Binance USD) before linking a brokerage account.',
+    'Practice strategies with Simulated Mode or your connected personal broker feed across 4 isolated paper wallets (NSE INR, Exness USD, CoinDCX INR, Binance USD).',
   ctaLabel: 'Practice free',
 });
 
@@ -436,6 +437,36 @@ export const UNIFIED_BROKER_CATALOG: readonly UnifiedBrokerCatalogItem[] = [
     },
     keywords: ['delta', 'delta exchange', 'crypto', 'btc', 'eth', 'options', 'futures'],
   },
+  {
+    id: 'binance',
+    name: 'Binance',
+    shortName: 'Binance',
+    monogram: 'Bn',
+    accentColor: '#F0B90B',
+    category: 'crypto',
+    apiLabel: 'Personal Read-Only API Key',
+    subtitle: 'Crypto Spot & USD-M Futures · Order Book, Footprint & Heatmap Data',
+    actionHint: 'Connect Read-Only Key',
+    portalUrl: 'https://www.binance.com/en/my/settings/api-management',
+    portalLabel: 'Open Binance API Management',
+    permissionNote:
+      'Read-Only Market Data ONLY. Insiderview only asks for your public API Key — NEVER your API Secret. Keep Spot Trading, Futures, and Withdrawals strictly DISABLED on Binance.',
+    whereToFindKeySteps: [
+      'Sign in to Binance and open Profile -> API Management (binance.com/en/my/settings/api-management).',
+      'Click Create API -> System generated, label it "Insiderview Read-Only", and keep ONLY "Enable Reading" checked (leave Trading & Withdrawals OFF).',
+      'Copy the 64-character API Key (do NOT copy the Secret Key), paste it below, and click Verify & Connect.',
+    ],
+    termsAndFees: {
+      brokerageSummary: 'Market data only — zero live order execution through Binance from Insiderview.',
+      segments: 'Binance Spot (BTCUSDT, ETHUSDT, SOLUSDT…) · USD-M Perpetual Futures · L2 Depth & Footprint',
+      sessionPolicy:
+        'Encrypted locally with Windows DPAPI on Desktop and per-user AES-256-GCM on Cloud/Mobile; wipe or revoke on Binance anytime.',
+      apiCost: 'Free Binance Read-Only API key for Binance account holders (subject to Binance regional eligibility & API terms).',
+      riskNotice:
+        'Personal BYO-data connection only. Insiderview does not redistribute Binance market feeds and never requests trading or withdrawal permissions.',
+    },
+    keywords: ['binance', 'crypto', 'btc', 'btcusdt', 'eth', 'ethusdt', 'sol', 'futures', 'spot', 'orderflow', 'l2', 'heatmap'],
+  },
 
   // ---------------------------------------------------------------------------
   // FOREX & CFDS (2)
@@ -569,6 +600,9 @@ export function getBrokerStatusBadge(
     if (platform === 'mobile' && !allowCoinDcxLive) return 'SOON';
     return 'LIVE';
   }
+  if (broker.id === 'binance') {
+    return 'DATA';
+  }
   if (broker.id === 'ctrader') {
     if (platform === 'mobile' && !allowCoinDcxLive) return 'DATA';
     return 'LIVE';
@@ -689,6 +723,8 @@ export const BROKER_PORTAL_ALLOWED_HOSTS: readonly string[] = [
   'coindcx.com',
   'www.delta.exchange',
   'india.delta.exchange',
+  'www.binance.com',
+  'binance.com',
   'www.metatrader5.com',
   'www.exness.com',
   'id.ctrader.com',

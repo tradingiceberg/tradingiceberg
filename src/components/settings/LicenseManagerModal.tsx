@@ -1721,6 +1721,57 @@ export const LicenseManagerModal: React.FC = () => {
                   )}
                 </div>
               )}
+
+              {/* Commercial Billing & Legal Policy Links */}
+              <div
+                data-testid="license-legal-footer"
+                style={{
+                  padding: '8px 12px',
+                  borderRadius: 8,
+                  border: `1px solid ${borderCol}`,
+                  background: panelBg,
+                  fontSize: 11,
+                  color: textSecondary,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <span>
+                  Insiderview is analytical software only (not SEBI advice). Covered by our 7-day commercial refund policy.
+                </span>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+                  {(
+                    [
+                      ['terms', 'Terms'],
+                      ['privacy', 'Privacy'],
+                      ['refund', 'Refund Policy'],
+                      ['disclaimer', 'Risk Disclaimer'],
+                    ] as const
+                  ).map(([tab, label]) => (
+                    <button
+                      key={tab}
+                      type="button"
+                      data-testid={`license-legal-link-${tab}`}
+                      onClick={() => useAppStore.getState().openLegalModal(tab)}
+                      style={{
+                        background: 'transparent',
+                        border: 'none',
+                        padding: 0,
+                        color: '#3B82F6',
+                        fontSize: 11,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        textDecoration: 'underline',
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </>
           )}
 

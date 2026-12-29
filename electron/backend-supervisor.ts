@@ -90,6 +90,7 @@ export class BackendSupervisor {
   private lastHealth: BackendHealthStatus['database'] = null;
   private lastUptime: number | null = null;
   private cachedExnessCreds: { apiKey: string; apiSecret: string; accountId?: string | null } | null | undefined = undefined;
+  private cachedBinanceCreds: { apiKey: string } | null | undefined = undefined;
   private cachedFyersCreds: { secretKey: string; pin: string; totpKey: string; accessToken: string } | null | undefined = undefined;
   private lastError: string | null = null;
   private isShuttingDown = false;
@@ -300,13 +301,10 @@ export class BackendSupervisor {
       liveBatcher: this.liveBatcher,
       adapters: [
         new BinanceRestAdapter({
-          // Fail-closed until the user enters their own Binance API key in Broker Hub / vault
+          // Fail-closed until the user enters their own Binance Read-Only API key in Broker Hub / DPAPI vault
           getCredentials: () => {
-            const saved = this.storage?.isStarted()
-              ? (this.storage.appStore.getSetting('provider_binance_api_key').value as { apiKey?: string } | null)
-              : null;
-            const key = typeof saved?.apiKey === 'string' ? saved.apiKey.trim() : '';
-            return key ? { apiKey: key } : null;
+            const secure = this.readBinanceSecureCredentials();
+            return secure?.apiKey ? { apiKey: secure.apiKey } : null;
           },
         }),
         new CoinDcxRestAdapter({
@@ -738,6 +736,7 @@ export class BackendSupervisor {
   public async getProvidersStatus(): Promise<Record<string, unknown>> {
     if (!this.port) {
       const exnessConfigured = Boolean(this.readExnessSecureCredentials()?.apiKey);
+      const binanceConfigured = Boolean(this.readBinanceSecureCredentials()?.apiKey);
       const fyersCreds = this.readFyersSecureCredentials();
       const fyersConfigured = Boolean(fyersCreds?.secretKey || fyersCreds?.accessToken);
       if (this.feedManager) {
@@ -745,6 +744,7 @@ export class BackendSupervisor {
           vaults: {
             exness: { configured: exnessConfigured },
             fyers: { configured: fyersConfigured },
+            binance: { configured: binanceConfigured },
           },
         });
       }
@@ -754,6 +754,7 @@ export class BackendSupervisor {
         vaults: {
           exness: { configured: exnessConfigured },
           fyers: { configured: fyersConfigured },
+          binance: { configured: binanceConfigured },
         },
       };
     }
@@ -1028,6 +1029,317 @@ export class BackendSupervisor {
       return this.buildLocalExnessConfigView();
     }
     return this.authenticatedGet('/api/v1/providers/exness/config');
+  }
+
+  public getBinanceCredentialFilePath(): string {
+    let userDataPath: string;
+    try {
+      userDataPath = app.getPath('userData');
+    } catch {
+      throw new Error('Secure storage path unavailable: Electron userData directory could not be resolved.');
+    }
+    if (!userDataPath || typeof userDataPath !== 'string' || userDataPath.trim() === '') {
+      throw new Error('Secure storage path unavailable: Electron userData path is empty.');
+    }
+    return path.join(userDataPath, 'secure_binance_credentials.bin');
+  }
+
+  public saveBinanceSecureCredentials(apiKeyRaw: string): { success: boolean; error?: string } {
+    const apiKey = typeof apiKeyRaw === 'string' ? apiKeyRaw.trim() : '';
+    if (!/^[A-Za-z0-9]{32,128}$/.test(apiKey)) {
+      return {
+        success: false,
+        error: 'Invalid Binance API Key format. Paste your 64-character Read-Only API Key from Binance API Management.',
+      };
+    }
+    if (!safeStorage.isEncryptionAvailable()) {
+      logDesktopEvent(
+        'binance_security_storage_failed',
+        'safeStorage DPAPI encryption is unavailable on this system. Persistent Binance API key storage disabled.',
+        'WARN',
+      );
+      return {
+        success: false,
+        error: 'DPAPI encryption is unavailable on this system. Persistent Binance API key cannot be saved.',
+      };
+    }
+
+    let filePath: string;
+    try {
+      filePath = this.getBinanceCredentialFilePath();
+    } catch (err) {
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : 'Secure credential storage path unavailable.',
+      };
+    }
+
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    try {
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      const payload = JSON.stringify({
+        apiKey,
+        savedAt: new Date().toISOString(),
+      });
+      const encrypted = safeStorage.encryptString(payload);
+      fs.writeFileSync(tmpPath, encrypted, { mode: 0o600 });
+      if (process.platform === 'win32') {
+        try {
+          this.restrictWindowsFileToCurrentUser(tmpPath);
+        } catch {
+          // DPAPI still protects ciphertext
+        }
+      }
+      fs.renameSync(tmpPath, filePath);
+      this.cachedBinanceCreds = { apiKey };
+      // Wipe any legacy unencrypted appStore setting if present
+      if (this.storage?.isStarted()) {
+        try {
+          this.storage.appStore.saveSetting('provider_binance_api_key', {}, 'providers');
+        } catch {
+          // Ignore legacy cleanup error
+        }
+      }
+      return { success: true };
+    } catch {
+      try {
+        if (fs.existsSync(tmpPath)) fs.rmSync(tmpPath, { force: true });
+      } catch {
+        // Ignore temp cleanup error
+      }
+      logDesktopEvent('binance_security_storage_error', 'Failed to encrypt and persist Binance API key', 'ERROR');
+      return { success: false, error: 'Failed to securely encrypt and write Binance API key.' };
+    }
+  }
+
+  public readBinanceSecureCredentials(): { apiKey: string } | null {
+    if (this.cachedBinanceCreds !== undefined) {
+      return this.cachedBinanceCreds;
+    }
+
+    let filePath: string;
+    try {
+      filePath = this.getBinanceCredentialFilePath();
+    } catch {
+      filePath = '';
+    }
+
+    if (filePath && fs.existsSync(filePath)) {
+      if (!safeStorage.isEncryptionAvailable()) {
+        logDesktopEvent('binance_decrypt_unavailable', 'safeStorage unavailable; failing closed on Binance vault', 'WARN');
+        return null;
+      }
+      try {
+        const buf = fs.readFileSync(filePath);
+        const decrypted = safeStorage.decryptString(buf).trim();
+        const rec = decrypted ? (JSON.parse(decrypted) as { apiKey?: unknown }) : null;
+        const apiKey = typeof rec?.apiKey === 'string' ? rec.apiKey.trim() : '';
+        if (apiKey) {
+          this.cachedBinanceCreds = { apiKey };
+          return this.cachedBinanceCreds;
+        }
+      } catch {
+        logDesktopEvent('binance_decrypt_corrupted', 'Failed to decrypt stored Binance API key', 'WARN');
+        return null;
+      }
+    }
+
+    // Legacy fallback: read old appStore key if present, then migrate into DPAPI if available
+    if (this.storage?.isStarted()) {
+      const legacy = this.storage.appStore.getSetting('provider_binance_api_key').value as { apiKey?: string } | null;
+      const legacyKey = typeof legacy?.apiKey === 'string' ? legacy.apiKey.trim() : '';
+      if (legacyKey) {
+        if (safeStorage.isEncryptionAvailable() && /^[A-Za-z0-9]{32,128}$/.test(legacyKey)) {
+          this.saveBinanceSecureCredentials(legacyKey);
+        }
+        this.cachedBinanceCreds = { apiKey: legacyKey };
+        return this.cachedBinanceCreds;
+      }
+    }
+
+    this.cachedBinanceCreds = null;
+    return null;
+  }
+
+  public clearBinanceSecureCredentials(): { success: boolean; error?: string } {
+    this.cachedBinanceCreds = null;
+    if (this.storage?.isStarted()) {
+      try {
+        this.storage.appStore.saveSetting('provider_binance_api_key', {}, 'providers');
+      } catch {
+        // Non-fatal
+      }
+    }
+    try {
+      const filePath = this.getBinanceCredentialFilePath();
+      if (fs.existsSync(filePath)) {
+        fs.rmSync(filePath, { force: true });
+      }
+      return { success: true };
+    } catch {
+      logDesktopEvent('binance_file_deletion_failed', 'Failed to delete secure Binance API key file', 'ERROR');
+      return { success: false, error: 'Failed to delete Binance credential file from disk.' };
+    }
+  }
+
+  private buildLocalBinanceConfigView(): Record<string, unknown> {
+    const creds = this.readBinanceSecureCredentials();
+    const meta = this.storage?.isStarted()
+      ? (this.storage.appStore.getSetting('provider_binance_meta').value as Record<string, unknown> | null)
+      : null;
+    const rawKey = creds?.apiKey?.trim() ?? '';
+    const configured = rawKey.length > 0;
+    const maskedApiKey =
+      rawKey.length >= 10
+        ? `${rawKey.slice(0, 4)}****${rawKey.slice(-4)}`
+        : rawKey.length > 0
+          ? '****'
+          : '';
+    return {
+      configured,
+      verified: configured ? Boolean(meta?.verified ?? true) : false,
+      maskedApiKey,
+      updatedAt: typeof meta?.updatedAt === 'string' ? meta.updatedAt : null,
+      lastError: typeof meta?.lastError === 'string' ? meta.lastError : null,
+    };
+  }
+
+  public async getBinanceConfig(): Promise<Record<string, unknown>> {
+    return this.buildLocalBinanceConfigView();
+  }
+
+  public async testBinanceConnection(payload?: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const candidate =
+      typeof payload?.apiKey === 'string' && payload.apiKey.trim() && !payload.apiKey.trim().startsWith('*')
+        ? payload.apiKey.trim()
+        : this.readBinanceSecureCredentials()?.apiKey?.trim() ?? '';
+
+    if (!/^[A-Za-z0-9]{32,128}$/.test(candidate)) {
+      return {
+        success: false,
+        verified: false,
+        message: 'Enter a valid Binance Read-Only API Key (32–128 alphanumeric characters).',
+      };
+    }
+
+    const hosts = [
+      'https://api.binance.com',
+      'https://api1.binance.com',
+      'https://api2.binance.com',
+      'https://api3.binance.com',
+      'https://api4.binance.com',
+    ];
+    let lastErr = '';
+    for (const host of hosts) {
+      try {
+        const resp = await fetch(`${host}/api/v3/historicalTrades?symbol=BTCUSDT&limit=1`, {
+          method: 'GET',
+          headers: {
+            Accept: 'application/json',
+            'X-MBX-APIKEY': candidate,
+          },
+          signal: AbortSignal.timeout(7_000),
+        });
+        if (resp.ok) {
+          const data = await resp.json().catch(() => null);
+          if (Array.isArray(data)) {
+            return {
+              success: true,
+              verified: true,
+              host,
+              message: 'Binance Read-Only API key verified live.',
+            };
+          }
+        }
+        const errJson = (await resp.json().catch(() => ({}))) as { code?: number; msg?: string };
+        if (
+          resp.status === 401 ||
+          resp.status === 403 ||
+          errJson.code === -2014 ||
+          errJson.code === -2015
+        ) {
+          return {
+            success: false,
+            verified: false,
+            message: errJson.msg
+              ? `Binance rejected this API key (${errJson.msg}). Ensure "Enable Reading" is enabled.`
+              : 'Binance rejected this API key. Check the key value and IP restriction settings.',
+          };
+        }
+        lastErr = `HTTP ${resp.status} on ${host}`;
+      } catch (err) {
+        lastErr = err instanceof Error ? err.message : 'Network error';
+      }
+    }
+
+    return {
+      success: false,
+      verified: false,
+      message: `Could not reach Binance API (${lastErr || 'timeout'}). Check your internet connection or Binance regional availability.`,
+    };
+  }
+
+  public async saveBinanceConfig(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const rawApiKey =
+      typeof payload?.apiKey === 'string'
+        ? payload.apiKey.trim()
+        : typeof payload?.api_key === 'string'
+          ? payload.api_key.trim()
+          : '';
+    const skipLiveVerify = Boolean(payload?.skipLiveVerify);
+    const hasNewKey = Boolean(rawApiKey && !rawApiKey.startsWith('*'));
+    const existing = this.readBinanceSecureCredentials();
+    const effectiveKey = hasNewKey ? rawApiKey : existing?.apiKey ?? '';
+
+    if (!effectiveKey) {
+      throw new Error('Enter your Binance Read-Only API Key to connect.');
+    }
+
+    let verified = true;
+    if (!skipLiveVerify) {
+      const testRes = await this.testBinanceConnection({ apiKey: effectiveKey });
+      if (!testRes.success) {
+        throw new Error(String(testRes.message || 'Binance API key verification failed.'));
+      }
+      verified = Boolean(testRes.verified);
+    }
+
+    if (hasNewKey || !existing?.apiKey) {
+      const saveRes = this.saveBinanceSecureCredentials(effectiveKey);
+      if (!saveRes.success) {
+        throw new Error(saveRes.error || 'Failed to securely store Binance API key.');
+      }
+    }
+
+    const updatedAt = new Date().toISOString();
+    if (this.storage?.isStarted()) {
+      this.storage.appStore.saveSetting(
+        'provider_binance_meta',
+        { verified, updatedAt, lastError: null },
+        'providers',
+      );
+    }
+    this.feedManager?.getBinanceAdapter()?.resetCircuitBreakers();
+    void this.feedManager?.refreshInstruments().catch(() => {});
+    this.notifyBrokerAuthChanged();
+    return this.buildLocalBinanceConfigView();
+  }
+
+  public async disconnectBinance(): Promise<Record<string, unknown>> {
+    const delRes = this.clearBinanceSecureCredentials();
+    if (!delRes.success) {
+      throw new Error(delRes.error || 'Failed to clear stored Binance API key.');
+    }
+    if (this.storage?.isStarted()) {
+      this.storage.appStore.saveSetting(
+        'provider_binance_meta',
+        { verified: false, updatedAt: new Date().toISOString(), lastError: null },
+        'providers',
+      );
+    }
+    this.feedManager?.getBinanceAdapter()?.resetCircuitBreakers();
+    this.notifyBrokerAuthChanged();
+    return this.buildLocalBinanceConfigView();
   }
 
   public async saveExnessConfig(payload: Record<string, unknown>): Promise<Record<string, unknown>> {

@@ -99,6 +99,7 @@ import {
   exportUserAccountData,
   permanentlyDeleteUserAccount,
   renderPrivacyPolicyHtml,
+  renderRefundPolicyHtml,
   renderTermsAndDisclaimerHtml,
   renderWebAccountDeletionHtml,
 } from './accountCompliance';
@@ -159,6 +160,13 @@ import {
   modifyDeltaOrder,
   placeDeltaOrder,
 } from './deltaExchangeTrading';
+import {
+  connectBinanceByoApiKey,
+  disconnectBinanceByoApiKey,
+  fetchPersonalBinanceCandles,
+  fetchPersonalBinanceQuote,
+  getBinanceByoStatus,
+} from './binanceByo';
 import {
   amendCTraderOrder,
   amendCTraderPositionSlTp,
@@ -1303,6 +1311,41 @@ export async function handleWorkerRequest(
         }
       }
 
+      if (
+        upperProv === 'BINANCE' ||
+        upperProv === 'BINANCE_SPOT' ||
+        upperProv === 'BINANCE_FUTURES'
+      ) {
+        const personalBinance = await fetchPersonalBinanceCandles(
+          env,
+          claims.sub,
+          { provider: upperProv, symbol, timeframe, limit, endTimeMs },
+          fetchFn,
+        );
+        if (personalBinance && personalBinance.candles.length > 0) {
+          return jsonResponse(
+            {
+              ok: true,
+              provider: personalBinance.provider,
+              symbol: personalBinance.symbol,
+              timeframe,
+              align: alignMode,
+              window: endTimeMs ? 'history' : 'personal_binance',
+              endTimeMs: endTimeMs ?? null,
+              source: personalBinance.source,
+              count: personalBinance.candles.length,
+              candles: personalBinance.candles,
+            },
+            200,
+            cors,
+            {
+              'Cache-Control': 'private, no-store, max-age=0',
+              'X-OHLC-Cache': 'PERSONAL_BINANCE_BYO',
+            },
+          );
+        }
+      }
+
       return byoRetired(
         'No connected personal broker data feed available for this symbol. Connect your own broker in Broker Hub.',
         403,
@@ -1422,6 +1465,24 @@ export async function handleWorkerRequest(
         const personalCtQuote = await fetchPersonalCTraderQuoteIfEnabled(env, claims.sub, symbol, fetchFn);
         if (personalCtQuote) {
           return jsonResponse(personalCtQuote, 200, cors, {
+            'Cache-Control': 'private, no-store, max-age=0',
+          });
+        }
+      }
+      if (
+        upperProv === 'BINANCE' ||
+        upperProv === 'BINANCE_SPOT' ||
+        upperProv === 'BINANCE_FUTURES'
+      ) {
+        const personalBinanceQuote = await fetchPersonalBinanceQuote(
+          env,
+          claims.sub,
+          upperProv,
+          symbol,
+          fetchFn,
+        );
+        if (personalBinanceQuote) {
+          return jsonResponse(personalBinanceQuote, 200, cors, {
             'Cache-Control': 'private, no-store, max-age=0',
           });
         }
@@ -1957,6 +2018,17 @@ export async function handleWorkerRequest(
   }
   if (pathname === '/terms' && request.method === 'GET') {
     return new Response(renderTermsAndDisclaimerHtml(), {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'public, max-age=3600',
+        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        ...SECURITY_RESPONSE_HEADERS,
+      },
+    });
+  }
+  if ((pathname === '/refund' || pathname === '/refund-policy') && request.method === 'GET') {
+    return new Response(renderRefundPolicyHtml(), {
       status: 200,
       headers: {
         'Content-Type': 'text/html; charset=utf-8',
@@ -2519,6 +2591,68 @@ export async function handleWorkerRequest(
         eventType: 'DELTA_DISCONNECTED',
         severity: 'warn',
         summary: 'Disconnected & wiped Delta Exchange API vault',
+        ipHash: await getHashedClientIp(request),
+        deviceId: (request.headers.get('X-Device-Id') || '').trim() || null,
+      });
+    }
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+
+  // 9e-binance. Binance Personal Read-Only API Key BYO Vault (Strict Market Data Only — Zero API Secret)
+  if (pathname === '/api/binance/status' && request.method === 'GET') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const status = await getBinanceByoStatus(env, session.sub);
+    return jsonResponse({ ok: true, ...status }, 200, cors, { 'Cache-Control': 'private, no-store' });
+  }
+  if (pathname === '/api/binance/connect' && request.method === 'POST') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `binance:connect:${session.sub}`,
+      maxAttempts: 12,
+      windowMs: 10 * 60 * 1000,
+      blockMs: 10 * 60 * 1000,
+    });
+    if (!rl.allowed) {
+      return jsonResponse(
+        { ok: false, error: 'Too many Binance verification attempts. Please wait a few minutes.' },
+        429,
+        cors,
+        { 'Cache-Control': 'no-store', 'Retry-After': String(rl.retryAfterSec) },
+      );
+    }
+    const body = await readJsonBody<{ apiKey?: string }>(request);
+    const res = await connectBinanceByoApiKey(env, session.sub, String(body?.apiKey || ''), fetchFn);
+    if (res.body.ok) {
+      await appendSecurityAuditEvent(env, {
+        userId: session.sub,
+        eventType: 'BINANCE_CONNECTED',
+        severity: 'info',
+        summary: `Connected Binance Read-Only API key (${res.body.status?.maskedKey || 'masked'})`,
+        ipHash: await getHashedClientIp(request),
+        deviceId: (request.headers.get('X-Device-Id') || '').trim() || null,
+      });
+    }
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/binance/disconnect' && request.method === 'POST') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const res = await disconnectBinanceByoApiKey(env, session.sub);
+    if (res.body.ok) {
+      await clearUserBrokerPurpose(env, session.sub, 'binance');
+      await appendSecurityAuditEvent(env, {
+        userId: session.sub,
+        eventType: 'BINANCE_DISCONNECTED',
+        severity: 'warn',
+        summary: 'Disconnected & wiped Binance Read-Only API key from vault',
         ipHash: await getHashedClientIp(request),
         deviceId: (request.headers.get('X-Device-Id') || '').trim() || null,
       });

@@ -133,6 +133,7 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
   const [ctraderStatus, setCtraderStatus] = useState<CTraderLiveStatus | null>(null);
   const [mt5LocalStatus, setMt5LocalStatus] = useState<Mt5LocalBridgeStatus | null>(null);
   const [mt5CloudStatus, setMt5CloudStatus] = useState<Mt5CloudStatus | null>(null);
+  const [binanceDesktopConfigured, setBinanceDesktopConfigured] = useState(false);
   const [cloudSyncSnapshot, setCloudSyncSnapshot] = useState<UnifiedCloudBrokerSyncState | null>(
     () => sharedCloudBrokerSyncManager.getSnapshot(),
   );
@@ -187,6 +188,15 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
         }
       } catch {
         // Ignore local MT5 bridge check error
+      }
+
+      try {
+        if (window.insiderview?.binance?.getConfig) {
+          const bCfg = await window.insiderview.binance.getConfig();
+          if (active) setBinanceDesktopConfigured(Boolean(bCfg?.configured));
+        }
+      } catch {
+        // Ignore local Binance config check error
       }
 
       try {
@@ -263,9 +273,11 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
         ? `MT5 Cloud EA (${mt5CloudStatus.account?.server || 'Online'})`
         : ctraderStatus?.connected && ctraderStatus.connectionPurpose !== 'trading'
           ? `cTrader (${ctraderStatus.environment.toUpperCase()})`
-          : vaultSummaries.FYERS?.connected
-            ? 'FYERS Personal'
-            : 'Not Connected (Connect Broker)';
+          : binanceDesktopConfigured || cloudSyncSnapshot?.binance?.connected
+            ? 'Binance (Read-Only API)'
+            : vaultSummaries.FYERS?.connected
+              ? 'FYERS Personal'
+              : 'Not Connected (Connect Broker)';
 
   const handleSetPrimaryDataFeed = async (brokerId: IndianBrokerId, brokerName: string) => {
     const cs = sharedCloudSyncClient.getState();
@@ -320,6 +332,9 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
       return true;
     }
     if (broker.id === 'delta' && deltaStatus?.connected) {
+      return true;
+    }
+    if (broker.id === 'binance' && (binanceDesktopConfigured || cloudSyncSnapshot?.binance?.connected)) {
       return true;
     }
     if (broker.id === 'ctrader' && ctraderStatus?.connected) {

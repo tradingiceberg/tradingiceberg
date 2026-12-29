@@ -58,6 +58,13 @@ import {
   type DeltaWalletBalance,
 } from '../../services/deltaExchangeClient';
 import {
+  connectBinanceByoApiKey,
+  disconnectBinanceByoApiKey,
+  fetchBinanceByoStatus,
+  testBinanceByoApiKey,
+  type BinanceByoStatus,
+} from '../../services/binanceByoClient';
+import {
   cancelCTraderPendingOrder,
   closeCTraderOpenPosition,
   connectCTraderOpenApi,
@@ -157,6 +164,12 @@ export const TradingBrokerLoginModal: React.FC = () => {
   const [deltaPositions, setDeltaPositions] = useState<DeltaPositionItem[]>([]);
   const [deltaSyncing, setDeltaSyncing] = useState(false);
 
+  // Binance Personal Read-Only API Key (Strict BYO Data — Zero API Secret)
+  const [binanceStatus, setBinanceStatus] = useState<BinanceByoStatus | null>(null);
+  const [binanceApiKeyInput, setBinanceApiKeyInput] = useState('');
+  const [binanceTesting, setBinanceTesting] = useState(false);
+  const binanceMutationEpochRef = React.useRef(0);
+
   // Spotware cTrader Open API v2 (24/7 Cloud Forex, Gold & CFDs) state
   const [ctraderStatus, setCtraderStatus] = useState<CTraderLiveStatus | null>(null);
   const [ctraderEnv, setCtraderEnv] = useState<CTraderEnvironment>('demo');
@@ -228,6 +241,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
     !useDesktopLiveFlow && indianMeta && (badge === 'DATA' || badge === 'LIVE'),
   );
   const useDeltaFlow = Boolean(broker?.id === 'delta' && badge === 'LIVE');
+  const useBinanceFlow = Boolean(broker?.id === 'binance');
   const useCTraderFlow = Boolean(broker?.id === 'ctrader' && (badge === 'LIVE' || badge === 'DATA'));
   const useMt5CloudFlow = Boolean(!useDesktopLiveFlow && broker?.id === 'mt5' && (badge === 'LIVE' || badge === 'DATA'));
   const liveIndianExecId: LiveIndianExecutionBrokerId | null = indianMeta ? indianMeta.id : null;
@@ -244,7 +258,13 @@ export const TradingBrokerLoginModal: React.FC = () => {
     useCTraderFlow && badge === 'LIVE' && ctraderStatus?.connected && brokerPurposeAllowsTrading(effectiveCTraderPurpose),
   );
   const canShowTradeTab = canTradeCloudIndian || canTradeDelta || canTradeCTrader;
-  const isSoonFlow = !useDesktopLiveFlow && !useCloudIndianFlow && !useDeltaFlow && !useCTraderFlow && !useMt5CloudFlow;
+  const isSoonFlow =
+    !useDesktopLiveFlow &&
+    !useCloudIndianFlow &&
+    !useDeltaFlow &&
+    !useBinanceFlow &&
+    !useCTraderFlow &&
+    !useMt5CloudFlow;
 
   // Escape key dismissal (a11y)
   useEffect(() => {
@@ -286,6 +306,8 @@ export const TradingBrokerLoginModal: React.FC = () => {
     setDeltaBalances([]);
     setDeltaOrders([]);
     setDeltaPositions([]);
+    setBinanceApiKeyInput('');
+    setBinanceTesting(false);
     setCtraderAuthCode('');
     setCtraderClientId('');
     setCtraderClientSecret('');
@@ -387,6 +409,17 @@ export const TradingBrokerLoginModal: React.FC = () => {
           }
         } catch {
           if (mounted) setDeltaStatus(null);
+        }
+      }
+
+      if (broker.id === 'binance') {
+        const startEpoch = binanceMutationEpochRef.current;
+        try {
+          const st = await fetchBinanceByoStatus();
+          if (!mounted || binanceMutationEpochRef.current !== startEpoch) return;
+          setBinanceStatus(st);
+        } catch {
+          if (mounted && binanceMutationEpochRef.current === startEpoch) setBinanceStatus(null);
         }
       }
 
@@ -4002,6 +4035,293 @@ export const TradingBrokerLoginModal: React.FC = () => {
                     <Plug size={14} />
                     <span>{busy ? 'Verifying cTrader Session...' : 'Connect cTrader Open API'}</span>
                   </button>
+                </form>
+              )}
+
+              {/* ---------------- BRANCH B3-BINANCE: BINANCE PERSONAL READ-ONLY API KEY ---------------- */}
+              {useBinanceFlow && (
+                <form
+                  data-testid="binance-connect-form"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (busy) return;
+                    const cleanKey = binanceApiKeyInput.trim();
+                    if (!cleanKey) {
+                      setStatusMsg({
+                        ok: false,
+                        text: 'Paste your Binance Read-Only API Key (64 characters) to connect.',
+                      });
+                      return;
+                    }
+                    setBusy(true);
+                    setStatusMsg(null);
+                    binanceMutationEpochRef.current += 1;
+                    try {
+                      const res = await connectBinanceByoApiKey(cleanKey);
+                      setStatusMsg({ ok: res.ok, text: res.message });
+                      if (res.ok && res.status) {
+                        setBinanceStatus(res.status);
+                        setBinanceApiKeyInput('');
+                        bumpTradingBrokerVaultVersion();
+                      }
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  style={{ display: 'flex', flexDirection: 'column', gap: 11 }}
+                >
+                  <div
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: 9,
+                      border: `1px solid ${binanceStatus?.connected ? 'rgba(16, 185, 129, 0.4)' : 'rgba(240, 185, 11, 0.4)'}`,
+                      background: binanceStatus?.connected
+                        ? 'rgba(16, 185, 129, 0.1)'
+                        : 'rgba(240, 185, 11, 0.1)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <ShieldCheck
+                        size={16}
+                        color={binanceStatus?.connected ? '#10B981' : '#F0B90B'}
+                      />
+                      <div style={{ fontSize: 12, lineHeight: 1.4 }}>
+                        <div style={{ fontWeight: 800, color: palette.text }}>
+                          {binanceStatus?.connected
+                            ? `Connected · Key ${binanceStatus.maskedKey || '****'}`
+                            : 'Read-Only Market Data Only (Zero API Secret)'}
+                        </div>
+                        <div style={{ fontSize: 11, color: palette.subText }}>
+                          {binanceStatus?.connected
+                            ? binanceStatus.verified
+                              ? 'Verified live for Spot & USD-M Futures candles, L2 Depth, Footprint & Heatmap.'
+                              : 'Encrypted in vault (regional edge fallback active; Desktop streams directly from your PC IP).'
+                            : 'Keep Spot Trading, Futures & Withdrawals OFF in Binance API Management.'}
+                        </div>
+                      </div>
+                    </div>
+                    {binanceStatus?.connected && (
+                      <button
+                        type="button"
+                        data-testid="binance-disconnect-btn"
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          setStatusMsg(null);
+                          binanceMutationEpochRef.current += 1;
+                          try {
+                            const res = await disconnectBinanceByoApiKey();
+                            setStatusMsg({ ok: res.ok, text: res.message });
+                            if (res.ok) {
+                              setBinanceStatus({
+                                connected: false,
+                                verified: false,
+                                maskedKey: null,
+                                connectedAtMs: null,
+                                updatedAtMs: null,
+                              });
+                              bumpTradingBrokerVaultVersion();
+                            }
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                        style={{
+                          padding: '5px 10px',
+                          borderRadius: 7,
+                          border: '1px solid rgba(239, 68, 68, 0.45)',
+                          background: 'rgba(239, 68, 68, 0.12)',
+                          color: isLight ? '#B91C1C' : '#FCA5A5',
+                          fontSize: 11,
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                        }}
+                      >
+                        <Trash2 size={12} />
+                        <span>Disconnect &amp; Wipe</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                    <span style={{ fontSize: 11.5, fontWeight: 700, color: palette.text }}>
+                      Binance API Key (Read-Only)
+                    </span>
+                    <input
+                      type="password"
+                      data-testid="binance-api-key-input"
+                      aria-label="Binance Read-Only API Key"
+                      value={binanceApiKeyInput}
+                      onChange={(e) => setBinanceApiKeyInput(e.target.value)}
+                      placeholder={
+                        binanceStatus?.connected
+                          ? `Current key ${binanceStatus.maskedKey || '****'} — paste new key to replace`
+                          : 'Paste your 64-character Read-Only Binance API Key'
+                      }
+                      autoComplete="off"
+                      spellCheck={false}
+                      style={{
+                        padding: '9px 11px',
+                        borderRadius: 8,
+                        border: `1px solid ${palette.border}`,
+                        background: palette.inputBg,
+                        color: palette.text,
+                        fontSize: 12.5,
+                        fontFamily: 'monospace',
+                      }}
+                    />
+                    <span style={{ fontSize: 11, color: palette.subText }}>
+                      We never ask for your API Secret. Stored encrypted with Windows DPAPI on Desktop &amp; AES-256-GCM on Cloud.
+                    </span>
+                  </label>
+
+                  {/* Where do I find my key? */}
+                  <div
+                    style={{
+                      borderRadius: 8,
+                      border: `1px solid ${palette.border}`,
+                      background: palette.surface,
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <button
+                      type="button"
+                      data-testid="broker-where-to-find-key-btn"
+                      onClick={() => setWhereOpen((v) => !v)}
+                      style={{
+                        width: '100%',
+                        padding: '9px 11px',
+                        background: 'transparent',
+                        border: 'none',
+                        color: palette.text,
+                        fontSize: 12,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                      }}
+                    >
+                      <span>Where do I create a Read-Only Binance API key?</span>
+                      {whereOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                    </button>
+                    {whereOpen && (
+                      <div
+                        data-testid="broker-where-to-find-key-content"
+                        style={{
+                          padding: '0 11px 10px',
+                          fontSize: 11.5,
+                          color: palette.subText,
+                          lineHeight: 1.5,
+                        }}
+                      >
+                        <ol style={{ margin: 0, paddingLeft: 16 }}>
+                          {broker.whereToFindKeySteps.map((step, i) => (
+                            <li key={i} style={{ marginBottom: 3 }}>
+                              {step}
+                            </li>
+                          ))}
+                        </ol>
+                        <a
+                          href={broker.portalUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 5,
+                            marginTop: 7,
+                            color: '#F0B90B',
+                            fontWeight: 700,
+                            textDecoration: 'none',
+                          }}
+                        >
+                          <span>{broker.portalLabel}</span>
+                          <ExternalLink size={12} />
+                        </a>
+                      </div>
+                    )}
+                  </div>
+
+                  {statusMsg && (
+                    <div
+                      data-testid="broker-modal-status-msg"
+                      style={{
+                        padding: '8px 10px',
+                        borderRadius: 8,
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                        background: statusMsg.ok ? 'rgba(16, 185, 129, 0.14)' : 'rgba(239, 68, 68, 0.14)',
+                        border: `1px solid ${statusMsg.ok ? 'rgba(16, 185, 129, 0.4)' : 'rgba(239, 68, 68, 0.4)'}`,
+                        color: statusMsg.ok
+                          ? isLight ? '#047857' : '#34D399'
+                          : isLight ? '#B91C1C' : '#FCA5A5',
+                      }}
+                    >
+                      {statusMsg.text}
+                    </div>
+                  )}
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <button
+                      type="button"
+                      data-testid="binance-test-btn"
+                      disabled={busy || binanceTesting || (!binanceApiKeyInput.trim() && !binanceStatus?.connected)}
+                      onClick={async () => {
+                        setBinanceTesting(true);
+                        setStatusMsg(null);
+                        try {
+                          const res = await testBinanceByoApiKey(binanceApiKeyInput.trim() || undefined);
+                          setStatusMsg({ ok: res.ok, text: res.message });
+                        } finally {
+                          setBinanceTesting(false);
+                        }
+                      }}
+                      style={{
+                        padding: '10px 13px',
+                        borderRadius: 8,
+                        border: `1px solid ${palette.border}`,
+                        background: palette.surface,
+                        color: palette.text,
+                        fontSize: 12.5,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {binanceTesting ? 'Testing…' : 'Test Key'}
+                    </button>
+                    <button
+                      type="submit"
+                      data-testid="binance-connect-submit-btn"
+                      disabled={busy || !binanceApiKeyInput.trim()}
+                      style={{
+                        flex: 1,
+                        padding: '10px 14px',
+                        borderRadius: 8,
+                        border: 'none',
+                        background: '#F0B90B',
+                        color: '#0F172A',
+                        fontSize: 13,
+                        fontWeight: 800,
+                        cursor: busy || !binanceApiKeyInput.trim() ? 'not-allowed' : 'pointer',
+                        opacity: busy || !binanceApiKeyInput.trim() ? 0.6 : 1,
+                      }}
+                    >
+                      {busy
+                        ? 'Verifying with Binance…'
+                        : binanceStatus?.connected
+                          ? 'Update Read-Only API Key'
+                          : 'Verify & Connect Binance'}
+                    </button>
+                  </div>
                 </form>
               )}
 

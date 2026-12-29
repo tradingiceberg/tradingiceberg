@@ -300,6 +300,8 @@ export type ChartSessionAuthSlice = Pick<
   | 'setUpdaterState'
   | 'dismissUpdateBanner'
   | 'setAboutModalOpen'
+  | 'openLegalModal'
+  | 'closeLegalModal'
   | 'setUserManualModalOpen'
   | 'setPythonStudioOpen'
   | 'openPythonStudioWithDraft'
@@ -3007,6 +3009,8 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
   setUpdaterState: (updaterState) => set({ updaterState }),
   dismissUpdateBanner: (version) => set({ dismissedUpdateVersion: version }),
   setAboutModalOpen: (isAboutModalOpen) => set({ isAboutModalOpen }),
+  openLegalModal: (tab = 'disclaimer') => set({ legalModalTab: tab }),
+  closeLegalModal: () => set({ legalModalTab: null }),
   setUserManualModalOpen: (isUserManualModalOpen) => set({ isUserManualModalOpen }),
   setPythonStudioOpen: (isPythonStudioOpen, mode) =>
     set((prev) => {
@@ -4073,6 +4077,7 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
       licenseModalFeatureHint: null,
       isUpdateModalOpen: false,
       isAboutModalOpen: false,
+      legalModalTab: null,
       isUserManualModalOpen: false,
       isPythonStudioOpen: false,
       isAiAssistantOpen: false,

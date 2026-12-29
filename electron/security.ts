@@ -85,6 +85,8 @@ const ALLOWED_EXTERNAL_POPUP_HOSTS = new Set<string>([
   'coindcx.com',
   'www.delta.exchange',
   'india.delta.exchange',
+  'www.binance.com',
+  'binance.com',
   'www.metatrader5.com',
   'www.exness.com',
   'id.ctrader.com',

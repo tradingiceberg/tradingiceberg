@@ -137,7 +137,15 @@ describe('Option 1 + Option 2: Dual-Role Broker & Data Hub + All-13 Live Order E
     }
 
     for (const broker of UNIFIED_BROKER_CATALOG) {
-      // Desktop & Web: all 14 brokers (including cTrader Open API & MT5 Local/Cloud Bridge) are LIVE
+      if (broker.id === 'binance') {
+        // Binance is strictly Read-Only Market Data across Desktop, Web, and Mobile
+        expect(getBrokerStatusBadge(broker, 'desktop')).toBe('DATA');
+        expect(getBrokerStatusBadge(broker, 'web')).toBe('DATA');
+        expect(getBrokerStatusBadge(broker, 'mobile', { allowCoinDcxRealTrading: true })).toBe('DATA');
+        expect(getBrokerStatusBadge(broker, 'mobile', { allowCoinDcxRealTrading: false })).toBe('DATA');
+        continue;
+      }
+      // Desktop & Web: all 14 trading brokers (including cTrader Open API & MT5 Local/Cloud Bridge) are LIVE
       expect(getBrokerStatusBadge(broker, 'desktop')).toBe('LIVE');
       expect(getBrokerStatusBadge(broker, 'web')).toBe('LIVE');
       if (broker.cloudIndianBrokerId || broker.id === 'ctrader' || broker.id === 'mt5') {

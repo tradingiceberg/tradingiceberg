@@ -63,9 +63,9 @@ describe('Unified 13-Broker Hub (Desktop, Web & Mobile) + Security Hardening', (
     });
   });
 
-  it('registers all 14 requested brokers (including cTrader Open API) with accurate symbol category inference', () => {
+  it('registers all 15 requested brokers (including Binance Read-Only & cTrader Open API) with accurate symbol category inference', () => {
     const ids = UNIFIED_BROKER_CATALOG.map((b) => b.id);
-    expect(ids).toHaveLength(14);
+    expect(ids).toHaveLength(15);
     expect(ids).toEqual(
       expect.arrayContaining([
         'angelone',
@@ -76,6 +76,7 @@ describe('Unified 13-Broker Hub (Desktop, Web & Mobile) + Security Hardening', (
         'sahi',
         'coindcx',
         'delta',
+        'binance',
         'ctrader',
         'mt5',
         'samco',
@@ -84,6 +85,11 @@ describe('Unified 13-Broker Hub (Desktop, Web & Mobile) + Security Hardening', (
         'fyers',
       ]),
     );
+
+    const binance = UNIFIED_BROKER_CATALOG.find((b) => b.id === 'binance')!;
+    expect(getBrokerStatusBadge(binance, 'desktop')).toBe('DATA');
+    expect(getBrokerStatusBadge(binance, 'web')).toBe('DATA');
+    expect(getBrokerStatusBadge(binance, 'mobile', { allowCoinDcxRealTrading: false })).toBe('DATA');
 
     expect(inferActiveSymbolBrokerCategory('NIFTY50', 'FYERS')).toBe('indian');
     expect(inferActiveSymbolBrokerCategory('BTCUSDT', 'BINANCE')).toBe('crypto');

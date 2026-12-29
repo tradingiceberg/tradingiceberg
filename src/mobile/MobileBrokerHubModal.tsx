@@ -63,6 +63,12 @@ import {
   fetchMt5CloudStatus,
   type Mt5CloudStatus,
 } from '../services/mt5BridgeClient';
+import {
+  connectBinanceByoApiKey,
+  disconnectBinanceByoApiKey,
+  fetchBinanceByoStatus,
+  type BinanceByoStatus,
+} from '../services/binanceByoClient';
 import { sharedCloudBrokerSyncManager } from '../services/trading/cloudBrokerSyncManager';
 import { Mt5BridgePanel } from '../components/layout/Mt5BridgePanel';
 import {
@@ -208,6 +214,13 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
   const [mt5Purpose, setMt5Purpose] = useState<BrokerConnectionPurpose>(() =>
     getSavedBrokerPurpose('mt5', allowCoinDcxRealTrading ? 'both' : 'data'),
   );
+  // Mobile Binance Personal Read-Only API Key (allowed on both Direct APK & Google Play since Read-Only Market Data)
+  const [binanceConnectOpen, setBinanceConnectOpen] = useState(false);
+  const [binanceStatus, setBinanceStatus] = useState<BinanceByoStatus | null>(null);
+  const [binanceApiKeyInput, setBinanceApiKeyInput] = useState('');
+  const [binanceBusy, setBinanceBusy] = useState(false);
+  const [binanceFeedback, setBinanceFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const binanceMutationEpochRef = useRef(0);
 
   const resolveFreshWorkerContext = async (): Promise<{ baseUrl: string; token: string | null }> => {
     const cs = sharedCloudSyncClient.getState();
@@ -250,6 +263,9 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
     setCtraderByokOpen(false);
     setCtraderFeedback(null);
     setMt5ConnectOpen(false);
+    setBinanceConnectOpen(false);
+    setBinanceApiKeyInput('');
+    setBinanceFeedback(null);
     setCompareOpen(false);
     setRequestOpen(false);
     setRequestAck(null);
@@ -259,6 +275,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
 
     let active = true;
     const hydrateDeltaEpoch = deltaMutationEpochRef.current;
+    const hydrateBinanceEpoch = binanceMutationEpochRef.current;
     void resolveFreshWorkerContext().then(async ({ baseUrl, token }) => {
       if (!active || !baseUrl || !token) return;
       const unified = await sharedCloudBrokerSyncManager.refresh({
@@ -288,14 +305,19 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
             setMt5Purpose(allowCoinDcxRealTrading ? m5Purp : 'data');
           }
         }
+        if (unified.binance && binanceMutationEpochRef.current === hydrateBinanceEpoch) {
+          setBinanceStatus(unified.binance);
+        }
         return;
       }
-      const [deltaSt, ctraderSt, mt5St] = await Promise.all([
+      const [deltaSt, ctraderSt, mt5St, binanceSt] = await Promise.all([
         allowCoinDcxRealTrading ? fetchDeltaLiveStatus(baseUrl, token) : Promise.resolve(null),
         fetchCTraderLiveStatus(baseUrl, token),
         fetchMt5CloudStatus(baseUrl, token),
+        fetchBinanceByoStatus({ workerUrl: baseUrl, authToken: token }),
       ]);
       if (!active) return;
+      if (binanceSt && binanceMutationEpochRef.current === hydrateBinanceEpoch) setBinanceStatus(binanceSt);
       if (deltaSt && deltaMutationEpochRef.current === hydrateDeltaEpoch) {
         setDeltaStatus(deltaSt);
         if (deltaSt.environment) setDeltaEnv(deltaSt.environment);
@@ -325,7 +347,8 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (mt5ConnectOpen) setMt5ConnectOpen(false);
+        if (binanceConnectOpen) setBinanceConnectOpen(false);
+        else if (mt5ConnectOpen) setMt5ConnectOpen(false);
         else if (ctraderConnectOpen) setCtraderConnectOpen(false);
         else if (deltaConnectOpen) setDeltaConnectOpen(false);
         else if (previewBrokerId) setPreviewBrokerId(null);
@@ -334,7 +357,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, mt5ConnectOpen, ctraderConnectOpen, deltaConnectOpen, previewBrokerId, onClose]);
+  }, [open, binanceConnectOpen, mt5ConnectOpen, ctraderConnectOpen, deltaConnectOpen, previewBrokerId, onClose]);
 
   const filteredBrokers = useMemo(
     () =>
@@ -363,6 +386,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
 
   const previewBroker = getUnifiedBrokerById(previewBrokerId);
   const deltaMeta = getUnifiedBrokerById('delta');
+  const binanceMeta = getUnifiedBrokerById('binance');
   const ctraderMeta = getUnifiedBrokerById('ctrader');
   const mt5Meta = getUnifiedBrokerById('mt5');
 
@@ -372,6 +396,9 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
     }
     if (broker.id === 'delta') {
       return Boolean(allowCoinDcxRealTrading && deltaStatus?.connected);
+    }
+    if (broker.id === 'binance') {
+      return Boolean(binanceStatus?.connected);
     }
     if (broker.id === 'ctrader') {
       return Boolean(ctraderStatus?.connected);
@@ -399,6 +426,11 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
       setDeltaTab('connect');
       setDeltaWhereOpen(false);
       setDeltaFeedback(null);
+      return;
+    }
+    if (broker.id === 'binance') {
+      setBinanceConnectOpen(true);
+      setBinanceFeedback(null);
       return;
     }
     if (broker.id === 'ctrader' && (badge === 'LIVE' || badge === 'DATA')) {
@@ -1615,6 +1647,254 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                 </div>
               </form>
             )}
+          </div>
+        ) : binanceConnectOpen && binanceMeta ? (
+          <div
+            data-testid="mobile-binance-connect-sheet"
+            style={{ display: 'flex', flexDirection: 'column', gap: 11, overflowY: 'auto', flex: 1 }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <button
+                  type="button"
+                  data-testid="mobile-binance-back-btn"
+                  aria-label="Back to brokers"
+                  onClick={() => setBinanceConnectOpen(false)}
+                  style={{
+                    width: 30,
+                    height: 30,
+                    borderRadius: 8,
+                    border: `1px solid ${P.border}`,
+                    backgroundColor: P.inputBg,
+                    color: P.textStrong,
+                    display: 'grid',
+                    placeItems: 'center',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <ArrowLeft size={15} />
+                </button>
+                <span
+                  style={{
+                    width: 32,
+                    height: 32,
+                    borderRadius: 9,
+                    backgroundColor: `${binanceMeta.accentColor}22`,
+                    border: `1px solid ${binanceMeta.accentColor}66`,
+                    color: binanceMeta.accentColor,
+                    display: 'grid',
+                    placeItems: 'center',
+                    fontSize: 12,
+                    fontWeight: 900,
+                  }}
+                >
+                  {binanceMeta.monogram}
+                </span>
+                <div>
+                  <div style={{ fontSize: 14.5, fontWeight: 800, color: P.textStrong }}>
+                    {binanceMeta.name}
+                  </div>
+                  <div style={{ fontSize: 10.5, color: binanceStatus?.connected ? P.green : P.muted, fontWeight: 600 }}>
+                    {binanceStatus?.connected
+                      ? `Connected · ${binanceStatus.maskedKey || 'Read-Only Key'}`
+                      : binanceMeta.apiLabel}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Close Broker Hub"
+                onClick={onClose}
+                style={{
+                  width: 32,
+                  height: 32,
+                  borderRadius: 8,
+                  border: `1px solid ${P.border}`,
+                  backgroundColor: P.inputBg,
+                  color: P.muted,
+                  display: 'grid',
+                  placeItems: 'center',
+                  cursor: 'pointer',
+                }}
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            <div
+              style={{
+                padding: '10px 12px',
+                borderRadius: 10,
+                border: `1px solid ${binanceStatus?.connected ? 'rgba(16,185,129,0.4)' : 'rgba(240,185,11,0.4)'}`,
+                backgroundColor: binanceStatus?.connected ? 'rgba(16,185,129,0.1)' : 'rgba(240,185,11,0.1)',
+                fontSize: 11.5,
+                color: P.text,
+                lineHeight: 1.45,
+              }}
+            >
+              <strong>Read-Only Market Data Only:</strong> Enter ONLY your Binance public API Key (never your API Secret). Keep Trading &amp; Withdrawals disabled on Binance.
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (binanceBusy) return;
+                const key = binanceApiKeyInput.trim();
+                if (!key) {
+                  setBinanceFeedback({ ok: false, text: 'Paste your 64-character Read-Only Binance API Key.' });
+                  return;
+                }
+                setBinanceBusy(true);
+                setBinanceFeedback(null);
+                binanceMutationEpochRef.current += 1;
+                try {
+                  const ctx = await resolveFreshWorkerContext();
+                  const res = await connectBinanceByoApiKey(key, {
+                    workerUrl: ctx.baseUrl,
+                    authToken: ctx.token,
+                  });
+                  setBinanceFeedback({ ok: res.ok, text: res.message });
+                  if (res.ok && res.status) {
+                    setBinanceStatus(res.status);
+                    setBinanceApiKeyInput('');
+                    triggerMobileHaptic('success', hapticsEnabled);
+                  }
+                } finally {
+                  setBinanceBusy(false);
+                }
+              }}
+              style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+            >
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                <span style={{ fontSize: 11.5, fontWeight: 700, color: P.textStrong }}>
+                  Binance API Key (Read-Only)
+                </span>
+                <input
+                  type="password"
+                  data-testid="mobile-binance-api-key-input"
+                  value={binanceApiKeyInput}
+                  onChange={(e) => setBinanceApiKeyInput(e.target.value)}
+                  placeholder={
+                    binanceStatus?.connected
+                      ? `Connected (${binanceStatus.maskedKey || '****'}) — paste new key to replace`
+                      : 'Paste 64-character Binance Read-Only API Key'
+                  }
+                  autoComplete="off"
+                  spellCheck={false}
+                  style={{
+                    height: 42,
+                    borderRadius: 9,
+                    border: `1px solid ${P.borderStrong}`,
+                    backgroundColor: P.inputBg,
+                    color: P.textStrong,
+                    padding: '0 12px',
+                    fontSize: 12.5,
+                    fontFamily: 'monospace',
+                  }}
+                />
+              </label>
+
+              {binanceFeedback && (
+                <div
+                  data-testid="mobile-binance-feedback"
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    backgroundColor: binanceFeedback.ok ? 'rgba(16,185,129,0.14)' : 'rgba(239,68,68,0.14)',
+                    color: binanceFeedback.ok ? P.green : P.red,
+                  }}
+                >
+                  {binanceFeedback.text}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                data-testid="mobile-binance-connect-submit"
+                disabled={binanceBusy || !binanceApiKeyInput.trim()}
+                style={{
+                  height: 42,
+                  borderRadius: 9,
+                  border: 'none',
+                  backgroundColor: '#F0B90B',
+                  color: '#0F172A',
+                  fontSize: 13,
+                  fontWeight: 800,
+                  cursor: binanceBusy || !binanceApiKeyInput.trim() ? 'not-allowed' : 'pointer',
+                  opacity: binanceBusy || !binanceApiKeyInput.trim() ? 0.6 : 1,
+                }}
+              >
+                {binanceBusy ? 'Verifying…' : binanceStatus?.connected ? 'Update Read-Only API Key' : 'Verify & Connect Binance'}
+              </button>
+
+              {binanceStatus?.connected && (
+                <button
+                  type="button"
+                  data-testid="mobile-binance-disconnect-btn"
+                  disabled={binanceBusy}
+                  onClick={async () => {
+                    setBinanceBusy(true);
+                    setBinanceFeedback(null);
+                    binanceMutationEpochRef.current += 1;
+                    try {
+                      const ctx = await resolveFreshWorkerContext();
+                      const res = await disconnectBinanceByoApiKey({
+                        workerUrl: ctx.baseUrl,
+                        authToken: ctx.token,
+                      });
+                      setBinanceFeedback({ ok: res.ok, text: res.message });
+                      if (res.ok) {
+                        setBinanceStatus({
+                          connected: false,
+                          verified: false,
+                          maskedKey: null,
+                          connectedAtMs: null,
+                          updatedAtMs: null,
+                        });
+                      }
+                    } finally {
+                      setBinanceBusy(false);
+                    }
+                  }}
+                  style={{
+                    height: 38,
+                    borderRadius: 9,
+                    border: '1px solid rgba(239,68,68,0.45)',
+                    backgroundColor: 'rgba(239,68,68,0.12)',
+                    color: P.red,
+                    fontSize: 12,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Disconnect &amp; Wipe Key
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => void openNativeExternalBrowser(binanceMeta.portalUrl)}
+                style={{
+                  height: 36,
+                  borderRadius: 8,
+                  border: `1px solid ${P.border}`,
+                  backgroundColor: P.inputBg,
+                  color: P.accentText,
+                  fontSize: 11.5,
+                  fontWeight: 700,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  cursor: 'pointer',
+                }}
+              >
+                <span>{binanceMeta.portalLabel}</span>
+                <ExternalLink size={12} />
+              </button>
+            </form>
           </div>
         ) : mt5ConnectOpen && mt5Meta ? (
           <div

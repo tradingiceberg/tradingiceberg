@@ -185,6 +185,14 @@ const insiderviewBridge = Object.freeze({
       ipcRenderer.invoke('exness:test-connection', payload),
     disconnect: (): Promise<Record<string, unknown>> => ipcRenderer.invoke('exness:disconnect'),
   }),
+  binance: Object.freeze({
+    getConfig: (): Promise<Record<string, unknown>> => ipcRenderer.invoke('binance:get-config'),
+    saveConfig: (payload: Record<string, unknown>): Promise<Record<string, unknown>> =>
+      ipcRenderer.invoke('binance:save-config', payload),
+    testConnection: (payload?: Record<string, unknown>): Promise<Record<string, unknown>> =>
+      ipcRenderer.invoke('binance:test-connection', payload),
+    disconnect: (): Promise<Record<string, unknown>> => ipcRenderer.invoke('binance:disconnect'),
+  }),
   fyers: Object.freeze({
     getConfig: (): Promise<Record<string, unknown>> => ipcRenderer.invoke('fyers:get-config'),
     saveConfig: (payload: Record<string, unknown>): Promise<Record<string, unknown>> =>

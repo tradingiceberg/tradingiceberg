@@ -232,7 +232,7 @@ export function isFamilyAuthorizedForData(family: MarketFeedFamily): boolean {
     }
 
     case 'BINANCE': {
-      return desktopBrokerAuth.binance;
+      return desktopBrokerAuth.binance || Boolean(cloud?.binance?.connected);
     }
 
     default:
@@ -306,7 +306,7 @@ export function getConnectedDataBrokerLabel(): string {
   if (cloud?.delta?.connected && brokerPurposeAllowsData(getSavedBrokerPurpose('delta', 'both'))) {
     active.push('Delta API');
   }
-  if (desktopBrokerAuth.binance) {
+  if (desktopBrokerAuth.binance || cloud?.binance?.connected) {
     active.push('Binance API');
   }
 
@@ -361,7 +361,7 @@ export function getConnectedBrokersSummary(): ConnectedBrokersSummary {
   if (cloud?.delta?.connected) {
     addBroker('delta', 'Delta');
   }
-  if (desktopBrokerAuth.binance) {
+  if (desktopBrokerAuth.binance || cloud?.binance?.connected) {
     addBroker('binance', 'Binance');
   }
 
