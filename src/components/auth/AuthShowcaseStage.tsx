@@ -709,9 +709,9 @@ export const AuthShowcaseStage: React.FC = React.memo(() => {
               />
               <path
                 className="auth-logo-trace-pulse"
-                d="M52 126h28l18-52 31 88 21-54 14 18h24"
+                d="M48 134 L82 94 L98 106 L120 66 L142 104 L156 92 L192 134 L120 182 Z M44 134 H196"
                 stroke="url(#authNeonLogoGrad)"
-                strokeWidth="4.2"
+                strokeWidth="3.8"
                 strokeLinecap="round"
                 strokeLinejoin="round"
                 pathLength={100}
@@ -731,9 +731,9 @@ export const AuthShowcaseStage: React.FC = React.memo(() => {
               />
               <path
                 className="auth-logo-spark-pulse"
-                d="M52 126h28l18-52 31 88 21-54 14 18h24"
-                stroke="#F5D0FE"
-                strokeWidth="5.5"
+                d="M48 134 L82 94 L98 106 L120 66 L142 104 L156 92 L192 134 L120 182 Z M44 134 H196"
+                stroke="#E0F2FE"
+                strokeWidth="4.8"
                 strokeLinecap="round"
                 strokeLinejoin="round"
                 pathLength={100}

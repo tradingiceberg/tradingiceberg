@@ -16,6 +16,7 @@ import {
   Layers,
   List,
   ListTree,
+  Lock,
   LogOut,
   MoreHorizontal,
   Pencil,
@@ -50,7 +51,7 @@ import {
   useByoAuthVersion,
 } from '../../services/byoFeedPolicy';
 import { sharedLicenseManager, useLicenseSnapshot } from '../../services/licenseManager';
-import { getLicenseTierMeta } from '../../services/licensePolicy';
+import { getLicenseTierMeta, LICENSE_FEATURE_CATALOG, type LicenseFeatureId } from '../../services/licensePolicy';
 import {
   SIMULATION_PRACTICE_INSTRUMENTS,
   isSimulationModeActive,
@@ -2398,18 +2399,26 @@ export const RightMarketDock: React.FC = () => {
         >
           {DOCK_TABS.map(({ id, label, title, Icon }) => {
             const isActive = !collapsed && effectiveRightDockTab === id;
+            const railReqFeature: LicenseFeatureId | null =
+              id === 'orderbook' ? 'bidAskDom' : id === 'pulse' ? 'insiderPulse' : null;
+            const railLocked = Boolean(
+              railReqFeature && !sharedLicenseManager.checkFeatureAccess(railReqFeature).allowed,
+            );
             return (
               <React.Fragment key={id}>
                 <button
                   type="button"
                   data-testid={`right-dock-tab-${id}`}
                   className={`right-rail-btn ${isActive ? 'active' : ''}`}
+                  style={{ position: 'relative' }}
                   title={
-                    isActive
-                      ? `${title} (click to collapse)`
-                      : collapsed
-                        ? `Open ${title}`
-                        : title
+                    railLocked && railReqFeature
+                      ? `${title} (${LICENSE_FEATURE_CATALOG[railReqFeature].requiredTier} Plan)`
+                      : isActive
+                        ? `${title} (click to collapse)`
+                        : collapsed
+                          ? `Open ${title}`
+                          : title
                   }
                   aria-label={title}
                   aria-pressed={isActive}
@@ -2419,6 +2428,25 @@ export const RightMarketDock: React.FC = () => {
                   }}
                 >
                   <Icon size={20} strokeWidth={1.4} />
+                  {railLocked && (
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        position: 'absolute',
+                        top: 4,
+                        right: 4,
+                        width: 13,
+                        height: 13,
+                        borderRadius: 999,
+                        background: 'rgba(245, 158, 11, 0.22)',
+                        color: '#F59E0B',
+                        display: 'grid',
+                        placeItems: 'center',
+                      }}
+                    >
+                      <Lock size={8} strokeWidth={2.5} />
+                    </span>
+                  )}
                   <span className="right-rail-label">{label}</span>
                 </button>
 
@@ -2617,7 +2645,11 @@ export const RightMarketDock: React.FC = () => {
                                 <span>Big Trade Bubbles</span>
                               </div>
                               <span className={`layer-status-badge ${volumeBubbleSettings.enabled ? 'on' : 'off'}`}>
-                                {volumeBubbleSettings.enabled ? 'ON' : 'OFF'}
+                                {!sharedLicenseManager.checkFeatureAccess('bigTradeBubbles').allowed
+                                  ? 'PRO'
+                                  : volumeBubbleSettings.enabled
+                                    ? 'ON'
+                                    : 'OFF'}
                               </span>
                             </button>
                             <button
@@ -2673,7 +2705,11 @@ export const RightMarketDock: React.FC = () => {
                                 <span>Liquidity Radar</span>
                               </div>
                               <span className={`layer-status-badge ${liquidityRadarSettings.enabled ? 'on' : 'off'}`}>
-                                {liquidityRadarSettings.enabled ? 'ON' : 'OFF'}
+                                {!sharedLicenseManager.checkFeatureAccess('liquidityRadar').allowed
+                                  ? 'PRO'
+                                  : liquidityRadarSettings.enabled
+                                    ? 'ON'
+                                    : 'OFF'}
                               </span>
                             </button>
                             <button
@@ -3164,8 +3200,8 @@ export const RightMarketDock: React.FC = () => {
                               data-testid="layer-toggle-vdt-profile"
                               style={{ flex: 1 }}
                               onClick={() => {
-                                if (!vdtProfileSettings.enabled && !sharedLicenseManager.checkFeatureAccess('marketProfile').allowed) {
-                                  useAppStore.getState().openLicenseModal('marketProfile');
+                                if (!vdtProfileSettings.enabled && !sharedLicenseManager.checkFeatureAccess('deltaProfile').allowed) {
+                                  useAppStore.getState().openLicenseModal('deltaProfile');
                                   return;
                                 }
                                 toggleVdtProfile();
@@ -3186,6 +3222,11 @@ export const RightMarketDock: React.FC = () => {
                                 />
                                 <span>V·D·T Profile (Vol · Delta · Time)</span>
                               </div>
+                              {!sharedLicenseManager.checkFeatureAccess('deltaProfile').allowed && (
+                                <span className="layer-status-badge off" style={{ color: '#F59E0B' }}>
+                                  PRO
+                                </span>
+                              )}
                             </button>
                             <button
                               type="button"
@@ -3738,7 +3779,14 @@ export const RightMarketDock: React.FC = () => {
             type="button"
             data-testid="right-dock-tab-custom-script"
             className={`right-rail-btn ${isCustomScriptOpen ? 'active' : ''}`}
-            title={isCustomScriptOpen ? 'Close Custom Script' : 'Custom Script'}
+            style={{ position: 'relative' }}
+            title={
+              !sharedLicenseManager.checkFeatureAccess('pythonStudio').allowed
+                ? 'Custom Script (PRO Plan)'
+                : isCustomScriptOpen
+                  ? 'Close Custom Script'
+                  : 'Custom Script'
+            }
             aria-label="Custom Script"
             aria-pressed={isCustomScriptOpen}
             onClick={(e) => {
@@ -3753,6 +3801,25 @@ export const RightMarketDock: React.FC = () => {
             }}
           >
             <Code2 size={20} strokeWidth={1.4} />
+            {!sharedLicenseManager.checkFeatureAccess('pythonStudio').allowed && (
+              <span
+                aria-hidden="true"
+                style={{
+                  position: 'absolute',
+                  top: 4,
+                  right: 4,
+                  width: 13,
+                  height: 13,
+                  borderRadius: 999,
+                  background: 'rgba(245, 158, 11, 0.22)',
+                  color: '#F59E0B',
+                  display: 'grid',
+                  placeItems: 'center',
+                }}
+              >
+                <Lock size={8} strokeWidth={2.5} />
+              </span>
+            )}
             <span className="right-rail-label">Script</span>
           </button>
           <button

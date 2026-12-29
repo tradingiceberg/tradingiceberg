@@ -713,7 +713,7 @@ export async function runMobileGoogleOAuthFlow(opts: {
         onError?.('Unable to launch system browser for Google Sign-In.');
         return;
       }
-      onInfo?.('Complete Google Sign-In in your browser — you will return to Insiderview automatically.');
+      onInfo?.('Complete Google Sign-In in your browser — you will return to TradingIceberg automatically.');
 
       let wakePoll: (() => void) | null = null;
       const triggerWake = () => {
@@ -782,7 +782,7 @@ export async function runMobileGoogleOAuthFlow(opts: {
     } else if (typeof window !== 'undefined' && typeof window.open === 'function') {
       popup = window.open(init.authUrl, '_blank');
     }
-    onInfo?.('Complete Google Sign-In in the opened tab — Insiderview unlocks automatically.');
+    onInfo?.('Complete Google Sign-In in the opened tab — TradingIceberg unlocks automatically.');
 
     const workerOrigin = new URL(cloudClient.getState().serverUrl).origin;
     let resolvedViaMsg = false;
@@ -1383,7 +1383,7 @@ export async function getNativeDeviceIntegrityStatus(): Promise<NativeDeviceInte
       isRepackaged: false,
       isDebuggable: isDevBuild,
       isEmulator: false,
-      packageName: 'com.insiderview.mobile',
+      packageName: 'com.tradingiceberg.mobile',
       signingCertSha256: '',
       distributionChannel: 'direct',
       playIntegrityAvailable: false,
@@ -1423,7 +1423,7 @@ export async function getNativeDeviceIntegrityStatus(): Promise<NativeDeviceInte
       isRepackaged,
       isDebuggable,
       isEmulator: Boolean(res?.isEmulator),
-      packageName: String(res?.packageName || 'com.insiderview.mobile'),
+      packageName: String(res?.packageName || 'com.tradingiceberg.mobile'),
       signingCertSha256: String(res?.signingCertSha256 || ''),
       distributionChannel: String(res?.distributionChannel || 'direct'),
       playIntegrityAvailable: Boolean(res?.playIntegrityAvailable),
@@ -1443,7 +1443,7 @@ export async function getNativeDeviceIntegrityStatus(): Promise<NativeDeviceInte
       isRepackaged: false,
       isDebuggable: isDevBuild,
       isEmulator: false,
-      packageName: 'com.insiderview.mobile',
+      packageName: 'com.tradingiceberg.mobile',
       signingCertSha256: '',
       distributionChannel: 'direct',
       playIntegrityAvailable: false,
@@ -1737,7 +1737,7 @@ export async function saveMobileChartToGallery(opts: {
         return {
           ok: true,
           method: 'android_gallery',
-          album: res.album || 'Pictures/Insiderview',
+          album: res.album || 'Pictures/TradingIceberg',
           fileName: res.fileName || fileName,
         };
       }

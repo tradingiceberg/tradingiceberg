@@ -477,7 +477,7 @@ export async function handleWorkerRequest(
     return jsonResponse(
       {
         ok: true,
-        service: 'insiderview-cloud-sync',
+        service: 'tradingiceberg-cloud-sync',
         timestampMs: Date.now(),
       },
       200,
@@ -4598,16 +4598,21 @@ export async function handleWorkerRequest(
       resolved.status === 200 &&
       resolved.payload.ok &&
       (platform || '').trim().toLowerCase() === 'android' &&
-      url.hostname.toLowerCase() === 'insiderview-cloud-sync.insiderview-app.workers.dev' &&
+      (url.hostname.toLowerCase() === 'insiderview-cloud-sync.insiderview-app.workers.dev' ||
+        url.hostname.toLowerCase().startsWith('tradingiceberg-cloud-sync.')) &&
       resolved.payload.android?.downloadUrl?.startsWith('https://github.com/ibsvishal16/insiderview/releases/download/')
     ) {
       const tag = resolved.payload.tagName;
       const version = tag.replace(/^v/i, '').trim();
-      const expectedApkName = `Insiderview-Mobile-${version}.apk`;
+      const allowedApkNames = new Set([
+        `TradingIceberg-Mobile-${version}.apk`,
+        `Insiderview-Mobile-${version}.apk`,
+      ]);
+      const matchedApkName = resolved.payload.android.fileName;
       if (
         /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/i.test(tag) &&
         tag.length <= 64 &&
-        resolved.payload.android.fileName === expectedApkName
+        allowedApkNames.has(matchedApkName)
       ) {
         // Serve zero-redirect same-origin Worker download URLs on production Workers host so older APKs
         // (beta.40/beta.41) whose native allowlist tripped on signed CDN `%2F` query strings can
@@ -4616,7 +4621,7 @@ export async function handleWorkerRequest(
           ...resolved.payload,
           android: {
             ...resolved.payload.android,
-            downloadUrl: `${url.origin}/api/app/android-apk?tag=${tag}&file=${expectedApkName}`,
+            downloadUrl: `${url.origin}/api/app/android-apk?tag=${tag}&file=${matchedApkName}`,
             sha256Url: resolved.payload.android.sha256Url
               ? `${url.origin}/api/app/android-sha256?tag=${tag}&asset=SHA256SUMS.txt`
               : null,
@@ -4648,12 +4653,14 @@ export async function handleWorkerRequest(
       return jsonResponse({ ok: false, error: 'Invalid release tag.' }, 400, cors, { 'Cache-Control': 'no-store' });
     }
     const version = tag.replace(/^v/i, '').trim();
-    const expectedApkName = `Insiderview-Mobile-${version}.apk`;
-    if (pathname === '/api/app/android-apk') {
-      const requestedFile = (url.searchParams.get('file') || expectedApkName).trim();
-      if (requestedFile !== expectedApkName) {
-        return jsonResponse({ ok: false, error: 'Invalid APK filename.' }, 400, cors, { 'Cache-Control': 'no-store' });
-      }
+    const defaultApkName = `TradingIceberg-Mobile-${version}.apk`;
+    const allowedApkNames = new Set([
+      defaultApkName,
+      `Insiderview-Mobile-${version}.apk`,
+    ]);
+    const requestedFile = (url.searchParams.get('file') || defaultApkName).trim();
+    if (pathname === '/api/app/android-apk' && !allowedApkNames.has(requestedFile)) {
+      return jsonResponse({ ok: false, error: 'Invalid APK filename.' }, 400, cors, { 'Cache-Control': 'no-store' });
     }
     const ipHash = await getHashedClientIp(request);
     const dlRl = await checkSlidingWindowRateLimit(env, {
@@ -4668,7 +4675,7 @@ export async function handleWorkerRequest(
       });
     }
 
-    const assetName = pathname === '/api/app/android-apk' ? expectedApkName : 'SHA256SUMS.txt';
+    const assetName = pathname === '/api/app/android-apk' ? requestedFile : 'SHA256SUMS.txt';
     const upstreamUrl = `https://github.com/ibsvishal16/insiderview/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(assetName)}`;
     const upstreamRes = await fetchTrustedGithubAssetResponse(fetchFn, upstreamUrl, 'ibsvishal16', 'insiderview', {
       accept: pathname === '/api/app/android-apk' ? 'application/vnd.android.package-archive, */*' : 'text/plain, */*',
@@ -4718,7 +4725,7 @@ export async function handleWorkerRequest(
       ...cors,
       ...SECURITY_RESPONSE_HEADERS,
       'Content-Type': 'application/vnd.android.package-archive',
-      'Content-Disposition': `attachment; filename="${expectedApkName}"`,
+      'Content-Disposition': `attachment; filename="${requestedFile}"`,
       'Cache-Control': 'public, max-age=300, s-maxage=300',
     };
     if (clRaw && Number.isFinite(clNum) && clNum > 0) {
@@ -4978,7 +4985,7 @@ export async function handleWorkerRequest(
         userId: claims.sub,
         isAdmin: isCentralHubAdmin(env, claims),
       }).catch(() => null);
-      const tierMonthly = ent?.limits?.monthlyAiScans ?? 15;
+      const tierMonthly = ent?.limits?.monthlyAiScans ?? 10;
       quotaLimit =
         explicitFreeLimitRaw && (!ent || ent.effectiveTier === 'FREE')
           ? Math.min(tierMonthly, baseAiLimit)
@@ -5016,7 +5023,7 @@ export async function handleWorkerRequest(
         userId: claims.sub,
         isAdmin: isCentralHubAdmin(env, claims),
       }).catch(() => null);
-      const tierMonthly = ent?.limits?.monthlyAiScans ?? 15;
+      const tierMonthly = ent?.limits?.monthlyAiScans ?? 10;
       quotaLimit =
         explicitFreeLimitRaw && (!ent || ent.effectiveTier === 'FREE')
           ? Math.min(tierMonthly, baseAiLimit)

@@ -8,7 +8,7 @@ const SecondaryChartSlot = lazy(() =>
   import('./SecondaryChartSlot').then((m) => ({ default: m.SecondaryChartSlot })),
 );
 
-type ResizableLayoutMode = '2h' | '2v' | '3l' | '3c' | '4x';
+type ResizableLayoutMode = '2h' | '2v' | '3l' | '3c' | '4x' | '6x';
 type SplitterDragKind = 'col' | 'row' | 'both' | 'col1' | 'col2';
 
 interface MultiChartSplits {
@@ -17,6 +17,7 @@ interface MultiChartSplits {
   '3l': { col: number; row: number };
   '3c': { col1: number; col2: number };
   '4x': { col: number; row: number };
+  '6x': { col1: number; col2: number; row: number };
 }
 
 const SPLITS_STORAGE_KEY = 'insiderview_multichart_splits_v1';
@@ -29,6 +30,7 @@ const DEFAULT_MULTI_CHART_SPLITS: MultiChartSplits = {
   '3l': { col: 55.5, row: 50 },
   '3c': { col1: 33.33, col2: 66.67 },
   '4x': { col: 50, row: 50 },
+  '6x': { col1: 33.33, col2: 66.67, row: 50 },
 };
 
 function clampPct(val: unknown, fallback: number, min = MIN_PANE_PCT, max = MAX_PANE_PCT): number {
@@ -61,6 +63,20 @@ function loadStoredMultiChartSplits(): MultiChartSplits {
         col: clampPct(parsed['4x']?.col, DEFAULT_MULTI_CHART_SPLITS['4x'].col),
         row: clampPct(parsed['4x']?.row, DEFAULT_MULTI_CHART_SPLITS['4x'].row),
       },
+      '6x': (() => {
+        const s1 = clampPct(parsed['6x']?.col1, DEFAULT_MULTI_CHART_SPLITS['6x'].col1, MIN_PANE_PCT, 70);
+        const s2 = clampPct(
+          parsed['6x']?.col2,
+          DEFAULT_MULTI_CHART_SPLITS['6x'].col2,
+          Math.min(85, s1 + MIN_PANE_PCT),
+          MAX_PANE_PCT,
+        );
+        return {
+          col1: s1,
+          col2: s2,
+          row: clampPct(parsed['6x']?.row, DEFAULT_MULTI_CHART_SPLITS['6x'].row),
+        };
+      })(),
     };
   } catch {
     return DEFAULT_MULTI_CHART_SPLITS;
@@ -91,6 +107,13 @@ function isLayoutCustomSized(mode: ResizableLayoutMode, splits: MultiChartSplits
     return (
       Math.abs(splits['3c'].col1 - DEFAULT_MULTI_CHART_SPLITS['3c'].col1) > eps ||
       Math.abs(splits['3c'].col2 - DEFAULT_MULTI_CHART_SPLITS['3c'].col2) > eps
+    );
+  }
+  if (mode === '6x') {
+    return (
+      Math.abs(splits['6x'].col1 - DEFAULT_MULTI_CHART_SPLITS['6x'].col1) > eps ||
+      Math.abs(splits['6x'].col2 - DEFAULT_MULTI_CHART_SPLITS['6x'].col2) > eps ||
+      Math.abs(splits['6x'].row - DEFAULT_MULTI_CHART_SPLITS['6x'].row) > eps
     );
   }
   return (
@@ -193,6 +216,25 @@ export const ChartViewportSlot: React.FC = () => {
                 row: kind === 'row' || kind === 'both' ? clampPct(relY, prev['4x'].row) : prev['4x'].row,
               },
             };
+          } else if (mode === '6x') {
+            if (kind === 'col1') {
+              const maxCol1 = Math.max(MIN_PANE_PCT, prev['6x'].col2 - MIN_PANE_PCT);
+              next = {
+                ...prev,
+                '6x': { ...prev['6x'], col1: clampPct(relX, prev['6x'].col1, MIN_PANE_PCT, maxCol1) },
+              };
+            } else if (kind === 'col2') {
+              const minCol2 = Math.min(MAX_PANE_PCT, prev['6x'].col1 + MIN_PANE_PCT);
+              next = {
+                ...prev,
+                '6x': { ...prev['6x'], col2: clampPct(relX, prev['6x'].col2, minCol2, MAX_PANE_PCT) },
+              };
+            } else if (kind === 'row') {
+              next = {
+                ...prev,
+                '6x': { ...prev['6x'], row: clampPct(relY, prev['6x'].row) },
+              };
+            }
           }
           splitsRef.current = next;
           return next;
@@ -249,6 +291,7 @@ export const ChartViewportSlot: React.FC = () => {
     '3l': { cols: '1.25fr 1fr', rows: '1fr 1fr' },
     '3c': { cols: '1fr 1fr 1fr', rows: '1fr' },
     '4x': { cols: '1fr 1fr', rows: '1fr 1fr' },
+    '6x': { cols: '1fr 1fr 1fr', rows: '1fr 1fr' },
   };
   const customTrackMap: Record<ResizableLayoutMode, { cols: string; rows: string }> = {
     '2h': {
@@ -270,6 +313,10 @@ export const ChartViewportSlot: React.FC = () => {
     '4x': {
       cols: `${splits['4x'].col.toFixed(2)}fr ${(100 - splits['4x'].col).toFixed(2)}fr`,
       rows: `${splits['4x'].row.toFixed(2)}fr ${(100 - splits['4x'].row).toFixed(2)}fr`,
+    },
+    '6x': {
+      cols: `${splits['6x'].col1.toFixed(2)}fr ${(splits['6x'].col2 - splits['6x'].col1).toFixed(2)}fr ${(100 - splits['6x'].col2).toFixed(2)}fr`,
+      rows: `${splits['6x'].row.toFixed(2)}fr ${(100 - splits['6x'].row).toFixed(2)}fr`,
     },
   };
   const tracks = hasCustomSize ? customTrackMap[layoutMode] : defaultTrackMap[layoutMode];
@@ -544,6 +591,13 @@ export const ChartViewportSlot: React.FC = () => {
                 transition: 'background 0.12s ease',
               }}
             />
+          </>
+        )}
+        {layoutMode === '6x' && (
+          <>
+            {renderVerticalSplitter('col1', splits['6x'].col1, 'multichart-splitter-col-1')}
+            {renderVerticalSplitter('col2', splits['6x'].col2, 'multichart-splitter-col-2')}
+            {renderHorizontalSplitter(splits['6x'].row, 'multichart-splitter-row')}
           </>
         )}
       </div>

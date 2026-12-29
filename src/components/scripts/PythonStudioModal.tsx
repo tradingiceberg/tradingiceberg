@@ -610,7 +610,7 @@ export const PythonStudioModal: React.FC<{
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `insiderview-backtest-${(selectedSymbol || 'strategy').toLowerCase()}.csv`;
+    a.download = `tradingiceberg-backtest-${(selectedSymbol || 'strategy').toLowerCase()}.csv`;
     a.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
   }, [runResult, selectedSymbol]);

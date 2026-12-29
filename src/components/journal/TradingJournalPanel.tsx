@@ -1364,7 +1364,7 @@ export const TradingJournalPanel: React.FC<{ embedded?: boolean }> = ({ embedded
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `insiderview-trading-journal-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `tradingiceberg-trading-journal-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };

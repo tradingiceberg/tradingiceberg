@@ -434,9 +434,9 @@ describe('Unified 3-Platform Release & Auto-Update System (Web + Desktop + Andro
     expect(json.ok).toBe(true);
     expect(json.version).toBe('0.2.0-beta.34');
     expect(json.source).toBe('github-atom');
-    expect(json.android?.fileName).toBe('Insiderview-Mobile-0.2.0-beta.34.apk');
+    expect(json.android?.fileName).toBe('TradingIceberg-Mobile-0.2.0-beta.34.apk');
     expect(json.android?.sizeBytes).toBe(1_640_000);
-    expect(json.windows?.fileName).toBe('Insiderview.Desktop.Setup.0.2.0-beta.34.exe');
+    expect(json.windows?.fileName).toBe('TradingIceberg.Desktop.Setup.0.2.0-beta.34.exe');
     expect(json.windows?.sizeBytes).toBe(109_000_000);
     expect(json.windows?.latestYmlUrl).toContain('latest.yml');
   });

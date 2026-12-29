@@ -33,6 +33,10 @@ export const DEFAULT_ALLOWED_ORIGINS = [
   'https://app.tradingiceberg.com',
   'https://tradingiceberg.in',
   'https://app.tradingiceberg.in',
+  'https://tradingiceberg-web.pages.dev',
+  'https://*.tradingiceberg-web.pages.dev',
+  'https://tradingiceberg.pages.dev',
+  'https://*.tradingiceberg.pages.dev',
   'https://insiderview.in',
   'https://app.insiderview.in',
   'http://localhost:5173',
@@ -1291,7 +1295,7 @@ export async function verifyPlayIntegrityRequest(
     };
   }
 
-  const expectedPkg = (env.PLAY_INTEGRITY_PACKAGE_NAME || 'com.insiderview.mobile').trim();
+  const expectedPkg = (env.PLAY_INTEGRITY_PACKAGE_NAME || 'com.tradingiceberg.mobile').trim();
   const decodeUrl = `https://playintegrity.googleapis.com/v1/${encodeURIComponent(expectedPkg)}:decodeIntegrityToken`;
 
   let accessToken = await getPlayIntegrityGoogleAccessToken(sa, fetchFn, nowMs, false);

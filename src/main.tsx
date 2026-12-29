@@ -146,7 +146,7 @@ const shellFallback = (
       fontWeight: 500,
     }}
   >
-    {usePhoneShell ? 'Loading Insiderview Mobile...' : 'Loading Insiderview...'}
+    {usePhoneShell ? 'Loading TradingIceberg Mobile...' : 'Loading TradingIceberg...'}
   </div>
 );
 

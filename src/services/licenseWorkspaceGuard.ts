@@ -8,15 +8,11 @@
 
 import { useAppStore } from '../store/useAppStore';
 import { sharedLicenseManager } from './licenseManager';
-import { isSimulationModeActive } from './simulationFeedEngine';
 
 const PROFILE_DRAWING_TOOLS = new Set(['frvp', 'avp', 'frdp', 'adp', 'frvdt']);
 
 export function enforceLicenseEntitlementsOnWorkspace(): boolean {
-  if (
-    sharedLicenseManager.getEffectiveEnforcementMode() === 'permissive' ||
-    isSimulationModeActive()
-  ) {
+  if (sharedLicenseManager.getEffectiveEnforcementMode() === 'permissive') {
     return false;
   }
 
@@ -113,19 +109,21 @@ export function enforceLicenseEntitlementsOnWorkspace(): boolean {
     }
   }
 
-  if (!canDeltaProfile && st.vdpSettings.enabled) {
-    patch.vdpSettings = { ...st.vdpSettings, enabled: false };
-    changed = true;
+  if (!canDeltaProfile) {
+    if (st.vdpSettings.enabled) {
+      patch.vdpSettings = { ...st.vdpSettings, enabled: false };
+      changed = true;
+    }
+    if (st.vdtProfileSettings.enabled) {
+      patch.vdtProfileSettings = { ...st.vdtProfileSettings, enabled: false };
+      changed = true;
+    }
   }
 
   if (!canMarketProfile) {
     if (st.isMarketProfileActive || st.marketProfileSettings.enabled) {
       patch.isMarketProfileActive = false;
       patch.marketProfileSettings = { ...st.marketProfileSettings, enabled: false };
-      changed = true;
-    }
-    if (st.vdtProfileSettings.enabled) {
-      patch.vdtProfileSettings = { ...st.vdtProfileSettings, enabled: false };
       changed = true;
     }
   }
@@ -180,9 +178,16 @@ export function enforceLicenseEntitlementsOnWorkspace(): boolean {
     changed = true;
   }
 
-  if (!canPython && st.isPythonStudioOpen) {
-    patch.isPythonStudioOpen = false;
-    changed = true;
+  if (!canPython) {
+    if (st.isPythonStudioOpen) {
+      patch.isPythonStudioOpen = false;
+      changed = true;
+    }
+    if (st.activePythonOverlays.length > 0 || st.activePythonMarkers.length > 0) {
+      patch.activePythonOverlays = [];
+      patch.activePythonMarkers = [];
+      changed = true;
+    }
   }
 
   if (!canOptions && (st.activeWorkspace === 'options' || st.isOptionChainOpen)) {
@@ -207,7 +212,9 @@ export function enforceLicenseEntitlementsOnWorkspace(): boolean {
     const toolAllowed =
       st.activeDrawingTool === 'frvp' || st.activeDrawingTool === 'avp'
         ? canVolProfile
-        : st.activeDrawingTool === 'frdp' || st.activeDrawingTool === 'adp'
+        : st.activeDrawingTool === 'frdp' ||
+            st.activeDrawingTool === 'adp' ||
+            st.activeDrawingTool === 'frvdt'
           ? canDeltaProfile
           : canMarketProfile;
     if (!toolAllowed) {

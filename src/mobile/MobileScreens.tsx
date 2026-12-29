@@ -2545,7 +2545,7 @@ export const MobileMenuScreen: React.FC<{
   onSensitiveModalChange?: (open: boolean) => void;
   autoOpenBrokerHub?: boolean;
   onBrokerHubAutoOpened?: () => void;
-  onOpenLicenseModal?: () => void;
+  onOpenLicenseModal?: (hint?: import('../services/licensePolicy').LicenseModalHint | null) => void;
   onOpenLegal?: (tab: import('../services/legalCompliance').LegalDocTab) => void;
 }> = memo(({
   palette: P,
@@ -2923,7 +2923,7 @@ export const MobileMenuScreen: React.FC<{
           <button
             type="button"
             data-testid="mobile-menu-open-license-btn"
-            onClick={onOpenLicenseModal}
+            onClick={() => onOpenLicenseModal(null)}
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -4478,6 +4478,7 @@ export const MobileMenuScreen: React.FC<{
           );
         }}
         onOpenCoinDcxConnect={onOpenCoinDcxConnect}
+        onOpenLicenseModal={onOpenLicenseModal}
         onClose={() => setBrokerHubOpen(false)}
       />
 

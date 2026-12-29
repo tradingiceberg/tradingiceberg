@@ -1517,12 +1517,13 @@ export const MobileApp: React.FC = () => {
     });
   }, []);
 
-  // Reconcile Mobile paid overlays/tools whenever Simulation Mode exits or license tier/seat changes
+  // Reconcile Mobile paid overlays/tools strictly according to active plan tier (in BOTH Simulation & Live modes)
   useEffect(() => {
     if (
       sharedLicenseManager.getEffectiveEnforcementMode() === 'permissive' ||
-      simModeActive ||
-      (licenseSnapshot.syncedAtMs === 0 && Boolean(cloudState.token))
+      (licenseSnapshot.syncedAtMs === 0 && Boolean(cloudState.token)) ||
+      ((licenseSnapshot.effectiveTier === 'PRO' || licenseSnapshot.effectiveTier === 'LIFETIME') &&
+        !licenseSnapshot.seatLimitExceeded)
     ) {
       return;
     }
@@ -3848,7 +3849,7 @@ export const MobileApp: React.FC = () => {
     e.preventDefault();
     const activeAlertsCount = alertsRef.current.filter((a) => a.status === 'ACTIVE').length;
     if (!sharedLicenseManager.checkAlertLimit(activeAlertsCount).allowed) {
-      openLicenseModal('cloudAlerts');
+      openLicenseModal('alertLimit');
       return;
     }
     const kind = normalizeAlertSourceKind(alertSourceKind);
@@ -7465,7 +7466,7 @@ export const MobileApp: React.FC = () => {
             onManualRetrySync={() => {
               void runCloudSync({ fullPull: true });
             }}
-            onOpenLicenseModal={() => openLicenseModal(null)}
+            onOpenLicenseModal={(hint) => openLicenseModal(hint ?? null)}
             onOpenLegal={(tab) => setLegalModalTab(tab)}
           />
         )}
@@ -8572,6 +8573,10 @@ export const MobileApp: React.FC = () => {
           onOpenCoinDcxConnect={() => {
             setDesktopWebBrokerHubOpen(false);
             handleOpenCoinDcxConnect();
+          }}
+          onOpenLicenseModal={(hint) => {
+            setDesktopWebBrokerHubOpen(false);
+            openLicenseModal(hint ?? null);
           }}
           onClose={() => setDesktopWebBrokerHubOpen(false)}
         />

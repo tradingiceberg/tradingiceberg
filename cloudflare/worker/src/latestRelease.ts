@@ -230,7 +230,7 @@ function buildPayloadFromGithubRelease(
     },
     windows: winExe?.browser_download_url
       ? {
-          fileName: winExe.name || `Insiderview.Desktop.Setup.${version}.exe`,
+          fileName: winExe.name || `TradingIceberg.Desktop.Setup.${version}.exe`,
           downloadUrl: winExe.browser_download_url,
           sizeBytes: Number(winExe.size) || 0,
           latestYmlUrl: winLatestYml?.browser_download_url ?? null,
@@ -238,7 +238,7 @@ function buildPayloadFromGithubRelease(
       : null,
     android: androidApk?.browser_download_url
       ? {
-          fileName: androidApk.name || `Insiderview-Mobile-${version}.apk`,
+          fileName: androidApk.name || `TradingIceberg-Mobile-${version}.apk`,
           downloadUrl: androidApk.browser_download_url,
           sizeBytes: Number(androidApk.size) || 0,
           sha256Url: sha256Asset?.browser_download_url ?? null,
@@ -451,19 +451,28 @@ async function resolveFromGithubAtom(
 
   for (const entry of candidates) {
     const baseDl = `https://github.com/${owner}/${repo}/releases/download/${encodeURIComponent(entry.tagName)}`;
-    const apkFileName = `Insiderview-Mobile-${entry.version}.apk`;
-    const exeFileName = `Insiderview.Desktop.Setup.${entry.version}.exe`;
-    const apkUrl = `${baseDl}/${apkFileName}`;
-    const exeUrl = `${baseDl}/${exeFileName}`;
+    const primaryApkName = `TradingIceberg-Mobile-${entry.version}.apk`;
+    const legacyApkName = `Insiderview-Mobile-${entry.version}.apk`;
+    const primaryExeName = `TradingIceberg.Desktop.Setup.${entry.version}.exe`;
+    const legacyExeName = `Insiderview.Desktop.Setup.${entry.version}.exe`;
     const ymlUrl = `${baseDl}/latest.yml`;
     const shaUrl = `${baseDl}/SHA256SUMS.txt`;
 
-    const [apkProbe, exeProbe, ymlProbe, shaProbe] = await Promise.all([
-      probeHeadAsset(fetchFn, apkUrl),
-      probeHeadAsset(fetchFn, exeUrl),
+    const [primaryApkProbe, legacyApkProbe, primaryExeProbe, legacyExeProbe, ymlProbe, shaProbe] = await Promise.all([
+      probeHeadAsset(fetchFn, `${baseDl}/${primaryApkName}`),
+      probeHeadAsset(fetchFn, `${baseDl}/${legacyApkName}`),
+      probeHeadAsset(fetchFn, `${baseDl}/${primaryExeName}`),
+      probeHeadAsset(fetchFn, `${baseDl}/${legacyExeName}`),
       probeHeadAsset(fetchFn, ymlUrl),
       probeHeadAsset(fetchFn, shaUrl),
     ]);
+
+    const apkFileName = primaryApkProbe.exists ? primaryApkName : legacyApkName;
+    const apkProbe = primaryApkProbe.exists ? primaryApkProbe : legacyApkProbe;
+    const apkUrl = `${baseDl}/${apkFileName}`;
+    const exeFileName = primaryExeProbe.exists ? primaryExeName : legacyExeName;
+    const exeProbe = primaryExeProbe.exists ? primaryExeProbe : legacyExeProbe;
+    const exeUrl = `${baseDl}/${exeFileName}`;
 
     const payload: UnifiedLatestReleasePayload = {
       ok: true,
@@ -473,7 +482,7 @@ async function resolveFromGithubAtom(
       prerelease: entry.version.includes('-'),
       publishedAt: entry.publishedAt,
       releaseUrl: entry.releaseUrl,
-      releaseNotes: entry.title || `Insiderview ${entry.tagName}`,
+      releaseNotes: entry.title || `TradingIceberg ${entry.tagName}`,
       source: 'github-atom',
       web: {
         url: webOrigin,
@@ -528,21 +537,21 @@ async function resolveFromGithubAtom(
     prerelease: top.version.includes('-'),
     publishedAt: top.publishedAt,
     releaseUrl: top.releaseUrl,
-    releaseNotes: top.title || `Insiderview ${top.tagName}`,
+    releaseNotes: top.title || `TradingIceberg ${top.tagName}`,
     source: 'github-atom',
     web: {
       url: webOrigin,
       version: top.version,
     },
     windows: {
-      fileName: `Insiderview.Desktop.Setup.${top.version}.exe`,
-      downloadUrl: `${baseDl}/Insiderview.Desktop.Setup.${top.version}.exe`,
+      fileName: `TradingIceberg.Desktop.Setup.${top.version}.exe`,
+      downloadUrl: `${baseDl}/TradingIceberg.Desktop.Setup.${top.version}.exe`,
       sizeBytes: 0,
       latestYmlUrl: `${baseDl}/latest.yml`,
     },
     android: {
-      fileName: `Insiderview-Mobile-${top.version}.apk`,
-      downloadUrl: `${baseDl}/Insiderview-Mobile-${top.version}.apk`,
+      fileName: `TradingIceberg-Mobile-${top.version}.apk`,
+      downloadUrl: `${baseDl}/TradingIceberg-Mobile-${top.version}.apk`,
       sizeBytes: 0,
       sha256Url: `${baseDl}/SHA256SUMS.txt`,
     },

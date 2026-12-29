@@ -75,6 +75,9 @@ export const STANDARD_TIMEFRAMES: ReadonlySet<string> = new Set([
   '1D',
   '1W',
   '1M',
+  '3M',
+  '6M',
+  '12M',
 ]);
 
 export function getLicenseHintBannerMeta(
@@ -87,7 +90,13 @@ export function getLicenseHintBannerMeta(
   const nextTier: Exclude<LicenseTier, 'FREE'> = currentTier === 'FREE' ? 'LITE' : 'PRO';
 
   if (hint === 'indicatorLimit') {
-    if (LICENSE_TIER_RANK[currentTier] >= LICENSE_TIER_RANK.PRO) return null;
+    if (LICENSE_TIER_RANK[currentTier] >= LICENSE_TIER_RANK.PRO) {
+      return {
+        title: `Maximum Indicators Reached (${curLimits.maxActiveIndicators}/chart on ${currentTier})`,
+        description: `Your ${currentTier} plan supports up to ${curLimits.maxActiveIndicators} active indicators per chart. Remove an existing indicator before adding another.`,
+        requiredTier: 'PRO',
+      };
+    }
     return {
       title: `Indicator Limit Reached (${curLimits.maxActiveIndicators}/chart on ${currentTier})`,
       description:
@@ -98,7 +107,13 @@ export function getLicenseHintBannerMeta(
     };
   }
   if (hint === 'watchlistLimit') {
-    if (LICENSE_TIER_RANK[currentTier] >= LICENSE_TIER_RANK.PRO) return null;
+    if (LICENSE_TIER_RANK[currentTier] >= LICENSE_TIER_RANK.PRO) {
+      return {
+        title: `Maximum Watchlist Symbols Reached (${curLimits.maxWatchlistSymbols} on ${currentTier})`,
+        description: `Your ${currentTier} plan supports up to ${curLimits.maxWatchlistSymbols} watchlist symbols. Remove a symbol to add a new one.`,
+        requiredTier: 'PRO',
+      };
+    }
     return {
       title: `Watchlist Limit Reached (${curLimits.maxWatchlistSymbols} symbols on ${currentTier})`,
       description:
@@ -109,7 +124,13 @@ export function getLicenseHintBannerMeta(
     };
   }
   if (hint === 'brokerLimit') {
-    if (LICENSE_TIER_RANK[currentTier] >= LICENSE_TIER_RANK.PRO) return null;
+    if (LICENSE_TIER_RANK[currentTier] >= LICENSE_TIER_RANK.PRO) {
+      return {
+        title: `Connected Broker Limit Reached (${curLimits.maxBrokers} on ${currentTier})`,
+        description: `Your ${currentTier} plan supports up to ${curLimits.maxBrokers} connected brokers simultaneously.`,
+        requiredTier: 'PRO',
+      };
+    }
     return {
       title: `Connected Broker Limit Reached (${curLimits.maxBrokers} on ${currentTier})`,
       description:
@@ -120,7 +141,13 @@ export function getLicenseHintBannerMeta(
     };
   }
   if (hint === 'alertLimit') {
-    if (LICENSE_TIER_RANK[currentTier] >= LICENSE_TIER_RANK.PRO) return null;
+    if (LICENSE_TIER_RANK[currentTier] >= LICENSE_TIER_RANK.PRO) {
+      return {
+        title: `Maximum Price Alerts Reached (${curLimits.maxActiveAlerts} on ${currentTier})`,
+        description: `Your ${currentTier} plan supports up to ${curLimits.maxActiveAlerts} active alerts. Pause or delete an older alert to create a new one.`,
+        requiredTier: 'PRO',
+      };
+    }
     return {
       title: `Price Alert Limit Reached (${curLimits.maxActiveAlerts} alerts on ${currentTier})`,
       description:
@@ -385,7 +412,7 @@ export function getLicenseLimitsForTier(tier: LicenseTier, maxDevicesOverride?: 
       maxBrokers: 1,
       maxHistoricBars: 3_000,
       maxWatchlistSymbols: 10,
-      monthlyAiScans: 15,
+      monthlyAiScans: 10,
     },
     LITE: {
       maxDevices: 2,
@@ -466,7 +493,7 @@ export const LICENSE_TIER_CATALOG: readonly LicenseTierMeta[] = [
       'Real-Time Data via Connect Broker (FREE)',
       '1 chart/tab · Unlimited drawings · 1 device',
       '2 indicators/chart (EMA/SMA, Supertrend, MACD, BB)',
-      '3k historic bars · 10 watchlist · 3 alerts · 15 AI scans',
+      '3k historic bars · 10 watchlist · 3 alerts · 10 AI scans',
     ],
   },
   {
@@ -558,6 +585,7 @@ export const TRADINGVIEW_PLAN_COMPARISON_GROUPS: readonly PlanComparisonGroup[] 
         lite: 'FREE',
         pro: 'FREE',
       },
+      { id: 'connected-brokers', label: 'Connected Brokers Simultaneously', free: '1 broker', lite: '5 brokers', pro: '15 brokers' },
       { id: 'charts-per-tab', label: 'Charts per Tab', free: '1 chart', lite: '3 charts', pro: '6 charts' },
       { id: 'drawings', label: 'Chart Drawings & Templates', free: 'Unlimited', lite: 'Unlimited', pro: 'Unlimited' },
       {
@@ -598,7 +626,7 @@ export const TRADINGVIEW_PLAN_COMPARISON_GROUPS: readonly PlanComparisonGroup[] 
     rows: [
       { id: 'watchlist', label: 'Watchlist Symbols', free: '10', lite: '25', pro: '50' },
       { id: 'price-alerts', label: 'Price Alerts (incl. 24/7 Cloud Alerts)', free: '3', lite: '20', pro: '50' },
-      { id: 'ai-scans', label: 'AI Scans / Month', free: '15', lite: '100', pro: '200' },
+      { id: 'ai-scans', label: 'AI Scans / Month', free: '10', lite: '100', pro: '200' },
       { id: 'option-chain-pro', label: 'Option Chain Pro, Greeks & Payoff', free: false, lite: false, pro: true },
       { id: 'python-studio', label: 'Python Script Studio & Backtester', free: false, lite: false, pro: true },
       { id: 'devices', label: 'Email-Bound Devices (Desktop + Web + Mobile)', free: '1 device', lite: '2 devices', pro: '3 devices' },

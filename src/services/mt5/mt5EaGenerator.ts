@@ -108,9 +108,9 @@ export function generateMt5BridgeEaSource(options: Mt5EaGeneratorOptions = {}): 
   const whitelistOrigin = getMt5WebRequestWhitelistUrl(cleanUrl || MT5_DEFAULT_LOCAL_URL);
 
   return `//+------------------------------------------------------------------+
-//|                                     Insiderview_MT5_Bridge.mq5   |
-//|                          Copyright 2026, Insiderview Terminal    |
-//|                                   https://app.insiderview.in     |
+//|                                   TradingIceberg_MT5_Bridge.mq5  |
+//|                        Copyright 2026, TradingIceberg Terminal   |
+//|                                    https://tradingiceberg.com    |
 //+------------------------------------------------------------------+
 #property copyright "TradingIceberg Terminal"
 #property link      "https://tradingiceberg.com"
@@ -121,7 +121,7 @@ export function generateMt5BridgeEaSource(options: Mt5EaGeneratorOptions = {}): 
 
 #include <Trade\\Trade.mqh>
 
-//--- Input parameters (pre-configured by Insiderview; editable in MT5 EA Properties)
+//--- Input parameters (pre-configured by TradingIceberg; editable in MT5 EA Properties)
 input string InpBridgeUrl       = "${cleanUrl}"; // Bridge URL (Local 127.0.0.1 or Cloud Relay)
 input string InpBridgeToken     = "${cleanToken}"; // TradingIceberg Bridge Token (Bearer)
 input bool   InpAllowLiveOrders = ${allowOrdersLiteral}; // Allow Live Order Execution (false = Data Feed Only)

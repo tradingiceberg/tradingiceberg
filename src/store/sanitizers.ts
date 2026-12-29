@@ -3126,7 +3126,7 @@ export function sanitizeWorkspaceLayout(
       typeof raw?.leftPanelCollapsed === 'boolean'
         ? raw.leftPanelCollapsed
         : fallback.leftPanelCollapsed,
-    multiChartLayout: (['1x', '2h', '2v', '3l', '3c', '4x'].includes(raw?.multiChartLayout as string)
+    multiChartLayout: (['1x', '2h', '2v', '3l', '3c', '4x', '6x'].includes(raw?.multiChartLayout as string)
       ? raw?.multiChartLayout
       : fallback.multiChartLayout || '1x') as MultiChartLayoutMode,
     paperBuySellWidgetOpen:

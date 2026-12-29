@@ -74,7 +74,9 @@ import {
 } from './DrawingToolIcons';
 import type { DrawingToolId } from '../../chart-engine';
 import { useAppStore } from '../../store/useAppStore';
-import { ChevronLeft, ChevronRight, Star } from 'lucide-react';
+import { sharedLicenseManager, useLicenseTierKey } from '../../services/licenseManager';
+import { LICENSE_FEATURE_CATALOG, type LicenseFeatureId } from '../../services/licensePolicy';
+import { ChevronLeft, ChevronRight, Lock, Star } from 'lucide-react';
 
 const LEFT_BAR_COLLAPSED_KEY = 'insiderview_left_bar_collapsed_v1';
 
@@ -98,6 +100,7 @@ const TRADING_STICKERS = [
 
 export const LeftDrawingBar: React.FC = () => {
   const barRef = useRef<HTMLElement | null>(null);
+  useLicenseTierKey();
 
   // Collapsible Left Drawing Bar (frees +40px horizontal charting width on demand; Alt+L shortcut)
   const [isBarCollapsed, setIsBarCollapsed] = useState<boolean>(() => {
@@ -497,7 +500,7 @@ export const LeftDrawingBar: React.FC = () => {
     textAnnotationTools[0];
   const ActiveTextIcon = currentTextTool.Icon;
 
-  // Flyout item renderer with favorite star
+  // Flyout item renderer with favorite star + plan lock badges for gated profile tools
   const renderFlyoutList = (
     items: DrawingToolItemMeta[],
     onSelect: (id: DrawingToolId) => void,
@@ -507,6 +510,16 @@ export const LeftDrawingBar: React.FC = () => {
     items.map(({ id, label, Icon }) => {
       const isFav = favoriteDrawingTools.includes(id);
       const isSelected = activeDrawingTool === id;
+      const reqFeat: LicenseFeatureId | null =
+        id === 'frvp' || id === 'avp'
+          ? 'volumeProfile'
+          : id === 'frvdt'
+            ? 'deltaProfile'
+            : null;
+      const lockedTier =
+        reqFeat && !sharedLicenseManager.checkFeatureAccess(reqFeat).allowed
+          ? LICENSE_FEATURE_CATALOG[reqFeat].requiredTier
+          : null;
       return (
         <div key={id} className={`flyout-item-row ${isSelected ? 'active' : ''}`}>
           <button
@@ -521,6 +534,28 @@ export const LeftDrawingBar: React.FC = () => {
           >
             <Icon size={17} strokeWidth={STROKE_WIDTH} />
             <span>{label}</span>
+            {lockedTier && (
+              <span
+                style={{
+                  marginLeft: 'auto',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 2,
+                  fontSize: 9,
+                  fontWeight: 800,
+                  padding: '1px 5px',
+                  borderRadius: 4,
+                  background:
+                    lockedTier === 'PRO'
+                      ? 'rgba(245, 158, 11, 0.16)'
+                      : 'rgba(56, 189, 248, 0.16)',
+                  color: lockedTier === 'PRO' ? '#F59E0B' : '#38BDF8',
+                }}
+              >
+                <Lock size={8.5} strokeWidth={2.4} />
+                {lockedTier}
+              </span>
+            )}
           </button>
           <button
             type="button"

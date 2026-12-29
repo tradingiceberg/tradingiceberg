@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Code2,
   Layers,
+  Lock,
   Pencil,
   Search,
   Settings,
@@ -15,6 +16,8 @@ import {
   X,
 } from 'lucide-react';
 import { backendClient } from '../../services/backend-client';
+import { sharedLicenseManager, useLicenseTierKey } from '../../services/licenseManager';
+import { LICENSE_FEATURE_CATALOG, type LicenseFeatureId } from '../../services/licensePolicy';
 import { useAppStore } from '../../store/useAppStore';
 import type { IndicatorTypeId, PythonScriptDefinition } from '../../types/market';
 
@@ -643,6 +646,7 @@ const CATEGORY_TABS: SidebarCategoryTab[] = [
 export const IndicatorsModal: React.FC = () => {
   const isOpen = useAppStore((s) => s.isIndicatorsModalOpen);
   const setIndicatorsModalOpen = useAppStore((s) => s.setIndicatorsModalOpen);
+  const licenseTierKey = useLicenseTierKey();
   const appTheme = useAppStore((s) => s.appTheme);
   const isDark = appTheme !== 'light';
   const isMidnight = appTheme === 'midnight';
@@ -768,7 +772,8 @@ export const IndicatorsModal: React.FC = () => {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!useAppStore.getState().isIndicatorsModalOpen) return;
+      const st = useAppStore.getState();
+      if (!st.isIndicatorsModalOpen || st.isLicenseModalOpen) return;
       if (e.key === 'Escape') {
         e.stopPropagation();
         setIndicatorsModalOpen(false);
@@ -882,12 +887,66 @@ export const IndicatorsModal: React.FC = () => {
 
   const [applyingCustomId, setApplyingCustomId] = useState<string | null>(null);
 
+  const getScriptItemRequiredFeature = (item: ScriptItem): LicenseFeatureId | null => {
+    switch (item.isAction) {
+      case 'frvp':
+      case 'avp':
+      case 'vrvp':
+      case 'svp':
+      case 'pvp':
+        return 'volumeProfile';
+      case 'tpo':
+        return 'marketProfile';
+      case 'vdt_profile':
+      case 'frvdt':
+      case 'vdp':
+        return 'deltaProfile';
+      case 'hvn_profile':
+        return 'orderflowZones';
+      case 'volume_bubbles':
+        return 'bigTradeBubbles';
+      case 'liquidity_radar':
+        return 'liquidityRadar';
+      case 'imbalance_levels':
+        return 'imbalanceLevels';
+      case 'heavy_absorption':
+        return 'heavyAbsorption';
+      case 'sweep_divergence_markers':
+        return 'orderflowMarkers';
+      default:
+        break;
+    }
+    if (item.indicatorTypeId === 'atr') return 'atrIndicator';
+    return null;
+  };
+
+  const { lockedScriptTierMap, isPythonStudioLocked } = useMemo(() => {
+    const map = new Map<string, 'LITE' | 'PRO'>();
+    for (const item of ALL_SCRIPTS) {
+      const reqFeat = getScriptItemRequiredFeature(item);
+      if (reqFeat && !sharedLicenseManager.checkFeatureAccess(reqFeat).allowed) {
+        const tier = LICENSE_FEATURE_CATALOG[reqFeat].requiredTier;
+        if (tier === 'LITE' || tier === 'PRO') {
+          map.set(item.id, tier);
+        }
+      }
+    }
+    return {
+      lockedScriptTierMap: map,
+      isPythonStudioLocked: !sharedLicenseManager.checkFeatureAccess('pythonStudio').allowed,
+    };
+  }, [licenseTierKey]);
+
   if (!isOpen) return null;
 
   const handleApplyCustomScript = async (script: PythonScriptDefinition) => {
     const alreadyApplied = activePythonOverlays.some((o) => o.scriptId === script.id);
     if (alreadyApplied) {
       removeActivePythonOverlay(script.id);
+      return;
+    }
+    if (!sharedLicenseManager.checkFeatureAccess('pythonStudio').allowed) {
+      useAppStore.getState().openLicenseModal('pythonStudio');
       return;
     }
     setApplyingCustomId(script.id);
@@ -1112,6 +1171,11 @@ export const IndicatorsModal: React.FC = () => {
 
   const handleOpenSettings = (e: React.MouseEvent, item: ScriptItem) => {
     e.stopPropagation();
+    const reqFeat = getScriptItemRequiredFeature(item);
+    if (reqFeat && !sharedLicenseManager.checkFeatureAccess(reqFeat).allowed) {
+      useAppStore.getState().openLicenseModal(reqFeat);
+      return;
+    }
     if (item.isAction === 'tpo') {
       if (!isMarketProfileActive) {
         toggleMarketProfile();
@@ -1322,13 +1386,16 @@ export const IndicatorsModal: React.FC = () => {
       if (existing) {
         openIndicatorSettingsModal(existing.id);
       } else {
+        const prevCount = useAppStore.getState().indicators.length;
         addIndicator(item.indicatorTypeId);
         const state = useAppStore.getState();
-        const newlyAdded =
-          state.indicators.find((ind) => ind.typeId === item.indicatorTypeId) ||
-          state.indicators[state.indicators.length - 1];
-        if (newlyAdded) {
-          openIndicatorSettingsModal(newlyAdded.id);
+        if (state.indicators.length > prevCount) {
+          const newlyAdded =
+            state.indicators.find((ind) => ind.typeId === item.indicatorTypeId) ||
+            state.indicators[state.indicators.length - 1];
+          if (newlyAdded) {
+            openIndicatorSettingsModal(newlyAdded.id);
+          }
         }
       }
     }
@@ -1932,6 +1999,10 @@ export const IndicatorsModal: React.FC = () => {
                       type="button"
                       data-testid={`create-${activeCategory}-btn`}
                       onClick={() => {
+                        if (isPythonStudioLocked) {
+                          useAppStore.getState().openLicenseModal('pythonStudio');
+                          return;
+                        }
                         setIndicatorsModalOpen(false);
                         setPythonStudioOpen(true, activeCategory === 'my_strategies' ? 'backtest' : 'indicator');
                       }}
@@ -1945,9 +2016,30 @@ export const IndicatorsModal: React.FC = () => {
                         fontSize: 12,
                         fontWeight: 600,
                         cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
                       }}
                     >
-                      Open Custom Script
+                      <span>Open Custom Script</span>
+                      {isPythonStudioLocked && (
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 2,
+                            fontSize: 9.5,
+                            fontWeight: 800,
+                            padding: '1px 5px',
+                            borderRadius: 4,
+                            background: 'rgba(245, 158, 11, 0.25)',
+                            color: '#FDE68A',
+                          }}
+                        >
+                          <Lock size={9} strokeWidth={2.4} />
+                          PRO
+                        </span>
+                      )}
                     </button>
                   </div>
                 ) : activeCategory === 'favorites' && !searchQuery ? (
@@ -2050,6 +2142,27 @@ export const IndicatorsModal: React.FC = () => {
                         </div>
 
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6, justifyContent: 'flex-end' }}>
+                          {isPythonStudioLocked && (
+                            <span
+                              data-testid={`my-script-lock-badge-${script.id}`}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 3,
+                                fontSize: 9.5,
+                                fontWeight: 800,
+                                letterSpacing: '0.04em',
+                                padding: '2px 6px',
+                                borderRadius: 4,
+                                background: 'rgba(245, 158, 11, 0.16)',
+                                color: '#F59E0B',
+                                border: '1px solid rgba(245, 158, 11, 0.35)',
+                              }}
+                            >
+                              <Lock size={9} strokeWidth={2.4} />
+                              PRO
+                            </span>
+                          )}
                           {isApplied && (
                             <span
                               style={{
@@ -2129,6 +2242,8 @@ export const IndicatorsModal: React.FC = () => {
                   const isHovered = hoveredId === item.id;
                   const isApplied = isItemActiveOnChart(item);
                   const isFav = favoriteIndicators.includes(item.id);
+                  const lockedTierLabel = lockedScriptTierMap.get(item.id) ?? null;
+                  const isLocked = lockedTierLabel !== null;
 
                   return (
                     <div
@@ -2204,8 +2319,32 @@ export const IndicatorsModal: React.FC = () => {
                         </span>
                       </div>
 
-                      {/* Right Action: Applied Status badge + subtle Settings button */}
+                      {/* Right Action: Lock Tier Badge + Applied Status badge + subtle Settings button */}
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, justifyContent: 'flex-end', flexShrink: 0 }}>
+                        {isLocked && lockedTierLabel && (
+                          <span
+                            data-testid={`script-lock-badge-${item.id}`}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 3,
+                              fontSize: 9.5,
+                              fontWeight: 800,
+                              letterSpacing: '0.04em',
+                              padding: '2px 6px',
+                              borderRadius: 4,
+                              background:
+                                lockedTierLabel === 'PRO'
+                                  ? 'rgba(245, 158, 11, 0.16)'
+                                  : 'rgba(56, 189, 248, 0.15)',
+                              color: lockedTierLabel === 'PRO' ? '#F59E0B' : '#38BDF8',
+                              border: `1px solid ${lockedTierLabel === 'PRO' ? 'rgba(245, 158, 11, 0.35)' : 'rgba(56, 189, 248, 0.35)'}`,
+                            }}
+                          >
+                            <Lock size={9} strokeWidth={2.4} />
+                            {lockedTierLabel}
+                          </span>
+                        )}
                         {isApplied && (
                           <span
                             style={{

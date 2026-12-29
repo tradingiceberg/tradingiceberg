@@ -4,7 +4,6 @@ import {
   Check,
   Crown,
   ExternalLink,
-  FlaskConical,
   Globe,
   KeyRound,
   Laptop,
@@ -85,13 +84,13 @@ export const MobileLicenseModal: React.FC<MobileLicenseModalProps> = ({
   onClose,
   isLightTheme,
   featureHint = null,
-  onEnterSimulationMode,
   onOpenLegal,
 }) => {
   const snapshot = useLicenseSnapshot();
   const [cloudConnected, setCloudConnected] = useState<boolean>(() => hasActiveCloudSession());
   const [keyInput, setKeyInput] = useState('');
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [showFullSheet, setShowFullSheet] = useState<boolean>(() => !featureHint);
   const [feedback, setFeedback] = useState<{
     ok: boolean;
     kind?: 'success' | 'info' | 'error';
@@ -250,6 +249,12 @@ export const MobileLicenseModal: React.FC<MobileLicenseModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
+  useEffect(() => {
+    if (!open) return;
+    setShowFullSheet(!featureHint);
+    setFeedback(null);
+  }, [open, featureHint]);
+
   if (!open) return null;
 
   const activeTierMeta = getLicenseTierMeta(snapshot.effectiveTier);
@@ -385,13 +390,339 @@ export const MobileLicenseModal: React.FC<MobileLicenseModalProps> = ({
     }
   };
 
+  if (hintedBannerMeta && !showFullSheet && !snapshot.seatLimitExceeded) {
+    const reqTier: 'LITE' | 'PRO' = hintedBannerMeta.requiredTier === 'LITE' ? 'LITE' : 'PRO';
+    const isAtMaxPlan =
+      LICENSE_TIER_RANK[snapshot.effectiveTier] >= LICENSE_TIER_RANK[reqTier];
+    const accentGlow = reqTier === 'PRO' ? '#F59E0B' : isLightTheme ? '#0284C7' : '#38BDF8';
+    const currency: 'INR' | 'USD' = billingProvider === 'razorpay' ? 'INR' : 'USD';
+    const getMobileTierPrice = (tier: 'LITE' | 'PRO') => {
+      const code = resolvePlanCodeForTier(tier, billingCycle);
+      const plan =
+        billingCatalog.plans.find((p) => p.code === code) ||
+        DEFAULT_CLIENT_BILLING_PLANS.find((p) => p.code === code);
+      const eq = plan
+        ? formatMonthlyEquivalentPrice(plan, currency)
+        : { primary: currency === 'INR' ? '₹0' : '$0', billedNote: 'Billed monthly' };
+      return {
+        price: eq.primary,
+        note: eq.billedNote || 'Billed monthly',
+        label: plan?.name || `TradingIceberg ${tier}`,
+      };
+    };
+    const litePrice = getMobileTierPrice('LITE');
+    const proPrice = getMobileTierPrice('PRO');
+    const providerReady =
+      billingProvider === 'razorpay'
+        ? billingCatalog.providers.razorpay.configured
+        : billingCatalog.providers.stripe.configured;
+
+    const handleMobilePopupCta = (tier: 'LITE' | 'PRO', label: string) => {
+      setShowFullSheet(true);
+      if (!cloudConnected) {
+        setFeedback({
+          ok: false,
+          kind: 'error',
+          text: 'Sign in to Cloud Sync first so your paid license activates on your TradingIceberg account.',
+        });
+        return;
+      }
+      if (!providerReady) {
+        setFeedback({
+          ok: false,
+          kind: 'info',
+          text: 'Selected online payment gateway is not enabled yet. Switch currency or redeem a TradingIceberg license key below.',
+        });
+        return;
+      }
+      void handleStartCheckout(tier, label);
+    };
+
+    return (
+      <div
+        data-testid="mobile-upgrade-popup"
+        style={{
+          position: 'fixed',
+          inset: 0,
+          zIndex: 1450,
+          background: 'rgba(2, 6, 18, 0.78)',
+          backdropFilter: 'blur(5px)',
+          display: 'flex',
+          flexDirection: 'column',
+          justifyContent: 'flex-end',
+        }}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      >
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Upgrade TradingIceberg Plan"
+          style={{
+            background: isLightTheme ? '#FFFFFF' : 'linear-gradient(180deg, #131B2E 0%, #0C111E 100%)',
+            color: text,
+            borderTopLeftRadius: 20,
+            borderTopRightRadius: 20,
+            borderTop: `2px solid ${accentGlow}`,
+            padding: '16px 16px max(20px, env(safe-area-inset-bottom))',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 12,
+            maxHeight: '86dvh',
+            overflowY: 'auto',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+              <img
+                src="./brand-emblem.png"
+                alt="TradingIceberg"
+                width={22}
+                height={22}
+                style={{ width: 22, height: 22, borderRadius: 6, objectFit: 'cover' }}
+              />
+              <span style={{ fontSize: 12, fontWeight: 800, color: accentGlow, letterSpacing: '0.04em' }}>
+                {reqTier} FEATURE
+              </span>
+            </div>
+            <button
+              type="button"
+              data-testid="mobile-upgrade-popup-close-btn"
+              aria-label="Close upgrade prompt"
+              onClick={onClose}
+              style={{
+                width: 30,
+                height: 30,
+                borderRadius: 8,
+                border: `1px solid ${border}`,
+                background: 'transparent',
+                color: muted,
+                display: 'grid',
+                placeItems: 'center',
+                cursor: 'pointer',
+              }}
+            >
+              <X size={15} />
+            </button>
+          </div>
+
+          <div
+            data-testid="mobile-license-feature-gate-banner"
+            style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}
+          >
+            <div
+              style={{
+                width: 42,
+                height: 42,
+                borderRadius: 12,
+                background: reqTier === 'PRO' ? 'rgba(245,158,11,0.18)' : 'rgba(56,189,248,0.18)',
+                border: `1px solid ${accentGlow}66`,
+                display: 'grid',
+                placeItems: 'center',
+                color: accentGlow,
+              }}
+            >
+              <Crown size={20} />
+            </div>
+            <div style={{ fontSize: 16, fontWeight: 800, lineHeight: 1.25 }}>
+              {hintedBannerMeta.title}
+            </div>
+            <div style={{ fontSize: 12, color: muted, lineHeight: 1.45 }}>
+              {hintedBannerMeta.description}
+            </div>
+          </div>
+
+          {!isAtMaxPlan ? (
+            <>
+          <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            {(['monthly', 'yearly'] as const).map((c) => (
+              <button
+                key={c}
+                type="button"
+                onClick={() => setBillingCycle(c)}
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: 8,
+                  border: `1px solid ${billingCycle === c ? '#2962FF' : border}`,
+                  background: billingCycle === c ? '#2962FF' : 'transparent',
+                  color: billingCycle === c ? '#FFFFFF' : muted,
+                  fontSize: 11.5,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                {c === 'monthly' ? 'Monthly' : 'Yearly (Save)'}
+              </button>
+            ))}
+            {(
+              [
+                { id: 'razorpay' as const, label: '₹ INR' },
+                { id: 'stripe' as const, label: '$ USD' },
+              ]
+            ).map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => setBillingProvider(p.id)}
+                style={{
+                  padding: '6px 10px',
+                  borderRadius: 8,
+                  border: `1px solid ${billingProvider === p.id ? accentGlow : border}`,
+                  background: billingProvider === p.id ? cardBg : 'transparent',
+                  color: billingProvider === p.id ? text : muted,
+                  fontSize: 11.5,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            {(
+              [
+                { tier: 'LITE' as const, label: 'Lite', accent: '#38BDF8', data: litePrice, summary: '3 charts · 5 ind · Vol Profile · Indian Footprint' },
+                { tier: 'PRO' as const, label: 'Pro', accent: '#F59E0B', data: proPrice, summary: '6 charts · 10 ind + ATR · All-Market Footprint · DOM' },
+              ]
+            ).map((opt) => {
+              const isRec = opt.tier === reqTier;
+              const already = LICENSE_TIER_RANK[snapshot.effectiveTier] >= LICENSE_TIER_RANK[opt.tier];
+              return (
+                <div
+                  key={opt.tier}
+                  style={{
+                    padding: 12,
+                    borderRadius: 12,
+                    background: cardBg,
+                    border: isRec ? `1.5px solid ${opt.accent}` : `1px solid ${border}`,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                  }}
+                >
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span style={{ fontSize: 14, fontWeight: 800, color: opt.accent }}>{opt.label}</span>
+                      {isRec && (
+                        <span style={{ fontSize: 9, fontWeight: 800, padding: '1px 6px', borderRadius: 999, background: opt.accent, color: '#06101F' }}>
+                          NEEDED
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ fontSize: 18, fontWeight: 900, marginTop: 4 }}>
+                      {opt.data.price}
+                      <span style={{ fontSize: 11, fontWeight: 500, color: muted }}>/mo</span>
+                    </div>
+                    <div style={{ fontSize: 10, color: muted }}>{opt.data.note}</div>
+                    <div style={{ fontSize: 10.5, color: muted, marginTop: 6, lineHeight: 1.35 }}>
+                      {opt.summary}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={already}
+                    onClick={() => handleMobilePopupCta(opt.tier, opt.data.label)}
+                    style={{
+                      width: '100%',
+                      height: 34,
+                      borderRadius: 8,
+                      border: 'none',
+                      background: already
+                        ? 'rgba(148,163,184,0.2)'
+                        : isRec
+                          ? opt.tier === 'PRO'
+                            ? '#D97706'
+                            : '#2962FF'
+                          : isLightTheme
+                            ? '#E2E8F0'
+                            : 'rgba(255,255,255,0.1)',
+                      color: already ? muted : isRec ? '#FFFFFF' : text,
+                      fontSize: 12,
+                      fontWeight: 700,
+                      cursor: already ? 'default' : 'pointer',
+                    }}
+                  >
+                    {already ? 'Active' : `Get ${opt.label}`}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+            </>
+          ) : (
+            <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ padding: 12, borderRadius: 10, background: cardBg, border: `1px solid ${border}`, fontSize: 12, color: muted }}>
+                You are already on <strong style={{ color: text }}>{activeTierMeta.shortLabel}</strong> (maximum capacity). Remove an inactive item before adding another.
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                style={{
+                  width: '100%',
+                  height: 38,
+                  borderRadius: 10,
+                  border: 'none',
+                  background: '#2962FF',
+                  color: '#FFFFFF',
+                  fontSize: 13,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Got it
+              </button>
+            </div>
+          )}
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, paddingTop: 4 }}>
+            <button
+              type="button"
+              data-testid="mobile-upgrade-popup-compare-btn"
+              onClick={() => setShowFullSheet(true)}
+              style={{
+                background: 'none',
+                border: 'none',
+                padding: 0,
+                color: '#38BDF8',
+                fontSize: 12,
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              Compare All Plans &amp; Redeem Key
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              style={{
+                background: 'none',
+                border: 'none',
+                padding: '4px 6px',
+                color: muted,
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              Later
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       data-testid="mobile-license-modal"
       style={{
         position: 'fixed',
         inset: 0,
-        zIndex: 1300,
+        zIndex: 1450,
         background: 'rgba(5, 8, 16, 0.72)',
         display: 'flex',
         flexDirection: 'column',
@@ -534,34 +865,10 @@ export const MobileLicenseModal: React.FC<MobileLicenseModalProps> = ({
                     {hintedBannerMeta.title}
                   </div>
                   <div style={{ fontSize: 11.5, color: muted, marginTop: 2 }}>
-                    {hintedBannerMeta.description}
+                    {hintedBannerMeta.description} Upgrade below or redeem a TradingIceberg license key to unlock immediately.
                   </div>
                 </div>
               </div>
-              {onEnterSimulationMode && (
-                <button
-                  type="button"
-                  data-testid="mobile-license-sim-preview-btn"
-                  onClick={onEnterSimulationMode}
-                  style={{
-                    height: 36,
-                    borderRadius: 8,
-                    border: '1px solid rgba(245, 158, 11, 0.5)',
-                    background: 'rgba(245, 158, 11, 0.14)',
-                    color: isLightTheme ? '#92400E' : '#FCD34D',
-                    fontSize: 12,
-                    fontWeight: 700,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 6,
-                    cursor: 'pointer',
-                  }}
-                >
-                  <FlaskConical size={13} />
-                  <span>Preview Free in Simulation Mode</span>
-                </button>
-              )}
             </div>
           )}
 

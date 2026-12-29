@@ -1,6 +1,6 @@
-const CACHE_NAME = 'insiderview-web-shell-v85';
-const ASSET_CACHE_NAME = 'insiderview-web-assets-v85';
-const CORE_SHELL_URLS = ['./', './index.html', './manifest.webmanifest', './icon.svg'];
+const CACHE_NAME = 'insiderview-web-shell-v86';
+const ASSET_CACHE_NAME = 'insiderview-web-assets-v86';
+const CORE_SHELL_URLS = ['./', './index.html', './manifest.webmanifest', './icon.svg', './brand-emblem.png', './icon-192.png'];
 const MAX_ASSET_CACHE_ENTRIES = 120;
 const MAX_SHELL_CACHE_ENTRIES = 24;
 
@@ -16,7 +16,7 @@ async function trimBoundedCache(cache, maxEntries, protectedMatchers = []) {
 }
 
 async function trimAssetCache(cache) {
-  await trimBoundedCache(cache, MAX_ASSET_CACHE_ENTRIES, ['vendor-react', 'app-core', '/icon.svg']);
+  await trimBoundedCache(cache, MAX_ASSET_CACHE_ENTRIES, ['vendor-react', 'app-core', '/icon.svg', '/brand-emblem.png', '/icon-192.png']);
 }
 
 self.addEventListener('message', (event) => {
@@ -51,7 +51,7 @@ self.addEventListener('activate', (event) => {
       const assetCache = await caches.open(ASSET_CACHE_NAME);
       await trimAssetCache(assetCache);
       const shellCache = await caches.open(CACHE_NAME);
-      await trimBoundedCache(shellCache, MAX_SHELL_CACHE_ENTRIES, ['/index.html', '/manifest.webmanifest', '/icon.svg']);
+      await trimBoundedCache(shellCache, MAX_SHELL_CACHE_ENTRIES, ['/index.html', '/manifest.webmanifest', '/icon.svg', '/brand-emblem.png', '/icon-192.png']);
       await self.clients.claim();
     })(),
   );
@@ -72,7 +72,13 @@ self.addEventListener('fetch', (event) => {
   }
 
   // Immutable content-hashed Vite bundles & static icons: Cache-First with bounded eviction
-  if (url.pathname.startsWith('/assets/') || url.pathname === '/icon.svg') {
+  if (
+    url.pathname.startsWith('/assets/') ||
+    url.pathname === '/icon.svg' ||
+    url.pathname === '/brand-emblem.png' ||
+    url.pathname === '/icon-192.png' ||
+    url.pathname === '/icon-512.png'
+  ) {
     event.respondWith(
       caches.open(ASSET_CACHE_NAME).then(async (cache) => {
         const hit = await cache.match(req);

@@ -16,6 +16,7 @@ import {
   Grid2X2,
   LayoutTemplate,
   Link2,
+  Lock,
   Pencil,
   Plug,
   Plus,
@@ -68,7 +69,8 @@ import {
   isFamilyAuthorizedForData,
   useByoAuthVersion,
 } from '../../services/byoFeedPolicy';
-import { sharedLicenseManager } from '../../services/licenseManager';
+import { sharedLicenseManager, useLicenseTierKey } from '../../services/licenseManager';
+import { LICENSE_FEATURE_CATALOG } from '../../services/licensePolicy';
 import { enterSimulationMode } from '../../services/simulationModeController';
 
 interface TimeframeGroupDef {
@@ -278,6 +280,7 @@ export const TopToolbar: React.FC = () => {
   const [tfSearchQuery, setTfSearchQuery] = useState('');
   const [tfEditMode, setTfEditMode] = useState(false);
   const [simModeActive, setSimModeActive] = useState<boolean>(() => isSimulationModeActive());
+  useLicenseTierKey();
   const byoAuthVersion = useByoAuthVersion();
   const tfSearchInputRef = useRef<HTMLInputElement>(null);
 
@@ -1491,6 +1494,16 @@ export const TopToolbar: React.FC = () => {
                   {grp.items.map((item) => {
                     const isSelected = activeTimeframe === item.id;
                     const isFav = favoriteTimeframes.includes(item.id as Timeframe);
+                    const tfAccess = sharedLicenseManager.checkTimeframeAccess(
+                      item.id,
+                      Boolean(item.isCustom),
+                    );
+                    const tfLockedTier =
+                      !tfAccess.allowed && tfAccess.featureHint
+                        ? LICENSE_FEATURE_CATALOG[tfAccess.featureHint]?.requiredTier ?? 'PRO'
+                        : !tfAccess.allowed
+                          ? 'PRO'
+                          : null;
                     return (
                       <div
                         key={item.id}
@@ -1500,13 +1513,47 @@ export const TopToolbar: React.FC = () => {
                           type="button"
                           className="tf-cell-btn"
                           data-testid={`tf-option-${item.id}`}
-                          title={`Switch to ${item.label}`}
+                          title={
+                            tfLockedTier
+                              ? `${item.label} (${tfLockedTier} Plan)`
+                              : `Switch to ${item.label}`
+                          }
                           onClick={() => {
+                            if (!tfAccess.allowed) {
+                              setOpenMenu(null);
+                              useAppStore
+                                .getState()
+                                .openLicenseModal(tfAccess.featureHint ?? 'customIntervalsMinute');
+                              return;
+                            }
                             setActiveTimeframe(item.id as Timeframe);
                             setOpenMenu(null);
                           }}
                         >
                           <span>{item.label}</span>
+                          {tfLockedTier && (
+                            <span
+                              data-testid={`tf-lock-badge-${item.id}`}
+                              style={{
+                                marginLeft: 4,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 2,
+                                fontSize: 8.5,
+                                fontWeight: 800,
+                                padding: '0.5px 4px',
+                                borderRadius: 3,
+                                background:
+                                  tfLockedTier === 'PRO'
+                                    ? 'rgba(245, 158, 11, 0.16)'
+                                    : 'rgba(56, 189, 248, 0.16)',
+                                color: tfLockedTier === 'PRO' ? '#F59E0B' : '#38BDF8',
+                              }}
+                            >
+                              <Lock size={8} strokeWidth={2.5} />
+                              {tfLockedTier}
+                            </span>
+                          )}
                         </button>
                         <button
                           type="button"
@@ -1671,6 +1718,14 @@ export const TopToolbar: React.FC = () => {
               const isNewGroup = idx > 0 && ct.group !== prevGroup;
               const isFav = favoriteChartTypes.includes(ct.id);
               const isSelected = activeChartType === ct.id;
+              const ctAccess = sharedLicenseManager.checkChartTypeAccess(ct.id, {
+                instrumentId: selectedInstrumentId,
+                symbol: selectedSymbol,
+              });
+              const ctLockedTier =
+                !ctAccess.allowed && ctAccess.featureHint
+                  ? LICENSE_FEATURE_CATALOG[ctAccess.featureHint].requiredTier
+                  : null;
               return (
                 <React.Fragment key={ct.id}>
                   {isNewGroup && <div className="chart-type-divider" />}
@@ -1680,13 +1735,9 @@ export const TopToolbar: React.FC = () => {
                       className="menu-option-main"
                       data-testid={`chart-type-menu-option-${ct.id}`}
                       onClick={() => {
-                        const chartAccess = sharedLicenseManager.checkChartTypeAccess(ct.id, {
-                          instrumentId: selectedInstrumentId,
-                          symbol: selectedSymbol,
-                        });
-                        if (!chartAccess.allowed) {
+                        if (!ctAccess.allowed) {
                           setOpenMenu(null);
-                          useAppStore.getState().openLicenseModal(chartAccess.featureHint ?? 'footprint');
+                          useAppStore.getState().openLicenseModal(ctAccess.featureHint ?? 'footprint');
                           return;
                         }
                         setActiveChartType(ct.id);
@@ -1695,6 +1746,28 @@ export const TopToolbar: React.FC = () => {
                     >
                       <ChartTypeIcon type={ct.id} size={22} />
                       <span>{ct.label}</span>
+                      {ctLockedTier && (
+                        <span
+                          style={{
+                            marginLeft: 'auto',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 3,
+                            fontSize: 9,
+                            fontWeight: 800,
+                            padding: '1px 5px',
+                            borderRadius: 4,
+                            background:
+                              ctLockedTier === 'PRO'
+                                ? 'rgba(245, 158, 11, 0.16)'
+                                : 'rgba(56, 189, 248, 0.16)',
+                            color: ctLockedTier === 'PRO' ? '#F59E0B' : '#38BDF8',
+                          }}
+                        >
+                          <Lock size={9} strokeWidth={2.4} />
+                          {ctLockedTier}
+                        </span>
+                      )}
                     </button>
                     <button
                       type="button"
@@ -2111,6 +2184,9 @@ export const TopToolbar: React.FC = () => {
         >
           <RotateCcw size={15} />
           <span className="toolbar-replay-label" style={{ fontSize: '14px', fontWeight: 500 }}>Replay</span>
+          {!isReplayActive && !sharedLicenseManager.checkFeatureAccess('barReplay').allowed && (
+            <Lock size={11} color="#38BDF8" strokeWidth={2.4} aria-label="Lite plan required" />
+          )}
         </button>
 
         <div className="toolbar-separator" />
@@ -2152,6 +2228,13 @@ export const TopToolbar: React.FC = () => {
             </svg>
           ) : multiChartLayout === '4x' ? (
             <Grid2X2 size={16} />
+          ) : multiChartLayout === '6x' ? (
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
+              <rect x="1.5" y="2" width="13" height="12" rx="1.5" />
+              <line x1="5.8" y1="2" x2="5.8" y2="14" />
+              <line x1="10.2" y1="2" x2="10.2" y2="14" />
+              <line x1="1.5" y1="8" x2="14.5" y2="8" />
+            </svg>
           ) : (
             <Square size={16} />
           )}
@@ -2224,12 +2307,25 @@ export const TopToolbar: React.FC = () => {
                       gap: '2px',
                     } as React.CSSProperties,
                   },
+                  {
+                    id: '6x',
+                    label: '6 Grid (3x2)',
+                    paneCount: 6,
+                    previewStyle: {
+                      display: 'grid',
+                      gridTemplateColumns: '1fr 1fr 1fr',
+                      gridTemplateRows: '1fr 1fr',
+                      gap: '2px',
+                    } as React.CSSProperties,
+                  },
                 ] as const
               ).map((opt) => {
                 const isSelected =
                   opt.id === '1x'
                     ? !multiChartLayout || multiChartLayout === '1x'
                     : multiChartLayout === opt.id;
+                const mcAccess = sharedLicenseManager.checkMultiChartLayoutAccess(opt.id);
+                const mcLockedTier = !mcAccess.allowed ? mcAccess.requiredTier : null;
                 return (
                   <button
                     key={opt.id}
@@ -2237,10 +2333,11 @@ export const TopToolbar: React.FC = () => {
                     data-testid={`layout-btn-${opt.id}`}
                     className={`multichart-layout-option ${isSelected ? 'active' : ''}`}
                     onClick={() => {
-                      const mcAccess = sharedLicenseManager.checkMultiChartLayoutAccess(opt.id);
                       if (!mcAccess.allowed) {
                         setOpenMenu(null);
-                        useAppStore.getState().openLicenseModal('multiChart');
+                        useAppStore
+                          .getState()
+                          .openLicenseModal(mcAccess.requestedPanes > 3 ? 'multiChartLimit' : 'multiChart');
                         return;
                       }
                       setMultiChartLayout(opt.id);
@@ -2267,6 +2364,28 @@ export const TopToolbar: React.FC = () => {
                       </div>
                     )}
                     <span>{opt.label}</span>
+                    {mcLockedTier && (
+                      <span
+                        style={{
+                          marginLeft: 'auto',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 3,
+                          fontSize: 9,
+                          fontWeight: 800,
+                          padding: '1px 5px',
+                          borderRadius: 4,
+                          background:
+                            mcLockedTier === 'PRO'
+                              ? 'rgba(245, 158, 11, 0.16)'
+                              : 'rgba(56, 189, 248, 0.16)',
+                          color: mcLockedTier === 'PRO' ? '#F59E0B' : '#38BDF8',
+                        }}
+                      >
+                        <Lock size={9} strokeWidth={2.4} />
+                        {mcLockedTier}
+                      </span>
+                    )}
                   </button>
                 );
               })}

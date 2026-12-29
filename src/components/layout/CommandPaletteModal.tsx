@@ -48,6 +48,8 @@ export const CommandPaletteModal: React.FC = () => {
   const setIndicatorsModalOpen = useAppStore((s) => s.setIndicatorsModalOpen);
   const setSettingsModalOpen = useAppStore((s) => s.setSettingsModalOpen);
   const openBrokerConnectPanel = useAppStore((s) => s.openBrokerConnectPanel);
+  const setExnessSettingsModalOpen = useAppStore((s) => s.setExnessSettingsModalOpen);
+  const setFyersSettingsModalOpen = useAppStore((s) => s.setFyersSettingsModalOpen);
   const openBottomTradingMode = useAppStore((s) => s.openBottomTradingMode);
   const setAppTheme = useAppStore((s) => s.setAppTheme);
   const setUpdateModalOpen = useAppStore((s) => s.setUpdateModalOpen);
@@ -109,6 +111,24 @@ export const CommandPaletteModal: React.FC = () => {
         keywords: 'broker connect switch paper fyers coindcx exness account trade',
         icon: <PlugZap size={14} />,
         run: () => openBrokerConnectPanel(),
+      },
+      {
+        id: 'cmd-fyers-settings',
+        group: 'Command',
+        label: 'FYERS Indian Market Settings',
+        hint: 'NSE / BSE API v3 Feed',
+        keywords: 'broker fyers indian market nse bse settings api v3 hub',
+        icon: <PlugZap size={14} />,
+        run: () => setFyersSettingsModalOpen(true),
+      },
+      {
+        id: 'cmd-exness-settings',
+        group: 'Command',
+        label: 'Exness Forex Gateway Settings',
+        hint: 'MT5 / Forex Bridge',
+        keywords: 'broker exness forex mt5 gateway settings feed',
+        icon: <PlugZap size={14} />,
+        run: () => setExnessSettingsModalOpen(true),
       },
       {
         id: 'cmd-indicators',

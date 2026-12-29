@@ -182,7 +182,7 @@ export function getTierLimits(tier: LicenseTier, maxDevicesOverride?: number | n
       maxBrokers: 1,
       maxHistoricBars: 3_000,
       maxWatchlistSymbols: 10,
-      monthlyAiScans: 15,
+      monthlyAiScans: 10,
     },
     LITE: {
       maxDevices: 2,

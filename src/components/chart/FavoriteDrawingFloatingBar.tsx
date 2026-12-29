@@ -52,6 +52,7 @@ export const FavoriteDrawingFloatingBar: React.FC = () => {
   if (
     !showFavoriteBar ||
     favoriteItems.length === 0 ||
+    multiChartLayout === '6x' ||
     multiChartLayout === '4x' ||
     multiChartLayout === '2v' ||
     multiChartLayout === '3l' ||

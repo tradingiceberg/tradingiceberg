@@ -2285,7 +2285,7 @@ public class InsiderviewNativePlugin extends Plugin {
             return;
         }
         String rawData = call.getString("base64Png", "");
-        String rawFileName = call.getString("fileName", "insiderview-chart.png");
+        String rawFileName = call.getString("fileName", "tradingiceberg-chart.png");
         String title = call.getString("title", "Share Chart");
         String text = call.getString("text", "");
 
@@ -2301,10 +2301,10 @@ public class InsiderviewNativePlugin extends Plugin {
             ? rawData.substring(rawData.indexOf(',') + 1).trim()
             : rawData.trim();
 
-        String sanitizedName = (rawFileName != null ? rawFileName : "insiderview-chart.png")
+        String sanitizedName = (rawFileName != null ? rawFileName : "tradingiceberg-chart.png")
             .replaceAll("[^A-Za-z0-9._-]", "_");
         if (sanitizedName.isEmpty() || sanitizedName.startsWith(".")) {
-            sanitizedName = "insiderview-chart.png";
+            sanitizedName = "tradingiceberg-chart.png";
         }
         if (!sanitizedName.toLowerCase(Locale.US).endsWith(".png")) {
             sanitizedName = sanitizedName + ".png";
@@ -2428,7 +2428,7 @@ public class InsiderviewNativePlugin extends Plugin {
             return;
         }
         String rawData = call.getString("base64Png", "");
-        String rawFileName = call.getString("fileName", "insiderview-chart.png");
+        String rawFileName = call.getString("fileName", "tradingiceberg-chart.png");
         if (rawData == null || rawData.trim().isEmpty()) {
             JSObject err = new JSObject();
             err.put("ok", false);
@@ -2441,10 +2441,10 @@ public class InsiderviewNativePlugin extends Plugin {
             ? rawData.substring(rawData.indexOf(',') + 1).trim()
             : rawData.trim();
 
-        String sanitizedName = (rawFileName != null ? rawFileName : "insiderview-chart.png")
+        String sanitizedName = (rawFileName != null ? rawFileName : "tradingiceberg-chart.png")
             .replaceAll("[^A-Za-z0-9._-]", "_");
         if (sanitizedName.isEmpty() || sanitizedName.startsWith(".")) {
-            sanitizedName = "insiderview-chart.png";
+            sanitizedName = "tradingiceberg-chart.png";
         }
         if (!sanitizedName.toLowerCase(Locale.US).endsWith(".png")) {
             sanitizedName = sanitizedName + ".png";

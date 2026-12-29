@@ -7,7 +7,6 @@ import {
   Crown,
   Download,
   ExternalLink,
-  FlaskConical,
   Globe,
   KeyRound,
   Laptop,
@@ -59,7 +58,6 @@ import {
   type LicenseTier,
 } from '../../services/licensePolicy';
 import { PricingComparisonTable } from './PricingComparisonTable';
-import { enterSimulationMode } from '../../services/simulationModeController';
 import { useAppStore } from '../../store/useAppStore';
 
 type LicenseTabId = 'plan' | 'devices' | 'admin';
@@ -104,6 +102,7 @@ export const LicenseManagerModal: React.FC = () => {
     Boolean(cs.user && (cs.token || cs.refreshToken));
   const [cloudConnected, setCloudConnected] = useState<boolean>(() => hasCloudSession());
   const [activeTab, setActiveTab] = useState<LicenseTabId>('plan');
+  const [showFullPlanManager, setShowFullPlanManager] = useState<boolean>(() => !featureHint);
   const [keyInput, setKeyInput] = useState('');
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
@@ -196,6 +195,7 @@ export const LicenseManagerModal: React.FC = () => {
     setFeedback(null);
     setPopupBlockedCheckout(false);
     setAutoCheckPaused(false);
+    setShowFullPlanManager(!featureHint);
     // Restore any active pending checkout that survived modal close/reopen
     const persisted = loadPendingCheckout();
     if (persisted) {
@@ -318,11 +318,13 @@ export const LicenseManagerModal: React.FC = () => {
     if (!isOpen) return;
     const onEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !useAppStore.getState().legalModalTab) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
         closeLicenseModal();
       }
     };
-    window.addEventListener('keydown', onEsc);
-    return () => window.removeEventListener('keydown', onEsc);
+    window.addEventListener('keydown', onEsc, true);
+    return () => window.removeEventListener('keydown', onEsc, true);
   }, [isOpen, closeLicenseModal]);
 
   const activeTierMeta = useMemo(
@@ -543,7 +545,7 @@ export const LicenseManagerModal: React.FC = () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `insiderview-keys-${genTier.toLowerCase()}-${Date.now()}.csv`;
+    a.download = `tradingiceberg-keys-${genTier.toLowerCase()}-${Date.now()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -595,13 +597,668 @@ export const LicenseManagerModal: React.FC = () => {
   const textPrimary = isLight ? '#0F172A' : '#F1F5F9';
   const textSecondary = isLight ? '#475569' : '#94A3B8';
 
+  const getUpgradeCardPricing = (tier: 'LITE' | 'PRO') => {
+    const planCode = resolvePlanCodeForTier(tier, billingCycle);
+    const plan =
+      billingCatalog.plans.find((p) => p.code === planCode) ||
+      DEFAULT_CLIENT_BILLING_PLANS.find((p) => p.code === planCode);
+    const currency: 'INR' | 'USD' = billingProvider === 'razorpay' ? 'INR' : 'USD';
+    const eq = plan
+      ? formatMonthlyEquivalentPrice(plan, currency)
+      : { primary: currency === 'INR' ? '₹0' : '$0', billedNote: 'Billed monthly' };
+    return {
+      mainPrice: eq.primary,
+      billedNote: eq.billedNote || 'Billed monthly',
+      planLabel: plan?.name || `TradingIceberg ${tier}`,
+    };
+  };
+
+  // TradingView-style Focused Upgrade Paywall Popup when user clicks any locked feature/limit
+  if (hintedBannerMeta && !showFullPlanManager && !snapshot.seatLimitExceeded) {
+    const requiredTier = hintedBannerMeta.requiredTier === 'LITE' ? 'LITE' : 'PRO';
+    const isAlreadyAtHighestRequiredTier =
+      LICENSE_TIER_RANK[snapshot.effectiveTier] >= LICENSE_TIER_RANK[requiredTier];
+    const accentGlow = requiredTier === 'PRO' ? '#F59E0B' : isLight ? '#0284C7' : '#38BDF8';
+    const litePricing = getUpgradeCardPricing('LITE');
+    const proPricing = getUpgradeCardPricing('PRO');
+    const providerConfigured =
+      billingProvider === 'razorpay'
+        ? billingCatalog.providers.razorpay.configured
+        : billingCatalog.providers.stripe.configured;
+
+    const handlePopupUpgradeClick = (tier: 'LITE' | 'PRO', label: string) => {
+      setShowFullPlanManager(true);
+      if (!cloudConnected) {
+        setFeedback({
+          ok: false,
+          kind: 'error',
+          text: 'Sign in to Cloud Sync first so your paid license binds directly to your TradingIceberg account.',
+        });
+        return;
+      }
+      if (!providerConfigured) {
+        setFeedback({
+          ok: false,
+          kind: 'info',
+          text: 'Selected online payment gateway is not enabled yet. Switch payment currency or redeem a TradingIceberg license key below.',
+        });
+        return;
+      }
+      void handleStartCheckout(tier, label);
+    };
+
+    const popupTiers: Array<{
+      tier: 'LITE' | 'PRO';
+      title: string;
+      subtitle: string;
+      pricing: { mainPrice: string; billedNote: string; planLabel: string };
+      accent: string;
+      perks: readonly string[];
+    }> = [
+      {
+        tier: 'LITE',
+        title: 'Lite',
+        subtitle: 'Active Indian & swing traders',
+        pricing: litePricing,
+        accent: '#38BDF8',
+        perks: [
+          '3 charts/tab & 5 indicators/chart',
+          'Volume Profile, Market Profile & HVN Zones',
+          'Volume Footprint (Indian Market)',
+          '20 alerts · 25 watchlist · 10k bars · 5 brokers',
+          'Bar Replay & 100 AI scans/mo',
+        ],
+      },
+      {
+        tier: 'PRO',
+        title: 'Pro',
+        subtitle: 'Full institutional orderflow suite',
+        pricing: proPricing,
+        accent: '#F59E0B',
+        perks: [
+          '6 charts/tab & 10 indicators/chart + ATR',
+          'Volume Footprint (All Markets) + Renko + Vol Candles',
+          'Big Trade Bubbles, DOM, Liquidity Radar, Delta Profile',
+          '50 alerts · 50 watchlist · 20k bars · all 15 brokers',
+          'Custom minute/sec intervals & 200 AI scans/mo',
+        ],
+      },
+    ];
+
+    return (
+      <div
+        data-testid="tradingview-upgrade-popup-backdrop"
+        style={{
+          position: 'fixed',
+          inset: 0,
+          zIndex: 10095,
+          background: 'rgba(2, 6, 18, 0.78)',
+          backdropFilter: 'blur(6px)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: 16,
+        }}
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget) closeLicenseModal();
+        }}
+      >
+        <div
+          data-testid="tradingview-upgrade-popup"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="upgrade-popup-title"
+          style={{
+            width: 'min(620px, calc(100vw - 28px))',
+            maxHeight: 'min(90vh, 720px)',
+            overflowY: 'auto',
+            borderRadius: 16,
+            background: isLight
+              ? '#FFFFFF'
+              : 'linear-gradient(180deg, #131B2E 0%, #0C111E 100%)',
+            border: `1px solid ${isLight ? 'rgba(15,23,42,0.14)' : 'rgba(148,163,184,0.2)'}`,
+            boxShadow: '0 28px 80px rgba(0, 0, 0, 0.68)',
+            color: textPrimary,
+            fontFamily: 'var(--font-ui)',
+            position: 'relative',
+          }}
+        >
+          {/* Glowing top accent line */}
+          <div
+            style={{
+              height: 3,
+              width: '100%',
+              background:
+                requiredTier === 'PRO'
+                  ? 'linear-gradient(90deg, #F59E0B, #FBBF24, #38BDF8)'
+                  : 'linear-gradient(90deg, #2962FF, #38BDF8, #10B981)',
+            }}
+          />
+
+          {/* Header */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '14px 18px 8px',
+            }}
+          >
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+              <img
+                src="./brand-emblem.png"
+                alt="TradingIceberg"
+                width={24}
+                height={24}
+                style={{ width: 24, height: 24, borderRadius: 6, objectFit: 'cover' }}
+              />
+              <span style={{ fontSize: 13, fontWeight: 800, letterSpacing: '-0.02em' }}>
+                Trading<span style={{ color: isLight ? '#0284C7' : '#38BDF8' }}>Iceberg</span>
+              </span>
+              <span
+                style={{
+                  fontSize: 10,
+                  fontWeight: 800,
+                  padding: '2px 8px',
+                  borderRadius: 999,
+                  background: requiredTier === 'PRO' ? 'rgba(245,158,11,0.18)' : 'rgba(56,189,248,0.16)',
+                  color: accentGlow,
+                  letterSpacing: '0.05em',
+                }}
+              >
+                {requiredTier} FEATURE
+              </span>
+            </div>
+            <button
+              type="button"
+              data-testid="upgrade-popup-close-btn"
+              aria-label="Close upgrade prompt"
+              onClick={closeLicenseModal}
+              style={{
+                width: 28,
+                height: 28,
+                borderRadius: 8,
+                border: `1px solid ${borderCol}`,
+                background: 'transparent',
+                color: textSecondary,
+                display: 'grid',
+                placeItems: 'center',
+                cursor: 'pointer',
+              }}
+            >
+              <X size={15} />
+            </button>
+          </div>
+
+          {/* Hero Lock Explanation */}
+          <div
+            data-testid="license-feature-gate-banner"
+            style={{
+              padding: '8px 22px 14px',
+              textAlign: 'center',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: 8,
+            }}
+          >
+            <div
+              style={{
+                width: 46,
+                height: 46,
+                borderRadius: 14,
+                background:
+                  requiredTier === 'PRO'
+                    ? 'radial-gradient(circle, rgba(245,158,11,0.28) 0%, rgba(245,158,11,0.06) 100%)'
+                    : 'radial-gradient(circle, rgba(56,189,248,0.28) 0%, rgba(41,98,255,0.08) 100%)',
+                border: `1px solid ${requiredTier === 'PRO' ? 'rgba(245,158,11,0.45)' : 'rgba(56,189,248,0.45)'}`,
+                display: 'grid',
+                placeItems: 'center',
+                color: accentGlow,
+              }}
+            >
+              <Crown size={22} />
+            </div>
+
+            <h2
+              id="upgrade-popup-title"
+              style={{
+                margin: 0,
+                fontSize: 19,
+                fontWeight: 800,
+                letterSpacing: '-0.02em',
+                lineHeight: 1.25,
+              }}
+            >
+              {hintedBannerMeta.title}
+            </h2>
+            <p
+              style={{
+                margin: 0,
+                fontSize: 12.5,
+                color: textSecondary,
+                maxWidth: 480,
+                lineHeight: 1.5,
+              }}
+            >
+              {hintedBannerMeta.description}
+            </p>
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 8,
+                flexWrap: 'wrap',
+                justifyContent: 'center',
+                marginTop: 2,
+              }}
+            >
+              <span
+                style={{
+                  fontSize: 11,
+                  fontWeight: 700,
+                  padding: '3px 10px',
+                  borderRadius: 999,
+                  background: isLight ? 'rgba(15,23,42,0.06)' : 'rgba(255,255,255,0.07)',
+                  color: textSecondary,
+                }}
+              >
+                Your Plan: <strong style={{ color: textPrimary }}>{activeTierMeta.shortLabel}</strong>
+              </span>
+              <span
+                style={{
+                  fontSize: 11,
+                  fontWeight: 700,
+                  padding: '3px 10px',
+                  borderRadius: 999,
+                  background: 'rgba(16, 185, 129, 0.14)',
+                  color: isLight ? '#047857' : '#34D399',
+                }}
+              >
+                Real-Time Broker Data: FREE on all plans
+              </span>
+            </div>
+          </div>
+
+          {/* Billing Cycle + Currency Controls (hidden when PRO/LIFETIME user hit hard ceiling) */}
+          {!isAlreadyAtHighestRequiredTier && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 10,
+              flexWrap: 'wrap',
+              padding: '0 20px 14px',
+            }}
+          >
+            <div
+              style={{
+                display: 'inline-flex',
+                padding: 3,
+                borderRadius: 9,
+                background: isLight ? '#F1F5F9' : 'rgba(255,255,255,0.06)',
+                border: `1px solid ${borderCol}`,
+              }}
+            >
+              {(['monthly', 'yearly'] as const).map((cycle) => {
+                const active = billingCycle === cycle;
+                return (
+                  <button
+                    key={cycle}
+                    type="button"
+                    data-testid={`upgrade-popup-cycle-${cycle}`}
+                    onClick={() => setBillingCycle(cycle)}
+                    style={{
+                      padding: '5px 12px',
+                      borderRadius: 7,
+                      border: 'none',
+                      background: active ? '#2962FF' : 'transparent',
+                      color: active ? '#FFFFFF' : textSecondary,
+                      fontSize: 11.5,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                    }}
+                  >
+                    <span>{cycle === 'monthly' ? 'Monthly' : 'Yearly'}</span>
+                    {cycle === 'yearly' && (
+                      <span
+                        style={{
+                          fontSize: 9.5,
+                          fontWeight: 800,
+                          padding: '1px 5px',
+                          borderRadius: 999,
+                          background: active ? 'rgba(255,255,255,0.22)' : 'rgba(16,185,129,0.2)',
+                          color: active ? '#FFFFFF' : '#10B981',
+                        }}
+                      >
+                        SAVE
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div
+              style={{
+                display: 'inline-flex',
+                padding: 3,
+                borderRadius: 9,
+                background: isLight ? '#F1F5F9' : 'rgba(255,255,255,0.06)',
+                border: `1px solid ${borderCol}`,
+              }}
+            >
+              {(
+                [
+                  { id: 'razorpay', label: '₹ INR' },
+                  { id: 'stripe', label: '$ USD' },
+                ] as const
+              ).map((p) => {
+                const active = billingProvider === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setBillingProvider(p.id)}
+                    style={{
+                      padding: '5px 10px',
+                      borderRadius: 7,
+                      border: 'none',
+                      background: active ? (isLight ? '#0F172A' : '#1E293B') : 'transparent',
+                      color: active ? '#FFFFFF' : textSecondary,
+                      fontSize: 11,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {p.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          )}
+
+          {/* Side-by-Side Lite & Pro Cards (or concise cap notice for PRO/LIFETIME users) */}
+          {isAlreadyAtHighestRequiredTier ? (
+            <div style={{ padding: '0 20px 18px', textAlign: 'center' }}>
+              <div
+                style={{
+                  padding: '14px 16px',
+                  borderRadius: 12,
+                  background: surfaceBg,
+                  border: `1px solid ${borderCol}`,
+                  fontSize: 12.5,
+                  color: textSecondary,
+                  lineHeight: 1.5,
+                }}
+              >
+                You are already on <strong style={{ color: textPrimary }}>{activeTierMeta.shortLabel}</strong>, which includes the highest plan capacity. Remove an inactive item to add a new one, or review your plan limits below.
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'center', gap: 10, marginTop: 14 }}>
+                <button
+                  type="button"
+                  data-testid="upgrade-popup-cap-manage-btn"
+                  onClick={() => setShowFullPlanManager(true)}
+                  style={{
+                    padding: '9px 16px',
+                    borderRadius: 8,
+                    border: `1px solid ${borderCol}`,
+                    background: surfaceBg,
+                    color: textPrimary,
+                    fontSize: 12.5,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  View Plan Details
+                </button>
+                <button
+                  type="button"
+                  data-testid="upgrade-popup-cap-ok-btn"
+                  onClick={closeLicenseModal}
+                  style={{
+                    padding: '9px 20px',
+                    borderRadius: 8,
+                    border: 'none',
+                    background: '#2962FF',
+                    color: '#FFFFFF',
+                    fontSize: 12.5,
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Got it
+                </button>
+              </div>
+            </div>
+          ) : (
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
+              gap: 12,
+              padding: '0 20px 16px',
+            }}
+          >
+            {popupTiers.map((card) => {
+              const isHighlighted = card.tier === requiredTier;
+              const isAlreadyOwned =
+                LICENSE_TIER_RANK[snapshot.effectiveTier] >= LICENSE_TIER_RANK[card.tier];
+              const isBlockedByHigherReq = requiredTier === 'PRO' && card.tier === 'LITE';
+
+              return (
+                <div
+                  key={card.tier}
+                  data-testid={`upgrade-popup-card-${card.tier}`}
+                  style={{
+                    padding: 15,
+                    borderRadius: 12,
+                    background: isHighlighted
+                      ? isLight
+                        ? 'rgba(41, 98, 255, 0.05)'
+                        : 'rgba(56, 189, 248, 0.07)'
+                      : surfaceBg,
+                    border: isHighlighted
+                      ? `1.5px solid ${card.accent}`
+                      : `1px solid ${borderCol}`,
+                    boxShadow: isHighlighted ? `0 8px 26px ${card.accent}22` : 'none',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                    opacity: isBlockedByHigherReq ? 0.78 : 1,
+                  }}
+                >
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                      <span style={{ fontSize: 15, fontWeight: 800, color: card.accent }}>
+                        {card.title}
+                      </span>
+                      {isHighlighted && (
+                        <span
+                          style={{
+                            fontSize: 9.5,
+                            fontWeight: 800,
+                            padding: '2px 7px',
+                            borderRadius: 999,
+                            background: card.accent,
+                            color: '#06101F',
+                            letterSpacing: '0.04em',
+                          }}
+                        >
+                          UNLOCKS THIS
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ fontSize: 11, color: textSecondary, marginTop: 2 }}>
+                      {card.subtitle}
+                    </div>
+
+                    <div style={{ marginTop: 10, display: 'flex', alignItems: 'baseline', gap: 4 }}>
+                      <span style={{ fontSize: 22, fontWeight: 900, letterSpacing: '-0.02em' }}>
+                        {card.pricing.mainPrice}
+                      </span>
+                      <span style={{ fontSize: 11.5, color: textSecondary }}>/mo</span>
+                    </div>
+                    <div style={{ fontSize: 10.5, color: textSecondary, marginTop: 1 }}>
+                      {card.pricing.billedNote}
+                    </div>
+
+                    <ul
+                      style={{
+                        listStyle: 'none',
+                        padding: 0,
+                        margin: '12px 0 0',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                      }}
+                    >
+                      {card.perks.map((perk) => (
+                        <li
+                          key={perk}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'flex-start',
+                            gap: 6,
+                            fontSize: 11.5,
+                            lineHeight: 1.35,
+                          }}
+                        >
+                          <Check size={13} color={card.accent} style={{ marginTop: 2, flexShrink: 0 }} />
+                          <span>{perk}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid={`upgrade-popup-cta-${card.tier}`}
+                    disabled={isAlreadyOwned}
+                    onClick={() => handlePopupUpgradeClick(card.tier, card.pricing.planLabel)}
+                    style={{
+                      width: '100%',
+                      padding: '9px 12px',
+                      borderRadius: 8,
+                      border: isHighlighted ? 'none' : `1px solid ${borderCol}`,
+                      background: isAlreadyOwned
+                        ? 'rgba(148, 163, 184, 0.2)'
+                        : isHighlighted
+                          ? card.tier === 'PRO'
+                            ? 'linear-gradient(135deg, #F59E0B, #D97706)'
+                            : 'linear-gradient(135deg, #2962FF, #0284C7)'
+                          : 'transparent',
+                      color: isAlreadyOwned
+                        ? textSecondary
+                        : isHighlighted
+                          ? '#FFFFFF'
+                          : textPrimary,
+                      fontSize: 12.5,
+                      fontWeight: 800,
+                      cursor: isAlreadyOwned ? 'default' : 'pointer',
+                    }}
+                  >
+                    {isAlreadyOwned
+                      ? 'Current Plan'
+                      : `Upgrade to ${card.title}`}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+          )}
+
+          {/* Footer Links */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              flexWrap: 'wrap',
+              padding: '12px 20px',
+              borderTop: `1px solid ${borderCol}`,
+              background: isLight ? '#F8FAFC' : 'rgba(0,0,0,0.24)',
+              fontSize: 12,
+            }}
+          >
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                data-testid="upgrade-popup-compare-btn"
+                onClick={() => setShowFullPlanManager(true)}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  padding: 0,
+                  color: '#38BDF8',
+                  fontSize: 12,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Compare All Plans &amp; Features
+              </button>
+              <button
+                type="button"
+                data-testid="upgrade-popup-redeem-key-btn"
+                onClick={() => {
+                  setActiveTab('plan');
+                  setShowFullPlanManager(true);
+                }}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  padding: 0,
+                  color: textSecondary,
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                }}
+              >
+                <KeyRound size={12} />
+                <span>Have a License Key?</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              data-testid="upgrade-popup-later-btn"
+              onClick={closeLicenseModal}
+              style={{
+                background: 'none',
+                border: 'none',
+                padding: '4px 8px',
+                color: textSecondary,
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              Maybe Later
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       data-testid="license-manager-modal-backdrop"
       style={{
         position: 'fixed',
         inset: 0,
-        zIndex: 1200,
+        zIndex: 10095,
         background: 'rgba(6, 10, 18, 0.68)',
         backdropFilter: 'blur(4px)',
         display: 'flex',
@@ -826,35 +1483,10 @@ export const LicenseManagerModal: React.FC = () => {
                     {hintedBannerMeta.title}
                   </div>
                   <div style={{ fontSize: 11.5, color: textSecondary, marginTop: 2 }}>
-                    {hintedBannerMeta.description} Upgrade instantly or redeem a license key below to unlock live broker usage, or test it free in Simulation Mode.
+                    {hintedBannerMeta.description} Upgrade instantly or redeem a license key below to unlock this feature across Desktop, Web &amp; Mobile.
                   </div>
                 </div>
               </div>
-              <button
-                type="button"
-                data-testid="license-try-sim-preview-btn"
-                onClick={() => {
-                  closeLicenseModal();
-                  enterSimulationMode();
-                }}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  padding: '6px 12px',
-                  borderRadius: 6,
-                  border: '1px solid rgba(245, 158, 11, 0.55)',
-                  background: 'rgba(245, 158, 11, 0.14)',
-                  color: isLight ? '#92400E' : '#FCD34D',
-                  fontSize: 11.5,
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                <FlaskConical size={13} />
-                <span>Preview in Simulation Mode</span>
-              </button>
             </div>
           )}
 

@@ -225,7 +225,7 @@ export async function downloadChartScreenshot(
     const cleanSymbol = (options.symbol || 'chart').replace(/[^a-zA-Z0-9]/g, '_');
     const cleanTf = (options.timeframe || 'tf').replace(/[^a-zA-Z0-9]/g, '_');
     const dateStr = new Date().toISOString().slice(0, 10);
-    const filename = options.filename || `insiderview_${cleanSymbol}_${cleanTf}_${dateStr}.png`;
+    const filename = options.filename || `tradingiceberg_${cleanSymbol}_${cleanTf}_${dateStr}.png`;
 
     const url =
       typeof URL.createObjectURL === 'function'

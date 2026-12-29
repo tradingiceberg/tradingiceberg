@@ -486,9 +486,9 @@ export const MobileAuthGate: React.FC<MobileAuthGateProps> = ({ onAuthenticated 
             />
             <path
               className="iv-mob-trace-path"
-              d="M24 63h15l10-28 17 48 11-30 8 10h12"
+              d="M22 68 L41 46 L50 53 L60 32 L72 52 L80 46 L98 68 L60 94 Z M20 68 H100"
               stroke="url(#ivMobNeonGrad)"
-              strokeWidth="4.2"
+              strokeWidth="3.8"
               strokeLinecap="round"
               strokeLinejoin="round"
               pathLength={100}

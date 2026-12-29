@@ -1,6 +1,7 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { getConnectedBrokersSummary } from '../services/byoFeedPolicy';
 import { sharedLicenseManager } from '../services/licenseManager';
+import type { LicenseModalHint } from '../services/licensePolicy';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -110,6 +111,7 @@ export interface MobileBrokerHubModalProps {
   onSelectIndianBroker: (brokerId: IndianBrokerId) => void;
   onPrimaryBrokerChanged?: (brokerId: IndianBrokerId) => void;
   onOpenCoinDcxConnect?: () => void;
+  onOpenLicenseModal?: (hint?: LicenseModalHint | null) => void;
   onClose: () => void;
 }
 
@@ -165,6 +167,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
   onSelectIndianBroker,
   onPrimaryBrokerChanged,
   onOpenCoinDcxConnect,
+  onOpenLicenseModal,
   onClose,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -453,6 +456,11 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
       const limit = sharedLicenseManager.checkBrokerLimit(connectedCount);
       if (!limit.allowed) {
         setPreviewBrokerId(null);
+        if (onOpenLicenseModal) {
+          onClose();
+          onOpenLicenseModal('brokerLimit');
+          return;
+        }
         setRequestAck(
           `Connected broker limit reached (${connectedCount}/${limit.maxAllowed} on current plan). Disconnect a broker or upgrade in License & Plan.`,
         );

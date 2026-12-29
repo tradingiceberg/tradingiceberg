@@ -147,7 +147,7 @@ export function downloadDiagnosticReportJson(
   report: InsiderviewDiagnosticReport,
 ): { filename: string; jsonBytes: number } {
   const stamp = report.exportedAtIso.replace(/[:.]/g, '-').slice(0, 19);
-  const filename = `insiderview-diagnostics-${stamp}.json`;
+  const filename = `tradingiceberg-diagnostics-${stamp}.json`;
   const json = JSON.stringify(report, null, 2);
 
   if (typeof document !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {

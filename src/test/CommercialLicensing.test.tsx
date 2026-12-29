@@ -21,6 +21,7 @@ import {
 } from '../services/licensePolicy';
 import { setSimulationModeActive } from '../services/simulationFeedEngine';
 import { enterSimulationMode, exitSimulationMode } from '../services/simulationModeController';
+import { enforceLicenseEntitlementsOnWorkspace } from '../services/licenseWorkspaceGuard';
 import { LicenseManagerModal } from '../components/settings/LicenseManagerModal';
 import { useAppStore } from '../store/useAppStore';
 
@@ -876,11 +877,12 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
     expect(mgr.checkWatchlistLimit(10).allowed).toBe(false);
     expect(mgr.getMaxHistoricBars()).toBe(3_000);
 
-    // 3. Simulation Mode grants synthetic preview even for FREE users
+    // 3. Plan entitlements remain strictly enforced even in Simulation Mode (zero free bypass!)
     setSimulationModeActive(true);
-    expect(mgr.checkFeatureAccess('footprint')).toMatchObject({ allowed: true, via: 'simulation_preview' });
-    expect(mgr.checkFeatureAccess('liquidityRadar')).toMatchObject({ allowed: true, via: 'simulation_preview' });
-    expect(mgr.checkMultiChartLayoutAccess('4x').allowed).toBe(true);
+    expect(mgr.checkFeatureAccess('footprint')).toMatchObject({ allowed: false, via: 'blocked' });
+    expect(mgr.checkFeatureAccess('liquidityRadar')).toMatchObject({ allowed: false, via: 'blocked' });
+    expect(mgr.checkMultiChartLayoutAccess('4x').allowed).toBe(false);
+    expect(mgr.checkIndicatorLimit(2).allowed).toBe(false);
     setSimulationModeActive(false);
 
     // 4. LITE tier unlocks 3x Multi-Chart, Indian Footprint, Market Profile, Orderflow Zone (HVN), Bar Replay, Custom Hr/Day/Month, 5 ind, 20 alerts, 25 WL, 10k bars
@@ -1099,9 +1101,39 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
     expect(useAppStore.getState().indicators).toHaveLength(2);
     expect(useAppStore.getState().isLicenseModalOpen).toBe(true);
 
-    // 2. Enter Simulation Mode -> all paid features unlock for synthetic preview
+    // 2. Even in Simulation Mode, FREE tier strictly blocks paid features & triggers the Upgrade Popup
     useAppStore.getState().closeLicenseModal();
     enterSimulationMode();
+    useAppStore.getState().setActiveChartType('footprint');
+    expect(useAppStore.getState().activeChartType).toBe('candlestick');
+    expect(useAppStore.getState().isLicenseModalOpen).toBe(true);
+    useAppStore.getState().closeLicenseModal();
+    useAppStore.getState().toggleLiquidityRadar();
+    expect(useAppStore.getState().liquidityRadarSettings.enabled).toBe(false);
+    expect(useAppStore.getState().isLicenseModalOpen).toBe(true);
+    useAppStore.getState().closeLicenseModal();
+    useAppStore.getState().toggleVolumeProfile();
+    expect(useAppStore.getState().volumeProfileSettings.enabled).toBe(false);
+    expect(useAppStore.getState().isLicenseModalOpen).toBe(true);
+    useAppStore.getState().closeLicenseModal();
+    useAppStore.getState().setMultiChartLayout('2h');
+    expect(useAppStore.getState().multiChartLayout).toBe('1x');
+    expect(useAppStore.getState().isLicenseModalOpen).toBe(true);
+    useAppStore.getState().closeLicenseModal();
+    useAppStore.getState().setPythonStudioOpen(true);
+    expect(useAppStore.getState().isPythonStudioOpen).toBe(false);
+    useAppStore.getState().addIndicator('atr');
+    expect(useAppStore.getState().indicators).toHaveLength(2);
+    exitSimulationMode();
+
+    // 3. Upgrade to PRO -> paid tools unlock; downgrade back to FREE -> reconciler strips every unauthorized paid tool & ATR & trims indicators to 2!
+    sharedLicenseManager.setSnapshotForTests({
+      tier: 'PRO',
+      effectiveTier: 'PRO',
+      isAdmin: false,
+      syncedAtMs: Date.now(),
+    });
+    useAppStore.getState().closeLicenseModal();
     useAppStore.getState().setActiveChartType('footprint');
     useAppStore.getState().toggleLiquidityRadar();
     useAppStore.getState().toggleVolumeProfile();
@@ -1115,8 +1147,13 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
     expect(useAppStore.getState().isPythonStudioOpen).toBe(true);
     expect(useAppStore.getState().indicators).toHaveLength(3);
 
-    // 3. Exit Simulation Mode -> reconciler strips every unauthorized paid tool & ATR & trims indicators to 2!
-    exitSimulationMode();
+    sharedLicenseManager.setSnapshotForTests({
+      tier: 'FREE',
+      effectiveTier: 'FREE',
+      isAdmin: false,
+      syncedAtMs: Date.now(),
+    });
+    enforceLicenseEntitlementsOnWorkspace();
     expect(useAppStore.getState().activeChartType).toBe('candlestick');
     expect(useAppStore.getState().liquidityRadarSettings.enabled).toBe(false);
     expect(useAppStore.getState().volumeProfileSettings.enabled).toBe(false);
@@ -1231,6 +1268,16 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
 
     useAppStore.getState().openLicenseModal('liquidityRadar');
     render(<LicenseManagerModal />);
+
+    // First shows the focused TradingView-style Upgrade Paywall Popup
+    expect(screen.getByTestId('tradingview-upgrade-popup')).toBeInTheDocument();
+    expect(screen.getByTestId('license-feature-gate-banner')).toHaveTextContent(/Liquidity Radar/i);
+    expect(screen.getByTestId('license-feature-gate-banner')).toHaveTextContent(/PRO/i);
+    expect(screen.getByTestId('upgrade-popup-card-LITE')).toBeInTheDocument();
+    expect(screen.getByTestId('upgrade-popup-card-PRO')).toBeInTheDocument();
+
+    // Clicking "Compare All Plans & Features" expands smoothly into the full License Manager Modal
+    fireEvent.click(screen.getByTestId('upgrade-popup-compare-btn'));
 
     expect(screen.getByTestId('license-manager-modal')).toBeInTheDocument();
     expect(screen.getByTestId('license-byo-free-data-banner')).toHaveTextContent(/FREE real-time market data/i);
@@ -1399,5 +1446,82 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
     );
     expect(freeCloudAlert.status).toBe(403);
     expect(((await freeCloudAlert.json()) as { requiredTier?: string }).requiredTier).toBe('LITE');
+  });
+
+  it('Deep-Audit Wave 2 Regressions: 6x Pro layout, Renko-family chart gates, 10 Free AI scans, 3M/6M/12M timeframes, VDT/Python/Settings gates, Seat-Limit & PRO-cap popups', async () => {
+    sharedLicenseManager.setEnforcementModeForTests('enforced');
+    sharedLicenseManager.setSnapshotForTests({
+      tier: 'FREE',
+      effectiveTier: 'FREE',
+      seatLimitExceeded: false,
+      activeDevicesCount: 1,
+      maxDevices: 1,
+    });
+
+    // 1. FREE monthly AI scan limit aligned to 10; 3M/6M/12M standard timeframes allowed on FREE
+    expect(sharedLicenseManager.getSnapshot().limits.monthlyAiScans).toBe(10);
+    expect(sharedLicenseManager.checkTimeframeAccess('3M', false).allowed).toBe(true);
+    expect(sharedLicenseManager.checkTimeframeAccess('6M', false).allowed).toBe(true);
+    expect(sharedLicenseManager.checkTimeframeAccess('12M', false).allowed).toBe(true);
+
+    // 2. Non-standard price charts (renko, line-break, range-bars, point-and-figure) require PRO
+    for (const ct of ['renko', 'line-break', 'range-bars', 'point-and-figure'] as const) {
+      const freeCheck = sharedLicenseManager.checkChartTypeAccess(ct);
+      expect(freeCheck.allowed).toBe(false);
+      expect(freeCheck.requiredTier).toBe('PRO');
+    }
+
+    // 3. 6x Multi-Chart layout requires PRO (blocked on FREE and LITE)
+    expect(getMultiChartPaneCountForLayout('6x')).toBe(6);
+    expect(sharedLicenseManager.checkMultiChartLayoutAccess('6x').allowed).toBe(false);
+    sharedLicenseManager.setSnapshotForTests({ tier: 'LITE', effectiveTier: 'LITE', maxDevices: 2 });
+    expect(sharedLicenseManager.checkMultiChartLayoutAccess('6x').allowed).toBe(false);
+    expect(sharedLicenseManager.checkMultiChartLayoutAccess('3c').allowed).toBe(true);
+    expect(sharedLicenseManager.checkChartTypeAccess('line-break').allowed).toBe(false);
+
+    // 4. VDT Triple Profile & Liquidity Radar settings modals require PRO (blocked on LITE!)
+    useAppStore.getState().closeLicenseModal();
+    useAppStore.getState().openVdtProfileSettingsModal();
+    expect(useAppStore.getState().isLicenseModalOpen).toBe(true);
+    expect(useAppStore.getState().licenseModalFeatureHint).toBe('deltaProfile');
+
+    useAppStore.getState().closeLicenseModal();
+    useAppStore.getState().openLiquidityRadarSettingsModal();
+    expect(useAppStore.getState().isLicenseModalOpen).toBe(true);
+    expect(useAppStore.getState().licenseModalFeatureHint).toBe('liquidityRadar');
+
+    // 5. Downgrade reconciliation strips Python overlays & VDT profile on LITE
+    useAppStore.setState({
+      activePythonOverlays: [{ scriptId: 's1', scriptName: 'Test', plots: [] }],
+      vdtProfileSettings: { ...useAppStore.getState().vdtProfileSettings, enabled: true },
+    });
+    enforceLicenseEntitlementsOnWorkspace();
+    expect(useAppStore.getState().activePythonOverlays).toHaveLength(0);
+    expect(useAppStore.getState().vdtProfileSettings.enabled).toBe(false);
+
+    // 6. PRO unlocks 6x layout & Renko-family charts, and PRO-at-cap shows concise cap notice (not disabled Upgrade to Pro)
+    sharedLicenseManager.setSnapshotForTests({ tier: 'PRO', effectiveTier: 'PRO', maxDevices: 3, seatLimitExceeded: false });
+    expect(sharedLicenseManager.checkMultiChartLayoutAccess('6x').allowed).toBe(true);
+    expect(sharedLicenseManager.checkChartTypeAccess('point-and-figure').allowed).toBe(true);
+
+    useAppStore.getState().openLicenseModal('alertLimit');
+    render(<LicenseManagerModal />);
+    expect(screen.getByTestId('tradingview-upgrade-popup')).toBeInTheDocument();
+    expect(screen.getByTestId('upgrade-popup-cap-ok-btn')).toBeInTheDocument();
+    expect(screen.queryByTestId('upgrade-popup-cta-PRO')).not.toBeInTheDocument();
+    cleanup();
+
+    // 7. seatLimitExceeded bypasses focused Upgrade Popup so user sees Seat Transfer directly
+    sharedLicenseManager.setSnapshotForTests({
+      tier: 'PRO',
+      effectiveTier: 'PRO',
+      seatLimitExceeded: true,
+      activeDevicesCount: 4,
+      maxDevices: 3,
+    });
+    useAppStore.getState().openLicenseModal('liquidityRadar');
+    render(<LicenseManagerModal />);
+    expect(screen.queryByTestId('tradingview-upgrade-popup')).not.toBeInTheDocument();
+    expect(screen.getByTestId('license-manager-modal')).toBeInTheDocument();
   });
 });

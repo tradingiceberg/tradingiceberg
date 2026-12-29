@@ -19,6 +19,7 @@ import {
   sharedSimulationFeedEngine,
 } from '../../services/simulationFeedEngine';
 import { sharedLicenseManager } from '../../services/licenseManager';
+import { getConnectedBrokersSummary } from '../../services/byoFeedPolicy';
 import { liveMarketBus } from '../../services/live-market-bus';
 import {
   getBrokerSpecification,
@@ -350,15 +351,34 @@ export const createLiveBrokerAndJournalSlice = (set: StoreSet, get: StoreGet): L
     set({ paperBrokerProfile });
   },
   openTradingBrokerLoginModal: (broker) =>
-    set({
-      tradingBrokerLoginModalBroker: broker,
-      unifiedBrokerModalId: mapDesktopLiveIdToUnified(broker),
+    set(() => {
+      const unifiedId = mapDesktopLiveIdToUnified(broker);
+      const connected = getConnectedBrokersSummary();
+      const alreadyLinked =
+        connected.ids.includes(unifiedId) ||
+        (broker === 'EXNESS' && connected.ids.includes('exness_gateway'));
+      if (!alreadyLinked && !sharedLicenseManager.checkBrokerLimit(connected.count).allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'brokerLimit' };
+      }
+      return {
+        tradingBrokerLoginModalBroker: broker,
+        unifiedBrokerModalId: unifiedId,
+      };
     }),
   openUnifiedBrokerModal: (brokerId) =>
-    set({
-      unifiedBrokerModalId: brokerId,
-      tradingBrokerLoginModalBroker:
-        brokerId === 'fyers' ? 'FYERS' : brokerId === 'coindcx' ? 'COINDCX' : brokerId === 'mt5' ? 'EXNESS' : null,
+    set(() => {
+      const connected = getConnectedBrokersSummary();
+      const alreadyLinked =
+        connected.ids.includes(brokerId) ||
+        (brokerId === 'mt5' && connected.ids.includes('exness_gateway'));
+      if (!alreadyLinked && !sharedLicenseManager.checkBrokerLimit(connected.count).allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'brokerLimit' };
+      }
+      return {
+        unifiedBrokerModalId: brokerId,
+        tradingBrokerLoginModalBroker:
+          brokerId === 'fyers' ? 'FYERS' : brokerId === 'coindcx' ? 'COINDCX' : brokerId === 'mt5' ? 'EXNESS' : null,
+      };
     }),
   closeTradingBrokerLoginModal: () =>
     set({

@@ -3499,7 +3499,7 @@ export interface AuthSessionResponse {
   statusCode?: number;
 }
 
-export type MultiChartLayoutMode = '1x' | '2h' | '2v' | '3l' | '3c' | '4x';
+export type MultiChartLayoutMode = '1x' | '2h' | '2v' | '3l' | '3c' | '4x' | '6x';
 
 export interface WorkspaceLayoutSettings {
   watchlistWidth: number;

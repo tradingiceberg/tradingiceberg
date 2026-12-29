@@ -575,7 +575,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showTabs }) => {
             style={{ width: 18, height: 18, borderRadius: 4, objectFit: 'cover', flexShrink: 0 }}
           />
           <span className="header-brand-name" style={{ fontSize: '13px', fontWeight: 700, letterSpacing: '-0.02em' }}>
-            Trading<span style={{ color: '#38BDF8' }}>Iceberg</span>
+            Trading<span style={{ color: isLight ? '#0284C7' : '#38BDF8' }}>Iceberg</span>
           </span>
         </div>
         <span className="titlebar-conn-dot" data-state={connectionState} title={`Backend: ${connectionState}`} />

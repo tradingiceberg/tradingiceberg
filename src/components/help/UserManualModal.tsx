@@ -416,7 +416,7 @@ export const MANUAL_SECTIONS: ReadonlyArray<ManualSection> = [
       {
         title: '2. Connect Live Brokers (Unified 13-Broker Hub)',
         detail:
-          'Click the Paper Trading ▾ switcher on the bottom bar (or Account Menu → Broker Connections) to connect Angel One, Dhan, Zerodha, Motilal Oswal, Groww, Sai, CoinDCX, Delta Exchange, MT5, Samco, 5paisa, Upstox, or FYERS API v3.',
+          'Click the Connect Broker button on the top toolbar (or Paper Trading ▾ switcher / Ctrl+K Command Palette) to connect Angel One, Dhan, Zerodha, Motilal Oswal, Groww, Sai, CoinDCX, Delta Exchange, MT5, Samco, 5paisa, Upstox, Binance, cTrader, or FYERS API v3.',
       },
       {
         title: '3. Review Performance in the Full-Tab Trading Journal',

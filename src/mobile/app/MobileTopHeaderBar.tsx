@@ -106,7 +106,7 @@ export const MobileTopHeaderBar: React.FC<{ ctx: MobileAppViewContext }> = ({ ct
               }}
             />
             <span style={{ fontSize: 13.5, fontWeight: 800, color: P.textStrong, letterSpacing: '-0.02em' }}>
-              Trading<span style={{ color: '#38BDF8' }}>Iceberg</span>
+              Trading<span style={{ color: isLight ? '#0284C7' : '#38BDF8' }}>Iceberg</span>
             </span>
             <span
               style={{

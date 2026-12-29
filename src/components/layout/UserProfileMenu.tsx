@@ -8,7 +8,6 @@ import {
   Copy,
   Crown,
   Download,
-  Globe,
   Info,
   LogOut,
   Maximize2,
@@ -16,7 +15,6 @@ import {
   Scale,
   Search,
   Settings,
-  Shield,
   Sparkles,
   Sun,
   User as UserIcon,
@@ -29,7 +27,7 @@ import type { AppThemeId } from '../../types/market';
 import { triggerChartScreenshotAction } from '../../utils/chart-screenshot';
 import { formatInstrumentFeedMeta } from '../../utils/instrument-discovery';
 
-type ProfileSubmenu = null | 'snapshot' | 'brokers' | 'theme';
+type ProfileSubmenu = null | 'snapshot' | 'theme';
 
 export const UserProfileMenu: React.FC = () => {
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -53,8 +51,6 @@ export const UserProfileMenu: React.FC = () => {
   const setSettingsModalOpen = useAppStore((s) => s.setSettingsModalOpen);
   const setRightDockTab = useAppStore((s) => s.setRightDockTab);
   const setWorkspaceLayout = useAppStore((s) => s.setWorkspaceLayout);
-  const setExnessSettingsModalOpen = useAppStore((s) => s.setExnessSettingsModalOpen);
-  const setFyersSettingsModalOpen = useAppStore((s) => s.setFyersSettingsModalOpen);
   const openLicenseModal = useAppStore((s) => s.openLicenseModal);
   const licenseSnapshot = useLicenseSnapshot();
   const licenseTier = licenseSnapshot.effectiveTier;
@@ -200,7 +196,7 @@ export const UserProfileMenu: React.FC = () => {
             </div>
           )}
 
-          {/* Group 1: Account, License & Broker Connections */}
+          {/* Group 1: Account & License */}
           <button
             type="button"
             className="profile-menu-item"
@@ -238,66 +234,6 @@ export const UserProfileMenu: React.FC = () => {
               {activeTierMeta.shortLabel}
             </span>
           </button>
-
-          <div
-            className="profile-submenu-wrap"
-            onMouseEnter={() => setActiveSub('brokers')}
-          >
-            <button
-              type="button"
-              className={`profile-menu-item profile-submenu-trigger ${activeSub === 'brokers' ? 'active' : ''}`}
-              data-testid="profile-sub-brokers"
-              aria-expanded={activeSub === 'brokers'}
-              onClick={() => setActiveSub('brokers')}
-            >
-              <span className="profile-sub-left">
-                <Shield size={15} color={appTheme === 'light' ? '#D97706' : '#F59E0B'} />
-                <span>Broker Connections</span>
-              </span>
-              <ChevronRight size={13} className="profile-sub-arrow" />
-            </button>
-
-            {activeSub === 'brokers' && (
-              <div className="profile-subflyout" data-testid="profile-subflyout-brokers">
-                <button
-                  type="button"
-                  className="profile-menu-item"
-                  data-testid="menu-open-broker-hub-btn"
-                  onClick={() => {
-                    setIsOpen(false);
-                    useAppStore.getState().openBottomTradingMode('connect');
-                  }}
-                >
-                  <Shield size={14} color={appTheme === 'light' ? '#047857' : '#34D399'} />
-                  <span>Open Broker Hub (15 Brokers)</span>
-                </button>
-                <button
-                  type="button"
-                  className="profile-menu-item"
-                  data-testid="menu-exness-settings-btn"
-                  onClick={() => {
-                    setIsOpen(false);
-                    setExnessSettingsModalOpen(true);
-                  }}
-                >
-                  <Shield size={14} color={appTheme === 'light' ? '#D97706' : '#F59E0B'} />
-                  <span>Exness Forex Settings</span>
-                </button>
-                <button
-                  type="button"
-                  className="profile-menu-item"
-                  data-testid="menu-fyers-settings-btn"
-                  onClick={() => {
-                    setIsOpen(false);
-                    setFyersSettingsModalOpen(true);
-                  }}
-                >
-                  <Globe size={14} color={appTheme === 'light' ? '#2563EB' : '#3B82F6'} />
-                  <span>FYERS Indian Market Settings</span>
-                </button>
-              </div>
-            )}
-          </div>
 
           <div className="popover-divider" />
 

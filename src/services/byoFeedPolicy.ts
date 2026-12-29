@@ -315,6 +315,7 @@ export function getConnectedDataBrokerLabel(): string {
 
 export interface ConnectedBrokersSummary {
   count: number;
+  ids: string[];
   names: string[];
   primaryLabel: string;
   hasAny: boolean;
@@ -365,6 +366,7 @@ export function getConnectedBrokersSummary(): ConnectedBrokersSummary {
     addBroker('binance', 'Binance');
   }
 
+  const ids = Array.from(seen.keys());
   const names = Array.from(seen.values());
   const count = names.length;
   const primaryLabel =
@@ -376,6 +378,7 @@ export function getConnectedBrokersSummary(): ConnectedBrokersSummary {
 
   return {
     count,
+    ids,
     names,
     primaryLabel,
     hasAny: count > 0,

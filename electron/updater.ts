@@ -84,7 +84,7 @@ interface PersistedUpdateConfig {
 }
 
 const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
-const INSTALLER_VERSION_RE = /(?:setup[-_ ]?|insiderview[-_ ]?desktop[-_ ]?)(?:setup[-_ ]?)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\.exe$/i;
+const INSTALLER_VERSION_RE = /(?:setup[-_ ]?|(?:tradingiceberg|insiderview)[-_ ]?desktop[-_ ]?)(?:setup[-_ ]?)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\.exe$/i;
 const GENERIC_VERSION_RE = /(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\.exe$/i;
 export const DEFAULT_GITHUB_OWNER = 'ibsvishal16';
 export const DEFAULT_GITHUB_REPO = 'insiderview';

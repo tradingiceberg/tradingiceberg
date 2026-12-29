@@ -20,6 +20,7 @@ export function isSpecialMultiChartTab(
 
 export function getMultiChartSlotCount(layout: MultiChartLayoutMode | undefined | null): number {
   if (!layout || layout === '1x') return 1;
+  if (layout === '6x') return 6;
   if (layout === '4x') return 4;
   if (layout === '3l' || layout === '3c') return 3;
   return 2;

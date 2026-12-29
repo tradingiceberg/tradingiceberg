@@ -114,7 +114,7 @@ describe('TopToolbar — Icon-Only Chart Type & Timeframe Overflow Slider', () =
 
     const snapTrigger = screen.getByTestId('profile-sub-snapshot');
     expect(snapTrigger).not.toHaveTextContent('.PNG');
-    expect(screen.getByTestId('profile-sub-brokers')).not.toHaveTextContent('3');
+    expect(screen.queryByTestId('profile-sub-brokers')).not.toBeInTheDocument();
     fireEvent.click(snapTrigger);
     expect(screen.getByTestId('menu-camera-download-btn')).toBeInTheDocument();
     expect(screen.getByTestId('menu-camera-copy-btn')).toBeInTheDocument();

@@ -16,7 +16,7 @@ if ($installerMatches.Count -ne 1) {
 }
 $requiredExecutables = @(
     $installerMatches[0].FullName,
-    (Join-Path $releaseRoot 'win-unpacked/Insiderview Desktop.exe')
+    (Join-Path $releaseRoot 'win-unpacked/TradingIceberg Desktop.exe')
 )
 
 foreach ($executablePath in $requiredExecutables) {

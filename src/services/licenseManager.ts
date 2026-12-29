@@ -16,7 +16,6 @@
 import { useSyncExternalStore } from 'react';
 import { DEFAULT_CLOUD_SYNC_URL, sharedCloudSyncClient } from './cloudSyncClient';
 import { classifyMarketFeedFamily } from './byoFeedPolicy';
-import { isSimulationModeActive } from './simulationFeedEngine';
 import {
   LICENSE_FEATURE_CATALOG,
   LICENSE_TIER_RANK,
@@ -432,17 +431,6 @@ export class CommercialLicenseManager {
       };
     }
 
-    if (isSimulationModeActive()) {
-      return {
-        allowed: true,
-        via: 'simulation_preview',
-        feature,
-        currentTier,
-        requiredTier: feature.requiredTier,
-        seatLimitExceeded: false,
-      };
-    }
-
     if (this.snapshot.seatLimitExceeded) {
       return {
         allowed: false,
@@ -500,7 +488,7 @@ export class CommercialLicenseManager {
         seatLimitExceeded: false,
       };
     }
-    if (this.getEffectiveEnforcementMode() === 'permissive' || isSimulationModeActive()) {
+    if (this.getEffectiveEnforcementMode() === 'permissive') {
       return {
         allowed: true,
         requestedPanes,
@@ -522,7 +510,7 @@ export class CommercialLicenseManager {
   }
 
   public checkIndicatorLimit(currentCount: number): { allowed: boolean; maxAllowed: number } {
-    if (this.getEffectiveEnforcementMode() === 'permissive' || isSimulationModeActive()) {
+    if (this.getEffectiveEnforcementMode() === 'permissive') {
       return { allowed: currentCount < 20, maxAllowed: 20 };
     }
     const maxAllowed = this.snapshot.seatLimitExceeded
@@ -575,19 +563,30 @@ export class CommercialLicenseManager {
   public checkChartTypeAccess(
     chartType: string,
     ctx?: { instrumentId?: string | null; symbol?: string | null; provider?: string | null },
-  ): { allowed: boolean; featureHint?: LicenseFeatureId } {
+  ): { allowed: boolean; featureHint?: LicenseFeatureId; requiredTier?: LicenseTier } {
     const clean = String(chartType || '').trim().toLowerCase();
     if (clean === 'footprint') {
       const res = this.checkFootprintMarketAccess(ctx);
-      return res.allowed ? { allowed: true } : { allowed: false, featureHint: res.feature.id };
+      return res.allowed
+        ? { allowed: true }
+        : { allowed: false, featureHint: res.feature.id, requiredTier: res.requiredTier };
     }
-    if (clean === 'renko') {
+    if (
+      clean === 'renko' ||
+      clean === 'line-break' ||
+      clean === 'range-bars' ||
+      clean === 'point-and-figure'
+    ) {
       const res = this.checkFeatureAccess('renkoChart');
-      return res.allowed ? { allowed: true } : { allowed: false, featureHint: 'renkoChart' };
+      return res.allowed
+        ? { allowed: true }
+        : { allowed: false, featureHint: 'renkoChart', requiredTier: res.requiredTier };
     }
     if (clean === 'volume-candles' || clean === 'volume_candle' || clean === 'volume_candles') {
       const res = this.checkFeatureAccess('volumeCandles');
-      return res.allowed ? { allowed: true } : { allowed: false, featureHint: 'volumeCandles' };
+      return res.allowed
+        ? { allowed: true }
+        : { allowed: false, featureHint: 'volumeCandles', requiredTier: res.requiredTier };
     }
     return { allowed: true };
   }
@@ -605,11 +604,13 @@ export class CommercialLicenseManager {
   public checkTimeframeAccess(
     timeframe: string,
     isCustom = false,
-  ): { allowed: boolean; featureHint?: LicenseFeatureId } {
+  ): { allowed: boolean; featureHint?: LicenseFeatureId; requiredTier?: LicenseTier } {
     const clean = String(timeframe || '').trim();
     if (/^\d+(s|T)$/i.test(clean)) {
       const res = this.checkFeatureAccess('secondsTickCharts');
-      return res.allowed ? { allowed: true } : { allowed: false, featureHint: 'secondsTickCharts' };
+      return res.allowed
+        ? { allowed: true }
+        : { allowed: false, featureHint: 'secondsTickCharts', requiredTier: res.requiredTier };
     }
     const effectiveCustom = isCustom || (clean.length > 0 && !STANDARD_TIMEFRAMES.has(clean));
     if (!effectiveCustom) {
@@ -618,11 +619,15 @@ export class CommercialLicenseManager {
     // Custom minute intervals require Pro; custom hour/day/week/month intervals are included in Lite & Pro.
     if (/^\d+m$/i.test(clean)) {
       const res = this.checkFeatureAccess('customIntervalsMinute');
-      return res.allowed ? { allowed: true } : { allowed: false, featureHint: 'customIntervalsMinute' };
+      return res.allowed
+        ? { allowed: true }
+        : { allowed: false, featureHint: 'customIntervalsMinute', requiredTier: res.requiredTier };
     }
     if (/^\d+(h|D|W|M)$/i.test(clean)) {
       const res = this.checkFeatureAccess('customIntervalsHrDayMonth');
-      return res.allowed ? { allowed: true } : { allowed: false, featureHint: 'customIntervalsHrDayMonth' };
+      return res.allowed
+        ? { allowed: true }
+        : { allowed: false, featureHint: 'customIntervalsHrDayMonth', requiredTier: res.requiredTier };
     }
     return { allowed: true };
   }
@@ -639,7 +644,7 @@ export class CommercialLicenseManager {
   }
 
   public checkAlertLimit(currentActiveCount: number): { allowed: boolean; maxAllowed: number } {
-    if (this.getEffectiveEnforcementMode() === 'permissive' || isSimulationModeActive()) {
+    if (this.getEffectiveEnforcementMode() === 'permissive') {
       return { allowed: true, maxAllowed: 100 };
     }
     const maxAllowed = this.snapshot.seatLimitExceeded
@@ -649,7 +654,7 @@ export class CommercialLicenseManager {
   }
 
   public checkWatchlistLimit(currentCount: number): { allowed: boolean; maxAllowed: number } {
-    if (this.getEffectiveEnforcementMode() === 'permissive' || isSimulationModeActive()) {
+    if (this.getEffectiveEnforcementMode() === 'permissive') {
       return { allowed: true, maxAllowed: 100 };
     }
     const maxAllowed = this.snapshot.seatLimitExceeded
@@ -659,7 +664,7 @@ export class CommercialLicenseManager {
   }
 
   public checkBrokerLimit(currentConnectedCount: number): { allowed: boolean; maxAllowed: number } {
-    if (this.getEffectiveEnforcementMode() === 'permissive' || isSimulationModeActive()) {
+    if (this.getEffectiveEnforcementMode() === 'permissive') {
       return { allowed: true, maxAllowed: 15 };
     }
     const maxAllowed = this.snapshot.seatLimitExceeded
@@ -669,7 +674,7 @@ export class CommercialLicenseManager {
   }
 
   public getMaxHistoricBars(): number {
-    if (this.getEffectiveEnforcementMode() === 'permissive' || isSimulationModeActive()) {
+    if (this.getEffectiveEnforcementMode() === 'permissive') {
       return 20_000;
     }
     return this.snapshot.seatLimitExceeded
@@ -883,10 +888,45 @@ export class CommercialLicenseManager {
       syncedAtMs: Date.now(),
     };
 
-    this.snapshot = next;
+    const prev = this.snapshot;
+    const isMateriallySame =
+      prev.syncedAtMs > 0 &&
+      prev.tier === next.tier &&
+      prev.effectiveTier === next.effectiveTier &&
+      prev.status === next.status &&
+      prev.source === next.source &&
+      prev.isAdmin === next.isAdmin &&
+      prev.enforcementMode === next.enforcementMode &&
+      prev.expiresAtMs === next.expiresAtMs &&
+      prev.daysRemaining === next.daysRemaining &&
+      prev.maxDevices === next.maxDevices &&
+      prev.activeDevicesCount === next.activeDevicesCount &&
+      prev.currentDeviceBound === next.currentDeviceBound &&
+      prev.seatLimitExceeded === next.seatLimitExceeded &&
+      prev.offlineGraceActive === next.offlineGraceActive &&
+      prev.devices.length === next.devices.length &&
+      prev.devices.every(
+        (d, i) =>
+          d.deviceId === next.devices[i]?.deviceId &&
+          d.deviceLabel === next.devices[i]?.deviceLabel &&
+          d.isCurrentDevice === next.devices[i]?.isCurrentDevice,
+      ) &&
+      JSON.stringify(prev.features) === JSON.stringify(next.features) &&
+      JSON.stringify(prev.limits) === JSON.stringify(next.limits);
+
     if (userId) {
       this.persistOfflineLease(userId, next);
     }
+    if (isMateriallySame) {
+      // Update non-reactive lease metadata in place without triggering full-tree React re-renders on heartbeat ticks
+      prev.signedLease = next.signedLease;
+      prev.leaseExpiresAtMs = next.leaseExpiresAtMs;
+      prev.serverTimeMs = next.serverTimeMs;
+      prev.syncedAtMs = next.syncedAtMs;
+      return prev;
+    }
+
+    this.snapshot = next;
     this.emit();
     return next;
   }
@@ -1331,6 +1371,21 @@ export function useLicenseSnapshot(): LicenseSnapshot {
     sharedLicenseManager.subscribe,
     sharedLicenseManager.getSnapshot,
     sharedLicenseManager.getSnapshot,
+  );
+}
+
+export function useLicenseSelector<T>(selector: (snapshot: LicenseSnapshot) => T): T {
+  const getSelection = () => selector(sharedLicenseManager.getSnapshot());
+  return useSyncExternalStore(sharedLicenseManager.subscribe, getSelection, getSelection);
+}
+
+/**
+ * Lightweight primitive selector for toolbars, menus & dock rails so 15-min heartbeat
+ * syncs or unrelated device/order metadata never trigger full-tree re-renders.
+ */
+export function useLicenseTierKey(): string {
+  return useLicenseSelector(
+    (s) => `${s.effectiveTier}|${s.seatLimitExceeded ? 1 : 0}|${s.enforcementMode}`,
   );
 }
 

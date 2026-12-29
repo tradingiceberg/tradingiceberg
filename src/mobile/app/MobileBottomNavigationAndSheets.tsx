@@ -13,6 +13,7 @@ import {
   Layers,
   List,
   ListTree,
+  Lock,
   Menu,
   Pencil,
   Search,
@@ -24,6 +25,8 @@ import {
 import { HideDrawingsToolIcon } from '../../components/layout/DrawingToolIcons';
 import { formatPaperCurrency, getPaperAccountCurrency } from '../../services/trading/DualPaperAccounts';
 import { triggerMobileHaptic } from '../mobileNativeBridge';
+import { sharedLicenseManager, useLicenseTierKey } from '../../services/licenseManager';
+import { LICENSE_FEATURE_CATALOG, type LicenseFeatureId } from '../../services/licensePolicy';
 import {
   ChartTypeGlyph,
   MOBILE_CHART_TYPES,
@@ -36,6 +39,7 @@ import type { MobileAppViewContext } from './mobileAppViewTypes';
 import { MobileOverlaysPanel, MobileTemplatesPanel } from './MobileOverlaysAndTemplatesPanel';
 
 export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewContext }> = ({ ctx }) => {
+  useLicenseTierKey();
   const {
     timeframe,
     chartType,
@@ -593,6 +597,7 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                         !q ||
                         'big trade bubbles volume bubble institutional orderflow delta trapped absorption'.includes(q);
                       const vbOn = Boolean(volumeBubbleSettings.enabled && !volumeBubbleSettings.hidden);
+                      const vbLocked = !sharedLicenseManager.checkFeatureAccess('bigTradeBubbles').allowed;
                       if (!matchesBubbles) return null;
                       return (
                         <div
@@ -629,8 +634,14 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                           >
                             <CircleDot size={14} color="#089981" style={{ flexShrink: 0 }} />
                             <div style={{ minWidth: 0 }}>
-                              <div style={{ fontWeight: 700, fontSize: 12, color: P.textStrong }}>
-                                Big Trade Bubbles
+                              <div style={{ fontWeight: 700, fontSize: 12, color: P.textStrong, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                                <span>Big Trade Bubbles</span>
+                                {vbLocked && (
+                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, fontSize: 9, fontWeight: 800, padding: '1px 5px', borderRadius: 4, background: 'rgba(245,158,11,0.18)', color: '#F59E0B' }}>
+                                    <Lock size={8} strokeWidth={2.5} />
+                                    PRO
+                                  </span>
+                                )}
                               </div>
                               <div style={{ fontSize: 10, color: P.muted }}>
                                 Institutional Volume Bubbles · Delta Split · Trapped Ring
@@ -682,6 +693,31 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                   {(indicatorCatFilter === 'ALL' || indicatorCatFilter === 'VolumeProfile' || indicatorCatFilter === 'Volume') &&
                     filteredVpIndicators.map((vp) => {
                       const isOn = vp.toggleKey ? vpConfig[vp.toggleKey] : activeTool === vp.drawingTool;
+                      const vpLockTier: 'LITE' | 'PRO' | null = (() => {
+                        if (vp.id === 'footprint') {
+                          const fp = sharedLicenseManager.checkFootprintMarketAccess({
+                            instrumentId: activeSymbol.id,
+                            symbol: activeSymbol.symbol,
+                          });
+                          return !fp.allowed ? (fp.requiredTier === 'PRO' ? 'PRO' : 'LITE') : null;
+                        }
+                        const featMap: Record<string, LicenseFeatureId> = {
+                          vrvp: 'volumeProfile',
+                          svp: 'volumeProfile',
+                          pvp: 'volumeProfile',
+                          frvp: 'volumeProfile',
+                          avp: 'volumeProfile',
+                          vdp: 'deltaProfile',
+                          tpo: 'marketProfile',
+                          hvn_profile: 'orderflowZones',
+                          imbalance_levels: 'imbalanceLevels',
+                          heavy_absorption: 'heavyAbsorption',
+                        };
+                        const feat = featMap[vp.id];
+                        if (!feat || sharedLicenseManager.checkFeatureAccess(feat).allowed) return null;
+                        const req = LICENSE_FEATURE_CATALOG[feat].requiredTier;
+                        return req === 'PRO' ? 'PRO' : 'LITE';
+                      })();
                       return (
                         <button
                           key={vp.id}
@@ -722,16 +758,40 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                           </div>
                           <span
                             style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 3,
                               fontSize: 10,
                               fontWeight: 700,
                               padding: '2px 7px',
                               borderRadius: 999,
                               flexShrink: 0,
-                              backgroundColor: isOn ? 'rgba(16,185,129,0.2)' : P.surfaceAlt,
-                              color: isOn ? P.green : P.muted,
+                              backgroundColor: vpLockTier
+                                ? vpLockTier === 'PRO'
+                                  ? 'rgba(245,158,11,0.18)'
+                                  : 'rgba(56,189,248,0.18)'
+                                : isOn
+                                  ? 'rgba(16,185,129,0.2)'
+                                  : P.surfaceAlt,
+                              color: vpLockTier
+                                ? vpLockTier === 'PRO'
+                                  ? '#F59E0B'
+                                  : '#38BDF8'
+                                : isOn
+                                  ? P.green
+                                  : P.muted,
                             }}
                           >
-                            {vp.toggleKey ? (isOn ? 'ON ✓' : 'OFF') : 'Draw'}
+                            {vpLockTier ? (
+                              <>
+                                <Lock size={9} strokeWidth={2.5} />
+                                {vpLockTier}
+                              </>
+                            ) : vp.toggleKey ? (
+                              isOn ? 'ON ✓' : 'OFF'
+                            ) : (
+                              'Draw'
+                            )}
                           </span>
                         </button>
                       );
@@ -973,6 +1033,9 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                       .filter((t) => indicatorCatFilter === 'ALL' || t.category === indicatorCatFilter)
                       .map((tpl) => {
                         const existing = indicators.find((i) => i.typeId === tpl.typeId);
+                        const tplLocked =
+                          tpl.typeId === 'atr' &&
+                          !sharedLicenseManager.checkFeatureAccess('atrIndicator').allowed;
                         return (
                           <button
                             key={tpl.typeId}
@@ -1007,15 +1070,31 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                             </span>
                             <span
                               style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 3,
                                 fontSize: 10,
                                 fontWeight: 700,
                                 padding: '2px 7px',
                                 borderRadius: 999,
-                                backgroundColor: existing ? 'rgba(16,185,129,0.2)' : P.surfaceAlt,
-                                color: existing ? P.green : P.muted,
+                                backgroundColor: tplLocked
+                                  ? 'rgba(245,158,11,0.18)'
+                                  : existing
+                                    ? 'rgba(16,185,129,0.2)'
+                                    : P.surfaceAlt,
+                                color: tplLocked ? '#F59E0B' : existing ? P.green : P.muted,
                               }}
                             >
-                              {existing ? 'Active ✓' : '+ Add'}
+                              {tplLocked ? (
+                                <>
+                                  <Lock size={9} strokeWidth={2.5} />
+                                  PRO
+                                </>
+                              ) : existing ? (
+                                'Active ✓'
+                              ) : (
+                                '+ Add'
+                              )}
                             </span>
                           </button>
                         );
@@ -1171,6 +1250,15 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                     >
                       {MOBILE_CHART_TYPES.map((ct) => {
                         const active = chartType === ct.id;
+                        const ctAccess = sharedLicenseManager.checkChartTypeAccess(ct.id, {
+                          instrumentId: activeSymbol.id,
+                          symbol: activeSymbol.symbol,
+                        });
+                        const ctLockTier = !ctAccess.allowed
+                          ? ctAccess.requiredTier === 'PRO'
+                            ? 'PRO'
+                            : 'LITE'
+                          : null;
                         return (
                           <button
                             key={ct.id}
@@ -1198,6 +1286,28 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                           >
                             <ChartTypeGlyph type={ct.id} size={15} color={active ? P.accentText : P.text} />
                             <span>{ct.label}</span>
+                            {ctLockTier && (
+                              <span
+                                style={{
+                                  marginLeft: 'auto',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 2,
+                                  fontSize: 9,
+                                  fontWeight: 800,
+                                  padding: '1px 5px',
+                                  borderRadius: 4,
+                                  background:
+                                    ctLockTier === 'PRO'
+                                      ? 'rgba(245,158,11,0.18)'
+                                      : 'rgba(56,189,248,0.18)',
+                                  color: ctLockTier === 'PRO' ? '#F59E0B' : '#38BDF8',
+                                }}
+                              >
+                                <Lock size={8} strokeWidth={2.5} />
+                                {ctLockTier}
+                              </span>
+                            )}
                           </button>
                         );
                       })}

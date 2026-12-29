@@ -148,15 +148,19 @@ export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet):
       const existingUnique = new Set(prev.watchlists.flatMap((w) => w.symbols));
       const limitCheck = sharedLicenseManager.checkWatchlistLimit(existingUnique.size);
       const allowedInitial: string[] = [];
+      let overflowed = false;
       for (const sym of initialSymbols) {
         if (existingUnique.has(sym) || existingUnique.size + allowedInitial.length < limitCheck.maxAllowed) {
           allowedInitial.push(sym);
+        } else {
+          overflowed = true;
         }
       }
       const id = `wl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
       return {
         watchlists: [...prev.watchlists, { id, name: clean, symbols: allowedInitial, updatedAtMs: Date.now() }],
         activeWatchlistId: id,
+        ...(overflowed ? { isLicenseModalOpen: true, licenseModalFeatureHint: 'watchlistLimit' as const } : {}),
       };
     }),
   renameUserWatchlist: (watchlistId, name) =>
@@ -379,9 +383,9 @@ export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet):
       }
       if (
         activeDrawingTool === 'frvdt' &&
-        !sharedLicenseManager.checkFeatureAccess('marketProfile').allowed
+        !sharedLicenseManager.checkFeatureAccess('deltaProfile').allowed
       ) {
-        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'marketProfile' };
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'deltaProfile' };
       }
       return { activeDrawingTool };
     }),
@@ -1147,7 +1151,7 @@ export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet):
       if (target && target.status !== 'ACTIVE') {
         const activeCount = prev.alerts.filter((a) => a.status === 'ACTIVE').length;
         if (!sharedLicenseManager.checkAlertLimit(activeCount).allowed) {
-          return { isLicenseModalOpen: true, licenseModalFeatureHint: 'cloudAlerts' };
+          return { isLicenseModalOpen: true, licenseModalFeatureHint: 'alertLimit' };
         }
       }
       const updated: PriceAlertItem[] = prev.alerts.map((a) => {

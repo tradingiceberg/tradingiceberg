@@ -994,7 +994,7 @@ export function createWebBridge(): InsiderviewBridge {
     balanceSummary: '',
     connectedAt: null,
     expiresAt: null,
-    lastError: 'Live broker order execution requires Insiderview Desktop.',
+    lastError: 'Live broker order execution requires TradingIceberg Desktop.',
     isolatedFromChartFeed: true,
   });
 
@@ -1011,7 +1011,7 @@ export function createWebBridge(): InsiderviewBridge {
         uptimeSeconds: Math.floor((Date.now() - startedAtMs) / 1000),
       }),
       getAboutInfo: async () => ({
-        appName: 'Insiderview Web',
+        appName: 'TradingIceberg Web',
         version: WEB_APP_VERSION,
         setupType: 'Cloudflare Pages Web Edition (Same Engine as Desktop)',
         commit: 'web-live',
@@ -1020,7 +1020,7 @@ export function createWebBridge(): InsiderviewBridge {
         chromium: typeof navigator !== 'undefined' ? navigator.userAgent.slice(0, 48) : 'Browser',
         node: 'Cloudflare Edge Worker',
         v8: 'Native Browser JS',
-        chartEngine: 'Insiderview Canvas 2D 60 FPS Engine',
+        chartEngine: 'TradingIceberg Canvas 2D 60 FPS Engine',
         duckdb: 'Browser IndexedDB + Cloudflare D1',
         os: typeof navigator !== 'undefined' ? navigator.platform || 'Web' : 'Web',
       }),
@@ -1097,7 +1097,7 @@ export function createWebBridge(): InsiderviewBridge {
         ok: false,
         totalFetched: 0,
         totalArchived: 0,
-        errors: ['Cloud hot-buffer local archival requires Insiderview Desktop.'],
+        errors: ['Cloud hot-buffer local archival requires TradingIceberg Desktop.'],
       }),
       clearFootprintClusters: async () => ({ deletedRows: 0 }),
       onStatusChanged: (callback) => {
@@ -1127,7 +1127,7 @@ export function createWebBridge(): InsiderviewBridge {
           connected: false,
           state: 'UNAVAILABLE',
           mode: 'CLOUDFLARE_EDGE',
-          message: 'Direct Exness broker config requires Insiderview Desktop; Web uses Cloudflare edge market feeds.',
+          message: 'Direct Exness broker config requires TradingIceberg Desktop; Web uses Cloudflare edge market feeds.',
         },
       });
       return {
@@ -1136,7 +1136,7 @@ export function createWebBridge(): InsiderviewBridge {
         testConnection: async (): Promise<ExnessConnectionTestResult> => ({
           success: false,
           state: 'UNAVAILABLE',
-          message: 'Direct Exness MT5 connection testing requires Insiderview Desktop.',
+          message: 'Direct Exness MT5 connection testing requires TradingIceberg Desktop.',
           error: 'Unsupported on Web/PWA',
         }),
         disconnect: async () => webExnessConfig(),
@@ -1157,7 +1157,7 @@ export function createWebBridge(): InsiderviewBridge {
         tokenMasked: null,
         tokenExpiresAt: null,
         redirectUri: '',
-        lastError: 'Direct FYERS broker login requires Insiderview Desktop.',
+        lastError: 'Direct FYERS broker login requires TradingIceberg Desktop.',
         cooldownRemainingSec: 0,
       });
       return {
@@ -1166,19 +1166,19 @@ export function createWebBridge(): InsiderviewBridge {
         testConnection: async (): Promise<FyersConnectionTestResult> => ({
           success: false,
           authenticated: false,
-          message: 'Direct FYERS connection testing requires Insiderview Desktop.',
+          message: 'Direct FYERS connection testing requires TradingIceberg Desktop.',
           error: 'Unsupported on Web/PWA',
         }),
         browserLogin: async (): Promise<FyersConnectionTestResult> => ({
           success: false,
           authenticated: false,
-          message: 'FYERS Browser OAuth requires Insiderview Desktop.',
+          message: 'FYERS Browser OAuth requires TradingIceberg Desktop.',
           error: 'Unsupported on Web/PWA',
         }),
         completeAuthCode: async (): Promise<FyersConnectionTestResult> => ({
           success: false,
           authenticated: false,
-          message: 'FYERS auth code exchange requires Insiderview Desktop.',
+          message: 'FYERS auth code exchange requires TradingIceberg Desktop.',
           error: 'Unsupported on Web/PWA',
         }),
         disconnect: async () => webFyersConfig(),
@@ -1224,7 +1224,7 @@ export function createWebBridge(): InsiderviewBridge {
           historicalFootprintAvailable: false,
           aggressorMethod: 'UNAVAILABLE',
           provenance: 'UNSUPPORTED_WEB_PWA',
-          limitation: 'Real-time & historical Footprint cluster storage requires Insiderview Desktop.',
+          limitation: 'Real-time & historical Footprint cluster storage requires TradingIceberg Desktop.',
           availability: {
             instrumentId: inst.id,
             timeframe: tf,
@@ -1236,7 +1236,7 @@ export function createWebBridge(): InsiderviewBridge {
             retentionDays: 0,
             retentionCutoffMs: 0,
             historicalFootprintAvailable: false,
-            historicalLimitation: 'Footprint cluster capture requires Insiderview Desktop.',
+            historicalLimitation: 'Footprint cluster capture requires TradingIceberg Desktop.',
             requestedRangeHasMissingHistory: true,
             recordedGaps: [],
           },
@@ -1256,7 +1256,7 @@ export function createWebBridge(): InsiderviewBridge {
           candle: null,
           provenance: 'UNSUPPORTED_WEB_PWA',
           historicalFootprintAvailable: false,
-          limitation: 'Footprint cluster capture requires Insiderview Desktop.',
+          limitation: 'Footprint cluster capture requires TradingIceberg Desktop.',
         };
       },
       availability: async (params): Promise<FootprintAvailability> => {
@@ -1273,7 +1273,7 @@ export function createWebBridge(): InsiderviewBridge {
           retentionDays: 0,
           retentionCutoffMs: 0,
           historicalFootprintAvailable: false,
-          historicalLimitation: 'Footprint cluster capture requires Insiderview Desktop.',
+          historicalLimitation: 'Footprint cluster capture requires TradingIceberg Desktop.',
           requestedRangeHasMissingHistory: true,
           recordedGaps: [],
         };
@@ -1390,7 +1390,7 @@ export function createWebBridge(): InsiderviewBridge {
         sizeBytes: 0,
         backupCount: 0,
         createdAtMs: Date.now(),
-        error: 'Local SQLite workspace backup files require Insiderview Desktop; Web uses Cloudflare Cloud Sync.',
+        error: 'Local SQLite workspace backup files require TradingIceberg Desktop; Web uses Cloudflare Cloud Sync.',
       }),
       compactAndArchive: async (options) => bridge.system.compactAndArchive!(options),
       archiveCloudHotBuffer: async (params) => bridge.system.archiveCloudHotBuffer!(params),
@@ -3201,13 +3201,13 @@ export function createWebBridge(): InsiderviewBridge {
       startOAuthLogin: async (broker) => ({
         ok: false,
         broker,
-        message: 'Live broker OAuth runs locally on Insiderview Desktop.',
+        message: 'Live broker OAuth runs locally on TradingIceberg Desktop.',
         summary: emptyBrokerSummary(broker),
       }),
       verifyConnection: async (broker) => ({
         ok: false,
         broker,
-        message: 'Live broker execution runs on Insiderview Desktop. Use Paper Trading on Web!',
+        message: 'Live broker execution runs on TradingIceberg Desktop. Use Paper Trading on Web!',
         summary: emptyBrokerSummary(broker),
       }),
       disconnectAccount: async (broker) => emptyBrokerSummary(broker),
@@ -3216,32 +3216,32 @@ export function createWebBridge(): InsiderviewBridge {
         broker: params.broker,
         executionMode: 'LOCAL_DESK',
         code: 'VALIDATION_ERROR',
-        message: 'Live broker order placement requires Insiderview Desktop. Paper Trading is active on Web!',
+        message: 'Live broker order placement requires TradingIceberg Desktop. Paper Trading is active on Web!',
       }),
       getOpenOrders: async (broker) => ({
         ok: false,
         broker,
         orders: [],
-        message: 'Live broker open orders require Insiderview Desktop.',
+        message: 'Live broker open orders require TradingIceberg Desktop.',
       }),
       getPositions: async (broker) => ({
         ok: false,
         broker,
         positions: [],
-        message: 'Live broker positions sync requires Insiderview Desktop.',
+        message: 'Live broker positions sync requires TradingIceberg Desktop.',
       }),
       modifyOrder: async (params) => ({
         ok: false,
         broker: params.broker,
-        message: 'Live broker order modification requires Insiderview Desktop.',
+        message: 'Live broker order modification requires TradingIceberg Desktop.',
       }),
       refreshSession: async (broker) => ({
         ok: false,
         broker,
-        message: 'Live broker session refresh requires Insiderview Desktop.',
+        message: 'Live broker session refresh requires TradingIceberg Desktop.',
         summary: emptyBrokerSummary(broker),
       }),
-      cancelOrder: async () => ({ ok: false, message: 'Live broker execution requires Insiderview Desktop.' }),
+      cancelOrder: async () => ({ ok: false, message: 'Live broker execution requires TradingIceberg Desktop.' }),
       onAuthUpdated: () => () => {},
     },
 
@@ -3260,7 +3260,7 @@ export function createWebBridge(): InsiderviewBridge {
       const checkWebRelease = async (): Promise<AppUpdaterState> => {
         const checkedAt = new Date().toISOString();
         const base = {
-          appName: 'Insiderview Web',
+          appName: 'TradingIceberg Web',
           platform: 'web',
           isPackaged: true,
           configuredFolder: null,
@@ -3299,7 +3299,7 @@ export function createWebBridge(): InsiderviewBridge {
                 status: 'update-available' as const,
                 candidate: {
                   version: latestVer,
-                  fileName: `Insiderview Web v${latestVer}`,
+                  fileName: `TradingIceberg Web v${latestVer}`,
                   filePath: 'web-reload',
                   fileSizeBytes: 0,
                   sha512Expected: null,
@@ -3307,7 +3307,7 @@ export function createWebBridge(): InsiderviewBridge {
                   releaseDate: json.publishedAt ?? null,
                   releaseNotes:
                     json.releaseNotes ||
-                    `Insiderview v${latestVer} is live across Web, Desktop, and Android. Click Install to reload Web cleanly.`,
+                    `TradingIceberg v${latestVer} is live across Web, Desktop, and Android. Click Install to reload Web cleanly.`,
                   source: 'github-release' as const,
                   isNewerThanCurrent: true,
                   releaseUrl: json.releaseUrl ?? null,
@@ -3331,7 +3331,7 @@ export function createWebBridge(): InsiderviewBridge {
       };
 
       const buildInfoState = (): AppUpdaterState => ({
-        appName: 'Insiderview Web',
+        appName: 'TradingIceberg Web',
         platform: 'web',
         isPackaged: true,
         configuredFolder: null,
@@ -3371,7 +3371,7 @@ export function createWebBridge(): InsiderviewBridge {
             if (typeof window !== 'undefined') {
               window.location.reload();
             }
-            return { started: true, fileName: 'Insiderview Web', version: WEB_APP_VERSION };
+            return { started: true, fileName: 'TradingIceberg Web', version: WEB_APP_VERSION };
           } catch {
             return { started: false, fileName: '', version: null };
           }

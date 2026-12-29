@@ -401,7 +401,7 @@ describe('Phase 3 Audit + Compare Overlay + Upgraded Alerts + Phase C Release Ga
       const exportBtn = screen.getByTestId('diag-export-report-btn');
       expect(exportBtn).toBeInTheDocument();
       fireEvent.click(exportBtn);
-      expect(screen.getByText(/Exported insiderview-diagnostics-/i)).toBeInTheDocument();
+      expect(screen.getByText(/Exported tradingiceberg-diagnostics-/i)).toBeInTheDocument();
     });
 
     it('enforces hard institutional performance latency budgets on 2,000-candle datasets', () => {

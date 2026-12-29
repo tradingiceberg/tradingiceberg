@@ -162,7 +162,7 @@ export class GlobalErrorBoundary extends React.Component<
             } as any}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', fontWeight: 600 }}>
-              <span>{isWebRecovery ? 'Insiderview Web' : 'Insiderview Desktop'}</span>
+              <span>{isWebRecovery ? 'TradingIceberg Web' : 'TradingIceberg Desktop'}</span>
               <span
                 style={{
                   fontSize: '10px',
@@ -1985,7 +1985,7 @@ const AppContent: React.FC = () => {
             )}
             {isAiAssistantOpen && (
               <PanelErrorBoundary
-                panelName="Insiderview AI"
+                panelName="TradingIceberg AI"
                 onDismiss={() => useAppStore.getState().setAiAssistantOpen(false)}
               >
                 <Suspense
@@ -2007,7 +2007,7 @@ const AppContent: React.FC = () => {
                         fontWeight: 500,
                       }}
                     >
-                      Loading Insiderview AI…
+                      Loading TradingIceberg AI…
                     </div>
                   )}
                 >
@@ -2066,7 +2066,7 @@ const AppContent: React.FC = () => {
           </PanelErrorBoundary>
         )}
         {isAboutModalOpen && (
-          <PanelErrorBoundary panelName="About Insiderview" variant="modal" onDismiss={() => useAppStore.getState().setAboutModalOpen(false)}>
+          <PanelErrorBoundary panelName="About TradingIceberg" variant="modal" onDismiss={() => useAppStore.getState().setAboutModalOpen(false)}>
             <Suspense fallback={null}>
               <AboutModal />
             </Suspense>
@@ -2182,7 +2182,7 @@ const AppContent: React.FC = () => {
               <div style={{ fontSize: 11.5, color: '#CBD5E1', lineHeight: 1.45 }}>
                 {updaterState.githubRepo
                   ? `Released on GitHub (${updaterState.githubRepo}). Ready to download & install.`
-                  : 'New Insiderview Desktop build detected.'}
+                  : 'New TradingIceberg Desktop build detected.'}
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, justifyContent: 'flex-end' }}>
                 <button
