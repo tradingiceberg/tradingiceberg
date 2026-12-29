@@ -1,7 +1,7 @@
 import React from 'react';
 import { CheckCircle2, CloudOff, Crown, LogOut } from 'lucide-react';
 import { sharedLicenseManager } from '../../services/licenseManager';
-import { LICENSE_TIER_CATALOG } from '../../services/licensePolicy';
+import { getLicenseTierMeta } from '../../services/licensePolicy';
 import type { MobileAppViewContext } from './mobileAppViewTypes';
 
 export function renderMobileCloudSyncBody(ctx: MobileAppViewContext): React.ReactNode {
@@ -35,7 +35,7 @@ export function renderMobileCloudSyncBody(ctx: MobileAppViewContext): React.Reac
     licenseSnapshot,
   } = ctx;
   const licenseSnap = licenseSnapshot ?? sharedLicenseManager.getSnapshot();
-  const tierMeta = LICENSE_TIER_CATALOG.find((t) => t.tier === licenseSnap.effectiveTier) ?? LICENSE_TIER_CATALOG[0];
+  const tierMeta = getLicenseTierMeta(licenseSnap.effectiveTier);
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <input

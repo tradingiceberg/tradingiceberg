@@ -25,6 +25,7 @@ import {
   LICENSE_TIER_CATALOG,
   LICENSE_TIER_RANK,
   formatLicenseKeyDraft,
+  getLicenseTierMeta,
   isValidLicenseKeyClientFormat,
   type LicenseFeatureId,
   type LicenseTier,
@@ -37,6 +38,7 @@ import {
   fetchBillingCatalog,
   fetchBillingOrders,
   formatBillingPrice,
+  formatMonthlyEquivalentPrice,
   loadPendingCheckout,
   openHostedCheckoutUrl,
   pickRecentPendingOrderFromHistory,
@@ -51,6 +53,7 @@ import {
 } from '../services/billingClient';
 import { registerMobileAppStateChange } from './mobileNativeBridge';
 import type { LegalDocTab } from '../services/legalCompliance';
+import { PricingComparisonTable } from '../components/settings/PricingComparisonTable';
 
 export interface MobileLicenseModalProps {
   open: boolean;
@@ -249,10 +252,9 @@ export const MobileLicenseModal: React.FC<MobileLicenseModalProps> = ({
 
   if (!open) return null;
 
-  const activeTierMeta =
-    LICENSE_TIER_CATALOG.find((t) => t.tier === snapshot.effectiveTier) ??
-    LICENSE_TIER_CATALOG[0];
+  const activeTierMeta = getLicenseTierMeta(snapshot.effectiveTier);
   const hintedFeatureMeta = featureHint ? LICENSE_FEATURE_CATALOG[featureHint] : null;
+  const cloudEmail = sharedCloudSyncClient.getState().user?.email || null;
 
   const bg = isLightTheme ? '#FFFFFF' : '#111622';
   const cardBg = isLightTheme ? '#F8FAFC' : '#181F2E';
@@ -271,7 +273,7 @@ export const MobileLicenseModal: React.FC<MobileLicenseModalProps> = ({
     e.preventDefault();
     const cleaned = keyInput.trim().toUpperCase();
     if (!isValidLicenseKeyClientFormat(cleaned)) {
-      setFeedback({ ok: false, kind: 'error', text: 'Enter valid key format: INSV-PRO-XXXX-XXXX-XXXX' });
+      setFeedback({ ok: false, kind: 'error', text: 'Enter valid key format: INSV-LITE-XXXX-XXXX-XXXX or INSV-PRO-XXXX-XXXX-XXXX' });
       return;
     }
     setBusyAction('redeem');
@@ -675,6 +677,30 @@ export const MobileLicenseModal: React.FC<MobileLicenseModalProps> = ({
             </div>
           )}
 
+          {/* Email-Bound & Free Real-Time Data Banner */}
+          <div
+            data-testid="mobile-license-byo-free-banner"
+            style={{
+              padding: '10px 12px',
+              borderRadius: 10,
+              border: '1px solid rgba(16, 185, 129, 0.4)',
+              background: isLightTheme ? 'rgba(16, 185, 129, 0.08)' : 'rgba(16, 185, 129, 0.12)',
+              fontSize: 11.5,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
+            }}
+          >
+            <div style={{ fontWeight: 800, color: isLightTheme ? '#047857' : '#34D399' }}>
+              Real-Time Data → Connect Broker → FREE on all plans
+            </div>
+            <div style={{ fontSize: 11, color: muted }}>
+              {cloudEmail
+                ? `Email-bound account: ${cloudEmail} · Syncs across Desktop, Web & Mobile`
+                : 'Sign in with your email to sync your Free / Lite / Pro plan across Desktop, Web & Mobile.'}
+            </div>
+          </div>
+
           {/* Plan Summary */}
           <div style={{ padding: 14, borderRadius: 12, background: cardBg, border: `1px solid ${border}` }}>
             <div style={{ fontSize: 11, color: muted, textTransform: 'uppercase', fontWeight: 700 }}>
@@ -685,12 +711,12 @@ export const MobileLicenseModal: React.FC<MobileLicenseModalProps> = ({
             </div>
             <div style={{ fontSize: 12, color: muted, marginTop: 4 }}>
               {snapshot.effectiveTier === 'LIFETIME'
-                ? 'Perpetual Institutional entitlement · Never expires'
+                ? 'Perpetual entitlement · Never expires'
                 : snapshot.expiresAtMs
                   ? `${snapshot.daysRemaining ?? 0} days remaining`
-                  : 'Starter Free Forever'}
+                  : 'Free Forever'}
               {' · '}
-              {snapshot.activeDevicesCount}/{snapshot.maxDevices} active seats
+              {snapshot.activeDevicesCount}/{snapshot.maxDevices} devices · {snapshot.limits.maxMultiChartPanes} charts/tab · {snapshot.limits.maxActiveIndicators} ind
             </div>
           </div>
 
@@ -717,7 +743,7 @@ export const MobileLicenseModal: React.FC<MobileLicenseModalProps> = ({
               data-testid="mobile-license-key-input"
               value={keyInput}
               onChange={(e) => setKeyInput(formatLicenseKeyDraft(e.target.value))}
-              placeholder="INSV-PRO-XXXX-XXXX-XXXX"
+              placeholder="INSV-LITE / INSV-PRO-XXXX-XXXX-XXXX"
               spellCheck={false}
               autoComplete="off"
               autoCapitalize="characters"
@@ -869,7 +895,7 @@ export const MobileLicenseModal: React.FC<MobileLicenseModalProps> = ({
                     cursor: 'pointer',
                   }}
                 >
-                  Yearly -22%
+                  Yearly · Save 13%
                 </button>
               </div>
               <div role="group" aria-label="Payment gateway" style={{ display: 'inline-flex', gap: 4 }}>
@@ -1047,12 +1073,9 @@ export const MobileLicenseModal: React.FC<MobileLicenseModalProps> = ({
                 ? billingCatalog.plans.find((p) => p.code === skuCode) ?? null
                 : null;
               const currency: 'INR' | 'USD' = billingProvider === 'razorpay' ? 'INR' : 'USD';
-              const priceLabel = sku
-                ? formatBillingPrice(
-                    currency === 'INR' ? sku.amountInrPaise : sku.amountUsdCents,
-                    currency,
-                  )
-                : 'Free';
+              const priceParts = sku
+                ? formatMonthlyEquivalentPrice(sku, currency)
+                : { primary: currency === 'INR' ? '₹0' : '$0', billedNote: 'Free forever' };
               const isHigherActive =
                 snapshot.status === 'ACTIVE' &&
                 LICENSE_TIER_RANK[snapshot.effectiveTier] > LICENSE_TIER_RANK[t.tier];
@@ -1064,16 +1087,35 @@ export const MobileLicenseModal: React.FC<MobileLicenseModalProps> = ({
               return (
                 <div
                   key={t.tier}
+                  data-testid={`mobile-license-card-${t.tier}`}
                   style={{
                     padding: 12,
                     borderRadius: 10,
                     background: cardBg,
-                    border: isCurrent ? `1.5px solid ${t.accentColor}` : `1px solid ${border}`,
+                    border: isCurrent
+                      ? `2px solid ${t.accentColor}`
+                      : t.popular
+                        ? `1.5px solid ${t.accentColor}88`
+                        : `1px solid ${border}`,
                   }}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                      <span style={{ fontSize: 13, fontWeight: 700, color: t.accentColor }}>{t.label}</span>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: 14, fontWeight: 800, color: t.accentColor }}>{t.label}</span>
+                      {t.popular && !isCurrent && (
+                        <span
+                          style={{
+                            fontSize: 9,
+                            fontWeight: 800,
+                            padding: '2px 6px',
+                            borderRadius: 999,
+                            background: 'rgba(168, 85, 247, 0.2)',
+                            color: isLightTheme ? '#7E22CE' : '#D8B4FE',
+                          }}
+                        >
+                          POPULAR
+                        </span>
+                      )}
                       {sku?.badge && !isCurrent && (
                         <span
                           style={{
@@ -1089,15 +1131,20 @@ export const MobileLicenseModal: React.FC<MobileLicenseModalProps> = ({
                         </span>
                       )}
                     </span>
-                    <span data-testid={`mobile-license-price-${t.tier}`} style={{ fontSize: 13, fontWeight: 800 }}>
-                      {priceLabel}
-                      {t.tier === 'LIFETIME' ? '' : isPaidTier ? (billingCycle === 'yearly' ? '/yr' : '/mo') : ''}
-                    </span>
+                    <div style={{ textAlign: 'right' }}>
+                      <div data-testid={`mobile-license-price-${t.tier}`} style={{ fontSize: 15, fontWeight: 800 }}>
+                        {priceParts.primary}
+                        {isPaidTier ? '/mo' : ''}
+                      </div>
+                      {priceParts.billedNote && (
+                        <div style={{ fontSize: 9.5, color: muted }}>{priceParts.billedNote}</div>
+                      )}
+                    </div>
                   </div>
                   <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 3 }}>
                     {t.highlights.map((hl) => (
-                      <div key={hl} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5 }}>
-                        <Check size={12} color={t.accentColor} />
+                      <div key={hl} style={{ display: 'flex', alignItems: 'flex-start', gap: 6, fontSize: 11.5 }}>
+                        <Check size={12} color={t.accentColor} style={{ marginTop: 2, flexShrink: 0 }} />
                         <span>{hl}</span>
                       </div>
                     ))}
@@ -1142,13 +1189,21 @@ export const MobileLicenseModal: React.FC<MobileLicenseModalProps> = ({
                               : gatewayUnavailable
                                 ? 'Gateway Unavailable'
                                 : isCurrent
-                                  ? `Extend via ${billingProvider === 'razorpay' ? 'Razorpay' : 'Stripe'}`
-                                  : `Upgrade via ${billingProvider === 'razorpay' ? 'Razorpay (UPI/Card)' : 'Stripe'}`}
+                                  ? `Renew ${t.label} · ${billingProvider === 'razorpay' ? 'Razorpay' : 'Stripe'}`
+                                  : `Get ${t.label} · ${billingProvider === 'razorpay' ? 'Razorpay (UPI/Card)' : 'Stripe'}`}
                     </button>
                   )}
                 </div>
               );
             })}
+
+            {/* Expandable Compare All Features Table (Free vs Lite vs Pro) */}
+            <PricingComparisonTable
+              activeTier={snapshot.effectiveTier}
+              isLight={isLightTheme}
+              compact
+              defaultExpanded={false}
+            />
 
             {billingOrders.length > 0 && (
               <div

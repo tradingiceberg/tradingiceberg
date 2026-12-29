@@ -15,6 +15,7 @@
 
 import { useSyncExternalStore } from 'react';
 import { DEFAULT_CLOUD_SYNC_URL, sharedCloudSyncClient } from './cloudSyncClient';
+import { classifyMarketFeedFamily } from './byoFeedPolicy';
 import { isSimulationModeActive } from './simulationFeedEngine';
 import {
   LICENSE_FEATURE_CATALOG,
@@ -147,7 +148,7 @@ function cleanUrl(raw: string): string {
 
 function normalizeDecodedTier(raw: unknown): LicenseTier | null {
   const up = String(raw || '').trim().toUpperCase();
-  if (up === 'FREE' || up === 'PRO' || up === 'INSTITUTIONAL' || up === 'LIFETIME') {
+  if (up === 'FREE' || up === 'LITE' || up === 'PRO' || up === 'INSTITUTIONAL' || up === 'LIFETIME') {
     return up;
   }
   return null;
@@ -484,12 +485,14 @@ export class CommercialLicenseManager {
     seatLimitExceeded: boolean;
   } {
     const requestedPanes = getMultiChartPaneCountForLayout(layout);
+    const requiredTier: Exclude<LicenseTier, 'FREE'> =
+      requestedPanes > 3 ? 'PRO' : 'LITE';
     if (requestedPanes <= 1) {
       return {
         allowed: true,
         requestedPanes: 1,
         maxAllowedPanes: Math.max(1, this.snapshot.limits.maxMultiChartPanes),
-        requiredTier: 'PRO',
+        requiredTier: 'LITE',
         seatLimitExceeded: false,
       };
     }
@@ -498,15 +501,13 @@ export class CommercialLicenseManager {
         allowed: true,
         requestedPanes,
         maxAllowedPanes: 8,
-        requiredTier: requestedPanes > 4 ? 'INSTITUTIONAL' : 'PRO',
+        requiredTier,
         seatLimitExceeded: false,
       };
     }
     const maxAllowedPanes = this.snapshot.seatLimitExceeded
       ? 1
       : this.snapshot.limits.maxMultiChartPanes;
-    const requiredTier: Exclude<LicenseTier, 'FREE'> =
-      requestedPanes > 4 ? 'INSTITUTIONAL' : 'PRO';
     return {
       allowed: !this.snapshot.seatLimitExceeded && requestedPanes <= maxAllowedPanes,
       requestedPanes,
@@ -526,6 +527,91 @@ export class CommercialLicenseManager {
     return { allowed: currentCount < maxAllowed, maxAllowed };
   }
 
+  public checkIndicatorTypeAccess(
+    indicatorType: string,
+    currentCount: number,
+  ): { allowed: boolean; reason?: 'limit' | 'feature'; featureHint?: LicenseFeatureId; maxAllowed: number } {
+    const clean = String(indicatorType || '').trim().toLowerCase();
+    if (clean === 'atr') {
+      const atrAccess = this.checkFeatureAccess('atrIndicator');
+      if (!atrAccess.allowed) {
+        return {
+          allowed: false,
+          reason: 'feature',
+          featureHint: 'atrIndicator',
+          maxAllowed: this.snapshot.limits.maxActiveIndicators,
+        };
+      }
+    }
+    const limitRes = this.checkIndicatorLimit(currentCount);
+    if (!limitRes.allowed) {
+      return {
+        allowed: false,
+        reason: 'limit',
+        featureHint: 'volumeProfile',
+        maxAllowed: limitRes.maxAllowed,
+      };
+    }
+    return { allowed: true, maxAllowed: limitRes.maxAllowed };
+  }
+
+  public checkFootprintMarketAccess(ctx?: {
+    instrumentId?: string | null;
+    symbol?: string | null;
+    provider?: string | null;
+  }): FeatureAccessResult {
+    const family = classifyMarketFeedFamily(ctx?.instrumentId, ctx?.symbol, ctx?.provider);
+    // Lite includes Footprint for Indian Market (NSE/BSE/MCX); Forex & Crypto require Pro (footprintAllMarkets).
+    if (family === 'INDIAN' || (!ctx?.instrumentId && !ctx?.symbol && !ctx?.provider)) {
+      return this.checkFeatureAccess('footprint');
+    }
+    return this.checkFeatureAccess('footprintAllMarkets');
+  }
+
+  public checkChartTypeAccess(
+    chartType: string,
+    ctx?: { instrumentId?: string | null; symbol?: string | null; provider?: string | null },
+  ): { allowed: boolean; featureHint?: LicenseFeatureId } {
+    const clean = String(chartType || '').trim().toLowerCase();
+    if (clean === 'footprint') {
+      const res = this.checkFootprintMarketAccess(ctx);
+      return res.allowed ? { allowed: true } : { allowed: false, featureHint: res.feature.id };
+    }
+    if (clean === 'renko') {
+      const res = this.checkFeatureAccess('renkoChart');
+      return res.allowed ? { allowed: true } : { allowed: false, featureHint: 'renkoChart' };
+    }
+    if (clean === 'volume_candle') {
+      const res = this.checkFeatureAccess('volumeCandles');
+      return res.allowed ? { allowed: true } : { allowed: false, featureHint: 'volumeCandles' };
+    }
+    return { allowed: true };
+  }
+
+  public checkTimeframeAccess(
+    timeframe: string,
+    isCustom = false,
+  ): { allowed: boolean; featureHint?: LicenseFeatureId } {
+    const clean = String(timeframe || '').trim();
+    if (/^\d+(s|T)$/i.test(clean)) {
+      const res = this.checkFeatureAccess('secondsTickCharts');
+      return res.allowed ? { allowed: true } : { allowed: false, featureHint: 'secondsTickCharts' };
+    }
+    if (!isCustom) {
+      return { allowed: true };
+    }
+    // Custom minute intervals require Pro; custom hour/day/week/month intervals are included in Lite & Pro.
+    if (/^\d+m$/i.test(clean)) {
+      const res = this.checkFeatureAccess('customIntervalsMinute');
+      return res.allowed ? { allowed: true } : { allowed: false, featureHint: 'customIntervalsMinute' };
+    }
+    if (/^\d+(h|D|W|M)$/i.test(clean)) {
+      const res = this.checkFeatureAccess('customIntervalsHrDayMonth');
+      return res.allowed ? { allowed: true } : { allowed: false, featureHint: 'customIntervalsHrDayMonth' };
+    }
+    return { allowed: true };
+  }
+
   public checkAlertLimit(currentActiveCount: number): { allowed: boolean; maxAllowed: number } {
     if (this.getEffectiveEnforcementMode() === 'permissive' || isSimulationModeActive()) {
       return { allowed: true, maxAllowed: 100 };
@@ -534,6 +620,25 @@ export class CommercialLicenseManager {
       ? getLicenseLimitsForTier('FREE').maxActiveAlerts
       : this.snapshot.limits.maxActiveAlerts;
     return { allowed: currentActiveCount < maxAllowed, maxAllowed };
+  }
+
+  public checkWatchlistLimit(currentCount: number): { allowed: boolean; maxAllowed: number } {
+    if (this.getEffectiveEnforcementMode() === 'permissive' || isSimulationModeActive()) {
+      return { allowed: true, maxAllowed: 100 };
+    }
+    const maxAllowed = this.snapshot.seatLimitExceeded
+      ? getLicenseLimitsForTier('FREE').maxWatchlistSymbols
+      : this.snapshot.limits.maxWatchlistSymbols;
+    return { allowed: currentCount < maxAllowed, maxAllowed };
+  }
+
+  public getMaxHistoricBars(): number {
+    if (this.getEffectiveEnforcementMode() === 'permissive' || isSimulationModeActive()) {
+      return 20_000;
+    }
+    return this.snapshot.seatLimitExceeded
+      ? getLicenseLimitsForTier('FREE').maxHistoricBars
+      : this.snapshot.limits.maxHistoricBars;
   }
 
   private persistOfflineLease(userId: string, snap: LicenseSnapshot): void {

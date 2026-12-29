@@ -1,7 +1,7 @@
 /**
  * Workspace Commercial Entitlement Reconciler (`enforceLicenseEntitlementsOnWorkspace`).
  *
- * Prevents paid features previewed in Simulation Mode, hydrated from an expired Pro/Institutional
+ * Prevents paid features previewed in Simulation Mode, hydrated from an expired Lite/Pro
  * session, or synced across devices from bleeding onto live broker sessions when the user's
  * current effective license tier (or device seat lock) does not authorize them.
  */
@@ -24,22 +24,44 @@ export function enforceLicenseEntitlementsOnWorkspace(): boolean {
   const patch: Record<string, unknown> = {};
   let changed = false;
 
-  const canFootprint = sharedLicenseManager.checkFeatureAccess('footprint').allowed;
+  const activeCtx = {
+    instrumentId: st.selectedInstrumentId,
+    symbol: st.selectedSymbol,
+  };
+  const activeChartAccess = sharedLicenseManager.checkChartTypeAccess(st.activeChartType, activeCtx);
   const canVolProfile = sharedLicenseManager.checkFeatureAccess('volumeProfile').allowed;
   const canDeltaProfile = sharedLicenseManager.checkFeatureAccess('deltaProfile').allowed;
   const canMarketProfile = sharedLicenseManager.checkFeatureAccess('marketProfile').allowed;
+  const canOrderflowZones = sharedLicenseManager.checkFeatureAccess('orderflowZones').allowed;
+  const canImbalance = sharedLicenseManager.checkFeatureAccess('imbalanceLevels').allowed;
+  const canAbsorption = sharedLicenseManager.checkFeatureAccess('heavyAbsorption').allowed;
+  const canBigBubbles = sharedLicenseManager.checkFeatureAccess('bigTradeBubbles').allowed;
   const canRadar = sharedLicenseManager.checkFeatureAccess('liquidityRadar').allowed;
   const canOrderflowMarkers = sharedLicenseManager.checkFeatureAccess('orderflowMarkers').allowed;
+  const canAtr = sharedLicenseManager.checkFeatureAccess('atrIndicator').allowed;
   const canReplay = sharedLicenseManager.checkFeatureAccess('barReplay').allowed;
   const canPulse = sharedLicenseManager.checkFeatureAccess('insiderPulse').allowed;
   const canPython = sharedLicenseManager.checkFeatureAccess('pythonStudio').allowed;
   const canOptions = sharedLicenseManager.checkFeatureAccess('optionChainPro').allowed;
 
-  if (!canFootprint && st.activeChartType === 'footprint') {
+  if (!activeChartAccess.allowed) {
     patch.activeChartType = 'candlestick';
-    patch.chartTabs = st.chartTabs.map((t) =>
-      t.chartType === 'footprint' ? { ...t, chartType: 'candlestick' as const } : t,
-    );
+    patch.chartTabs = st.chartTabs.map((t) => {
+      const tabAccess = sharedLicenseManager.checkChartTypeAccess(t.chartType, {
+        instrumentId: t.instrumentId,
+        symbol: t.symbol,
+      });
+      return tabAccess.allowed ? t : { ...t, chartType: 'candlestick' as const };
+    });
+    changed = true;
+  }
+
+  const tfAccess = sharedLicenseManager.checkTimeframeAccess(
+    st.activeTimeframe,
+    st.customTimeframes.includes(st.activeTimeframe),
+  );
+  if (!tfAccess.allowed && st.activeTimeframe !== '15m') {
+    patch.activeTimeframe = '15m';
     changed = true;
   }
 
@@ -106,31 +128,43 @@ export function enforceLicenseEntitlementsOnWorkspace(): boolean {
     }
   }
 
+  if (!canBigBubbles && st.volumeBubbleSettings.enabled) {
+    patch.volumeBubbleSettings = { ...st.volumeBubbleSettings, enabled: false };
+    changed = true;
+  }
+
+  const ofm = st.orderflowMarkersSettings;
+  const nextOfm = { ...ofm };
+  let ofmChanged = false;
+  if (!canOrderflowZones && nextOfm.hvnProfileEnabled) {
+    nextOfm.hvnProfileEnabled = false;
+    ofmChanged = true;
+  }
+  if (!canImbalance && nextOfm.imbalanceLevelsEnabled) {
+    nextOfm.imbalanceLevelsEnabled = false;
+    ofmChanged = true;
+  }
+  if (!canAbsorption && nextOfm.heavyAbsorptionEnabled) {
+    nextOfm.heavyAbsorptionEnabled = false;
+    ofmChanged = true;
+  }
   if (!canOrderflowMarkers) {
-    if (st.volumeBubbleSettings.enabled) {
-      patch.volumeBubbleSettings = { ...st.volumeBubbleSettings, enabled: false };
-      changed = true;
+    if (nextOfm.divergenceMarkersEnabled) {
+      nextOfm.divergenceMarkersEnabled = false;
+      ofmChanged = true;
     }
-    const ofm = st.orderflowMarkersSettings;
-    if (
-      ofm.divergenceMarkersEnabled ||
-      ofm.hvnProfileEnabled ||
-      ofm.imbalanceLevelsEnabled ||
-      ofm.heavyAbsorptionEnabled ||
-      ofm.sweepMarkersEnabled ||
-      ofm.speedBurstEnabled
-    ) {
-      patch.orderflowMarkersSettings = {
-        ...ofm,
-        divergenceMarkersEnabled: false,
-        hvnProfileEnabled: false,
-        imbalanceLevelsEnabled: false,
-        heavyAbsorptionEnabled: false,
-        sweepMarkersEnabled: false,
-        speedBurstEnabled: false,
-      };
-      changed = true;
+    if (nextOfm.sweepMarkersEnabled) {
+      nextOfm.sweepMarkersEnabled = false;
+      ofmChanged = true;
     }
+    if (nextOfm.speedBurstEnabled) {
+      nextOfm.speedBurstEnabled = false;
+      ofmChanged = true;
+    }
+  }
+  if (ofmChanged) {
+    patch.orderflowMarkersSettings = nextOfm;
+    changed = true;
   }
 
   if (!canPython && st.isPythonStudioOpen) {
@@ -158,9 +192,9 @@ export function enforceLicenseEntitlementsOnWorkspace(): boolean {
 
   if (PROFILE_DRAWING_TOOLS.has(st.activeDrawingTool)) {
     const toolAllowed =
-      (st.activeDrawingTool === 'frvp' || st.activeDrawingTool === 'avp')
+      st.activeDrawingTool === 'frvp' || st.activeDrawingTool === 'avp'
         ? canVolProfile
-        : (st.activeDrawingTool === 'frdp' || st.activeDrawingTool === 'adp')
+        : st.activeDrawingTool === 'frdp' || st.activeDrawingTool === 'adp'
           ? canDeltaProfile
           : canMarketProfile;
     if (!toolAllowed) {
@@ -170,8 +204,11 @@ export function enforceLicenseEntitlementsOnWorkspace(): boolean {
   }
 
   const indLimit = sharedLicenseManager.checkIndicatorLimit(0).maxAllowed;
-  if (st.indicators.length > indLimit) {
-    patch.indicators = st.indicators.slice(0, indLimit);
+  const filteredIndicators = canAtr
+    ? st.indicators
+    : st.indicators.filter((ind) => ind.typeId !== 'atr');
+  if (filteredIndicators.length !== st.indicators.length || filteredIndicators.length > indLimit) {
+    patch.indicators = filteredIndicators.slice(0, indLimit);
     changed = true;
   }
 

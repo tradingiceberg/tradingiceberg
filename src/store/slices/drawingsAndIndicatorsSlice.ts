@@ -896,10 +896,16 @@ export const createDrawingsAndIndicatorsSlice = (set: StoreSet): DrawingsAndIndi
     }),
   addIndicator: (typeId) =>
     set((prev) => {
-      const indLimit = sharedLicenseManager.checkIndicatorLimit(prev.indicators.length);
-      if (!indLimit.allowed) {
-        if (prev.indicators.length < 20) {
-          return { isLicenseModalOpen: true, licenseModalFeatureHint: 'volumeProfile' };
+      const indAccess = sharedLicenseManager.checkIndicatorTypeAccess(
+        typeId,
+        prev.indicators.length,
+      );
+      if (!indAccess.allowed) {
+        if (indAccess.reason === 'feature' || prev.indicators.length < 20) {
+          return {
+            isLicenseModalOpen: true,
+            licenseModalFeatureHint: indAccess.featureHint ?? 'volumeProfile',
+          };
         }
         return prev;
       }

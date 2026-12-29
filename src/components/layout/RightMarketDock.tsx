@@ -50,7 +50,7 @@ import {
   useByoAuthVersion,
 } from '../../services/byoFeedPolicy';
 import { sharedLicenseManager, useLicenseSnapshot } from '../../services/licenseManager';
-import { LICENSE_TIER_CATALOG } from '../../services/licensePolicy';
+import { getLicenseTierMeta } from '../../services/licensePolicy';
 import {
   SIMULATION_PRACTICE_INSTRUMENTS,
   isSimulationModeActive,
@@ -2188,8 +2188,8 @@ export const RightMarketDock: React.FC = () => {
           <span>Commercial Plan</span>
           <strong data-testid="profile-commercial-plan-badge">
             {(() => {
-              const meta = LICENSE_TIER_CATALOG.find((t) => t.tier === licenseSnapshot.effectiveTier);
-              return `${meta?.shortLabel ?? licenseSnapshot.effectiveTier} (${licenseSnapshot.activeDevicesCount}/${licenseSnapshot.maxDevices} seats)`;
+              const meta = getLicenseTierMeta(licenseSnapshot.effectiveTier);
+              return `${meta.shortLabel} (${licenseSnapshot.activeDevicesCount}/${licenseSnapshot.maxDevices} seats)`;
             })()}
           </strong>
         </div>
@@ -2594,8 +2594,8 @@ export const RightMarketDock: React.FC = () => {
                               data-testid="layer-toggle-volume-bubbles"
                               style={{ flex: 1 }}
                               onClick={() => {
-                                if (!volumeBubbleSettings.enabled && !sharedLicenseManager.checkFeatureAccess('orderflowMarkers').allowed) {
-                                  useAppStore.getState().openLicenseModal('orderflowMarkers');
+                                if (!volumeBubbleSettings.enabled && !sharedLicenseManager.checkFeatureAccess('bigTradeBubbles').allowed) {
+                                  useAppStore.getState().openLicenseModal('bigTradeBubbles');
                                   return;
                                 }
                                 toggleVolumeBubbles();

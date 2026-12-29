@@ -54,7 +54,7 @@ import {
 } from '../services/trading/MobilePaperBrokerEngine';
 import { APP_VERSION } from '../utils/appVersion';
 import { useLicenseSnapshot } from '../services/licenseManager';
-import { LICENSE_TIER_CATALOG } from '../services/licensePolicy';
+import { getLicenseTierMeta } from '../services/licensePolicy';
 import type { MobileUpdateCheckResult } from './mobileAppUpdater';
 import type { MobileSymbolEntry, WatchlistQuoteItem } from './mobileMarketFeed';
 import {
@@ -2593,8 +2593,7 @@ export const MobileMenuScreen: React.FC<{
   onOpenLegal,
 }) => {
   const licenseSnap = useLicenseSnapshot();
-  const licenseTierMeta =
-    LICENSE_TIER_CATALOG.find((t) => t.tier === licenseSnap.effectiveTier) ?? LICENSE_TIER_CATALOG[0];
+  const licenseTierMeta = getLicenseTierMeta(licenseSnap.effectiveTier);
   const workerUrl = (cloudState.serverUrl || DEFAULT_CLOUD_SYNC_URL).trim();
   const [brokerConnections, setBrokerConnections] = useState<UserBrokerConnectionItem[]>([]);
   const [cloudPushStatus, setCloudPushStatus] = useState<CloudPushStatusResult | null>(null);

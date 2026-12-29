@@ -413,7 +413,7 @@ describe('Step 1 + Deep Audit: Commercial Billing & Webhooks (Razorpay INR + Str
       if (String(url).includes('/v1/payment_links')) {
         rzpCreateCalls += 1;
         const body = JSON.parse(String(init?.body || '{}'));
-        expect(body.amount).toBe(149_900);
+        expect(body.amount).toBe(89_900); // ₹899/month for PRO_MONTHLY
         expect(body.currency).toBe('INR');
         expect(body.expire_by).toBeGreaterThan(Math.floor(nowMs / 1000));
         return new Response(
@@ -483,8 +483,8 @@ describe('Step 1 + Deep Audit: Commercial Billing & Webhooks (Razorpay INR + Str
     const paidBody = JSON.stringify({
       event: 'payment_link.paid',
       payload: {
-        payment_link: { entity: { id: 'plink_test_001', reference_id: orderId, status: 'paid', amount_paid: 149_900, currency: 'INR' } },
-        payment: { entity: { id: 'pay_rzp_live_1', status: 'captured', amount: 149_900, currency: 'INR' } },
+        payment_link: { entity: { id: 'plink_test_001', reference_id: orderId, status: 'paid', amount_paid: 89_900, currency: 'INR' } },
+        payment: { entity: { id: 'pay_rzp_live_1', status: 'captured', amount: 89_900, currency: 'INR' } },
       },
     });
     const paidSig = await signHmacSha256Hex(paidBody, env.RAZORPAY_WEBHOOK_SECRET!);
@@ -508,12 +508,12 @@ describe('Step 1 + Deep Audit: Commercial Billing & Webhooks (Razorpay INR + Str
     expect(retryRes.status).toBe(200);
     expect(retryRes.body.activated).toBe(true);
 
-    // 4. Cumulative partial refunds (₹750 + ₹749 = ₹1,499) revoke entitlement & active device leases + return downgradedUserId
+    // 4. Cumulative partial refunds (₹450 + ₹449 = ₹899) revoke entitlement & active device leases + return downgradedUserId
     const partial1 = JSON.stringify({
       event: 'refund.processed',
       payload: {
-        payment: { entity: { id: 'pay_rzp_live_1', amount_refunded: 75_000, refund_status: 'partial' } },
-        refund: { entity: { id: 'rfnd_part_1', payment_id: 'pay_rzp_live_1', amount: 75_000, status: 'processed' } },
+        payment: { entity: { id: 'pay_rzp_live_1', amount_refunded: 45_000, refund_status: 'partial' } },
+        refund: { entity: { id: 'rfnd_part_1', payment_id: 'pay_rzp_live_1', amount: 45_000, status: 'processed' } },
       },
     });
     const partial1Res = await handleRazorpayWebhook(env, {
@@ -528,8 +528,8 @@ describe('Step 1 + Deep Audit: Commercial Billing & Webhooks (Razorpay INR + Str
     const partial2 = JSON.stringify({
       event: 'refund.processed',
       payload: {
-        payment: { entity: { id: 'pay_rzp_live_1', amount_refunded: 149_900, refund_status: 'full' } },
-        refund: { entity: { id: 'rfnd_part_2', payment_id: 'pay_rzp_live_1', amount: 74_900, status: 'processed' } },
+        payment: { entity: { id: 'pay_rzp_live_1', amount_refunded: 89_900, refund_status: 'full' } },
+        refund: { entity: { id: 'rfnd_part_2', payment_id: 'pay_rzp_live_1', amount: 44_900, status: 'processed' } },
       },
     });
     const partial2Res = await handleRazorpayWebhook(env, {
@@ -607,8 +607,8 @@ describe('Step 1 + Deep Audit: Commercial Billing & Webhooks (Razorpay INR + Str
       return handleStripeWebhook(env, { rawBody: body, signatureHeader: `t=${ts},v1=${sig}`, nowMs: nowMs + tsOffsetMs }, mockFetch);
     };
 
-    expect((await paySession('evt_s1', 'cs_test_1', ord1, 17_900, 'pi_ord_1', 2000)).status).toBe(200);
-    expect((await paySession('evt_s2', 'cs_test_2', ord2, 1_900, 'pi_ord_2', 3000)).status).toBe(200);
+    expect((await paySession('evt_s1', 'cs_test_1', ord1, 12_000, 'pi_ord_1', 2000)).status).toBe(200);
+    expect((await paySession('evt_s2', 'cs_test_2', ord2, 1_100, 'pi_ord_2', 3000)).status).toBe(200);
 
     const licStacked = await getUserLicenseStatus(env, { userId: 'u-stack', email: 'stack@example.test', isAdmin: false, nowMs: nowMs + 4000 });
     expect(licStacked.expiresAtMs).toBe(nowMs + 2000 + 395 * 86_400_000);
@@ -768,11 +768,25 @@ describe('Step 1 + Deep Audit: Commercial Billing & Webhooks (Razorpay INR + Str
     });
 
     fireEvent.click(screen.getByTestId('billing-provider-razorpay'));
-    fireEvent.click(screen.getByTestId('billing-cycle-yearly'));
-    expect(screen.getByTestId('license-price-PRO')).toHaveTextContent('₹13,999');
+    // Monthly INR exact prices: Lite ₹399/mo, Pro ₹899/mo
+    expect(screen.getByTestId('license-price-LITE')).toHaveTextContent('₹399');
+    expect(screen.getByTestId('license-price-PRO')).toHaveTextContent('₹899');
 
+    // Yearly INR exact monthly-equivalent & annual billing notes: Lite ₹349/mo (₹4,188/yr), Pro ₹849/mo (₹10,188/yr)
+    fireEvent.click(screen.getByTestId('billing-cycle-yearly'));
+    expect(screen.getByTestId('license-price-LITE')).toHaveTextContent('₹349');
+    expect(screen.getByTestId('license-billed-note-LITE')).toHaveTextContent('₹4,188');
+    expect(screen.getByTestId('license-price-PRO')).toHaveTextContent('₹849');
+    expect(screen.getByTestId('license-billed-note-PRO')).toHaveTextContent('₹10,188');
+
+    // Stripe USD yearly equivalent: Lite $4.50/mo ($54/yr), Pro $10/mo ($120/yr)
     fireEvent.click(screen.getByTestId('billing-provider-stripe'));
-    expect(screen.getByTestId('license-price-PRO')).toHaveTextContent('$179');
+    expect(screen.getByTestId('license-price-LITE')).toHaveTextContent('$4.50');
+    expect(screen.getByTestId('license-price-PRO')).toHaveTextContent('$10');
+
+    // Verify TradingView comparison matrix renders Indian vs All-Market Footprint
+    expect(screen.getByTestId('comparison-row-volume-footprint')).toHaveTextContent(/Indian Market/i);
+    expect(screen.getByTestId('comparison-row-volume-footprint')).toHaveTextContent(/All Markets/i);
 
     fireEvent.click(screen.getByTestId('license-upgrade-btn-PRO'));
     await waitFor(() => {
@@ -785,17 +799,90 @@ describe('Step 1 + Deep Audit: Commercial Billing & Webhooks (Razorpay INR + Str
 
     unmount();
 
-    // 3. MobileLicenseModal rehydrates persisted pending checkout & renders parity controls
+    // 3. MobileLicenseModal rehydrates persisted pending checkout, shows Free/Lite/Pro cards & expandable comparison matrix
     const onClose = vi.fn();
     render(<MobileLicenseModal open onClose={onClose} isLightTheme={false} />);
     await waitFor(() => {
       expect(screen.getByTestId('mobile-billing-pending-banner')).toBeInTheDocument();
+      expect(screen.getByTestId('mobile-license-card-LITE')).toBeInTheDocument();
+      expect(screen.getByTestId('mobile-license-card-PRO')).toBeInTheDocument();
+      expect(screen.getByTestId('mobile-pricing-comparison-toggle')).toBeInTheDocument();
       expect(screen.getByTestId('mobile-billing-reopen-btn')).toHaveAttribute(
         'href',
         'https://checkout.stripe.com/c/pay/cs_ui_123',
       );
     });
+    fireEvent.click(screen.getByTestId('mobile-pricing-comparison-toggle'));
+    expect(screen.getByTestId('comparison-row-volume-footprint')).toBeInTheDocument();
     const orders = await listUserBillingOrders(makeBillingEnv(createBillingMockDb().db), 'u-none');
     expect(orders.orders).toEqual([]);
+  });
+
+  it('Activates LITE_MONTHLY (₹399) and LITE_YEARLY (₹4,188) cleanly via Razorpay checkout & webhook', async () => {
+    const { db } = createBillingMockDb();
+    const env = makeBillingEnv(db);
+    const nowMs = 1_800_000_000_000;
+
+    const mockFetch = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body || '{}'));
+      expect(body.amount).toBe(418_800); // ₹349/mo * 12 = ₹4,188/yr
+      expect(body.currency).toBe('INR');
+      return new Response(
+        JSON.stringify({ id: 'plink_lite_yr_1', short_url: 'https://rzp.io/i/liteyr1' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as unknown as typeof fetch;
+
+    const checkout = await createBillingCheckout(
+      env,
+      {
+        userId: 'u-lite-1',
+        email: 'lite.trader@example.test',
+        isAdmin: false,
+        provider: 'razorpay',
+        planCode: 'LITE_YEARLY',
+        workerOrigin: 'https://sync.insiderview.in',
+        nowMs,
+      },
+      mockFetch,
+    );
+    expect(checkout.status).toBe(200);
+    const orderId = String(checkout.body.orderId);
+
+    const paidBody = JSON.stringify({
+      event: 'payment_link.paid',
+      payload: {
+        payment_link: { entity: { id: 'plink_lite_yr_1', reference_id: orderId, status: 'paid', amount_paid: 418_800, currency: 'INR' } },
+        payment: { entity: { id: 'pay_lite_yr_1', status: 'captured', amount: 418_800, currency: 'INR' } },
+      },
+    });
+    const res = await handleRazorpayWebhook(env, {
+      rawBody: paidBody,
+      signatureHeader: await signHmacSha256Hex(paidBody, env.RAZORPAY_WEBHOOK_SECRET!),
+      eventIdHeader: 'evt_lite_yr_1',
+      nowMs: nowMs + 5000,
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.activated).toBe(true);
+
+    const lic = await getUserLicenseStatus(env, {
+      userId: 'u-lite-1',
+      email: 'lite.trader@example.test',
+      isAdmin: false,
+      nowMs: nowMs + 6000,
+    });
+    expect(lic.effectiveTier).toBe('LITE');
+    expect(lic.maxDevices).toBe(2);
+    expect(lic.limits.maxMultiChartPanes).toBe(3);
+    expect(lic.limits.maxActiveIndicators).toBe(5);
+    expect(lic.limits.maxActiveAlerts).toBe(20);
+    expect(lic.limits.maxWatchlistSymbols).toBe(25);
+    expect(lic.limits.maxHistoricBars).toBe(10_000);
+    expect(lic.limits.monthlyAiScans).toBe(100);
+    expect(lic.features.footprint).toBe(true);
+    expect(lic.features.footprintAllMarkets).toBe(false);
+    expect(lic.features.marketProfile).toBe(true);
+    expect(lic.features.orderflowZones).toBe(true);
+    expect(lic.features.liquidityRadar).toBe(false);
   });
 });

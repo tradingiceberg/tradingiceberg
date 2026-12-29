@@ -30,6 +30,7 @@ import {
   fetchBillingCatalog,
   fetchBillingOrders,
   formatBillingPrice,
+  formatMonthlyEquivalentPrice,
   loadPendingCheckout,
   openHostedCheckoutUrl,
   pickRecentPendingOrderFromHistory,
@@ -53,9 +54,11 @@ import {
   LICENSE_TIER_CATALOG,
   LICENSE_TIER_RANK,
   formatLicenseKeyDraft,
+  getLicenseTierMeta,
   isValidLicenseKeyClientFormat,
   type LicenseTier,
 } from '../../services/licensePolicy';
+import { PricingComparisonTable } from './PricingComparisonTable';
 import { enterSimulationMode } from '../../services/simulationModeController';
 import { useAppStore } from '../../store/useAppStore';
 
@@ -323,11 +326,10 @@ export const LicenseManagerModal: React.FC = () => {
   }, [isOpen, closeLicenseModal]);
 
   const activeTierMeta = useMemo(
-    () =>
-      LICENSE_TIER_CATALOG.find((t) => t.tier === snapshot.effectiveTier) ??
-      LICENSE_TIER_CATALOG[0],
+    () => getLicenseTierMeta(snapshot.effectiveTier),
     [snapshot.effectiveTier],
   );
+  const cloudEmail = sharedCloudSyncClient.getState().user?.email || currentUser?.email || null;
 
   const hintedFeatureMeta = featureHint ? LICENSE_FEATURE_CATALOG[featureHint] : null;
 
@@ -443,7 +445,7 @@ export const LicenseManagerModal: React.FC = () => {
     if (!isValidLicenseKeyClientFormat(cleaned)) {
       setFeedback({
         ok: false,
-        text: 'Enter a valid license key in format INSV-PRO-XXXX-XXXX-XXXX (or INST / LIFE).',
+        text: 'Enter a valid license key in format INSV-LITE-XXXX-XXXX-XXXX or INSV-PRO-XXXX-XXXX-XXXX.',
       });
       return;
     }
@@ -690,7 +692,9 @@ export const LicenseManagerModal: React.FC = () => {
                 )}
               </div>
               <div style={{ fontSize: 11, color: textSecondary }}>
-                {currentUser?.email || 'Sign in to sync your commercial entitlements across Desktop, Web & Mobile'}
+                {cloudEmail
+                  ? `Email-bound plan for ${cloudEmail} · Auto-syncs across Desktop, Web & Android Mobile`
+                  : 'Sign in with your email to sync your Free / Lite / Pro plan across Desktop, Web & Mobile'}
               </div>
             </div>
           </div>
@@ -970,6 +974,45 @@ export const LicenseManagerModal: React.FC = () => {
                   </span>
                 </div>
               )}
+              {/* Email-Bound Sync + Free BYO Real-Time Data Callout */}
+              <div
+                data-testid="license-byo-free-data-banner"
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 9,
+                  border: '1px solid rgba(16, 185, 129, 0.38)',
+                  background: isLight ? 'rgba(16, 185, 129, 0.07)' : 'rgba(16, 185, 129, 0.1)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  flexWrap: 'wrap',
+                  fontSize: 11.5,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span
+                    style={{
+                      fontSize: 10,
+                      fontWeight: 800,
+                      padding: '2px 7px',
+                      borderRadius: 999,
+                      background: '#059669',
+                      color: '#FFFFFF',
+                      letterSpacing: '0.04em',
+                    }}
+                  >
+                    REAL-TIME DATA · FREE
+                  </span>
+                  <span style={{ color: textPrimary, fontWeight: 600 }}>
+                    Connect your own broker for FREE real-time market data on every plan (Free, Lite &amp; Pro).
+                  </span>
+                </div>
+                <span style={{ fontSize: 11, color: textSecondary }}>
+                  {cloudEmail ? `Linked Email: ${cloudEmail}` : '1 Email = Desktop + Web + Mobile'}
+                </span>
+              </div>
+
               {/* Active Entitlement Summary + Key Redemption Card */}
               <div
                 style={{
@@ -1030,15 +1073,15 @@ export const LicenseManagerModal: React.FC = () => {
                       </div>
                     </div>
                     <div>
-                      <div style={{ color: textSecondary, fontSize: 10.5 }}>Multi-Chart Limit</div>
+                      <div style={{ color: textSecondary, fontSize: 10.5 }}>Charts &amp; Indicators</div>
                       <div style={{ fontWeight: 600 }}>
-                        Up to {snapshot.limits.maxMultiChartPanes} pane{snapshot.limits.maxMultiChartPanes > 1 ? 's' : ''}
+                        {snapshot.limits.maxMultiChartPanes} chart{snapshot.limits.maxMultiChartPanes > 1 ? 's' : ''}/tab · {snapshot.limits.maxActiveIndicators} ind
                       </div>
                     </div>
                     <div>
-                      <div style={{ color: textSecondary, fontSize: 10.5 }}>Offline Grace</div>
+                      <div style={{ color: textSecondary, fontSize: 10.5 }}>Alerts, Watchlist &amp; AI</div>
                       <div style={{ fontWeight: 600 }}>
-                        {snapshot.signedLease ? '72h Signed Lease Ready' : 'Online Verify'}
+                        {snapshot.limits.maxActiveAlerts} alerts · {snapshot.limits.maxWatchlistSymbols} WL · {snapshot.limits.monthlyAiScans} AI
                       </div>
                     </div>
                   </div>
@@ -1072,7 +1115,7 @@ export const LicenseManagerModal: React.FC = () => {
                       data-testid="license-key-input"
                       value={keyInput}
                       onChange={(e) => setKeyInput(formatLicenseKeyDraft(e.target.value))}
-                      placeholder="INSV-PRO-XXXX-XXXX-XXXX"
+                      placeholder="INSV-LITE / INSV-PRO-XXXX-XXXX-XXXX"
                       spellCheck={false}
                       autoComplete="off"
                       style={{
@@ -1188,7 +1231,7 @@ export const LicenseManagerModal: React.FC = () => {
                               cursor: anyCheckoutBusy ? 'not-allowed' : 'pointer',
                             }}
                           >
-                            Yearly · Save 22%
+                            Yearly · Save up to 13%
                           </button>
                         </div>
                       </div>
@@ -1388,12 +1431,13 @@ export const LicenseManagerModal: React.FC = () => {
                 </div>
               )}
 
-              {/* 4-Tier Commercial Comparison Cards with Instant Checkout */}
+              {/* 3-Tier TradingView-Style Comparison Cards (Free | Lite | Pro) with Instant Checkout */}
               <div
+                data-testid="license-tier-cards-grid"
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(185px, 1fr))',
-                  gap: 10,
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))',
+                  gap: 12,
                 }}
               >
                 {LICENSE_TIER_CATALOG.map((tierCard) => {
@@ -1406,20 +1450,10 @@ export const LicenseManagerModal: React.FC = () => {
                     ? billingCatalog.plans.find((p) => p.code === skuCode) ?? null
                     : null;
                   const currency: 'INR' | 'USD' = billingProvider === 'razorpay' ? 'INR' : 'USD';
-                  const priceLabel = sku
-                    ? formatBillingPrice(
-                        currency === 'INR' ? sku.amountInrPaise : sku.amountUsdCents,
-                        currency,
-                      )
-                    : 'Free';
-                  const intervalSuffix =
-                    tierCard.tier === 'FREE'
-                      ? 'forever'
-                      : tierCard.tier === 'LIFETIME'
-                        ? 'one-time'
-                        : billingCycle === 'yearly'
-                          ? '/ year'
-                          : '/ month';
+                  const priceParts = sku
+                    ? formatMonthlyEquivalentPrice(sku, currency)
+                    : { primary: currency === 'INR' ? '₹0' : '$0', billedNote: 'Free forever · Connect broker for live data' };
+                  const intervalSuffix = tierCard.tier === 'FREE' ? '/ forever' : '/ month';
                   const isHigherActive =
                     snapshot.status === 'ACTIVE' &&
                     LICENSE_TIER_RANK[snapshot.effectiveTier] > LICENSE_TIER_RANK[tierCard.tier];
@@ -1444,22 +1478,42 @@ export const LicenseManagerModal: React.FC = () => {
                       key={tierCard.tier}
                       data-testid={`license-tier-card-${tierCard.tier}`}
                       style={{
-                        padding: 12,
-                        borderRadius: 10,
+                        padding: 14,
+                        borderRadius: 11,
                         background: surfaceBg,
                         border: isCurrent
-                          ? `1.5px solid ${tierCard.accentColor}`
-                          : `1px solid ${borderCol}`,
+                          ? `2px solid ${tierCard.accentColor}`
+                          : tierCard.popular
+                            ? `1.5px solid ${tierCard.accentColor}88`
+                            : `1px solid ${borderCol}`,
                         display: 'flex',
                         flexDirection: 'column',
                         gap: 8,
+                        boxShadow: tierCard.popular
+                          ? '0 8px 24px rgba(168, 85, 247, 0.12)'
+                          : undefined,
                       }}
                     >
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                        <span style={{ fontSize: 13, fontWeight: 700, color: tierCard.accentColor }}>
+                        <span style={{ fontSize: 15, fontWeight: 800, color: tierCard.accentColor }}>
                           {tierCard.label}
                         </span>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                          {tierCard.popular && !isCurrent && (
+                            <span
+                              style={{
+                                fontSize: 9.5,
+                                fontWeight: 800,
+                                padding: '2px 7px',
+                                borderRadius: 999,
+                                background: 'rgba(168, 85, 247, 0.2)',
+                                color: isLight ? '#7E22CE' : '#D8B4FE',
+                                letterSpacing: '0.04em',
+                              }}
+                            >
+                              POPULAR
+                            </span>
+                          )}
                           {sku?.badge && !isCurrent && (
                             <span
                               style={{
@@ -1490,16 +1544,26 @@ export const LicenseManagerModal: React.FC = () => {
                           )}
                         </span>
                       </div>
-                      <div style={{ display: 'flex', alignItems: 'baseline', gap: 4 }}>
-                        <span
-                          data-testid={`license-price-${tierCard.tier}`}
-                          style={{ fontSize: 18, fontWeight: 800, color: textPrimary }}
-                        >
-                          {priceLabel}
-                        </span>
-                        <span style={{ fontSize: 10.5, color: textSecondary }}>{intervalSuffix}</span>
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'baseline', gap: 4 }}>
+                          <span
+                            data-testid={`license-price-${tierCard.tier}`}
+                            style={{ fontSize: 22, fontWeight: 800, color: textPrimary }}
+                          >
+                            {priceParts.primary}
+                          </span>
+                          <span style={{ fontSize: 11, color: textSecondary }}>{intervalSuffix}</span>
+                        </div>
+                        {priceParts.billedNote && (
+                          <div
+                            data-testid={`license-billed-note-${tierCard.tier}`}
+                            style={{ fontSize: 10.5, color: textSecondary, marginTop: 2 }}
+                          >
+                            {priceParts.billedNote}
+                          </div>
+                        )}
                       </div>
-                      <div style={{ fontSize: 11, color: textSecondary, lineHeight: 1.4 }}>
+                      <div style={{ fontSize: 11.5, color: textSecondary, lineHeight: 1.4 }}>
                         {tierCard.tagline}
                       </div>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 2, flex: 1 }}>
@@ -1517,7 +1581,7 @@ export const LicenseManagerModal: React.FC = () => {
                           </div>
                         ))}
                       </div>
-                      {isPaidTier && (
+                      {isPaidTier ? (
                         <button
                           type="button"
                           data-testid={`license-upgrade-btn-${tierCard.tier}`}
@@ -1537,7 +1601,7 @@ export const LicenseManagerModal: React.FC = () => {
                           }
                           style={{
                             marginTop: 6,
-                            height: 32,
+                            height: 34,
                             padding: '0 10px',
                             borderRadius: 7,
                             border: 'none',
@@ -1566,14 +1630,34 @@ export const LicenseManagerModal: React.FC = () => {
                                   : gatewayUnavailable
                                     ? 'Gateway Unavailable'
                                     : isCurrent
-                                      ? `Extend via ${billingProvider === 'razorpay' ? 'Razorpay' : 'Stripe'}`
-                                      : `Upgrade · ${billingProvider === 'razorpay' ? 'UPI / Card' : 'Stripe'}`}
+                                      ? `Renew ${tierCard.label} · ${billingProvider === 'razorpay' ? 'Razorpay' : 'Stripe'}`
+                                      : `Get ${tierCard.label} · ${billingProvider === 'razorpay' ? 'UPI / Card' : 'Stripe'}`}
                         </button>
+                      ) : (
+                        <div
+                          style={{
+                            marginTop: 6,
+                            height: 34,
+                            borderRadius: 7,
+                            border: `1px solid ${borderCol}`,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            fontSize: 11.5,
+                            fontWeight: 700,
+                            color: textSecondary,
+                          }}
+                        >
+                          {isCurrent ? 'Current Plan' : 'Included Forever'}
+                        </div>
                       )}
                     </div>
                   );
                 })}
               </div>
+
+              {/* TradingView-Style Full Feature Comparison Table */}
+              <PricingComparisonTable activeTier={snapshot.effectiveTier} isLight={isLight} />
 
               {/* Recent Payment Orders & Receipts */}
               {billingOrders.length > 0 && (
@@ -1917,9 +2001,10 @@ export const LicenseManagerModal: React.FC = () => {
                           fontSize: 12,
                         }}
                       >
-                        <option value="PRO">PRO (2 Devices)</option>
-                        <option value="INSTITUTIONAL">INSTITUTIONAL (3 Devices)</option>
-                        <option value="LIFETIME">LIFETIME (Never Expires)</option>
+                        <option value="LITE">LITE (2 Devices · ₹399/mo)</option>
+                        <option value="PRO">PRO (3 Devices · ₹899/mo)</option>
+                        <option value="INSTITUTIONAL">INSTITUTIONAL (Legacy · 3 Devices)</option>
+                        <option value="LIFETIME">LIFETIME (Founder · Never Expires)</option>
                       </select>
                     </label>
                     <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11 }}>
@@ -2059,8 +2144,9 @@ export const LicenseManagerModal: React.FC = () => {
                       }}
                     >
                       <option value="FREE">FREE</option>
+                      <option value="LITE">LITE</option>
                       <option value="PRO">PRO</option>
-                      <option value="INSTITUTIONAL">INSTITUTIONAL</option>
+                      <option value="INSTITUTIONAL">INSTITUTIONAL (Legacy)</option>
                       <option value="LIFETIME">LIFETIME</option>
                     </select>
                     <input

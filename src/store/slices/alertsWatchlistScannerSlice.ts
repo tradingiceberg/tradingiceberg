@@ -173,18 +173,27 @@ export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet):
       };
     }),
   addSymbolToWatchlist: (watchlistId, instrumentId) => {
-    set((prev) => ({
-      watchlists: prev.watchlists.map((wl) => {
-        if (wl.id !== watchlistId || wl.symbols.includes(instrumentId)) {
-          return wl;
-        }
-        return {
-          ...wl,
-          symbols: [...wl.symbols, instrumentId],
-          updatedAtMs: Date.now(),
-        };
-      }),
-    }));
+    set((prev) => {
+      const target = prev.watchlists.find((wl) => wl.id === watchlistId);
+      if (!target || target.symbols.includes(instrumentId)) {
+        return prev;
+      }
+      if (!sharedLicenseManager.checkWatchlistLimit(target.symbols.length).allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'cloudAlerts' };
+      }
+      return {
+        watchlists: prev.watchlists.map((wl) => {
+          if (wl.id !== watchlistId || wl.symbols.includes(instrumentId)) {
+            return wl;
+          }
+          return {
+            ...wl,
+            symbols: [...wl.symbols, instrumentId],
+            updatedAtMs: Date.now(),
+          };
+        }),
+      };
+    });
   },
   removeSymbolFromWatchlist: (watchlistId, instrumentId) =>
     set((prev) => ({
@@ -198,19 +207,26 @@ export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet):
       }),
     })),
   toggleSymbolInWatchlist: (watchlistId, instrumentId) => {
-    set((prev) => ({
-      watchlists: prev.watchlists.map((wl) => {
-        if (wl.id !== watchlistId) return wl;
-        const exists = wl.symbols.includes(instrumentId);
-        return {
-          ...wl,
-          symbols: exists
-            ? wl.symbols.filter((s) => s !== instrumentId)
-            : [...wl.symbols, instrumentId],
-          updatedAtMs: Date.now(),
-        };
-      }),
-    }));
+    set((prev) => {
+      const target = prev.watchlists.find((wl) => wl.id === watchlistId);
+      if (!target) return prev;
+      const exists = target.symbols.includes(instrumentId);
+      if (!exists && !sharedLicenseManager.checkWatchlistLimit(target.symbols.length).allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'cloudAlerts' };
+      }
+      return {
+        watchlists: prev.watchlists.map((wl) => {
+          if (wl.id !== watchlistId) return wl;
+          return {
+            ...wl,
+            symbols: exists
+              ? wl.symbols.filter((s) => s !== instrumentId)
+              : [...wl.symbols, instrumentId],
+            updatedAtMs: Date.now(),
+          };
+        }),
+      };
+    });
   },
   reorderSymbolInWatchlist: (watchlistId, fromIndex, toIndex) =>
     set((prev) => ({
@@ -259,6 +275,13 @@ export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet):
       const canonical = parsed?.canonical ?? '';
       if (!canonical) {
         return prev;
+      }
+      const tfAccess = sharedLicenseManager.checkTimeframeAccess(canonical, true);
+      if (!tfAccess.allowed) {
+        return {
+          isLicenseModalOpen: true,
+          licenseModalFeatureHint: tfAccess.featureHint ?? 'customIntervalsHrDayMonth',
+        };
       }
       const alreadyCustom = prev.customTimeframes.includes(canonical);
       const alreadyFav = prev.favoriteTimeframes.includes(canonical as Timeframe);

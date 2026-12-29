@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { backendClient } from '../../services/backend-client';
 import { useLicenseSnapshot } from '../../services/licenseManager';
-import { LICENSE_TIER_CATALOG } from '../../services/licensePolicy';
+import { getLicenseTierMeta } from '../../services/licensePolicy';
 import { useAppStore } from '../../store/useAppStore';
 import type { AppThemeId } from '../../types/market';
 import { triggerChartScreenshotAction } from '../../utils/chart-screenshot';
@@ -60,7 +60,7 @@ export const UserProfileMenu: React.FC = () => {
   const licenseTier = licenseSnapshot.effectiveTier;
 
   const activeTierMeta = useMemo(
-    () => LICENSE_TIER_CATALOG.find((t) => t.tier === licenseTier) ?? LICENSE_TIER_CATALOG[0],
+    () => getLicenseTierMeta(licenseTier),
     [licenseTier],
   );
   const setUpdateModalOpen = useAppStore((s) => s.setUpdateModalOpen);

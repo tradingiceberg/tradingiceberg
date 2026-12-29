@@ -29,6 +29,8 @@ import type { WorkerEnv } from './types';
 
 export type BillingProviderId = 'razorpay' | 'stripe';
 export type BillingPlanCode =
+  | 'LITE_MONTHLY'
+  | 'LITE_YEARLY'
   | 'PRO_MONTHLY'
   | 'PRO_YEARLY'
   | 'INST_MONTHLY'
@@ -92,31 +94,58 @@ interface RawBillingOrderRow {
 
 const DEFAULT_BILLING_PLANS: readonly BillingPlanSku[] = [
   {
+    code: 'LITE_MONTHLY',
+    tier: 'LITE',
+    name: 'Insiderview Lite (Monthly)',
+    description:
+      '3 charts/tab, 5 indicators/chart, Volume Profile, Market Profile, Orderflow Zones, Indian Market Footprint, 20 alerts, 100 AI scans, 10k historic bars, 25 watchlist & Bar Replay (30 days).',
+    interval: 'monthly',
+    durationDays: 30,
+    amountInrPaise: 39_900, // ₹399/month
+    amountUsdCents: 500, // $5/month
+  },
+  {
+    code: 'LITE_YEARLY',
+    tier: 'LITE',
+    name: 'Insiderview Lite (Yearly)',
+    description: '12 months of Insiderview Lite at ₹349/mo billed yearly (₹4,188/yr) across 2 devices.',
+    interval: 'yearly',
+    durationDays: 365,
+    amountInrPaise: 418_800, // ₹349/mo * 12 = ₹4,188/year
+    amountUsdCents: 5_400, // $4.50/mo * 12 = $54/year
+    badge: '₹349/mo · Save 13%',
+  },
+  {
     code: 'PRO_MONTHLY',
     tier: 'PRO',
     name: 'Insiderview Pro (Monthly)',
-    description: 'Footprint, Volume & Delta Profiles, Multi-Chart (4x), Bar Replay, Option Chain Pro & 25 Cloud Alerts (30 days).',
+    description:
+      '6 charts/tab, 10 indicators/chart, All-Market Footprint, Volume Candles, Renko, Big Trade Bubbles, Bid & Ask DOM/Heatmap, Imbalance, Heavy Absorption, Delta Profile, ATR, Option Chain Pro, Seconds/Tick, Python Studio, 50 alerts, 200 AI scans, 20k bars, 50 watchlist & Priority Support (30 days).',
     interval: 'monthly',
     durationDays: 30,
-    amountInrPaise: 149_900,
-    amountUsdCents: 1_900,
+    amountInrPaise: 89_900, // ₹899/month
+    amountUsdCents: 1_100, // $11/month
   },
   {
     code: 'PRO_YEARLY',
     tier: 'PRO',
-    name: 'Insiderview Pro (Annual)',
-    description: 'Full 12 months of Insiderview Pro across 2 concurrent devices — save 22% vs monthly.',
+    name: 'Insiderview Pro (Yearly)',
+    description: '12 months of Insiderview Pro at ₹849/mo billed yearly (₹10,188/yr) across 3 devices.',
     interval: 'yearly',
     durationDays: 365,
-    amountInrPaise: 1_399_900,
-    amountUsdCents: 17_900,
-    badge: 'Save 22%',
+    amountInrPaise: 1_018_800, // ₹849/mo * 12 = ₹10,188/year
+    amountUsdCents: 12_000, // $10/mo * 12 = $120/year
+    badge: '₹849/mo · Save 6%',
   },
+];
+
+// Legacy SKUs kept parseable for historical orders / webhooks only (not advertised in public Free/Lite/Pro catalog)
+const LEGACY_BILLING_PLANS: readonly BillingPlanSku[] = [
   {
     code: 'INST_MONTHLY',
     tier: 'INSTITUTIONAL',
     name: 'Insiderview Institutional (Monthly)',
-    description: 'Liquidity Radar Heatmap, Market Profile (TPO), VDT Triple Profile, Insider Pulse, Quant Studio & 3 devices (30 days).',
+    description: 'Legacy Institutional plan (30 days).',
     interval: 'monthly',
     durationDays: 30,
     amountInrPaise: 349_900,
@@ -126,18 +155,17 @@ const DEFAULT_BILLING_PLANS: readonly BillingPlanSku[] = [
     code: 'INST_YEARLY',
     tier: 'INSTITUTIONAL',
     name: 'Insiderview Institutional (Annual)',
-    description: 'Full 12 months of Institutional / Quant orderflow suite across 3 devices — save 22% vs monthly.',
+    description: 'Legacy Institutional annual plan (365 days).',
     interval: 'yearly',
     durationDays: 365,
     amountInrPaise: 3_299_900,
     amountUsdCents: 41_900,
-    badge: 'Save 22%',
   },
   {
     code: 'LIFETIME',
     tier: 'LIFETIME',
     name: 'Insiderview Founder Lifetime',
-    description: 'Perpetual Institutional / Quant license across 3 devices with zero recurring renewals.',
+    description: 'Legacy Perpetual Lifetime license.',
     interval: 'lifetime',
     durationDays: null,
     amountInrPaise: 4_999_900,
@@ -216,6 +244,8 @@ export function parseBillingProvider(raw: unknown): BillingProviderId | null {
 export function parseBillingPlanCode(raw: unknown): BillingPlanCode | null {
   const clean = String(raw || '').trim().toUpperCase();
   if (
+    clean === 'LITE_MONTHLY' ||
+    clean === 'LITE_YEARLY' ||
     clean === 'PRO_MONTHLY' ||
     clean === 'PRO_YEARLY' ||
     clean === 'INST_MONTHLY' ||
@@ -227,7 +257,10 @@ export function parseBillingPlanCode(raw: unknown): BillingPlanCode | null {
   return null;
 }
 
-export function resolveBillingPlanCatalog(env: WorkerEnv): BillingPlanSku[] {
+export function resolveBillingPlanCatalog(
+  env: WorkerEnv,
+  opts?: { includeLegacy?: boolean },
+): BillingPlanSku[] {
   let overrides: Record<string, { INR?: number; USD?: number }> = {};
   const rawJson = (env.BILLING_PRICE_OVERRIDES_JSON || '').trim();
   if (rawJson) {
@@ -241,7 +274,11 @@ export function resolveBillingPlanCatalog(env: WorkerEnv): BillingPlanSku[] {
     }
   }
 
-  return DEFAULT_BILLING_PLANS.map((sku) => {
+  const baseList = opts?.includeLegacy
+    ? [...DEFAULT_BILLING_PLANS, ...LEGACY_BILLING_PLANS]
+    : [...DEFAULT_BILLING_PLANS];
+
+  return baseList.map((sku) => {
     const ov = overrides[sku.code];
     const amountInrPaise =
       ov && typeof ov.INR === 'number' && Number.isFinite(ov.INR) && ov.INR >= 100 && ov.INR <= MAX_INR_PAISE
@@ -539,6 +576,15 @@ function scheduleReceiptEmail(
       ? `₹${(order.amount_minor / 100).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`
       : `$${(order.amount_minor / 100).toFixed(2)} USD`;
   const durationLabel = order.duration_days ? `${order.duration_days} days` : 'Lifetime';
+  const planDisplayName = (() => {
+    try {
+      const meta = JSON.parse(order.metadata_json || '{}') as { planName?: string };
+      if (meta.planName) return meta.planName;
+    } catch {
+      // fallback below
+    }
+    return `Insiderview ${order.tier} (${durationLabel})`;
+  })();
   const sendPromise = fetchFn('https://api.resend.com/emails', {
     method: 'POST',
     signal: withTimeoutSignal(5_000),
@@ -552,14 +598,16 @@ function scheduleReceiptEmail(
       subject: `Insiderview Payment Receipt · ${order.invoice_number} (${order.tier})`,
       html: `<div style="font-family:Inter,Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;background:#0b1220;color:#f8fafc;border-radius:12px;">
         <h2 style="margin:0 0 8px;color:#38bdf8;">Payment Confirmed</h2>
-        <p style="color:#cbd5e1;font-size:14px;">Your Insiderview commercial license is now active across Desktop, Web, and Mobile.</p>
+        <p style="color:#cbd5e1;font-size:14px;">Your email-bound Insiderview plan is now active across Desktop, Web, and Android Mobile.</p>
         <table style="width:100%;border-collapse:collapse;margin:16px 0;font-size:13px;">
+          <tr><td style="padding:6px 0;color:#94a3b8;">Account Email</td><td style="text-align:right;font-weight:700;">${escapeHtml(order.user_email)}</td></tr>
           <tr><td style="padding:6px 0;color:#94a3b8;">Invoice</td><td style="text-align:right;font-weight:700;">${escapeHtml(order.invoice_number)}</td></tr>
-          <tr><td style="padding:6px 0;color:#94a3b8;">Plan</td><td style="text-align:right;font-weight:700;">${escapeHtml(order.tier)} (${escapeHtml(durationLabel)})</td></tr>
+          <tr><td style="padding:6px 0;color:#94a3b8;">Plan</td><td style="text-align:right;font-weight:700;">${escapeHtml(planDisplayName)}</td></tr>
+          <tr><td style="padding:6px 0;color:#94a3b8;">Duration</td><td style="text-align:right;">${escapeHtml(durationLabel)}</td></tr>
           <tr><td style="padding:6px 0;color:#94a3b8;">Amount Paid</td><td style="text-align:right;font-weight:700;">${escapeHtml(formattedAmt)}</td></tr>
           <tr><td style="padding:6px 0;color:#94a3b8;">Gateway</td><td style="text-align:right;">${escapeHtml(order.provider.toUpperCase())}</td></tr>
         </table>
-        <p style="font-size:12px;color:#94a3b8;margin-top:16px;">Open Insiderview and click Refresh in License Manager if the plan does not appear within 5 seconds.</p>
+        <p style="font-size:12px;color:#94a3b8;margin-top:16px;">Sign in with ${escapeHtml(order.user_email)} on Desktop, Web, or Android Mobile — your plan syncs automatically.</p>
       </div>`,
     }),
   }).catch(() => undefined);
@@ -644,7 +692,13 @@ export async function createBillingCheckout(
       },
     };
   }
-  const tierRank: Record<LicenseTier, number> = { FREE: 0, PRO: 1, INSTITUTIONAL: 2, LIFETIME: 3 };
+  const tierRank: Record<LicenseTier, number> = {
+    FREE: 0,
+    LITE: 1,
+    PRO: 2,
+    INSTITUTIONAL: 3,
+    LIFETIME: 4,
+  };
   if (
     currentStatus.status === 'ACTIVE' &&
     tierRank[currentStatus.effectiveTier] > tierRank[sku.tier]
@@ -654,7 +708,7 @@ export async function createBillingCheckout(
       body: {
         ok: false,
         code: 'HIGHER_TIER_ACTIVE',
-        error: `You already have an active ${currentStatus.effectiveTier} plan. Renew Institutional or wait until expiry before switching to ${sku.tier}.`,
+        error: `You already have an active ${currentStatus.effectiveTier} plan. Renew your current plan or wait until expiry before switching to ${sku.tier}.`,
       },
     };
   }

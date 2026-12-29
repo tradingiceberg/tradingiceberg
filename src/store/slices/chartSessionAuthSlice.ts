@@ -725,6 +725,16 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
   setIsRefreshingCatalog: (isRefreshingCatalog) => set({ isRefreshingCatalog }),
   setActiveTimeframe: (activeTimeframe) =>
     set((prev) => {
+      const tfAccess = sharedLicenseManager.checkTimeframeAccess(
+        activeTimeframe,
+        prev.customTimeframes.includes(activeTimeframe),
+      );
+      if (!tfAccess.allowed) {
+        return {
+          isLicenseModalOpen: true,
+          licenseModalFeatureHint: tfAccess.featureHint ?? 'secondsTickCharts',
+        };
+      }
       const syncAllSlots = prev.multiChartLayout !== '1x' && prev.multiChartSync.timeframe;
       const visibleSlotIds = syncAllSlots
         ? getVisibleMultiChartTabIds(prev.chartTabs, prev.activeTabId, prev.multiChartLayout)
@@ -764,11 +774,15 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
     }),
   setActiveChartType: (activeChartType) =>
     set((prev) => {
-      if (
-        activeChartType === 'footprint' &&
-        !sharedLicenseManager.checkFeatureAccess('footprint').allowed
-      ) {
-        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'footprint' };
+      const chartAccess = sharedLicenseManager.checkChartTypeAccess(activeChartType, {
+        instrumentId: prev.selectedInstrumentId,
+        symbol: prev.selectedSymbol,
+      });
+      if (!chartAccess.allowed) {
+        return {
+          isLicenseModalOpen: true,
+          licenseModalFeatureHint: chartAccess.featureHint ?? 'footprint',
+        };
       }
       const updatedTabs = prev.chartTabs.map((t) =>
         t.id === prev.activeTabId && !isSpecialWorkspaceTab(t)
@@ -2172,8 +2186,12 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
           crosshairData: null,
         };
       }
-      if (!sharedLicenseManager.checkFeatureAccess('footprint').allowed) {
-        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'footprint' };
+      const fpAccess = sharedLicenseManager.checkFootprintMarketAccess({
+        instrumentId: prev.selectedInstrumentId,
+        symbol: prev.selectedSymbol,
+      });
+      if (!fpAccess.allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: fpAccess.feature.id };
       }
       return {
         activeChartType: 'footprint',
@@ -2303,9 +2321,9 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
       if (
         partial.enabled === true &&
         !prev.volumeBubbleSettings.enabled &&
-        !sharedLicenseManager.checkFeatureAccess('orderflowMarkers').allowed
+        !sharedLicenseManager.checkFeatureAccess('bigTradeBubbles').allowed
       ) {
-        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'orderflowMarkers' };
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'bigTradeBubbles' };
       }
       return {
         volumeBubbleSettings: sanitizeVolumeBubbleSettings({
@@ -2318,8 +2336,8 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
   toggleVolumeBubbles: () =>
     set((prev) => {
       const nextEnabled = !prev.volumeBubbleSettings.enabled;
-      if (nextEnabled && !sharedLicenseManager.checkFeatureAccess('orderflowMarkers').allowed) {
-        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'orderflowMarkers' };
+      if (nextEnabled && !sharedLicenseManager.checkFeatureAccess('bigTradeBubbles').allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'bigTradeBubbles' };
       }
       return {
         volumeBubbleSettings: {
@@ -2633,9 +2651,16 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
       const canDeltaProfile = sharedLicenseManager.checkFeatureAccess('deltaProfile').allowed;
       const canMarketProfile = sharedLicenseManager.checkFeatureAccess('marketProfile').allowed;
       const canOrderflowMarkers = sharedLicenseManager.checkFeatureAccess('orderflowMarkers').allowed;
-      const canFootprint = sharedLicenseManager.checkFeatureAccess('footprint').allowed;
+      const canFootprint = sharedLicenseManager.checkFootprintMarketAccess({
+        instrumentId: prev.selectedInstrumentId,
+        symbol: prev.selectedSymbol,
+      }).allowed;
+      const canAtr = sharedLicenseManager.checkFeatureAccess('atrIndicator').allowed;
       const indMaxAllowed = sharedLicenseManager.checkIndicatorLimit(0).maxAllowed;
-      const restoredIndicators = found.indicators.slice(0, indMaxAllowed).map((ind) => ({
+      const restoredIndicators = found.indicators
+        .filter((ind) => canAtr || ind.typeId !== 'atr')
+        .slice(0, indMaxAllowed)
+        .map((ind) => ({
         ...ind,
         params: { ...(ind.params ?? {}) },
         ...(ind.lineStyles

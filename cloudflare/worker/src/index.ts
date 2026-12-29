@@ -4685,7 +4685,17 @@ export async function handleWorkerRequest(
         { 'Retry-After': String(quotaRl.retryAfterSec), 'Cache-Control': 'no-store' },
       );
     }
-    const dailyLimit = resolveDailyFreeAiLimit(env.AI_DAILY_FREE_LIMIT);
+    const baseAiLimit = resolveDailyFreeAiLimit(env.AI_DAILY_FREE_LIMIT);
+    let dailyLimit = baseAiLimit;
+    if (claims?.sub) {
+      const ent = await getEffectiveUserEntitlement(env, {
+        userId: claims.sub,
+        isAdmin: isCentralHubAdmin(env, claims),
+      }).catch(() => null);
+      if (ent && ent.limits?.monthlyAiScans) {
+        dailyLimit = Math.max(baseAiLimit, ent.limits.monthlyAiScans);
+      }
+    }
     const quota = await getAiQuotaStatus(env.DB, subjectKey, claims?.sub ?? null, dailyLimit);
     return jsonResponse(
       { ok: true, aiAvailable: Boolean(env.AI), quota },
@@ -4708,7 +4718,17 @@ export async function handleWorkerRequest(
     }
     const ipHash = await getHashedClientIp(request);
     const subjectKey = claims ? `user:${claims.sub}` : `ip:${ipHash}`;
-    const dailyLimit = resolveDailyFreeAiLimit(env.AI_DAILY_FREE_LIMIT);
+    const baseAiLimit = resolveDailyFreeAiLimit(env.AI_DAILY_FREE_LIMIT);
+    let dailyLimit = baseAiLimit;
+    if (claims?.sub) {
+      const ent = await getEffectiveUserEntitlement(env, {
+        userId: claims.sub,
+        isAdmin: isCentralHubAdmin(env, claims),
+      }).catch(() => null);
+      if (ent && ent.limits?.monthlyAiScans) {
+        dailyLimit = Math.max(baseAiLimit, ent.limits.monthlyAiScans);
+      }
+    }
 
     // Burst rate limit protection against automated spam (fail-closed on D1 errors)
     const burstRl = await checkSlidingWindowRateLimit(env, {
@@ -4933,7 +4953,17 @@ export async function handleWorkerRequest(
     }
     const ipHash = await getHashedClientIp(request);
     const subjectKey = claims ? `user:${claims.sub}` : `ip:${ipHash}`;
-    const dailyLimit = resolveDailyFreeAiLimit(env.AI_DAILY_FREE_LIMIT);
+    const baseAiLimit = resolveDailyFreeAiLimit(env.AI_DAILY_FREE_LIMIT);
+    let dailyLimit = baseAiLimit;
+    if (claims?.sub) {
+      const ent = await getEffectiveUserEntitlement(env, {
+        userId: claims.sub,
+        isAdmin: isCentralHubAdmin(env, claims),
+      }).catch(() => null);
+      if (ent && ent.limits?.monthlyAiScans) {
+        dailyLimit = Math.max(baseAiLimit, ent.limits.monthlyAiScans);
+      }
+    }
 
     const burstRl = await checkSlidingWindowRateLimit(env, {
       bucketKey: `ai:strategy:burst:${subjectKey}`,

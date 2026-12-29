@@ -513,7 +513,41 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
     const tamperedLease = `${String(boundHb.json.signedLease).slice(0, -4)}AAAA`;
     expect(await verifyLicenseLeaseToken(tamperedLease, env)).toBeNull();
 
-    // 3. Admin generates 3 PRO (30d) keys and 1 LIFETIME key
+    // 3. Admin generates 2 LITE (30d) keys, 3 PRO (30d) keys and 1 LIFETIME key
+    const genLite = await callApi('/api/admin/license/keys/generate', 'POST', adminToken, {
+      tier: 'LITE',
+      durationDays: 30,
+      count: 2,
+      batchLabel: 'Lite-Batch',
+    });
+    expect(genLite.status).toBe(201);
+    const liteKeys = genLite.json.keys as Array<{ id: string; key: string; keyPrefix: string }>;
+    expect(liteKeys).toHaveLength(2);
+    expect(liteKeys[0].key).toMatch(/^INSV-LITE-/);
+    expect(isValidLicenseKeyFormat(liteKeys[0].key)).toBe(true);
+
+    // Trader redeems LITE key -> 2 devices, Indian Footprint + Volume/Market Profile + HVN Zones ON, Pro tools OFF
+    const redeemLite = await callApi('/api/license/redeem', 'POST', traderToken, { key: liteKeys[0].key }, 'dev-desk-1');
+    expect(redeemLite.status).toBe(200);
+    expect(redeemLite.json.effectiveTier).toBe('LITE');
+    expect(redeemLite.json.maxDevices).toBe(2);
+    expect((redeemLite.json.limits as Record<string, number>).maxMultiChartPanes).toBe(3);
+    expect((redeemLite.json.limits as Record<string, number>).maxActiveIndicators).toBe(5);
+    expect((redeemLite.json.limits as Record<string, number>).maxActiveAlerts).toBe(20);
+    expect((redeemLite.json.limits as Record<string, number>).maxWatchlistSymbols).toBe(25);
+    expect((redeemLite.json.limits as Record<string, number>).maxHistoricBars).toBe(10_000);
+    expect((redeemLite.json.limits as Record<string, number>).monthlyAiScans).toBe(100);
+    expect((redeemLite.json.features as Record<string, boolean>).footprint).toBe(true);
+    expect((redeemLite.json.features as Record<string, boolean>).footprintAllMarkets).toBe(false);
+    expect((redeemLite.json.features as Record<string, boolean>).marketProfile).toBe(true);
+    expect((redeemLite.json.features as Record<string, boolean>).orderflowZones).toBe(true);
+    expect((redeemLite.json.features as Record<string, boolean>).barReplay).toBe(true);
+    expect((redeemLite.json.features as Record<string, boolean>).bigTradeBubbles).toBe(false);
+    expect((redeemLite.json.features as Record<string, boolean>).deltaProfile).toBe(false);
+    expect((redeemLite.json.features as Record<string, boolean>).liquidityRadar).toBe(false);
+    expect((redeemLite.json.features as Record<string, boolean>).renkoChart).toBe(false);
+    expect((redeemLite.json.features as Record<string, boolean>).atrIndicator).toBe(false);
+
     const genPro = await callApi('/api/admin/license/keys/generate', 'POST', adminToken, {
       tier: 'PRO',
       durationDays: 30,
@@ -539,14 +573,24 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
     const lifeKey = (genLife.json.keys as Array<{ id: string; key: string }>)[0];
     expect(lifeKey.key).toMatch(/^INSV-LIFE-/);
 
-    // 4. Trader redeems PRO Key #1 -> immediately active PRO (2 devices, Footprint ON, Liquidity Radar OFF)
+    // 4. Trader upgrades LITE -> PRO Key #1 -> immediately active PRO (3 devices, 6 charts, 10 ind, All-Market Footprint, Liquidity Radar, Renko, ATR ON)
     const redeem1 = await callApi('/api/license/redeem', 'POST', traderToken, { key: proKeys[0].key }, 'dev-desk-1');
     expect(redeem1.status).toBe(200);
     expect(redeem1.json.effectiveTier).toBe('PRO');
-    expect(redeem1.json.maxDevices).toBe(2);
+    expect(redeem1.json.maxDevices).toBe(3);
+    expect((redeem1.json.limits as Record<string, number>).maxMultiChartPanes).toBe(6);
+    expect((redeem1.json.limits as Record<string, number>).maxActiveIndicators).toBe(10);
+    expect((redeem1.json.limits as Record<string, number>).maxActiveAlerts).toBe(50);
+    expect((redeem1.json.limits as Record<string, number>).maxWatchlistSymbols).toBe(50);
+    expect((redeem1.json.limits as Record<string, number>).maxHistoricBars).toBe(20_000);
+    expect((redeem1.json.limits as Record<string, number>).monthlyAiScans).toBe(200);
     expect((redeem1.json.features as Record<string, boolean>).footprint).toBe(true);
+    expect((redeem1.json.features as Record<string, boolean>).footprintAllMarkets).toBe(true);
     expect((redeem1.json.features as Record<string, boolean>).barReplay).toBe(true);
-    expect((redeem1.json.features as Record<string, boolean>).liquidityRadar).toBe(false);
+    expect((redeem1.json.features as Record<string, boolean>).liquidityRadar).toBe(true);
+    expect((redeem1.json.features as Record<string, boolean>).bigTradeBubbles).toBe(true);
+    expect((redeem1.json.features as Record<string, boolean>).renkoChart).toBe(true);
+    expect((redeem1.json.features as Record<string, boolean>).atrIndicator).toBe(true);
     const firstExpMs = Number(redeem1.json.expiresAtMs);
     expect(firstExpMs).toBeGreaterThan(Date.now() + 28 * 86_400_000);
 
@@ -811,18 +855,22 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
     const mgr = new CommercialLicenseManager();
     mgr.setEnforcementModeForTests('enforced');
 
-    // 1. Key formatting helper auto-hyphenates contiguous pastes & normalizes underscores
+    // 1. Key formatting helper auto-hyphenates contiguous pastes & normalizes underscores (LITE & PRO)
+    expect(formatLicenseKeyDraft('insvlite7k9m2xpq8n4v')).toBe('INSV-LITE-7K9M-2XPQ-8N4V');
     expect(formatLicenseKeyDraft('insvpro7k9m2xpq8n4v')).toBe('INSV-PRO-7K9M-2XPQ-8N4V');
     expect(formatLicenseKeyDraft('  insv_pro_7k9m_2xpq_8n4v  ')).toBe('INSV-PRO-7K9M-2XPQ-8N4V');
+    expect(isValidLicenseKeyClientFormat('INSV-LITE-7K9M-2XPQ-8N4V')).toBe(true);
     expect(isValidLicenseKeyClientFormat('INSV-PRO-7K9M-2XPQ-8N4V')).toBe(true);
     expect(isValidLicenseKeyClientFormat('INSV-PRO-0000-1111-OOOO')).toBe(false);
 
-    // 2. FREE tier blocks Pro/Institutional tools on live data
+    // 2. FREE tier blocks Lite/Pro tools & caps indicators at 2, alerts at 3, watchlist at 10, bars at 3k
     expect(mgr.checkFeatureAccess('footprint').allowed).toBe(false);
     expect(mgr.checkFeatureAccess('liquidityRadar').allowed).toBe(false);
     expect(mgr.checkMultiChartLayoutAccess('2x').allowed).toBe(false);
-    expect(mgr.checkIndicatorLimit(3).allowed).toBe(false);
+    expect(mgr.checkIndicatorLimit(2).allowed).toBe(false);
     expect(mgr.checkAlertLimit(3).allowed).toBe(false);
+    expect(mgr.checkWatchlistLimit(10).allowed).toBe(false);
+    expect(mgr.getMaxHistoricBars()).toBe(3_000);
 
     // 3. Simulation Mode grants synthetic preview even for FREE users
     setSimulationModeActive(true);
@@ -831,7 +879,44 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
     expect(mgr.checkMultiChartLayoutAccess('4x').allowed).toBe(true);
     setSimulationModeActive(false);
 
-    // 4. PRO tier unlocks Footprint, Bar Replay & 4x Multi-Chart while keeping Liquidity Radar & 6x locked
+    // 4. LITE tier unlocks 3x Multi-Chart, Indian Footprint, Market Profile, Orderflow Zone (HVN), Bar Replay, Custom Hr/Day/Month, 5 ind, 20 alerts, 25 WL, 10k bars
+    //    while keeping All-Market Footprint (Forex/Crypto), Volume Candles, Renko, Big Trade Bubbles, DOM/Heatmap, Imbalance, Absorption, Delta Profile, ATR, Custom Min/Sec/Tick, 4x+ locked to PRO!
+    mgr.setSnapshotForTests({
+      tier: 'LITE',
+      effectiveTier: 'LITE',
+      signedLease: 'signed.lite.lease',
+      leaseExpiresAtMs: Date.now() + 72 * 3_600_000,
+      expiresAtMs: Date.now() + 30 * 86_400_000,
+    });
+    expect(mgr.checkFootprintMarketAccess({ instrumentId: 'FYERS:NSE:NIFTY50-INDEX', symbol: 'NIFTY 50' }).allowed).toBe(true);
+    expect(mgr.checkFootprintMarketAccess({ instrumentId: 'BINANCE:BTCUSDT', symbol: 'BTCUSDT' }).allowed).toBe(false);
+    expect(mgr.checkFootprintMarketAccess({ instrumentId: 'CTRADER:EURUSD', symbol: 'EURUSD' }).allowed).toBe(false);
+    expect(mgr.checkChartTypeAccess('renko').allowed).toBe(false);
+    expect(mgr.checkChartTypeAccess('volume_candle').allowed).toBe(false);
+    expect(mgr.checkFeatureAccess('volumeProfile').allowed).toBe(true);
+    expect(mgr.checkFeatureAccess('marketProfile').allowed).toBe(true);
+    expect(mgr.checkFeatureAccess('orderflowZones').allowed).toBe(true);
+    expect(mgr.checkFeatureAccess('barReplay').allowed).toBe(true);
+    expect(mgr.checkFeatureAccess('bigTradeBubbles').allowed).toBe(false);
+    expect(mgr.checkFeatureAccess('liquidityRadar').allowed).toBe(false);
+    expect(mgr.checkFeatureAccess('imbalanceLevels').allowed).toBe(false);
+    expect(mgr.checkFeatureAccess('heavyAbsorption').allowed).toBe(false);
+    expect(mgr.checkFeatureAccess('deltaProfile').allowed).toBe(false);
+    expect(mgr.checkIndicatorTypeAccess('atr', 0).allowed).toBe(false);
+    expect(mgr.checkIndicatorTypeAccess('ema', 4).allowed).toBe(true);
+    expect(mgr.checkIndicatorTypeAccess('ema', 5).allowed).toBe(false);
+    expect(mgr.checkTimeframeAccess('2h', true).allowed).toBe(true);
+    expect(mgr.checkTimeframeAccess('7m', true).allowed).toBe(false);
+    expect(mgr.checkTimeframeAccess('15s', false).allowed).toBe(false);
+    expect(mgr.checkMultiChartLayoutAccess('3h').allowed).toBe(true);
+    expect(mgr.checkMultiChartLayoutAccess('4x').allowed).toBe(false);
+    expect(mgr.checkAlertLimit(19).allowed).toBe(true);
+    expect(mgr.checkAlertLimit(20).allowed).toBe(false);
+    expect(mgr.checkWatchlistLimit(24).allowed).toBe(true);
+    expect(mgr.checkWatchlistLimit(25).allowed).toBe(false);
+    expect(mgr.getMaxHistoricBars()).toBe(10_000);
+
+    // 5. PRO tier unlocks 6x Multi-Chart, All-Market Footprint, Volume Candles, Renko, Big Trade Bubbles, DOM/Heatmap, Imbalance, Absorption, Delta Profile, ATR, Custom Min/Sec/Tick, 10 ind, 50 alerts, 50 WL, 20k bars
     mgr.setSnapshotForTests({
       tier: 'PRO',
       effectiveTier: 'PRO',
@@ -839,27 +924,35 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
       leaseExpiresAtMs: Date.now() + 72 * 3_600_000,
       expiresAtMs: Date.now() + 30 * 86_400_000,
     });
-    expect(mgr.checkFeatureAccess('footprint')).toMatchObject({ allowed: true, via: 'plan' });
-    expect(mgr.checkFeatureAccess('barReplay')).toMatchObject({ allowed: true, via: 'plan' });
-    expect(mgr.checkMultiChartLayoutAccess('4x').allowed).toBe(true);
-    expect(mgr.checkMultiChartLayoutAccess('6x').allowed).toBe(false);
-    expect(mgr.checkFeatureAccess('liquidityRadar').allowed).toBe(false);
+    expect(mgr.checkFootprintMarketAccess({ instrumentId: 'BINANCE:BTCUSDT', symbol: 'BTCUSDT' }).allowed).toBe(true);
+    expect(mgr.checkChartTypeAccess('renko').allowed).toBe(true);
+    expect(mgr.checkChartTypeAccess('volume_candle').allowed).toBe(true);
+    expect(mgr.checkFeatureAccess('liquidityRadar').allowed).toBe(true);
+    expect(mgr.checkFeatureAccess('bigTradeBubbles').allowed).toBe(true);
+    expect(mgr.checkFeatureAccess('deltaProfile').allowed).toBe(true);
+    expect(mgr.checkIndicatorTypeAccess('atr', 9).allowed).toBe(true);
+    expect(mgr.checkIndicatorTypeAccess('ema', 10).allowed).toBe(false);
+    expect(mgr.checkTimeframeAccess('7m', true).allowed).toBe(true);
+    expect(mgr.checkTimeframeAccess('15s', false).allowed).toBe(true);
+    expect(mgr.checkMultiChartLayoutAccess('6x').allowed).toBe(true);
+    expect(mgr.checkMultiChartLayoutAccess('8x').allowed).toBe(false);
+    expect(mgr.getMaxHistoricBars()).toBe(20_000);
 
-    // 5. Seat limit exceeded blocks live Pro features until resolved
+    // 6. Seat limit exceeded blocks live Pro features until resolved
     mgr.setSnapshotForTests({ seatLimitExceeded: true });
     expect(mgr.checkFeatureAccess('footprint')).toMatchObject({
       allowed: false,
       seatLimitExceeded: true,
     });
 
-    // 6. Anti-tamper offline grace lease (derives strictly from signedLease claims + guards clock rollback)
+    // 7. Anti-tamper offline grace lease (derives strictly from signedLease claims + guards clock rollback)
     const nowMs = Date.now();
     const realSignedLease = await signLicenseLeaseToken(
       {
         v: 1,
         uid: 'u-offline',
         did: mgr.getDeviceId(),
-        tier: 'PRO',
+        tier: 'LITE',
         status: 'ACTIVE',
         maxDevices: 2,
         expiresAtMs: nowMs + 20 * 86_400_000,
@@ -906,12 +999,13 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
         }),
       );
 
-      // Valid forward clock restores strictly PRO (from signedLease claims) and NEVER grants offline isAdmin!
+      // Valid forward clock restores strictly LITE (from signedLease claims) and NEVER grants offline isAdmin!
       expect(mgr.restoreOfflineLeaseIfValid('u-offline', nowMs + 60_000)).toBe(true);
       expect(mgr.getSnapshot().offlineGraceActive).toBe(true);
-      expect(mgr.getSnapshot().effectiveTier).toBe('PRO');
+      expect(mgr.getSnapshot().effectiveTier).toBe('LITE');
       expect(mgr.getSnapshot().isAdmin).toBe(false);
       expect(mgr.getSnapshot().features.liquidityRadar).toBe(false);
+      expect(mgr.getSnapshot().features.marketProfile).toBe(true);
 
       // Rolling OS clock backward by 2 hours invalidates & wipes offline lease!
       expect(mgr.restoreOfflineLeaseIfValid('u-offline', nowMs - 2 * 3_600_000)).toBe(false);
@@ -951,10 +1045,16 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
     });
 
     // 1. Direct store actions are blocked on FREE tier & open LicenseModal with exact feature hint
+    useAppStore.setState({ selectedInstrumentId: 'FYERS:NSE:NIFTY50-INDEX', selectedSymbol: 'NIFTY 50' });
     useAppStore.getState().setActiveChartType('footprint');
     expect(useAppStore.getState().activeChartType).toBe('candlestick');
     expect(useAppStore.getState().isLicenseModalOpen).toBe(true);
     expect(useAppStore.getState().licenseModalFeatureHint).toBe('footprint');
+
+    useAppStore.getState().closeLicenseModal();
+    useAppStore.getState().setActiveChartType('renko');
+    expect(useAppStore.getState().activeChartType).toBe('candlestick');
+    expect(useAppStore.getState().licenseModalFeatureHint).toBe('renkoChart');
 
     useAppStore.getState().closeLicenseModal();
     useAppStore.getState().toggleLiquidityRadar();
@@ -981,14 +1081,18 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
     expect(useAppStore.getState().isPythonStudioOpen).toBe(false);
     expect(useAppStore.getState().licenseModalFeatureHint).toBe('pythonStudio');
 
-    // Indicator cap (FREE = 3)
+    // ATR blocked on FREE & indicator cap (FREE = 2)
+    useAppStore.getState().closeLicenseModal();
+    useAppStore.getState().addIndicator('atr');
+    expect(useAppStore.getState().indicators).toHaveLength(0);
+    expect(useAppStore.getState().licenseModalFeatureHint).toBe('atrIndicator');
+
     useAppStore.getState().closeLicenseModal();
     useAppStore.getState().addIndicator('ema');
-    useAppStore.getState().addIndicator('rsi');
-    useAppStore.getState().addIndicator('vwap');
-    expect(useAppStore.getState().indicators).toHaveLength(3);
     useAppStore.getState().addIndicator('macd');
-    expect(useAppStore.getState().indicators).toHaveLength(3);
+    expect(useAppStore.getState().indicators).toHaveLength(2);
+    useAppStore.getState().addIndicator('bb');
+    expect(useAppStore.getState().indicators).toHaveLength(2);
     expect(useAppStore.getState().isLicenseModalOpen).toBe(true);
 
     // 2. Enter Simulation Mode -> all paid features unlock for synthetic preview
@@ -999,22 +1103,41 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
     useAppStore.getState().toggleVolumeProfile();
     useAppStore.getState().setMultiChartLayout('2h');
     useAppStore.getState().setPythonStudioOpen(true);
-    useAppStore.getState().addIndicator('macd');
+    useAppStore.getState().addIndicator('atr');
     expect(useAppStore.getState().activeChartType).toBe('footprint');
     expect(useAppStore.getState().liquidityRadarSettings.enabled).toBe(true);
     expect(useAppStore.getState().volumeProfileSettings.enabled).toBe(true);
     expect(useAppStore.getState().multiChartLayout).toBe('2h');
     expect(useAppStore.getState().isPythonStudioOpen).toBe(true);
-    expect(useAppStore.getState().indicators).toHaveLength(4);
+    expect(useAppStore.getState().indicators).toHaveLength(3);
 
-    // 3. Exit Simulation Mode -> reconciler strips every unauthorized paid tool & trims indicators to 3!
+    // 3. Exit Simulation Mode -> reconciler strips every unauthorized paid tool & ATR & trims indicators to 2!
     exitSimulationMode();
     expect(useAppStore.getState().activeChartType).toBe('candlestick');
     expect(useAppStore.getState().liquidityRadarSettings.enabled).toBe(false);
     expect(useAppStore.getState().volumeProfileSettings.enabled).toBe(false);
     expect(useAppStore.getState().multiChartLayout).toBe('1x');
     expect(useAppStore.getState().isPythonStudioOpen).toBe(false);
-    expect(useAppStore.getState().indicators).toHaveLength(3);
+    expect(useAppStore.getState().indicators).toHaveLength(2);
+    expect(useAppStore.getState().indicators.some((i) => i.typeId === 'atr')).toBe(false);
+
+    // 4. LITE tier store check: HVN Orderflow Zone allowed, Imbalance / Heavy Absorption / Big Trade Bubbles blocked
+    sharedLicenseManager.setSnapshotForTests({
+      tier: 'LITE',
+      effectiveTier: 'LITE',
+      isAdmin: false,
+      syncedAtMs: Date.now(),
+    });
+    useAppStore.getState().closeLicenseModal();
+    useAppStore.getState().updateOrderflowMarkersSettings({ hvnProfileEnabled: true });
+    expect(useAppStore.getState().orderflowMarkersSettings.hvnProfileEnabled).toBe(true);
+    useAppStore.getState().updateOrderflowMarkersSettings({ imbalanceLevelsEnabled: true });
+    expect(useAppStore.getState().orderflowMarkersSettings.imbalanceLevelsEnabled).toBe(false);
+    expect(useAppStore.getState().licenseModalFeatureHint).toBe('imbalanceLevels');
+    useAppStore.getState().closeLicenseModal();
+    useAppStore.getState().toggleVolumeBubbles();
+    expect(useAppStore.getState().volumeBubbleSettings.enabled).toBe(false);
+    expect(useAppStore.getState().licenseModalFeatureHint).toBe('bigTradeBubbles');
   });
 
   it('Desktop LicenseManagerModal: renders feature lock banner, redeems key, hides Admin tab for non-admin, and shows Admin Studio for admin', async () => {
@@ -1031,8 +1154,13 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
     render(<LicenseManagerModal />);
 
     expect(screen.getByTestId('license-manager-modal')).toBeInTheDocument();
+    expect(screen.getByTestId('license-byo-free-data-banner')).toHaveTextContent(/FREE real-time market data/i);
+    expect(screen.getByTestId('license-tier-card-FREE')).toBeInTheDocument();
+    expect(screen.getByTestId('license-tier-card-LITE')).toBeInTheDocument();
+    expect(screen.getByTestId('license-tier-card-PRO')).toBeInTheDocument();
+    expect(screen.getByTestId('pricing-comparison-table')).toBeInTheDocument();
     expect(screen.getByTestId('license-feature-gate-banner')).toHaveTextContent(/Liquidity Radar/i);
-    expect(screen.getByTestId('license-feature-gate-banner')).toHaveTextContent(/INSTITUTIONAL/i);
+    expect(screen.getByTestId('license-feature-gate-banner')).toHaveTextContent(/PRO/i);
     expect(screen.queryByTestId('license-tab-admin')).not.toBeInTheDocument();
 
     // Invalid key format shows inline validation without network call

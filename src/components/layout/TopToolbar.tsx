@@ -1596,8 +1596,12 @@ export const TopToolbar: React.FC = () => {
                 title={`${ct.label} (Favorite)`}
                 aria-label={ct.label}
                 onClick={() => {
-                  if (ct.id === 'footprint' && !sharedLicenseManager.checkFeatureAccess('footprint').allowed) {
-                    useAppStore.getState().openLicenseModal('footprint');
+                  const chartAccess = sharedLicenseManager.checkChartTypeAccess(ct.id, {
+                    instrumentId: selectedInstrumentId,
+                    symbol: selectedSymbol,
+                  });
+                  if (!chartAccess.allowed) {
+                    useAppStore.getState().openLicenseModal(chartAccess.featureHint ?? 'footprint');
                     return;
                   }
                   setActiveChartType(ct.id);
@@ -1663,9 +1667,13 @@ export const TopToolbar: React.FC = () => {
                       className="menu-option-main"
                       data-testid={`chart-type-menu-option-${ct.id}`}
                       onClick={() => {
-                        if (ct.id === 'footprint' && !sharedLicenseManager.checkFeatureAccess('footprint').allowed) {
+                        const chartAccess = sharedLicenseManager.checkChartTypeAccess(ct.id, {
+                          instrumentId: selectedInstrumentId,
+                          symbol: selectedSymbol,
+                        });
+                        if (!chartAccess.allowed) {
                           setOpenMenu(null);
-                          useAppStore.getState().openLicenseModal('footprint');
+                          useAppStore.getState().openLicenseModal(chartAccess.featureHint ?? 'footprint');
                           return;
                         }
                         setActiveChartType(ct.id);

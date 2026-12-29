@@ -18,6 +18,8 @@ import type { LicenseTier } from './licensePolicy';
 
 export type BillingProviderId = 'razorpay' | 'stripe';
 export type BillingPlanCode =
+  | 'LITE_MONTHLY'
+  | 'LITE_YEARLY'
   | 'PRO_MONTHLY'
   | 'PRO_YEARLY'
   | 'INST_MONTHLY'
@@ -94,57 +96,48 @@ export interface SyncBillingOrderResult {
 
 export const DEFAULT_CLIENT_BILLING_PLANS: readonly BillingPlanSku[] = [
   {
+    code: 'LITE_MONTHLY',
+    tier: 'LITE',
+    name: 'Insiderview Lite (Monthly)',
+    description:
+      '3 charts/tab, 5 indicators/chart, Volume Profile, Market Profile, Orderflow Zones, Indian Market Footprint, 20 alerts, 100 AI scans, 10k historic bars, 25 watchlist & Bar Replay.',
+    interval: 'monthly',
+    durationDays: 30,
+    amountInrPaise: 39_900, // ₹399/month
+    amountUsdCents: 500, // $5/month
+  },
+  {
+    code: 'LITE_YEARLY',
+    tier: 'LITE',
+    name: 'Insiderview Lite (Yearly)',
+    description: '12 months of Insiderview Lite at ₹349/mo billed yearly (₹4,188/yr) across 2 devices.',
+    interval: 'yearly',
+    durationDays: 365,
+    amountInrPaise: 418_800, // ₹349/mo * 12 = ₹4,188/year
+    amountUsdCents: 5_400, // $4.50/mo * 12 = $54/year
+    badge: 'Save 13%',
+  },
+  {
     code: 'PRO_MONTHLY',
     tier: 'PRO',
     name: 'Insiderview Pro (Monthly)',
-    description: 'Footprint, Volume & Delta Profiles, Multi-Chart (4x), Bar Replay & Option Chain Pro.',
+    description:
+      '6 charts/tab, 10 indicators/chart, All-Market Footprint, Volume Candles, Renko, Big Trade Bubbles, Bid & Ask DOM/Heatmap, Imbalance, Absorption, Delta Profile, ATR, Option Chain Pro, Seconds/Tick, Python Studio, 50 alerts, 200 AI scans & Priority Support.',
     interval: 'monthly',
     durationDays: 30,
-    amountInrPaise: 149_900,
-    amountUsdCents: 1_900,
+    amountInrPaise: 89_900, // ₹899/month
+    amountUsdCents: 1_100, // $11/month
   },
   {
     code: 'PRO_YEARLY',
     tier: 'PRO',
-    name: 'Insiderview Pro (Annual)',
-    description: '12 months of Insiderview Pro across 2 concurrent devices — save 22%.',
+    name: 'Insiderview Pro (Yearly)',
+    description: '12 months of Insiderview Pro at ₹849/mo billed yearly (₹10,188/yr) across 3 devices.',
     interval: 'yearly',
     durationDays: 365,
-    amountInrPaise: 1_399_900,
-    amountUsdCents: 17_900,
-    badge: 'Save 22%',
-  },
-  {
-    code: 'INST_MONTHLY',
-    tier: 'INSTITUTIONAL',
-    name: 'Insiderview Institutional (Monthly)',
-    description: 'Liquidity Radar Heatmap, Market Profile (TPO), VDT, Insider Pulse & Quant Studio.',
-    interval: 'monthly',
-    durationDays: 30,
-    amountInrPaise: 349_900,
-    amountUsdCents: 4_500,
-  },
-  {
-    code: 'INST_YEARLY',
-    tier: 'INSTITUTIONAL',
-    name: 'Insiderview Institutional (Annual)',
-    description: '12 months of Institutional / Quant orderflow suite across 3 devices — save 22%.',
-    interval: 'yearly',
-    durationDays: 365,
-    amountInrPaise: 3_299_900,
-    amountUsdCents: 41_900,
-    badge: 'Save 22%',
-  },
-  {
-    code: 'LIFETIME',
-    tier: 'LIFETIME',
-    name: 'Insiderview Founder Lifetime',
-    description: 'Perpetual Institutional license across 3 devices with zero recurring renewals.',
-    interval: 'lifetime',
-    durationDays: null,
-    amountInrPaise: 4_999_900,
-    amountUsdCents: 59_900,
-    badge: 'One-Time',
+    amountInrPaise: 1_018_800, // ₹849/mo * 12 = ₹10,188/year
+    amountUsdCents: 12_000, // $10/mo * 12 = $120/year
+    badge: 'Save 6%',
   },
 ];
 
@@ -206,11 +199,30 @@ export function formatBillingPrice(amountMinor: number, currency: 'INR' | 'USD')
   })}`;
 }
 
+export function formatMonthlyEquivalentPrice(
+  sku: BillingPlanSku,
+  currency: 'INR' | 'USD',
+): { primary: string; billedNote: string | null } {
+  const totalMinor = currency === 'INR' ? sku.amountInrPaise : sku.amountUsdCents;
+  if (sku.interval === 'yearly') {
+    const perMonthMinor = Math.round(totalMinor / 12);
+    return {
+      primary: formatBillingPrice(perMonthMinor, currency),
+      billedNote: `Billed ${formatBillingPrice(totalMinor, currency)} / year`,
+    };
+  }
+  return {
+    primary: formatBillingPrice(totalMinor, currency),
+    billedNote: sku.interval === 'monthly' ? 'Billed monthly' : null,
+  };
+}
+
 export function resolvePlanCodeForTier(
   tier: Exclude<LicenseTier, 'FREE'>,
   cycle: 'monthly' | 'yearly',
 ): BillingPlanCode {
   if (tier === 'LIFETIME') return 'LIFETIME';
+  if (tier === 'LITE') return cycle === 'yearly' ? 'LITE_YEARLY' : 'LITE_MONTHLY';
   if (tier === 'PRO') return cycle === 'yearly' ? 'PRO_YEARLY' : 'PRO_MONTHLY';
   return cycle === 'yearly' ? 'INST_YEARLY' : 'INST_MONTHLY';
 }

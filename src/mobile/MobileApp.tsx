@@ -332,19 +332,20 @@ export const MobileApp: React.FC = () => {
     (updater) => {
       setChartTypeRaw((prev) => {
         const next = typeof updater === 'function' ? updater(prev) : updater;
-        if (
-          next === 'footprint' &&
-          prev !== 'footprint' &&
-          !sharedLicenseManager.checkFeatureAccess('footprint').allowed
-        ) {
-          setLicenseFeatureHint('footprint');
-          setLicenseModalOpen(true);
-          return prev;
+        if (next !== prev) {
+          const chartAccess = sharedLicenseManager.checkChartTypeAccess(next, {
+            instrumentId: selectedInstrumentId,
+          });
+          if (!chartAccess.allowed) {
+            setLicenseFeatureHint(chartAccess.featureHint ?? 'footprint');
+            setLicenseModalOpen(true);
+            return prev;
+          }
         }
         return next;
       });
     },
-    [],
+    [selectedInstrumentId],
   );
   const [appTheme, setAppTheme] = useState<WebTheme>(initial.theme);
   const [drawings, setDrawings] = useState<ChartDrawingObject[]>(initial.drawings);
@@ -452,8 +453,13 @@ export const MobileApp: React.FC = () => {
         const canVolProfile = sharedLicenseManager.checkFeatureAccess('volumeProfile').allowed;
         const canDeltaProfile = sharedLicenseManager.checkFeatureAccess('deltaProfile').allowed;
         const canMarketProfile = sharedLicenseManager.checkFeatureAccess('marketProfile').allowed;
-        const canFootprint = sharedLicenseManager.checkFeatureAccess('footprint').allowed;
-        const canOrderflow = sharedLicenseManager.checkFeatureAccess('orderflowMarkers').allowed;
+        const fpAccess = sharedLicenseManager.checkFootprintMarketAccess({
+          instrumentId: selectedInstrumentId,
+        });
+        const canFootprint = fpAccess.allowed;
+        const canOrderflowZones = sharedLicenseManager.checkFeatureAccess('orderflowZones').allowed;
+        const canImbalance = sharedLicenseManager.checkFeatureAccess('imbalanceLevels').allowed;
+        const canAbsorption = sharedLicenseManager.checkFeatureAccess('heavyAbsorption').allowed;
         if (next.vrvp && !prev.vrvp && !canVolProfile) {
           next.vrvp = false;
           blockedFeature = blockedFeature ?? 'volumeProfile';
@@ -476,19 +482,19 @@ export const MobileApp: React.FC = () => {
         }
         if (next.footprint && !prev.footprint && !canFootprint) {
           next.footprint = false;
-          blockedFeature = blockedFeature ?? 'footprint';
+          blockedFeature = blockedFeature ?? fpAccess.feature.id;
         }
-        if (next.hvnProfile && !prev.hvnProfile && !canOrderflow) {
+        if (next.hvnProfile && !prev.hvnProfile && !canOrderflowZones) {
           next.hvnProfile = false;
-          blockedFeature = blockedFeature ?? 'orderflowMarkers';
+          blockedFeature = blockedFeature ?? 'orderflowZones';
         }
-        if (next.imbalanceLevels && !prev.imbalanceLevels && !canOrderflow) {
+        if (next.imbalanceLevels && !prev.imbalanceLevels && !canImbalance) {
           next.imbalanceLevels = false;
-          blockedFeature = blockedFeature ?? 'orderflowMarkers';
+          blockedFeature = blockedFeature ?? 'imbalanceLevels';
         }
-        if (next.heavyAbsorption && !prev.heavyAbsorption && !canOrderflow) {
+        if (next.heavyAbsorption && !prev.heavyAbsorption && !canAbsorption) {
           next.heavyAbsorption = false;
-          blockedFeature = blockedFeature ?? 'orderflowMarkers';
+          blockedFeature = blockedFeature ?? 'heavyAbsorption';
         }
         const atasChanged =
           Boolean(prev.hvnProfile) !== Boolean(next.hvnProfile) ||
@@ -642,7 +648,7 @@ export const MobileApp: React.FC = () => {
         if (
           partial.enabled === true &&
           !prev.enabled &&
-          !sharedLicenseManager.checkFeatureAccess('orderflowMarkers').allowed
+          !sharedLicenseManager.checkFeatureAccess('bigTradeBubbles').allowed
         ) {
           blocked = true;
           return prev;
@@ -655,7 +661,7 @@ export const MobileApp: React.FC = () => {
         return next;
       });
       if (blocked) {
-        setLicenseFeatureHint('orderflowMarkers');
+        setLicenseFeatureHint('bigTradeBubbles');
         setLicenseModalOpen(true);
       }
     },
@@ -1471,15 +1477,24 @@ export const MobileApp: React.FC = () => {
     ) {
       return;
     }
-    const canFootprint = sharedLicenseManager.checkFeatureAccess('footprint').allowed;
+    const canFootprint = sharedLicenseManager.checkFootprintMarketAccess({
+      instrumentId: selectedInstrumentId,
+    }).allowed;
+    const chartAccess = sharedLicenseManager.checkChartTypeAccess(chartType, {
+      instrumentId: selectedInstrumentId,
+    });
     const canVolProfile = sharedLicenseManager.checkFeatureAccess('volumeProfile').allowed;
     const canDeltaProfile = sharedLicenseManager.checkFeatureAccess('deltaProfile').allowed;
     const canMarketProfile = sharedLicenseManager.checkFeatureAccess('marketProfile').allowed;
-    const canOrderflow = sharedLicenseManager.checkFeatureAccess('orderflowMarkers').allowed;
+    const canOrderflowZones = sharedLicenseManager.checkFeatureAccess('orderflowZones').allowed;
+    const canImbalance = sharedLicenseManager.checkFeatureAccess('imbalanceLevels').allowed;
+    const canAbsorption = sharedLicenseManager.checkFeatureAccess('heavyAbsorption').allowed;
+    const canBigBubbles = sharedLicenseManager.checkFeatureAccess('bigTradeBubbles').allowed;
+    const canAtr = sharedLicenseManager.checkFeatureAccess('atrIndicator').allowed;
     const canOptions = sharedLicenseManager.checkFeatureAccess('optionChainPro').allowed;
     const indLimit = sharedLicenseManager.checkIndicatorLimit(0).maxAllowed;
 
-    if (!canFootprint && chartType === 'footprint') {
+    if (!chartAccess.allowed && chartType !== 'candlestick') {
       setChartTypeRaw('candlestick');
     }
     if (!canOptions && mobilePrimaryTab === 'options') {
@@ -1496,18 +1511,21 @@ export const MobileApp: React.FC = () => {
       if (!canDeltaProfile && next.vdp) { next.vdp = false; dirty = true; }
       if (!canMarketProfile && next.tpo) { next.tpo = false; dirty = true; }
       if (!canFootprint && next.footprint) { next.footprint = false; dirty = true; }
-      if (!canOrderflow) {
-        if (next.hvnProfile) { next.hvnProfile = false; dirty = true; }
-        if (next.imbalanceLevels) { next.imbalanceLevels = false; dirty = true; }
-        if (next.heavyAbsorption) { next.heavyAbsorption = false; dirty = true; }
-      }
+      if (!canOrderflowZones && next.hvnProfile) { next.hvnProfile = false; dirty = true; }
+      if (!canImbalance && next.imbalanceLevels) { next.imbalanceLevels = false; dirty = true; }
+      if (!canAbsorption && next.heavyAbsorption) { next.heavyAbsorption = false; dirty = true; }
       return dirty ? next : prev;
     });
-    if (!canOrderflow) {
+    if (!canBigBubbles) {
       setVolumeBubbleSettings((prev) => (prev.enabled ? { ...prev, enabled: false } : prev));
     }
-    setIndicators((prev) => (prev.length > indLimit ? prev.slice(0, indLimit) : prev));
-  }, [licenseSnapshot, simModeActive, cloudState.token, chartType, mobilePrimaryTab]);
+    setIndicators((prev) => {
+      const filtered = canAtr ? prev : prev.filter((ind) => ind.typeId !== 'atr');
+      return filtered.length !== prev.length || filtered.length > indLimit
+        ? filtered.slice(0, indLimit)
+        : prev;
+    });
+  }, [licenseSnapshot, simModeActive, cloudState.token, chartType, mobilePrimaryTab, selectedInstrumentId]);
 
   const mobileByoAuthVersion = useByoAuthVersion();
   const mobileAutoSimStartedRef = useRef(false);
@@ -3492,8 +3510,12 @@ export const MobileApp: React.FC = () => {
   };
 
   const handleAddIndicator = (tpl: (typeof MOBILE_INDICATOR_TEMPLATES)[number]) => {
-    if (!sharedLicenseManager.checkIndicatorLimit(indicatorsRef.current.length).allowed) {
-      openLicenseModal('volumeProfile');
+    const indAccess = sharedLicenseManager.checkIndicatorTypeAccess(
+      tpl.typeId,
+      indicatorsRef.current.length,
+    );
+    if (!indAccess.allowed) {
+      openLicenseModal(indAccess.featureHint ?? 'volumeProfile');
       return;
     }
     const nowMs = Date.now();
@@ -3611,11 +3633,18 @@ export const MobileApp: React.FC = () => {
       const canVolProfile = sharedLicenseManager.checkFeatureAccess('volumeProfile').allowed;
       const canDeltaProfile = sharedLicenseManager.checkFeatureAccess('deltaProfile').allowed;
       const canMarketProfile = sharedLicenseManager.checkFeatureAccess('marketProfile').allowed;
-      const canFootprint = sharedLicenseManager.checkFeatureAccess('footprint').allowed;
-      const canOrderflow = sharedLicenseManager.checkFeatureAccess('orderflowMarkers').allowed;
+      const canFootprint = sharedLicenseManager.checkFootprintMarketAccess({
+        instrumentId: selectedInstrumentIdRef.current,
+      }).allowed;
+      const canOrderflowZones = sharedLicenseManager.checkFeatureAccess('orderflowZones').allowed;
+      const canImbalance = sharedLicenseManager.checkFeatureAccess('imbalanceLevels').allowed;
+      const canAbsorption = sharedLicenseManager.checkFeatureAccess('heavyAbsorption').allowed;
+      const canBigBubbles = sharedLicenseManager.checkFeatureAccess('bigTradeBubbles').allowed;
+      const canAtr = sharedLicenseManager.checkFeatureAccess('atrIndicator').allowed;
       const indMaxAllowed = sharedLicenseManager.checkIndicatorLimit(0).maxAllowed;
       const restoredIndicators = found.indicators
         .filter((ind) => !MOBILE_UNSUPPORTED_INDICATOR_IDS.has(String(ind.typeId)))
+        .filter((ind) => canAtr || ind.typeId !== 'atr')
         .slice(0, indMaxAllowed)
         .map((ind) => ({
           ...ind,
@@ -3639,7 +3668,13 @@ export const MobileApp: React.FC = () => {
       if (found.rememberTimeframe && found.timeframe) {
         setTimeframe(found.timeframe);
       }
-      if (found.rememberChartType && found.chartType && (found.chartType !== 'footprint' || canFootprint)) {
+      if (
+        found.rememberChartType &&
+        found.chartType &&
+        sharedLicenseManager.checkChartTypeAccess(found.chartType, {
+          instrumentId: selectedInstrumentIdRef.current,
+        }).allowed
+      ) {
         setChartTypeRaw(found.chartType);
       }
 
@@ -3652,15 +3687,15 @@ export const MobileApp: React.FC = () => {
         vdp: Boolean(ov.vdpEnabled) && canDeltaProfile,
         tpo: Boolean(ov.marketProfileEnabled) && canMarketProfile,
         footprint: Boolean(ov.footprintEnabled) && canFootprint,
-        hvnProfile: Boolean(ov.hvnProfileEnabled) && canOrderflow,
-        imbalanceLevels: Boolean(ov.imbalanceLevelsEnabled) && canOrderflow,
-        heavyAbsorption: Boolean(ov.heavyAbsorptionEnabled) && canOrderflow,
+        hvnProfile: Boolean(ov.hvnProfileEnabled) && canOrderflowZones,
+        imbalanceLevels: Boolean(ov.imbalanceLevelsEnabled) && canImbalance,
+        heavyAbsorption: Boolean(ov.heavyAbsorptionEnabled) && canAbsorption,
       }));
 
       setVolumeBubbleSettings((prev) =>
         sanitizeVolumeBubbleSettings({
           ...prev,
-          enabled: Boolean(ov.volumeBubblesEnabled) && canOrderflow,
+          enabled: Boolean(ov.volumeBubblesEnabled) && canBigBubbles,
           hidden: false,
           ...(ov.volumeBubbleMode ? { mode: ov.volumeBubbleMode } : {}),
         }),

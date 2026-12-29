@@ -1,26 +1,44 @@
 /**
- * Commercial Hybrid Licensing Policy (Bookmap-Style Tiers & Entitlements).
+ * Commercial Email-Bound Plan Policy (TradingView-Style Free / Lite / Pro Tiers & Entitlements).
  *
- * Mirrors `cloudflare/worker/src/commercialLicensing.ts` on the client so Desktop, Web,
- * and Mobile render identical tier perks, limits, key formatting, and feature prompts.
+ * Mirrors `cloudflare/worker/src/commercialLicensing.ts` 1:1 on the client so Desktop, Web,
+ * and Android Mobile render identical tier perks, limits, key formatting, and feature gates.
+ *
+ * Legacy tiers (`INSTITUTIONAL` & `LIFETIME`) remain fully parseable for existing D1 rows,
+ * admin accounts, and historical redeemed keys, while the public catalog exposes Free / Lite / Pro.
  */
 
-export type LicenseTier = 'FREE' | 'PRO' | 'INSTITUTIONAL' | 'LIFETIME';
+export type LicenseTier = 'FREE' | 'LITE' | 'PRO' | 'INSTITUTIONAL' | 'LIFETIME';
+export type PublicLicenseTier = 'FREE' | 'LITE' | 'PRO';
 export type LicenseStatus = 'ACTIVE' | 'EXPIRED' | 'REVOKED' | 'SUSPENDED';
 
 export type LicenseFeatureId =
   | 'footprint'
+  | 'footprintAllMarkets'
   | 'volumeProfile'
   | 'deltaProfile'
   | 'marketProfile'
+  | 'orderflowZones'
   | 'liquidityRadar'
   | 'orderflowMarkers'
+  | 'bigTradeBubbles'
+  | 'bidAskDom'
+  | 'imbalanceLevels'
+  | 'heavyAbsorption'
+  | 'volumeCandles'
+  | 'renkoChart'
+  | 'atrIndicator'
+  | 'customIntervalsHrDayMonth'
+  | 'customIntervalsMinute'
+  | 'secondsTickCharts'
   | 'insiderPulse'
   | 'barReplay'
   | 'multiChart'
   | 'optionChainPro'
   | 'cloudAlerts'
-  | 'pythonStudio';
+  | 'pythonStudio'
+  | 'prioritySupport'
+  | 'noAds';
 
 export interface LicenseLimits {
   maxDevices: number;
@@ -28,6 +46,9 @@ export interface LicenseLimits {
   maxActiveIndicators: number;
   maxActiveAlerts: number;
   maxBrokers: number;
+  maxHistoricBars: number;
+  maxWatchlistSymbols: number;
+  monthlyAiScans: number;
 }
 
 export type LicenseFeatureMap = Record<LicenseFeatureId, boolean>;
@@ -46,89 +67,192 @@ export interface LicenseTierMeta {
   tagline: string;
   accentColor: string;
   badgeBg: string;
+  popular?: boolean;
   highlights: readonly string[];
   limits: LicenseLimits;
 }
 
+export type PlanComparisonCellValue = boolean | string;
+
+export interface PlanComparisonRow {
+  id: string;
+  label: string;
+  sublabel?: string;
+  free: PlanComparisonCellValue;
+  lite: PlanComparisonCellValue;
+  pro: PlanComparisonCellValue;
+}
+
+export interface PlanComparisonGroup {
+  id: string;
+  title: string;
+  rows: readonly PlanComparisonRow[];
+}
+
 export const LICENSE_TIER_RANK: Record<LicenseTier, number> = {
   FREE: 0,
-  PRO: 1,
-  INSTITUTIONAL: 2,
-  LIFETIME: 3,
+  LITE: 1,
+  PRO: 2,
+  INSTITUTIONAL: 3,
+  LIFETIME: 4,
 };
 
 export const LICENSE_FEATURE_CATALOG: Record<LicenseFeatureId, LicenseFeatureMeta> = {
   footprint: {
     id: 'footprint',
-    title: 'Footprint Orderflow Charts',
-    description: 'Bid x Ask imbalances, POC, stacked zones & real-tick cluster ladders.',
+    title: 'Volume Footprint (Indian Market)',
+    description: 'Bid x Ask orderflow clusters on NSE, BSE & MCX futures and equities.',
+    requiredTier: 'LITE',
+  },
+  footprintAllMarkets: {
+    id: 'footprintAllMarkets',
+    title: 'Volume Footprint (All Markets)',
+    description: 'Unlock Footprint charts across Forex, Crypto (Binance/CoinDCX/Delta) and Indian markets.',
     requiredTier: 'PRO',
   },
   volumeProfile: {
     id: 'volumeProfile',
     title: 'Volume Profile Suite (VRVP / FRVP / SVP / PVP)',
     description: 'Visible-range, fixed-range, session & periodic volume profiles with POC/VAH/VAL.',
-    requiredTier: 'PRO',
+    requiredTier: 'LITE',
   },
-  deltaProfile: {
-    id: 'deltaProfile',
-    title: 'Anchored & Fixed-Range Delta Profile',
-    description: 'Price-level buy/sell delta histogram with cumulative delta skew.',
-    requiredTier: 'PRO',
+  marketProfile: {
+    id: 'marketProfile',
+    title: 'Market Profile (TPO)',
+    description: '30-minute TPO letters, Initial Balance, single prints & value area rotation.',
+    requiredTier: 'LITE',
+  },
+  orderflowZones: {
+    id: 'orderflowZones',
+    title: 'Orderflow Zone (HVN)',
+    description: 'High-volume node institutional zones and dynamic support/resistance shelves.',
+    requiredTier: 'LITE',
   },
   barReplay: {
     id: 'barReplay',
     title: 'Multi-Speed Bar Replay & Paper Backtesting',
     description: 'Step-by-step historical replay with synchronized paper orders and PnL.',
-    requiredTier: 'PRO',
+    requiredTier: 'LITE',
   },
   multiChart: {
     id: 'multiChart',
-    title: 'Multi-Chart Synchronized Layouts (2x – 8x)',
+    title: 'Multi-Chart Layouts (3 charts on Lite · 6 charts on Pro)',
     description: 'Crosshair, symbol, timeframe & date-range synced multi-pane grids.',
-    requiredTier: 'PRO',
-  },
-  optionChainPro: {
-    id: 'optionChainPro',
-    title: 'Option Chain, Greeks & Strategy Payoff Builder',
-    description: 'Live OI/COI walls, IV smile, GEX/Max-Pain & multi-leg payoff charts.',
-    requiredTier: 'PRO',
+    requiredTier: 'LITE',
   },
   cloudAlerts: {
     id: 'cloudAlerts',
-    title: '24/7 Cloud Alerts (Push, Telegram, Email & Webhook)',
-    description: 'Server-side alert monitoring even while your laptop is closed.',
+    title: '24/7 Cloud Price Alerts (20 on Lite · 50 on Pro)',
+    description: 'Server-side alert monitoring via Push, Telegram, Email & Webhook.',
+    requiredTier: 'LITE',
+  },
+  customIntervalsHrDayMonth: {
+    id: 'customIntervalsHrDayMonth',
+    title: 'Custom Intervals (Hour, Day, Month)',
+    description: 'Build custom multi-hour, multi-day, and monthly chart timeframes.',
+    requiredTier: 'LITE',
+  },
+  noAds: {
+    id: 'noAds',
+    title: 'Ad-Free Workspace',
+    description: 'Clean distraction-free institutional charting experience.',
+    requiredTier: 'LITE',
+  },
+  customIntervalsMinute: {
+    id: 'customIntervalsMinute',
+    title: 'Custom Minute Intervals',
+    description: 'Create arbitrary minute intervals (e.g., 2m, 3m, 7m, 10m, 45m, 75m).',
+    requiredTier: 'PRO',
+  },
+  secondsTickCharts: {
+    id: 'secondsTickCharts',
+    title: 'Seconds & Tick-Based Charts',
+    description: 'Sub-minute (5s, 15s, 30s) and tick-count (100T, 500T, 1000T) scalping charts.',
+    requiredTier: 'PRO',
+  },
+  volumeCandles: {
+    id: 'volumeCandles',
+    title: 'Volume Candles',
+    description: 'Candlesticks scaled and shaded by real traded bar volume.',
+    requiredTier: 'PRO',
+  },
+  renkoChart: {
+    id: 'renkoChart',
+    title: 'Renko Charts',
+    description: 'Noise-filtered fixed-brick & ATR-brick Renko price action charts.',
+    requiredTier: 'PRO',
+  },
+  deltaProfile: {
+    id: 'deltaProfile',
+    title: 'Delta Profile (VDP / Anchored / Fixed Range)',
+    description: 'Price-level buy/sell delta histogram with cumulative delta skew.',
+    requiredTier: 'PRO',
+  },
+  bigTradeBubbles: {
+    id: 'bigTradeBubbles',
+    title: 'Big Trade Bubbles',
+    description: 'Real-time institutional large-print whale bubbles plotted directly on price.',
+    requiredTier: 'PRO',
+  },
+  bidAskDom: {
+    id: 'bidAskDom',
+    title: 'Bid & Ask DOM / Orderbook Depth',
+    description: 'Live L2 Bid/Ask depth ladder, liquidity heatmap & spoofing detection.',
     requiredTier: 'PRO',
   },
   liquidityRadar: {
     id: 'liquidityRadar',
     title: 'Liquidity Radar, DOM Heatmap & Spoof Detector',
     description: 'Bookmap-style resting liquidity ribbon, whale walls, icebergs & liquidation clusters.',
-    requiredTier: 'INSTITUTIONAL',
+    requiredTier: 'PRO',
   },
-  marketProfile: {
-    id: 'marketProfile',
-    title: 'Market Profile (TPO) & VDT Triple Profile',
-    description: '30-minute TPO letters, Initial Balance, single prints & Volume+Delta+TPO overlay.',
-    requiredTier: 'INSTITUTIONAL',
+  imbalanceLevels: {
+    id: 'imbalanceLevels',
+    title: 'Stacked Imbalance Levels',
+    description: 'Automatic diagonal buy/sell imbalance zones projected forward as levels.',
+    requiredTier: 'PRO',
+  },
+  heavyAbsorption: {
+    id: 'heavyAbsorption',
+    title: 'Heavy Absorption & Exhaustion Markers',
+    description: 'Detect passive limit-order absorption at swing highs and lows.',
+    requiredTier: 'PRO',
   },
   orderflowMarkers: {
     id: 'orderflowMarkers',
-    title: 'Institutional Volume Bubbles & Orderflow Markers',
-    description: 'Delta divergence, heavy absorption, HVN levels & live whale print bubbles.',
-    requiredTier: 'INSTITUTIONAL',
+    title: 'Pro Orderflow Markers (Bubbles, Imbalance & Absorption)',
+    description: 'Full suite of real-time big trade bubbles, stacked imbalances, sweeps & absorption.',
+    requiredTier: 'PRO',
+  },
+  atrIndicator: {
+    id: 'atrIndicator',
+    title: 'ATR (Average True Range) Indicator',
+    description: 'Volatility measurement and dynamic stop-loss sizing indicator.',
+    requiredTier: 'PRO',
+  },
+  optionChainPro: {
+    id: 'optionChainPro',
+    title: 'Option Chain Pro, Greeks & Strategy Payoff',
+    description: 'Live OI/COI walls, IV smile, GEX/Max-Pain & multi-leg payoff builder.',
+    requiredTier: 'PRO',
   },
   insiderPulse: {
     id: 'insiderPulse',
     title: 'Insider Pulse (Whale / Sweep / Liquidation Stream)',
     description: 'Cross-symbol real-time institutional sweep & liquidation cascade radar.',
-    requiredTier: 'INSTITUTIONAL',
+    requiredTier: 'PRO',
   },
   pythonStudio: {
     id: 'pythonStudio',
     title: 'Quant Script Studio & Strategy Backtester',
     description: 'Custom indicator scripting, backtest equity curves & trade metrics.',
-    requiredTier: 'INSTITUTIONAL',
+    requiredTier: 'PRO',
+  },
+  prioritySupport: {
+    id: 'prioritySupport',
+    title: 'Priority Support',
+    description: 'Fast-track broker setup & priority technical support queue.',
+    requiredTier: 'PRO',
   },
 };
 
@@ -137,16 +261,32 @@ export function getLicenseLimitsForTier(tier: LicenseTier, maxDevicesOverride?: 
     FREE: {
       maxDevices: 1,
       maxMultiChartPanes: 1,
-      maxActiveIndicators: 3,
+      maxActiveIndicators: 2,
       maxActiveAlerts: 3,
       maxBrokers: 1,
+      maxHistoricBars: 3_000,
+      maxWatchlistSymbols: 10,
+      monthlyAiScans: 15,
+    },
+    LITE: {
+      maxDevices: 2,
+      maxMultiChartPanes: 3,
+      maxActiveIndicators: 5,
+      maxActiveAlerts: 20,
+      maxBrokers: 5,
+      maxHistoricBars: 10_000,
+      maxWatchlistSymbols: 25,
+      monthlyAiScans: 100,
     },
     PRO: {
-      maxDevices: 2,
-      maxMultiChartPanes: 4,
-      maxActiveIndicators: 15,
-      maxActiveAlerts: 25,
-      maxBrokers: 3,
+      maxDevices: 3,
+      maxMultiChartPanes: 6,
+      maxActiveIndicators: 10,
+      maxActiveAlerts: 50,
+      maxBrokers: 15,
+      maxHistoricBars: 20_000,
+      maxWatchlistSymbols: 50,
+      monthlyAiScans: 200,
     },
     INSTITUTIONAL: {
       maxDevices: 3,
@@ -154,6 +294,9 @@ export function getLicenseLimitsForTier(tier: LicenseTier, maxDevicesOverride?: 
       maxActiveIndicators: 50,
       maxActiveAlerts: 100,
       maxBrokers: 15,
+      maxHistoricBars: 20_000,
+      maxWatchlistSymbols: 50,
+      monthlyAiScans: 200,
     },
     LIFETIME: {
       maxDevices: 3,
@@ -161,6 +304,9 @@ export function getLicenseLimitsForTier(tier: LicenseTier, maxDevicesOverride?: 
       maxActiveIndicators: 50,
       maxActiveAlerts: 100,
       maxBrokers: 15,
+      maxHistoricBars: 20_000,
+      maxWatchlistSymbols: 50,
+      monthlyAiScans: 200,
     },
   };
   const resolved = { ...base[tier] };
@@ -185,65 +331,160 @@ export function isFeatureUnlockedForTier(tier: LicenseTier, featureId: LicenseFe
   return LICENSE_TIER_RANK[tier] >= LICENSE_TIER_RANK[meta.requiredTier];
 }
 
+/**
+ * Clean 3-Tier TradingView-Style Public Catalog (`FREE` | `LITE` | `PRO`) shown in pricing cards.
+ */
 export const LICENSE_TIER_CATALOG: readonly LicenseTierMeta[] = [
   {
     tier: 'FREE',
-    label: 'Starter (Free)',
+    label: 'Free',
     shortLabel: 'FREE',
-    tagline: 'Core charting, 1 personal broker feed & Simulation Mode.',
+    tagline: 'Connect your broker for free real-time data + Simulation Mode.',
     accentColor: '#94A3B8',
     badgeBg: 'rgba(148, 163, 184, 0.16)',
     limits: getLicenseLimitsForTier('FREE'),
     highlights: [
-      '1 active device seat',
-      '1 personal BYO broker connection',
-      'Full Simulation Mode synthetic preview',
-      'Core candlesticks, drawings & Paper Trading',
+      'Real-Time Data via Connect Broker (FREE)',
+      '1 chart/tab · Unlimited drawings · 1 device',
+      '2 indicators/chart (EMA/SMA, Supertrend, MACD, BB)',
+      '3k historic bars · 10 watchlist · 3 alerts · 15 AI scans',
+    ],
+  },
+  {
+    tier: 'LITE',
+    label: 'Lite',
+    shortLabel: 'LITE',
+    tagline: 'Essential orderflow & multi-chart toolkit for active Indian traders.',
+    accentColor: '#3B82F6',
+    badgeBg: 'rgba(59, 130, 246, 0.18)',
+    limits: getLicenseLimitsForTier('LITE'),
+    highlights: [
+      '3 charts/tab · 5 indicators/chart · 2 devices',
+      'Volume Profile, Market Profile (TPO) & Orderflow Zone',
+      'Volume Footprint (Indian Market) & Bar Replay',
+      '10k bars · 25 watchlist · 20 alerts · 100 AI scans · No Ads',
     ],
   },
   {
     tier: 'PRO',
-    label: 'Pro Trader',
+    label: 'Pro',
     shortLabel: 'PRO',
-    tagline: 'Footprint, Volume Profile, Multi-Chart (4x), Replay & Option Chain.',
-    accentColor: '#3B82F6',
-    badgeBg: 'rgba(59, 130, 246, 0.18)',
+    tagline: 'Full institutional orderflow, DOM heatmap & all-market Footprint.',
+    accentColor: '#A855F7',
+    badgeBg: 'rgba(168, 85, 247, 0.2)',
+    popular: true,
     limits: getLicenseLimitsForTier('PRO'),
     highlights: [
-      '2 concurrent devices (Desktop + Mobile)',
-      'Footprint Charts + Volume & Delta Profiles',
-      'Up to 4-chart synced layouts & Bar Replay',
-      'Option Chain Pro + 25 Cloud Alerts + 3 Brokers',
+      '6 charts/tab · 10 indicators/chart (incl. ATR) · 3 devices',
+      'All-Market Footprint, Volume Candles & Renko Charts',
+      'Big Trade Bubbles, Bid & Ask DOM/Heatmap, Imbalance, Absorption & Delta Profile',
+      '20k bars · 50 watchlist · 50 alerts · 200 AI scans · Priority Support',
     ],
   },
+];
+
+/**
+ * Legacy tiers kept for header badge lookup when an admin or Founder Lifetime account is signed in.
+ */
+export const LEGACY_LICENSE_TIER_CATALOG: readonly LicenseTierMeta[] = [
   {
     tier: 'INSTITUTIONAL',
-    label: 'Institutional / Quant',
+    label: 'Institutional (Legacy)',
     shortLabel: 'INST',
-    tagline: 'Full Bookmap-grade Orderflow, Heatmap, TPO, Pulse & Quant Studio.',
+    tagline: 'Legacy full-access Institutional plan.',
     accentColor: '#A855F7',
     badgeBg: 'rgba(168, 85, 247, 0.2)',
     limits: getLicenseLimitsForTier('INSTITUTIONAL'),
     highlights: [
-      '3 concurrent devices (Desktop + Web + Mobile)',
-      'Liquidity Radar Heatmap, Spoof Detector & Volume Bubbles',
-      'Market Profile (TPO), VDT Triple Profile & Insider Pulse',
-      'Synced Multi-Chart layouts, Python Quant Studio & 100 Cloud Alerts',
+      'All Pro features unlocked across 3 devices',
+      'Up to 8-chart synced layouts',
     ],
   },
   {
     tier: 'LIFETIME',
     label: 'Founder Lifetime',
     shortLabel: 'LIFE',
-    tagline: 'Perpetual Institutional access with zero recurring renewals.',
+    tagline: 'Perpetual full-access license with zero renewals.',
     accentColor: '#F59E0B',
     badgeBg: 'rgba(245, 158, 11, 0.2)',
     limits: getLicenseLimitsForTier('LIFETIME'),
     highlights: [
-      'Never expires — permanent Institutional tier',
-      '3 concurrent active devices across all platforms',
-      'All future Orderflow & Quant upgrades included',
-      'Redeemable via INSV-LIFE-* license key',
+      'Never expires — permanent all-feature access',
+      '3 concurrent active devices across Desktop, Web & Mobile',
+    ],
+  },
+];
+
+export function getLicenseTierMeta(tier: LicenseTier): LicenseTierMeta {
+  return (
+    LICENSE_TIER_CATALOG.find((t) => t.tier === tier) ??
+    LEGACY_LICENSE_TIER_CATALOG.find((t) => t.tier === tier) ??
+    LICENSE_TIER_CATALOG[0]
+  );
+}
+
+/**
+ * Full TradingView-Style Feature Comparison Matrix matching the exact Free / Lite / Pro spec.
+ */
+export const TRADINGVIEW_PLAN_COMPARISON_GROUPS: readonly PlanComparisonGroup[] = [
+  {
+    id: 'data-charts',
+    title: 'Data, Charts & Intervals',
+    rows: [
+      {
+        id: 'realtime-data',
+        label: 'Real-Time Market Data (Connect Broker)',
+        sublabel: 'BYO broker API — FYERS, Zerodha, MT5, cTrader, Binance, CoinDCX & more',
+        free: 'FREE',
+        lite: 'FREE',
+        pro: 'FREE',
+      },
+      { id: 'charts-per-tab', label: 'Charts per Tab', free: '1 chart', lite: '3 charts', pro: '6 charts' },
+      { id: 'drawings', label: 'Chart Drawings & Templates', free: 'Unlimited', lite: 'Unlimited', pro: 'Unlimited' },
+      {
+        id: 'custom-intervals',
+        label: 'Custom Intervals',
+        free: 'Standard only',
+        lite: 'Hour, Day, Month',
+        pro: 'Min, Hour, Day, Month + Sec/Tick',
+      },
+      { id: 'historic-bars', label: 'Historic Bars Loaded', free: '3,000 bars', lite: '10,000 bars', pro: '20,000 bars' },
+      { id: 'line-chart', label: 'Candlestick & Line Chart', free: true, lite: true, pro: true },
+      { id: 'volume-candles', label: 'Volume Candles', free: false, lite: false, pro: true },
+      { id: 'renko-chart', label: 'Renko Charts', free: false, lite: false, pro: true },
+      { id: 'bar-replay', label: 'Multi-Speed Bar Replay', free: false, lite: true, pro: true },
+    ],
+  },
+  {
+    id: 'orderflow-indicators',
+    title: 'Orderflow, Profiles & Indicators',
+    rows: [
+      { id: 'indicators-per-chart', label: 'Indicators per Chart', free: '2', lite: '5', pro: '10' },
+      { id: 'core-indicators', label: 'EMA & SMA, Supertrend, MACD, Bollinger Band', free: true, lite: true, pro: true },
+      { id: 'atr-indicator', label: 'ATR (Average True Range)', free: false, lite: false, pro: true },
+      { id: 'volume-profile', label: 'Volume Profile (VRVP / FRVP / SVP / PVP)', free: false, lite: true, pro: true },
+      { id: 'volume-footprint', label: 'Volume Footprint', free: false, lite: 'Indian Market', pro: 'All Markets' },
+      { id: 'market-profile', label: 'Market Profile (TPO)', free: false, lite: true, pro: true },
+      { id: 'orderflow-zone', label: 'Orderflow Zone (HVN)', free: false, lite: true, pro: true },
+      { id: 'big-trade-bubble', label: 'Big Trade Bubble', free: false, lite: false, pro: true },
+      { id: 'bid-ask-dom', label: 'Bid & Ask (DOM / L2 / Heatmap / Liquidity Radar)', free: false, lite: false, pro: true },
+      { id: 'imbalance', label: 'Stacked Imbalance Levels', free: false, lite: false, pro: true },
+      { id: 'heavy-absorption', label: 'Heavy Absorption', free: false, lite: false, pro: true },
+      { id: 'delta-profile', label: 'Delta Profile', free: false, lite: false, pro: true },
+    ],
+  },
+  {
+    id: 'alerts-ai-pro',
+    title: 'Alerts, AI, Pro Tools & Account Sync',
+    rows: [
+      { id: 'watchlist', label: 'Watchlist Symbols', free: '10', lite: '25', pro: '50' },
+      { id: 'price-alerts', label: 'Price Alerts (incl. 24/7 Cloud Alerts)', free: '3', lite: '20', pro: '50' },
+      { id: 'ai-scans', label: 'AI Scans / Month', free: '15', lite: '100', pro: '200' },
+      { id: 'option-chain-pro', label: 'Option Chain Pro, Greeks & Payoff', free: false, lite: false, pro: true },
+      { id: 'python-studio', label: 'Python Script Studio & Backtester', free: false, lite: false, pro: true },
+      { id: 'devices', label: 'Email-Bound Devices (Desktop + Web + Mobile)', free: '1 device', lite: '2 devices', pro: '3 devices' },
+      { id: 'no-ads', label: 'No Ads', free: false, lite: true, pro: true },
+      { id: 'priority-support', label: 'Priority Support', free: false, lite: false, pro: true },
     ],
   },
 ];
@@ -256,11 +497,11 @@ export function formatLicenseKeyDraft(raw: string): string {
     .replace(/_/g, '-')
     .replace(/[^A-Z0-9-]/g, '');
   if (clean.includes('-')) {
-    return clean.slice(0, 25);
+    return clean.slice(0, 26);
   }
-  // Auto-hyphenate pasted contiguous strings like INSVPRO7K9M2XPQ8N4V
-  const match = clean.match(/^(INSV)(PRO|INST|LIFE)([A-Z0-9]{0,12})$/);
-  if (!match) return clean.slice(0, 25);
+  // Auto-hyphenate pasted contiguous strings like INSVLITE7K9M2XPQ8N4V or INSVPRO7K9M2XPQ8N4V
+  const match = clean.match(/^(INSV)(LITE|PRO|INST|LIFE)([A-Z0-9]{0,12})$/);
+  if (!match) return clean.slice(0, 26);
   const rest = match[3];
   const groups = [match[1], match[2]];
   for (let i = 0; i < rest.length; i += 4) {
@@ -275,7 +516,7 @@ export function isValidLicenseKeyClientFormat(raw: string): boolean {
     .toUpperCase()
     .replace(/\s+/g, '')
     .replace(/_/g, '-');
-  return /^INSV-(?:PRO|INST|LIFE)-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/.test(
+  return /^INSV-(?:LITE|PRO|INST|LIFE)-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/.test(
     normalized,
   );
 }

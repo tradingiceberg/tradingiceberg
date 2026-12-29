@@ -16,22 +16,36 @@
 import { isValidEmail, normalizeEmail, sha256Hex } from './auth';
 import type { WorkerEnv } from './types';
 
-export type LicenseTier = 'FREE' | 'PRO' | 'INSTITUTIONAL' | 'LIFETIME';
+export type LicenseTier = 'FREE' | 'LITE' | 'PRO' | 'INSTITUTIONAL' | 'LIFETIME';
 export type LicenseStatus = 'ACTIVE' | 'EXPIRED' | 'REVOKED' | 'SUSPENDED';
 
 export type LicenseFeatureId =
   | 'footprint'
+  | 'footprintAllMarkets'
   | 'volumeProfile'
   | 'deltaProfile'
   | 'marketProfile'
+  | 'orderflowZones'
   | 'liquidityRadar'
   | 'orderflowMarkers'
+  | 'bigTradeBubbles'
+  | 'bidAskDom'
+  | 'imbalanceLevels'
+  | 'heavyAbsorption'
+  | 'volumeCandles'
+  | 'renkoChart'
+  | 'atrIndicator'
+  | 'customIntervalsHrDayMonth'
+  | 'customIntervalsMinute'
+  | 'secondsTickCharts'
   | 'insiderPulse'
   | 'barReplay'
   | 'multiChart'
   | 'optionChainPro'
   | 'cloudAlerts'
-  | 'pythonStudio';
+  | 'pythonStudio'
+  | 'prioritySupport'
+  | 'noAds';
 
 export interface LicenseLimits {
   maxDevices: number;
@@ -39,6 +53,9 @@ export interface LicenseLimits {
   maxActiveIndicators: number;
   maxActiveAlerts: number;
   maxBrokers: number;
+  maxHistoricBars: number;
+  maxWatchlistSymbols: number;
+  monthlyAiScans: number;
 }
 
 export type LicenseFeatureMap = Record<LicenseFeatureId, boolean>;
@@ -125,12 +142,14 @@ const DAY_MS = 86_400_000;
 const KEY_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'; // 32 chars (omits 0/O/1/I)
 const TIER_RANK: Record<LicenseTier, number> = {
   FREE: 0,
-  PRO: 1,
-  INSTITUTIONAL: 2,
-  LIFETIME: 3,
+  LITE: 1,
+  PRO: 2,
+  INSTITUTIONAL: 3,
+  LIFETIME: 4,
 };
 
 const TIER_CODE_MAP: Record<Exclude<LicenseTier, 'FREE'>, string> = {
+  LITE: 'LITE',
   PRO: 'PRO',
   INSTITUTIONAL: 'INST',
   LIFETIME: 'LIFE',
@@ -142,6 +161,7 @@ const initializedLicenseDbs = new WeakSet<object>();
 export function parseStrictLicenseTier(raw: unknown): LicenseTier | null {
   const up = String(raw || '').trim().toUpperCase();
   if (up === 'FREE') return 'FREE';
+  if (up === 'LITE') return 'LITE';
   if (up === 'PRO') return 'PRO';
   if (up === 'INSTITUTIONAL' || up === 'INST') return 'INSTITUTIONAL';
   if (up === 'LIFETIME' || up === 'LIFE') return 'LIFETIME';
@@ -157,16 +177,32 @@ export function getTierLimits(tier: LicenseTier, maxDevicesOverride?: number | n
     FREE: {
       maxDevices: 1,
       maxMultiChartPanes: 1,
-      maxActiveIndicators: 3,
+      maxActiveIndicators: 2,
       maxActiveAlerts: 3,
       maxBrokers: 1,
+      maxHistoricBars: 3_000,
+      maxWatchlistSymbols: 10,
+      monthlyAiScans: 15,
+    },
+    LITE: {
+      maxDevices: 2,
+      maxMultiChartPanes: 3,
+      maxActiveIndicators: 5,
+      maxActiveAlerts: 20,
+      maxBrokers: 5,
+      maxHistoricBars: 10_000,
+      maxWatchlistSymbols: 25,
+      monthlyAiScans: 100,
     },
     PRO: {
-      maxDevices: 2,
-      maxMultiChartPanes: 4,
-      maxActiveIndicators: 15,
-      maxActiveAlerts: 25,
-      maxBrokers: 3,
+      maxDevices: 3,
+      maxMultiChartPanes: 6,
+      maxActiveIndicators: 10,
+      maxActiveAlerts: 50,
+      maxBrokers: 15,
+      maxHistoricBars: 20_000,
+      maxWatchlistSymbols: 50,
+      monthlyAiScans: 200,
     },
     INSTITUTIONAL: {
       maxDevices: 3,
@@ -174,6 +210,9 @@ export function getTierLimits(tier: LicenseTier, maxDevicesOverride?: number | n
       maxActiveIndicators: 50,
       maxActiveAlerts: 100,
       maxBrokers: 15,
+      maxHistoricBars: 20_000,
+      maxWatchlistSymbols: 50,
+      monthlyAiScans: 200,
     },
     LIFETIME: {
       maxDevices: 3,
@@ -181,6 +220,9 @@ export function getTierLimits(tier: LicenseTier, maxDevicesOverride?: number | n
       maxActiveIndicators: 50,
       maxActiveAlerts: 100,
       maxBrokers: 15,
+      maxHistoricBars: 20_000,
+      maxWatchlistSymbols: 50,
+      monthlyAiScans: 200,
     },
   };
   const resolved = { ...base[tier] };
@@ -191,51 +233,93 @@ export function getTierLimits(tier: LicenseTier, maxDevicesOverride?: number | n
 }
 
 export function getTierFeatureMap(tier: LicenseTier): LicenseFeatureMap {
-  if (tier === 'INSTITUTIONAL' || tier === 'LIFETIME') {
+  if (tier === 'PRO' || tier === 'INSTITUTIONAL' || tier === 'LIFETIME') {
     return {
       footprint: true,
+      footprintAllMarkets: true,
       volumeProfile: true,
       deltaProfile: true,
       marketProfile: true,
+      orderflowZones: true,
       liquidityRadar: true,
       orderflowMarkers: true,
+      bigTradeBubbles: true,
+      bidAskDom: true,
+      imbalanceLevels: true,
+      heavyAbsorption: true,
+      volumeCandles: true,
+      renkoChart: true,
+      atrIndicator: true,
+      customIntervalsHrDayMonth: true,
+      customIntervalsMinute: true,
+      secondsTickCharts: true,
       insiderPulse: true,
       barReplay: true,
       multiChart: true,
       optionChainPro: true,
       cloudAlerts: true,
       pythonStudio: true,
+      prioritySupport: true,
+      noAds: true,
     };
   }
-  if (tier === 'PRO') {
+  if (tier === 'LITE') {
     return {
-      footprint: true,
+      footprint: true, // Indian Market (NSE/BSE/MCX) Footprint included in Lite
+      footprintAllMarkets: false,
       volumeProfile: true,
-      deltaProfile: true,
-      marketProfile: false,
+      deltaProfile: false,
+      marketProfile: true,
+      orderflowZones: true,
       liquidityRadar: false,
       orderflowMarkers: false,
+      bigTradeBubbles: false,
+      bidAskDom: false,
+      imbalanceLevels: false,
+      heavyAbsorption: false,
+      volumeCandles: false,
+      renkoChart: false,
+      atrIndicator: false,
+      customIntervalsHrDayMonth: true,
+      customIntervalsMinute: false,
+      secondsTickCharts: false,
       insiderPulse: false,
       barReplay: true,
       multiChart: true,
-      optionChainPro: true,
+      optionChainPro: false,
       cloudAlerts: true,
       pythonStudio: false,
+      prioritySupport: false,
+      noAds: true,
     };
   }
   return {
     footprint: false,
+    footprintAllMarkets: false,
     volumeProfile: false,
     deltaProfile: false,
     marketProfile: false,
+    orderflowZones: false,
     liquidityRadar: false,
     orderflowMarkers: false,
+    bigTradeBubbles: false,
+    bidAskDom: false,
+    imbalanceLevels: false,
+    heavyAbsorption: false,
+    volumeCandles: false,
+    renkoChart: false,
+    atrIndicator: false,
+    customIntervalsHrDayMonth: false,
+    customIntervalsMinute: false,
+    secondsTickCharts: false,
     insiderPulse: false,
     barReplay: false,
     multiChart: false,
     optionChainPro: false,
     cloudAlerts: false,
     pythonStudio: false,
+    prioritySupport: false,
+    noAds: false,
   };
 }
 
@@ -248,7 +332,7 @@ export function normalizeLicenseKeyInput(raw: string): string {
 }
 
 export function isValidLicenseKeyFormat(normalizedKey: string): boolean {
-  return /^INSV-(?:PRO|INST|LIFE)-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/.test(
+  return /^INSV-(?:LITE|PRO|INST|LIFE)-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/.test(
     normalizedKey,
   );
 }

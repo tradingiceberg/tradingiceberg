@@ -424,14 +424,32 @@ export const createLiveBrokerAndJournalSlice = (set: StoreSet, get: StoreGet): L
   updateOrderflowMarkersSettings: (patch) =>
     set((prev) => {
       const cur = prev.orderflowMarkersSettings;
-      const enablingAny =
+      if (
+        patch.hvnProfileEnabled === true &&
+        !cur.hvnProfileEnabled &&
+        !sharedLicenseManager.checkFeatureAccess('orderflowZones').allowed
+      ) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'orderflowZones' };
+      }
+      if (
+        patch.imbalanceLevelsEnabled === true &&
+        !cur.imbalanceLevelsEnabled &&
+        !sharedLicenseManager.checkFeatureAccess('imbalanceLevels').allowed
+      ) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'imbalanceLevels' };
+      }
+      if (
+        patch.heavyAbsorptionEnabled === true &&
+        !cur.heavyAbsorptionEnabled &&
+        !sharedLicenseManager.checkFeatureAccess('heavyAbsorption').allowed
+      ) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'heavyAbsorption' };
+      }
+      const enablingProMarkers =
         (patch.divergenceMarkersEnabled === true && !cur.divergenceMarkersEnabled) ||
-        (patch.hvnProfileEnabled === true && !cur.hvnProfileEnabled) ||
-        (patch.imbalanceLevelsEnabled === true && !cur.imbalanceLevelsEnabled) ||
-        (patch.heavyAbsorptionEnabled === true && !cur.heavyAbsorptionEnabled) ||
         (patch.sweepMarkersEnabled === true && !cur.sweepMarkersEnabled) ||
         (patch.speedBurstEnabled === true && !cur.speedBurstEnabled);
-      if (enablingAny && !sharedLicenseManager.checkFeatureAccess('orderflowMarkers').allowed) {
+      if (enablingProMarkers && !sharedLicenseManager.checkFeatureAccess('orderflowMarkers').allowed) {
         return { isLicenseModalOpen: true, licenseModalFeatureHint: 'orderflowMarkers' };
       }
       const next: OrderflowMarkersSettings = sanitizeOrderflowMarkersSettings({
