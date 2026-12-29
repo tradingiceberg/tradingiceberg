@@ -6251,7 +6251,7 @@ export async function handleWorkerRequest(
     const provider = url.searchParams.get('provider') || 'billing';
     const orderId = url.searchParams.get('orderId') || '';
     const canceled = url.searchParams.get('canceled') === '1';
-    const webAppOrigin = (env.WEB_APP_ORIGIN || 'https://insiderview-web.pages.dev').trim();
+    const webAppOrigin = (env.WEB_APP_ORIGIN || 'https://tradingiceberg-web.tradingiceberg.workers.dev').trim();
     return new Response(
       renderBillingReturnHtml({ provider, orderId, canceled, webAppOrigin }),
       {

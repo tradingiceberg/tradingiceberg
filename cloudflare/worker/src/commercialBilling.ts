@@ -1821,7 +1821,7 @@ export function renderBillingReturnHtml(params: {
   const safeOrderId = isValidBillingOrderId(params.orderId) ? escapeHtml(params.orderId.trim()) : '';
   const cleanWebOrigin = String(params.webAppOrigin || '').trim().replace(/\/+$/, '');
   const safeWebUrl = escapeHtml(
-    cleanWebOrigin.startsWith('https://') ? cleanWebOrigin : 'https://insiderview-web.pages.dev',
+    cleanWebOrigin.startsWith('https://') ? cleanWebOrigin : 'https://tradingiceberg-web.tradingiceberg.workers.dev',
   );
   const title = params.canceled ? 'Checkout Canceled — TradingIceberg' : 'Payment Submitted — TradingIceberg';
   const heading = params.canceled ? 'Checkout Canceled' : 'Payment Received — Activating License';

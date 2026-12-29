@@ -881,6 +881,7 @@ export function renderCTraderOAuthCallbackHtml(
 
   // Build explicit non-wildcard postMessage target origin list across Web, Custom Domain & Dev
   const originSet = new Set<string>([
+    'https://tradingiceberg-web.tradingiceberg.workers.dev',
     'https://tradingiceberg.com',
     'https://www.tradingiceberg.com',
     'https://app.tradingiceberg.com',

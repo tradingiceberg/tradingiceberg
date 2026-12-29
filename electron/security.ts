@@ -27,6 +27,7 @@ const LEGACY_PINNED_CLOUD_WORKER_ORIGINS = [
 ];
 
 const ALLOWED_APP_WEB_ORIGINS = new Set<string>([
+  'https://tradingiceberg-web.tradingiceberg.workers.dev',
   'https://tradingiceberg.com',
   'https://www.tradingiceberg.com',
   'https://app.tradingiceberg.com',

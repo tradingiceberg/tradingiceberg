@@ -556,7 +556,8 @@ function isAllowedBrokerRedirectUri(candidate: string, workerOrigin: string): bo
     if (parsed.protocol === 'http:' && (host === '127.0.0.1' || host === 'localhost')) return true;
     if (
       parsed.protocol === 'https:' &&
-      (host === 'tradingiceberg.com' ||
+      (host === 'tradingiceberg-web.tradingiceberg.workers.dev' ||
+        host === 'tradingiceberg.com' ||
         host === 'www.tradingiceberg.com' ||
         host === 'app.tradingiceberg.com' ||
         host === 'tradingiceberg.in' ||

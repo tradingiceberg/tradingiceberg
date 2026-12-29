@@ -18,6 +18,7 @@
     "mobile:play-apk": "npm.cmd run mobile:sync && cd android && .\\gradlew.bat assemblePlayRelease",
     "dev:cloud": "npm --prefix cloudflare/worker run dev",
     "deploy:cloud": "npm --prefix cloudflare/worker run deploy",
+    "deploy:web": "npm run build && npm --prefix cloudflare/worker exec -- wrangler deploy --config ../web/wrangler.jsonc",
     "build:electron": "tsc -p tsconfig.node.json",
     "dev:electron": "npm.cmd run build:electron && electron .",
     "build": "tsc -p tsconfig.json && vite build && npm run build:electron",

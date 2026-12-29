@@ -780,7 +780,7 @@ export async function resolveLatestReleasePayload(
 ): Promise<{ status: number; payload: UnifiedLatestReleasePayload | { ok: false; error: string } }> {
   const owner = opts?.owner || 'ibsvishal16';
   const repo = opts?.repo || 'insiderview';
-  const webOrigin = (env.WEB_APP_ORIGIN || 'https://insiderview-web.pages.dev').trim();
+  const webOrigin = (env.WEB_APP_ORIGIN || 'https://tradingiceberg-web.tradingiceberg.workers.dev').trim();
   const rawPlat = (opts?.platform || 'all').toLowerCase().trim();
   const platform: ReleasePlatformTarget =
     rawPlat === 'android' || rawPlat === 'windows' || rawPlat === 'web' ? rawPlat : 'all';

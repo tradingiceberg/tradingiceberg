@@ -28,6 +28,7 @@ export const DEFAULT_ALLOWED_ORIGINS = [
   'https://*.insiderview-web.pages.dev',
   'https://insiderview.pages.dev',
   'https://*.insiderview.pages.dev',
+  'https://tradingiceberg-web.tradingiceberg.workers.dev',
   'https://tradingiceberg.com',
   'https://www.tradingiceberg.com',
   'https://app.tradingiceberg.com',

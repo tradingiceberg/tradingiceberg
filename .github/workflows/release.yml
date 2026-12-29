@@ -373,7 +373,7 @@ jobs:
             fi
           fi
 
-      - name: Build & Deploy Web to Cloudflare Pages (insiderview-web)
+      - name: Build & Deploy Web to Cloudflare Workers Static Assets (tradingiceberg-web)
         if: always() && steps.cf_check.outputs.enabled == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -381,17 +381,17 @@ jobs:
         run: |
           export CLOUDFLARE_API_TOKEN="$(printf '%s' "$CLOUDFLARE_API_TOKEN" | tr -d '[:space:]')"
           export CLOUDFLARE_ACCOUNT_ID="$(printf '%s' "$CLOUDFLARE_ACCOUNT_ID" | tr -d '[:space:]')"
-          [[ -n "$CLOUDFLARE_ACCOUNT_ID" ]] || export CLOUDFLARE_ACCOUNT_ID="5b2de38071214bf97fc53ad62ae2ea34"
+          [[ -n "$CLOUDFLARE_ACCOUNT_ID" ]] || export CLOUDFLARE_ACCOUNT_ID="134828dbbbf5ac22dad46a21c7a07c5a"
           npm run build
           set +e
-          ./cloudflare/worker/node_modules/.bin/wrangler pages deploy dist --project-name=insiderview-web --branch=main > /tmp/wrangler-pages.log 2>&1
-          PAGES_EC=$?
+          ./cloudflare/worker/node_modules/.bin/wrangler deploy --config cloudflare/web/wrangler.jsonc > /tmp/wrangler-web.log 2>&1
+          WEB_EC=$?
           set -e
-          cat /tmp/wrangler-pages.log
-          if [[ $PAGES_EC -ne 0 ]]; then
-            ERR_SUMMARY="$(grep -Ei 'error|code:|auth|token|permission|failed|unable|invalid|missing|✘|▲' /tmp/wrangler-pages.log | head -n 8 | tr '\n' ' ' | cut -c1-450)"
-            echo "::error title=Pages Deploy Failed::$ERR_SUMMARY"
-            exit $PAGES_EC
+          cat /tmp/wrangler-web.log
+          if [[ $WEB_EC -ne 0 ]]; then
+            ERR_SUMMARY="$(grep -Ei 'error|code:|auth|token|permission|failed|unable|invalid|missing|✘|▲' /tmp/wrangler-web.log | head -n 8 | tr '\n' ' ' | cut -c1-450)"
+            echo "::error title=Web Deploy Failed::$ERR_SUMMARY"
+            exit $WEB_EC
           fi
 
   # ---------------------------------------------------------------------------
@@ -436,10 +436,10 @@ jobs:
           prerelease: ${{ needs.verify.outputs.is_prerelease == 'true' }}
           generate_release_notes: true
           body: |
-            ## Insiderview Unified Release `${{ needs.verify.outputs.tag }}`
+            ## TradingIceberg Unified Release `${{ needs.verify.outputs.tag }}`
 
             All 3 platforms + Cloudflare Edge are synchronized on this release:
-            - **Web Terminal**: https://insiderview-web.pages.dev (auto-refreshes via Service Worker)
+            - **Web Terminal**: https://tradingiceberg-web.tradingiceberg.workers.dev (auto-refreshes via Service Worker)
             - **Windows Desktop**: Download `.exe` below or click **Check for Updates** inside the app
             - **Android Mobile**: Download `.apk` below or tap **Menu → Check for App Updates** inside the app (in-place signed update)
           files: |
