@@ -1,4 +1,6 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { getConnectedBrokersSummary } from '../services/byoFeedPolicy';
+import { sharedLicenseManager } from '../services/licenseManager';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -437,6 +439,26 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
   const handleCardTap = (broker: UnifiedBrokerCatalogItem) => {
     triggerMobileHaptic('light', hapticsEnabled);
     const badge = getBrokerStatusBadge(broker, 'mobile', { allowCoinDcxRealTrading });
+
+    // C5: Enforce maxBrokers limit (Free: 1, Lite: 5, Pro: 15) for NEW connections while always allowing reconnects!
+    const alreadyConnected = isBrokerConnected(broker);
+    const isConnectable =
+      broker.id === 'binance' ||
+      (broker.id === 'coindcx' && badge === 'LIVE' && Boolean(onOpenCoinDcxConnect)) ||
+      (broker.id === 'delta' && badge === 'LIVE' && allowCoinDcxRealTrading) ||
+      ((broker.id === 'ctrader' || broker.id === 'mt5') && (badge === 'LIVE' || badge === 'DATA')) ||
+      (Boolean(broker.cloudIndianBrokerId) && (badge === 'DATA' || badge === 'LIVE'));
+    if (isConnectable && !alreadyConnected) {
+      const connectedCount = getConnectedBrokersSummary().count;
+      const limit = sharedLicenseManager.checkBrokerLimit(connectedCount);
+      if (!limit.allowed) {
+        setPreviewBrokerId(null);
+        setRequestAck(
+          `Connected broker limit reached (${connectedCount}/${limit.maxAllowed} on current plan). Disconnect a broker or upgrade in License & Plan.`,
+        );
+        return;
+      }
+    }
 
     if (broker.id === 'coindcx' && badge === 'LIVE' && onOpenCoinDcxConnect) {
       onClose();

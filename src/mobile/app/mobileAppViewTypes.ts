@@ -3,7 +3,7 @@ import { CandlestickChartController } from '../../chart-engine/CandlestickChartC
 import type { ChartDrawingObject, DrawingToolId, DrawingToolTemplate } from '../../chart-engine/drawing-tools';
 import type { CloudSyncState } from '../../services/cloudSyncClient';
 import type { LicenseSnapshot } from '../../services/licenseManager';
-import type { LicenseFeatureId } from '../../services/licensePolicy';
+import type { LicenseModalHint } from '../../services/licensePolicy';
 import type { TimeframeUnit } from '../../utils/timeframe';
 import type {
   AlertSoundType,
@@ -90,7 +90,7 @@ export interface MobileAppViewContext {
   cloudModalOpen: boolean;
   setCloudModalOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setLicenseModalOpen?: React.Dispatch<React.SetStateAction<boolean>>;
-  openLicenseModal?: (featureHint?: LicenseFeatureId | null) => void;
+  openLicenseModal?: (featureHint?: LicenseModalHint | null) => void;
   licenseSnapshot?: LicenseSnapshot;
   paperDrawerOpen: boolean;
   setPaperDrawerOpen: React.Dispatch<React.SetStateAction<boolean>>;

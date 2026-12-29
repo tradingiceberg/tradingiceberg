@@ -54,8 +54,24 @@ export class UserAlertEngineDO extends DurableObject<WorkerEnv> {
     return this.controller.arm(userId, cadenceSec);
   }
 
+  private closeAllWebSockets(code = 4003, reason = 'Cloud alerts disarmed'): void {
+    try {
+      for (const ws of this.ctx.getWebSockets()) {
+        try {
+          ws.close(code, reason);
+        } catch {
+          // Ignore already closed socket
+        }
+      }
+    } catch {
+      // Ignore if getWebSockets unavailable
+    }
+  }
+
   async disarm(): Promise<{ ok: boolean; armed: boolean }> {
-    return this.controller.disarm();
+    const res = await this.controller.disarm();
+    this.closeAllWebSockets(4003, 'Cloud alerts disarmed');
+    return res;
   }
 
   async getStatus(): Promise<UserAlertEngineDoStatus> {
@@ -117,7 +133,7 @@ export class UserAlertEngineDO extends DurableObject<WorkerEnv> {
       return Response.json(res);
     }
     if (url.pathname === '/disarm' && request.method === 'POST') {
-      return Response.json(await this.controller.disarm());
+      return Response.json(await this.disarm());
     }
     if (url.pathname === '/run-now' && request.method === 'POST') {
       const body = (await request.json().catch(() => ({}))) as { userId?: string };

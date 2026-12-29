@@ -40,6 +40,125 @@ export type LicenseFeatureId =
   | 'prioritySupport'
   | 'noAds';
 
+/**
+ * Extended modal hint union supporting both boolean features and tier-stepped numeric limits
+ * so FREE and LITE users always see an accurate upgrade explanation banner.
+ */
+export type LicenseModalHint =
+  | LicenseFeatureId
+  | 'indicatorLimit'
+  | 'watchlistLimit'
+  | 'brokerLimit'
+  | 'alertLimit'
+  | 'multiChartLimit';
+
+/**
+ * Built-in standard intervals available on the FREE plan (non-seconds, non-tick).
+ * Any interval outside this set (e.g. 7m, 5h, 2D, 3M, 15s, 100T) is treated as custom / Pro.
+ */
+export const STANDARD_TIMEFRAMES: ReadonlySet<string> = new Set([
+  '1m',
+  '2m',
+  '3m',
+  '5m',
+  '10m',
+  '15m',
+  '30m',
+  '45m',
+  '1h',
+  '2h',
+  '3h',
+  '4h',
+  '6h',
+  '8h',
+  '12h',
+  '1D',
+  '1W',
+  '1M',
+]);
+
+export function getLicenseHintBannerMeta(
+  hint: LicenseModalHint | null | undefined,
+  currentTier: LicenseTier,
+  features?: Partial<LicenseFeatureMap> | null,
+): { title: string; description: string; requiredTier: Exclude<LicenseTier, 'FREE'> } | null {
+  if (!hint) return null;
+  const curLimits = getLicenseLimitsForTier(currentTier);
+  const nextTier: Exclude<LicenseTier, 'FREE'> = currentTier === 'FREE' ? 'LITE' : 'PRO';
+
+  if (hint === 'indicatorLimit') {
+    if (LICENSE_TIER_RANK[currentTier] >= LICENSE_TIER_RANK.PRO) return null;
+    return {
+      title: `Indicator Limit Reached (${curLimits.maxActiveIndicators}/chart on ${currentTier})`,
+      description:
+        currentTier === 'FREE'
+          ? 'Free allows 2 indicators/chart. Upgrade to Lite (5/chart) or Pro (10/chart + ATR).'
+          : 'Lite allows 5 indicators/chart. Upgrade to Pro for 10 indicators/chart + ATR.',
+      requiredTier: nextTier,
+    };
+  }
+  if (hint === 'watchlistLimit') {
+    if (LICENSE_TIER_RANK[currentTier] >= LICENSE_TIER_RANK.PRO) return null;
+    return {
+      title: `Watchlist Limit Reached (${curLimits.maxWatchlistSymbols} symbols on ${currentTier})`,
+      description:
+        currentTier === 'FREE'
+          ? 'Free allows 10 watchlist symbols. Upgrade to Lite (25 symbols) or Pro (50 symbols).'
+          : 'Lite allows 25 watchlist symbols. Upgrade to Pro for up to 50 watchlist symbols.',
+      requiredTier: nextTier,
+    };
+  }
+  if (hint === 'brokerLimit') {
+    if (LICENSE_TIER_RANK[currentTier] >= LICENSE_TIER_RANK.PRO) return null;
+    return {
+      title: `Connected Broker Limit Reached (${curLimits.maxBrokers} on ${currentTier})`,
+      description:
+        currentTier === 'FREE'
+          ? 'Free allows 1 connected broker (with free real-time data). Upgrade to Lite (5 brokers) or Pro (all 15 brokers).'
+          : 'Lite allows 5 connected brokers. Upgrade to Pro to connect all 15 brokers simultaneously.',
+      requiredTier: nextTier,
+    };
+  }
+  if (hint === 'alertLimit') {
+    if (LICENSE_TIER_RANK[currentTier] >= LICENSE_TIER_RANK.PRO) return null;
+    return {
+      title: `Price Alert Limit Reached (${curLimits.maxActiveAlerts} alerts on ${currentTier})`,
+      description:
+        currentTier === 'FREE'
+          ? 'Free allows 3 active price alerts. Upgrade to Lite (20 alerts + 24/7 Cloud Alerts) or Pro (50 alerts).'
+          : 'Lite allows 20 active alerts. Upgrade to Pro for 50 active 24/7 Cloud Alerts.',
+      requiredTier: nextTier,
+    };
+  }
+  if (hint === 'multiChartLimit' || (hint === 'multiChart' && currentTier === 'LITE')) {
+    if (LICENSE_TIER_RANK[currentTier] >= LICENSE_TIER_RANK.PRO) return null;
+    return {
+      title: `Multi-Chart Limit (${curLimits.maxMultiChartPanes} charts/tab on ${currentTier})`,
+      description:
+        currentTier === 'FREE'
+          ? 'Free supports 1 chart/tab. Upgrade to Lite (3 charts/tab) or Pro (6 charts/tab).'
+          : 'Lite supports up to 3 charts/tab. Upgrade to Pro for up to 6 charts/tab.',
+      requiredTier: nextTier,
+    };
+  }
+  if (hint === 'cloudAlerts' && currentTier === 'LITE') {
+    return {
+      title: `Price Alert Limit Reached (${curLimits.maxActiveAlerts} alerts on LITE)`,
+      description: 'Lite allows 20 active alerts. Upgrade to Pro for up to 50 active 24/7 Cloud Alerts.',
+      requiredTier: 'PRO',
+    };
+  }
+
+  const meta = LICENSE_FEATURE_CATALOG[hint as LicenseFeatureId];
+  if (!meta) return null;
+  if (features && features[meta.id] === true) return null;
+  return {
+    title: `${meta.title} requires ${meta.requiredTier}`,
+    description: meta.description,
+    requiredTier: meta.requiredTier,
+  };
+}
+
 export interface LicenseLimits {
   maxDevices: number;
   maxMultiChartPanes: number;
@@ -524,9 +643,16 @@ export function isValidLicenseKeyClientFormat(raw: string): boolean {
 export function getMultiChartPaneCountForLayout(layout: string): number {
   const clean = String(layout || '1x').trim().toLowerCase();
   if (clean === '1x') return 1;
-  const match = clean.match(/^(\d+)x/);
-  if (match) {
-    const n = Number(match[1]);
+  // Handle explicit grid notation like 2x2 (4), 2x3 (6), 3x2 (6), 2x4 (8)
+  const gridMatch = clean.match(/^(\d+)x(\d+)$/);
+  if (gridMatch) {
+    const prod = Number(gridMatch[1]) * Number(gridMatch[2]);
+    if (Number.isFinite(prod) && prod >= 1) return prod;
+  }
+  // Handle shorthand layouts like 2h, 2v, 3l, 3c, 4x, 5g, 6g, 8g
+  const leadingMatch = clean.match(/^(\d+)/);
+  if (leadingMatch) {
+    const n = Number(leadingMatch[1]);
     if (Number.isFinite(n) && n >= 1) return n;
   }
   if (clean.includes('2')) return 2;

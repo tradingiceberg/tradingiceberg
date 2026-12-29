@@ -1,6 +1,12 @@
 import React, { useState } from 'react';
 import { Check, ChevronDown, ChevronUp, Minus } from 'lucide-react';
 import {
+  DEFAULT_CLIENT_BILLING_PLANS,
+  formatMonthlyEquivalentPrice,
+  resolvePlanCodeForTier,
+  type BillingPlanSku,
+} from '../../services/billingClient';
+import {
   TRADINGVIEW_PLAN_COMPARISON_GROUPS,
   type LicenseTier,
   type PlanComparisonCellValue,
@@ -11,6 +17,9 @@ export interface PricingComparisonTableProps {
   isLight: boolean;
   compact?: boolean;
   defaultExpanded?: boolean;
+  currency?: 'INR' | 'USD';
+  billingCycle?: 'monthly' | 'yearly';
+  plans?: readonly BillingPlanSku[];
 }
 
 function renderCellValue(
@@ -77,6 +86,9 @@ export const PricingComparisonTable: React.FC<PricingComparisonTableProps> = ({
   isLight,
   compact = false,
   defaultExpanded = true,
+  currency = 'INR',
+  billingCycle = 'monthly',
+  plans = DEFAULT_CLIENT_BILLING_PLANS,
 }) => {
   const [expanded, setExpanded] = useState(defaultExpanded);
 
@@ -88,6 +100,20 @@ export const PricingComparisonTable: React.FC<PricingComparisonTableProps> = ({
 
   const normalizedActive: 'FREE' | 'LITE' | 'PRO' =
     activeTier === 'FREE' ? 'FREE' : activeTier === 'LITE' ? 'LITE' : 'PRO';
+
+  const liteSku = plans.find((p) => p.code === resolvePlanCodeForTier('LITE', billingCycle));
+  const proSku = plans.find((p) => p.code === resolvePlanCodeForTier('PRO', billingCycle));
+  const freePriceLabel = currency === 'INR' ? '₹0' : '$0';
+  const litePriceLabel = liteSku
+    ? `${formatMonthlyEquivalentPrice(liteSku, currency).primary}/mo`
+    : currency === 'INR'
+      ? '₹399/mo'
+      : '$5/mo';
+  const proPriceLabel = proSku
+    ? `${formatMonthlyEquivalentPrice(proSku, currency).primary}/mo`
+    : currency === 'INR'
+      ? '₹899/mo'
+      : '$11/mo';
 
   return (
     <div
@@ -165,15 +191,16 @@ export const PricingComparisonTable: React.FC<PricingComparisonTableProps> = ({
                 </th>
                 {(
                   [
-                    { id: 'FREE', label: 'Free', price: '₹0', accent: '#94A3B8' },
-                    { id: 'LITE', label: 'Lite', price: '₹399/mo', accent: '#3B82F6' },
-                    { id: 'PRO', label: 'Pro', price: '₹899/mo', accent: '#A855F7' },
+                    { id: 'FREE', label: 'Free', price: freePriceLabel, accent: '#94A3B8' },
+                    { id: 'LITE', label: 'Lite', price: litePriceLabel, accent: '#3B82F6' },
+                    { id: 'PRO', label: 'Pro', price: proPriceLabel, accent: '#A855F7' },
                   ] as const
                 ).map((col) => {
                   const isActiveCol = normalizedActive === col.id;
                   return (
                     <th
                       key={col.id}
+                      data-testid={`comparison-header-${col.id}`}
                       style={{
                         textAlign: 'center',
                         padding: compact ? '7px 6px' : '9px 10px',

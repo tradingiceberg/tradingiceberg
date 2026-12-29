@@ -584,6 +584,11 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
       const visibleSlotIds = syncAllSlots
         ? getVisibleMultiChartTabIds(prev.chartTabs, prev.activeTabId, prev.multiChartLayout)
         : null;
+      const entitledChartType = sharedLicenseManager.resolveEntitledChartType(prev.activeChartType, {
+        instrumentId: instId,
+        symbol: symb,
+        provider: rawProvider,
+      });
       const updatedTabs = prev.chartTabs.map((t) =>
         (t.id === prev.activeTabId || (visibleSlotIds !== null && visibleSlotIds.has(t.id))) &&
         !isSpecialWorkspaceTab(t)
@@ -592,6 +597,11 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
               instrumentId: instId,
               symbol: symb,
               exchange: mappedExchange,
+              chartType: sharedLicenseManager.resolveEntitledChartType(t.chartType, {
+                instrumentId: instId,
+                symbol: symb,
+                provider: rawProvider,
+              }),
               title: `${symb} · ${t.timeframe}`,
             }
           : t,
@@ -623,6 +633,7 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
         selectedInstrumentId: instId,
         selectedSymbol: symb,
         selectedExchange: mappedExchange !== 'ALL' ? mappedExchange : prev.selectedExchange,
+        activeChartType: entitledChartType,
         chartTabs: updatedTabs,
         ...exchangeTzSync,
         candles: instrumentChanged ? [] : prev.candles,
@@ -665,6 +676,11 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
       const visibleSlotIds = syncAllSlots
         ? getVisibleMultiChartTabIds(prev.chartTabs, prev.activeTabId, prev.multiChartLayout)
         : null;
+      const entitledChartType = sharedLicenseManager.resolveEntitledChartType(prev.activeChartType, {
+        instrumentId: nextInstId,
+        symbol: nextSymb,
+        provider: matched?.dataProvider,
+      });
       const updatedTabs = prev.chartTabs.map((t) =>
         (t.id === prev.activeTabId || (visibleSlotIds !== null && visibleSlotIds.has(t.id))) &&
         !isSpecialWorkspaceTab(t)
@@ -672,6 +688,11 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
               ...t,
               instrumentId: nextInstId,
               symbol: nextSymb,
+              chartType: sharedLicenseManager.resolveEntitledChartType(t.chartType, {
+                instrumentId: nextInstId,
+                symbol: nextSymb,
+                provider: matched?.dataProvider,
+              }),
               title: `${nextSymb} · ${t.timeframe}`,
             }
           : t,
@@ -698,6 +719,7 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
       return {
         selectedInstrumentId: nextInstId,
         selectedSymbol: nextSymb,
+        activeChartType: entitledChartType,
         chartTabs: updatedTabs,
         ...exchangeTzSync,
         candleLoadError: null,
@@ -802,8 +824,17 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
   toggleCandleVisibility: () =>
     set((prev) => ({ isCandleVisible: !prev.isCandleVisible })),
   setCandleVisibility: (isCandleVisible) => set({ isCandleVisible }),
-  setCandlesAndGaps: (candles, dataGaps, coverage = null, error = null) =>
+  setCandlesAndGaps: (rawCandles, dataGaps, coverage = null, error = null) =>
     set((prev) => {
+      // C4 Defense-in-Depth: enforce per-tier historic bar ceiling (Free 3k, Lite 10k, Pro 20k) in enforced live mode
+      const maxPlanBars =
+        !prev.isReplayActive && sharedLicenseManager.getEffectiveEnforcementMode() === 'enforced'
+          ? sharedLicenseManager.getMaxHistoricBars()
+          : null;
+      const candles =
+        maxPlanBars !== null && rawCandles.length > maxPlanBars
+          ? rawCandles.slice(-maxPlanBars)
+          : rawCandles;
       const last = candles.length > 0 ? candles[candles.length - 1] : null;
       const rawKey =
         last && typeof last.instrumentId === 'string' ? last.instrumentId.trim() : '';
@@ -2181,8 +2212,15 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
   toggleFootprintMode: () =>
     set((prev) => {
       if (prev.activeChartType === 'footprint') {
+        const updatedTabs = prev.chartTabs.map((t) =>
+          t.id === prev.activeTabId && !isSpecialWorkspaceTab(t)
+            ? { ...t, chartType: 'candlestick' as const }
+            : t,
+        );
+        persistChartTabs(updatedTabs, prev.activeTabId);
         return {
           activeChartType: 'candlestick',
+          chartTabs: updatedTabs,
           crosshairData: null,
         };
       }
@@ -2193,8 +2231,15 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
       if (!fpAccess.allowed) {
         return { isLicenseModalOpen: true, licenseModalFeatureHint: fpAccess.feature.id };
       }
+      const updatedTabs = prev.chartTabs.map((t) =>
+        t.id === prev.activeTabId && !isSpecialWorkspaceTab(t)
+          ? { ...t, chartType: 'footprint' as const }
+          : t,
+      );
+      persistChartTabs(updatedTabs, prev.activeTabId);
       return {
         activeChartType: 'footprint',
+        chartTabs: updatedTabs,
         crosshairData: null,
       };
     }),
@@ -2650,11 +2695,11 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
       const canVolProfile = sharedLicenseManager.checkFeatureAccess('volumeProfile').allowed;
       const canDeltaProfile = sharedLicenseManager.checkFeatureAccess('deltaProfile').allowed;
       const canMarketProfile = sharedLicenseManager.checkFeatureAccess('marketProfile').allowed;
+      const canOrderflowZones = sharedLicenseManager.checkFeatureAccess('orderflowZones').allowed;
+      const canImbalance = sharedLicenseManager.checkFeatureAccess('imbalanceLevels').allowed;
+      const canAbsorption = sharedLicenseManager.checkFeatureAccess('heavyAbsorption').allowed;
+      const canBigBubbles = sharedLicenseManager.checkFeatureAccess('bigTradeBubbles').allowed;
       const canOrderflowMarkers = sharedLicenseManager.checkFeatureAccess('orderflowMarkers').allowed;
-      const canFootprint = sharedLicenseManager.checkFootprintMarketAccess({
-        instrumentId: prev.selectedInstrumentId,
-        symbol: prev.selectedSymbol,
-      }).allowed;
       const canAtr = sharedLicenseManager.checkFeatureAccess('atrIndicator').allowed;
       const indMaxAllowed = sharedLicenseManager.checkIndicatorLimit(0).maxAllowed;
       const restoredIndicators = found.indicators
@@ -2721,7 +2766,7 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
         },
         volumeBubbleSettings: {
           ...prev.volumeBubbleSettings,
-          enabled: Boolean(ov.volumeBubblesEnabled) && canOrderflowMarkers,
+          enabled: Boolean(ov.volumeBubblesEnabled) && canBigBubbles,
           hidden: false,
           ...(ov.volumeBubbleMode ? { mode: ov.volumeBubbleMode } : {}),
         },
@@ -2836,11 +2881,11 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
         orderflowMarkersSettings: (() => {
           const nextOfm = {
             ...prev.orderflowMarkersSettings,
-            hvnProfileEnabled: Boolean(ov.hvnProfileEnabled) && canOrderflowMarkers,
+            hvnProfileEnabled: Boolean(ov.hvnProfileEnabled) && canOrderflowZones,
             hvnProfileHidden: false,
-            imbalanceLevelsEnabled: Boolean(ov.imbalanceLevelsEnabled) && canOrderflowMarkers,
+            imbalanceLevelsEnabled: Boolean(ov.imbalanceLevelsEnabled) && canImbalance,
             imbalanceLevelsHidden: false,
-            heavyAbsorptionEnabled: Boolean(ov.heavyAbsorptionEnabled) && canOrderflowMarkers,
+            heavyAbsorptionEnabled: Boolean(ov.heavyAbsorptionEnabled) && canAbsorption,
             heavyAbsorptionHidden: false,
             divergenceMarkersEnabled: Boolean(ov.divergenceMarkersEnabled) && canOrderflowMarkers,
             divergenceMarkersHidden: false,
@@ -2854,19 +2899,51 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
           }
           return nextOfm;
         })(),
-        ...(found.rememberTimeframe && found.timeframe
-          ? {
-              activeTimeframe: found.timeframe,
-              ...(found.timeframe !== prev.activeTimeframe
-                ? { ...RESET_REPLAY_STATE, ...(prev.isReplayActive ? { candles: [] } : {}) }
-                : {}),
-            }
-          : {}),
-        ...(found.rememberChartType &&
-        found.chartType &&
-        (found.chartType !== 'footprint' || canFootprint)
-          ? { activeChartType: found.chartType }
-          : {}),
+        ...(() => {
+          const nextTf =
+            found.rememberTimeframe &&
+            found.timeframe &&
+            sharedLicenseManager.checkTimeframeAccess(
+              found.timeframe,
+              prev.customTimeframes.includes(found.timeframe),
+            ).allowed
+              ? found.timeframe
+              : null;
+          const nextCt =
+            found.rememberChartType &&
+            found.chartType &&
+            sharedLicenseManager.checkChartTypeAccess(found.chartType, {
+              instrumentId: prev.selectedInstrumentId,
+              symbol: prev.selectedSymbol,
+            }).allowed
+              ? found.chartType
+              : null;
+          const syncedTabs =
+            nextTf || nextCt
+              ? prev.chartTabs.map((t) =>
+                  t.id === prev.activeTabId && !isSpecialWorkspaceTab(t)
+                    ? {
+                        ...t,
+                        ...(nextTf ? { timeframe: nextTf, title: `${t.symbol} · ${nextTf}` } : {}),
+                        ...(nextCt ? { chartType: nextCt } : {}),
+                      }
+                    : t,
+                )
+              : null;
+          if (syncedTabs) persistChartTabs(syncedTabs, prev.activeTabId);
+          return {
+            ...(nextTf
+              ? {
+                  activeTimeframe: nextTf,
+                  ...(nextTf !== prev.activeTimeframe
+                    ? { ...RESET_REPLAY_STATE, ...(prev.isReplayActive ? { candles: [] } : {}) }
+                    : {}),
+                }
+              : {}),
+            ...(nextCt ? { activeChartType: nextCt } : {}),
+            ...(syncedTabs ? { chartTabs: syncedTabs } : {}),
+          };
+        })(),
         activeIndicatorTemplateId: found.id,
       };
     });
@@ -3441,7 +3518,15 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
   setWorkspaceLayout: (partial) =>
     set((prev) => {
       const nextLayout = sanitizeWorkspaceLayout(partial, prev.workspaceLayout);
-      const nextOpen = nextLayout.paperBuySellWidgetOpen ?? prev.isPaperBuySellWidgetOpen;
+      const requestedMc = nextLayout.multiChartLayout || prev.multiChartLayout;
+      const safeMc = sharedLicenseManager.checkMultiChartLayoutAccess(requestedMc).allowed
+        ? requestedMc
+        : ('1x' as const);
+      const enforcedLayout =
+        safeMc !== nextLayout.multiChartLayout
+          ? { ...nextLayout, multiChartLayout: safeMc }
+          : nextLayout;
+      const nextOpen = enforcedLayout.paperBuySellWidgetOpen ?? prev.isPaperBuySellWidgetOpen;
       if (typeof partial?.paperBuySellWidgetOpen === 'boolean') {
         persistUserScopedBoolPref(
           PAPER_BUYSELL_WIDGET_STORAGE_KEY,
@@ -3450,15 +3535,15 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
         );
       }
       return {
-        workspaceLayout: nextLayout,
-        multiChartLayout: nextLayout.multiChartLayout || prev.multiChartLayout,
+        workspaceLayout: enforcedLayout,
+        multiChartLayout: safeMc,
         isPaperBuySellWidgetOpen: nextOpen,
       };
     }),
   setMultiChartLayout: (layout) => {
     set((prev) => {
       if (!sharedLicenseManager.checkMultiChartLayoutAccess(layout).allowed) {
-        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'multiChart' };
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'multiChartLimit' };
       }
       let nextTabs = [...prev.chartTabs];
       const regularTabs = () => nextTabs.filter((t) => !isSpecialWorkspaceTab(t));

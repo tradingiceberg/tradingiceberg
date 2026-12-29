@@ -968,6 +968,10 @@ export const RightMarketDock: React.FC = () => {
         useAppStore.getState().openLicenseModal('insiderPulse');
         return;
       }
+      if (id === 'orderbook' && !sharedLicenseManager.checkFeatureAccess('bidAskDom').allowed) {
+        useAppStore.getState().openLicenseModal('bidAskDom');
+        return;
+      }
       if (useAppStore.getState().isPythonStudioOpen) {
         useAppStore.getState().setPythonStudioOpen(false);
       }
@@ -2623,6 +2627,10 @@ export const RightMarketDock: React.FC = () => {
                               title="Big Trade Bubbles Settings"
                               onClick={(e) => {
                                 e.stopPropagation();
+                                if (!sharedLicenseManager.checkFeatureAccess('bigTradeBubbles').allowed) {
+                                  useAppStore.getState().openLicenseModal('bigTradeBubbles');
+                                  return;
+                                }
                                 setVolumeBubbleSettingsModalOpen(true);
                               }}
                               style={{

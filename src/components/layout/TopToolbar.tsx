@@ -711,7 +711,14 @@ export const TopToolbar: React.FC = () => {
     e.preventDefault();
     if (!parsedTfSearch) return;
     const canonical = parsedTfSearch.canonical;
-    if (!allKnownTimeframeIds.has(canonical)) {
+    const isNewCustom = !allKnownTimeframeIds.has(canonical);
+    const tfAccess = sharedLicenseManager.checkTimeframeAccess(canonical, isNewCustom);
+    if (!tfAccess.allowed) {
+      setOpenMenu(null);
+      useAppStore.getState().openLicenseModal(tfAccess.featureHint ?? 'customIntervalsHrDayMonth');
+      return;
+    }
+    if (isNewCustom) {
       addCustomTimeframe(canonical);
     }
     setActiveTimeframe(canonical as Timeframe);
@@ -728,6 +735,12 @@ export const TopToolbar: React.FC = () => {
       setCustomTfNotice(
         `Enter a whole number between 1 and ${unitMeta?.maxCount ?? 999} for ${unitMeta?.plural ?? 'this unit'}.`,
       );
+      return;
+    }
+    const tfAccess = sharedLicenseManager.checkTimeframeAccess(built.canonical, true);
+    if (!tfAccess.allowed) {
+      setOpenMenu(null);
+      useAppStore.getState().openLicenseModal(tfAccess.featureHint ?? 'customIntervalsHrDayMonth');
       return;
     }
     addCustomTimeframe(built.canonical);

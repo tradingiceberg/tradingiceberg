@@ -1338,8 +1338,10 @@ async function loadUserAccountEmail(env: WorkerEnv, userId: string): Promise<str
 export async function loadActiveCloudAlertsForUser(
   env: WorkerEnv,
   userId: string,
+  maxAlerts = MAX_ACTIVE_ALERTS_PER_USER,
 ): Promise<ParsedUserAlert[]> {
   if (!env.DB || !userId) return [];
+  const safeLimit = Math.max(1, Math.min(MAX_ACTIVE_ALERTS_PER_USER, Math.floor(maxAlerts) || MAX_ACTIVE_ALERTS_PER_USER));
   let rows: Array<{ entity_key: string; payload_json: string }> = [];
   try {
     const res = await env.DB.prepare(
@@ -1352,7 +1354,7 @@ export async function loadActiveCloudAlertsForUser(
         ORDER BY updated_at_ms DESC
         LIMIT ?`,
     )
-      .bind(userId, MAX_ACTIVE_ALERTS_PER_USER)
+      .bind(userId, safeLimit)
       .all<{ entity_key: string; payload_json: string }>();
     rows = res.results ?? [];
   } catch {
@@ -1465,7 +1467,8 @@ export async function evaluateUserCloudAlerts(
     };
   }
   await ensureCloudAlertEngineSchema(env.DB);
-  // Enforce commercial cloudAlerts entitlement in background DO/cron ticks so expired/revoked plans self-disarm cleanly
+  // Enforce commercial cloudAlerts entitlement & per-tier maxActiveAlerts in background DO/cron ticks
+  let effectiveAlertCap = MAX_ACTIVE_ALERTS_PER_USER;
   try {
     const userRow = await env.DB.prepare('SELECT email FROM users WHERE id = ? LIMIT 1')
       .bind(userId)
@@ -1493,13 +1496,28 @@ export async function evaluateUserCloudAlerts(
           triggeredEvents: [],
         };
       }
+      effectiveAlertCap = Math.min(MAX_ACTIVE_ALERTS_PER_USER, ent.limits.maxActiveAlerts);
     }
-  } catch {
-    // Allow isolated alert-only unit test mocks without users/user_licenses tables
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err || '');
+    // Only allow isolated alert-only unit test mocks lacking users/user_licenses tables; fail CLOSED on real D1 outages!
+    if (!/no such table/i.test(msg)) {
+      return {
+        userId,
+        evaluatedAtMs: nowMs,
+        activeAlerts: 0,
+        checkedPriceAlerts: 0,
+        checkedIndicatorAlerts: 0,
+        triggered: 0,
+        deliveriesSucceeded: 0,
+        nextRecommendedDelayMs: null,
+        triggeredEvents: [],
+      };
+    }
   }
   const channelRow = await loadRawChannelRow(env, userId);
   const channelsCfg = rowToChannelConfig(channelRow);
-  const alerts = await loadActiveCloudAlertsForUser(env, userId);
+  const alerts = await loadActiveCloudAlertsForUser(env, userId, effectiveAlertCap);
 
   if (!channelsCfg.enabled || alerts.length === 0) {
     return {
@@ -2162,15 +2180,66 @@ export async function evaluateConfiguredCloudChannelAlertsCron(
   if (!env.DB) return { checkedUsers: 0, armedDos: 0, triggered: 0, deliveriesSucceeded: 0, handledUserIds: [] };
   try {
     await ensureCloudAlertEngineSchema(env.DB);
-    const res = await env.DB.prepare(
-      `SELECT DISTINCT user_id
-         FROM sync_entities
-        WHERE entity_type = 'alert'
-          AND deleted = 0
-          AND UPPER(COALESCE(json_extract(payload_json, '$.status'), 'ACTIVE')) = 'ACTIVE'
-        LIMIT 60`,
-    ).all<{ user_id: string }>();
-    const users = (res.results ?? []).map((r) => r.user_id).filter(Boolean);
+    let users: string[] = [];
+    const adminEmails = String(env.ADMIN_USER_EMAILS || '')
+      .split(',')
+      .map((e) => e.trim().toLowerCase())
+      .filter(Boolean);
+    try {
+      // Only select users entitled to 24/7 Cloud Alerts (Lite / Pro / Institutional / Lifetime / Admin)
+      // so Free users never endlessly arm/disarm DOs or starve paying accounts in the 60-user batch!
+      const res = await env.DB.prepare(
+        `SELECT DISTINCT s.user_id, u.email AS user_email, l.tier AS lic_tier, l.status AS lic_status, l.expires_at_ms AS lic_expires_at_ms
+           FROM sync_entities s
+           LEFT JOIN user_licenses l ON l.user_id = s.user_id
+           LEFT JOIN users u ON u.id = s.user_id
+          WHERE s.entity_type = 'alert'
+            AND s.deleted = 0
+            AND UPPER(COALESCE(json_extract(s.payload_json, '$.status'), 'ACTIVE')) = 'ACTIVE'
+            AND (
+              (UPPER(COALESCE(l.tier, 'FREE')) IN ('LITE', 'PRO', 'INSTITUTIONAL', 'LIFETIME')
+                AND UPPER(COALESCE(l.status, 'ACTIVE')) = 'ACTIVE'
+                AND (l.expires_at_ms IS NULL OR l.expires_at_ms > ?))
+              OR (l.user_id IS NULL AND u.id IS NULL)
+              OR LOWER(COALESCE(u.email, '')) != ''
+            )
+          ORDER BY CASE WHEN UPPER(COALESCE(l.tier, 'FREE')) IN ('LITE', 'PRO', 'INSTITUTIONAL', 'LIFETIME') THEN 0 ELSE 1 END, s.updated_at_ms DESC
+          LIMIT 120`,
+      )
+        .bind(nowMs)
+        .all<{
+          user_id: string;
+          user_email?: string | null;
+          lic_tier?: string | null;
+          lic_status?: string | null;
+          lic_expires_at_ms?: number | null;
+        }>();
+      const filtered = (res.results ?? []).filter((r) => {
+        if (!r.user_id) return false;
+        const emailLower = String(r.user_email || '').trim().toLowerCase();
+        if (emailLower && adminEmails.includes(emailLower)) return true;
+        // Isolated alert unit tests without users/user_licenses rows
+        if (!r.user_email && !r.lic_tier) return true;
+        const t = String(r.lic_tier || 'FREE').toUpperCase();
+        const st = String(r.lic_status || 'ACTIVE').toUpperCase();
+        const activePaid =
+          (t === 'LITE' || t === 'PRO' || t === 'INSTITUTIONAL' || t === 'LIFETIME') &&
+          st === 'ACTIVE' &&
+          (r.lic_expires_at_ms === null || r.lic_expires_at_ms === undefined || Number(r.lic_expires_at_ms) > nowMs);
+        return activePaid;
+      });
+      users = filtered.slice(0, 60).map((r) => r.user_id);
+    } catch {
+      const res = await env.DB.prepare(
+        `SELECT DISTINCT user_id
+           FROM sync_entities
+          WHERE entity_type = 'alert'
+            AND deleted = 0
+            AND UPPER(COALESCE(json_extract(payload_json, '$.status'), 'ACTIVE')) = 'ACTIVE'
+          LIMIT 60`,
+      ).all<{ user_id: string }>();
+      users = (res.results ?? []).map((r) => r.user_id).filter(Boolean);
+    }
     if (users.length === 0) {
       return { checkedUsers: 0, armedDos: 0, triggered: 0, deliveriesSucceeded: 0, handledUserIds: [] };
     }

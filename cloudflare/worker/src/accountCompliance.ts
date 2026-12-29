@@ -76,6 +76,7 @@ export async function permanentlyDeleteUserAccount(
   await tryDelete('sync_entities', 'DELETE FROM sync_entities WHERE user_id = ?', true, cleanUserId);
   await tryDelete('push_device_tokens', 'DELETE FROM push_device_tokens WHERE user_id = ?', true, cleanUserId);
   await tryDelete('ai_daily_quota', 'DELETE FROM ai_daily_quota WHERE subject_key = ?', true, `user:${cleanUserId}`);
+  await tryDelete('ai_monthly_quota', 'DELETE FROM ai_monthly_quota WHERE subject_key = ?', false, `user:${cleanUserId}`);
   await tryDelete('user_ai_wallet', 'DELETE FROM user_ai_wallet WHERE user_id = ?', true, cleanUserId);
   await tryDelete('ai_credit_ledger', 'DELETE FROM ai_credit_ledger WHERE user_id = ?', true, cleanUserId);
   await tryDelete('revoked_jwt_ids', 'DELETE FROM revoked_jwt_ids WHERE user_id = ?', false, cleanUserId);
@@ -472,10 +473,10 @@ export async function exportUserAccountData(
   const aiWallet =
     (
       await safeAll<{
-        balance_credits: number;
+        paid_credits: number;
         updated_at_ms: number;
       }>(
-        'SELECT balance_credits, updated_at_ms FROM user_ai_wallet WHERE user_id = ? LIMIT 1',
+        'SELECT paid_credits, updated_at_ms FROM user_ai_wallet WHERE user_id = ? LIMIT 1',
         cleanUserId,
       )
     )[0] ?? null;
@@ -599,7 +600,7 @@ export async function exportUserAccountData(
       })),
       aiWallet: aiWallet
         ? {
-            balanceCredits: Number(aiWallet.balance_credits) || 0,
+            paidCredits: Number(aiWallet.paid_credits) || 0,
             updatedAtMs: Number(aiWallet.updated_at_ms) || null,
           }
         : null,
@@ -718,7 +719,7 @@ export function renderTermsAndDisclaimerHtml(): string {
     <h2>3. Broker API Compliance &amp; Key Safety</h2>
     <p>You are solely responsible for complying with your broker&apos;s and exchange&apos;s API terms of service, regional eligibility rules, and credential security. For crypto market data (such as Binance Read-Only API keys), enable <strong>Reading ONLY</strong> and keep Trading and Withdrawals strictly disabled. You may disconnect and wipe any stored credentials at any time.</p>
     <h2>4. Commercial Licenses, Device Seats &amp; Billing</h2>
-    <p>Paid subscriptions and license passes (Pro, Institutional, Lifetime) grant a personal, non-transferable license subject to your plan&apos;s concurrent device seat limit (with 72-hour offline grace verification). Account sharing, seat circumvention, automated scraping, or commercial redistribution of exchange data without proper exchange licensing is strictly prohibited. Billing refunds and cancellations are governed by our <a href="/refund">Refund &amp; Cancellation Policy</a>.</p>
+    <p>Paid subscriptions and license passes (Lite, Pro, and legacy Institutional/Lifetime passes) bind directly to your verified Insiderview account email and sync across Desktop, Web, and Android Mobile subject to your plan&apos;s concurrent device seat limit (with 72-hour offline grace verification). Account sharing, seat circumvention, automated scraping, or commercial redistribution of exchange data without proper exchange licensing is strictly prohibited. Billing refunds and cancellations are governed by our <a href="/refund">Refund &amp; Cancellation Policy</a>.</p>
     <h2>5. Limitation of Liability &amp; Uptime</h2>
     <p>Insiderview is provided &ldquo;AS IS&rdquo; without warranties of uninterrupted uptime or zero-latency execution during extreme market volatility, exchange outages, or broker API failures. To the maximum extent permitted by applicable law, Insiderview&apos;s aggregate liability shall not exceed the subscription fees paid by you in the preceding 3 months.</p>`,
   );
@@ -733,14 +734,14 @@ export function renderRefundPolicyHtml(): string {
     </div>
     <h2>1. 7-Day Refund Eligibility</h2>
     <ul>
-      <li><strong>Eligible Purchases:</strong> First-time paid upgrades (Pro Monthly/Yearly, Institutional Monthly/Yearly, or Lifetime Pass) purchased directly through Insiderview&apos;s Razorpay or Stripe checkout are eligible for a full refund within <strong>7 calendar days</strong> of the payment date if the software does not meet your expectations or if you experience an unresolved technical issue preventing core use.</li>
+      <li><strong>Eligible Purchases:</strong> First-time paid upgrades (Lite Monthly/Yearly, Pro Monthly/Yearly, or legacy passes) purchased directly through Insiderview&apos;s Razorpay or Stripe checkout are eligible for a full refund within <strong>7 calendar days</strong> of the payment date if the software does not meet your expectations or if you experience an unresolved technical issue preventing core use.</li>
       <li><strong>Duplicate or Accidental Charges:</strong> Verified duplicate charges or billing errors are refunded 100% regardless of plan tier.</li>
       <li><strong>Non-Eligible Cases:</strong> Requests submitted after 7 calendar days of purchase, accounts suspended for Terms of Service abuse or seat-sharing fraud, or repeated refund cycling across the same account/payment method are not eligible.</li>
     </ul>
     <h2>2. How to Request a Refund</h2>
     <p>Email <a href="mailto:billing@insiderview.app">billing@insiderview.app</a> (or <a href="mailto:support@insiderview.app">support@insiderview.app</a>) from your registered Insiderview account email with:</p>
     <ul>
-      <li>Your Insiderview Invoice Number (e.g. <code>INV-YYYYMMDD-XXXXXX</code>, visible in <em>License &amp; Plan -&gt; Orders &amp; Invoices</em>).</li>
+      <li>Your Insiderview Invoice Number (e.g. <code>INV-YYYYMM-XXXXXXXXXX</code>, visible in <em>License &amp; Plan -&gt; Orders &amp; Invoices</em>).</li>
       <li>Payment gateway used (Razorpay UPI/Card or Stripe) and brief reason for the request.</li>
     </ul>
     <h2>3. Processing Timeline &amp; Entitlement Revocation</h2>

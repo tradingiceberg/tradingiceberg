@@ -108,6 +108,7 @@ import {
   adminGrantUserLicense,
   adminListLicenseKeys,
   adminRevokeLicenseKey,
+  checkBrokerSlotAvailable,
   getEffectiveUserEntitlement,
   getUserLicenseStatus,
   handleLicenseHeartbeat,
@@ -780,6 +781,16 @@ export async function handleWorkerRequest(
     }
     try {
       const nextVersion = await revokeAllUserSessions(env, claims.sub);
+      // M4: Revoke all active device seats cleanly on logout-all so seats don't stay locked for 14 days
+      try {
+        await env.DB.prepare(
+          `UPDATE license_device_leases SET revoked_at_ms = ? WHERE user_id = ? AND revoked_at_ms IS NULL`,
+        )
+          .bind(Date.now(), claims.sub)
+          .run();
+      } catch {
+        // Non-fatal if license_device_leases table not yet migrated
+      }
       const ipHash = await getHashedClientIp(request);
       await appendSecurityAuditEvent(env, {
         userId: claims.sub,
@@ -1083,10 +1094,75 @@ export async function handleWorkerRequest(
     const nowMs = Date.now();
     const statements = [];
     let pushedAlertEntity = false;
+    const incomingActiveAlertKeys = new Set<string>();
+    const incomingNonActiveAlertKeys = new Set<string>();
 
     for (const item of body.entities) {
       if (!item || !VALID_ENTITY_TYPES.has(item.entityType)) continue;
-      if (item.entityType === 'alert') pushedAlertEntity = true;
+      const entityKey = String(item.entityKey || '').trim().slice(0, 160);
+      if (!entityKey) continue;
+      if (item.entityType === 'alert') {
+        pushedAlertEntity = true;
+        const statusUpper = String(
+          (item.payload && typeof item.payload === 'object' ? (item.payload as Record<string, unknown>).status : undefined) ??
+            'ACTIVE',
+        ).toUpperCase();
+        if (!item.deleted && statusUpper === 'ACTIVE') {
+          incomingActiveAlertKeys.add(entityKey);
+        } else {
+          incomingNonActiveAlertKeys.add(entityKey);
+        }
+      }
+    }
+
+    // C5: Enforce per-tier server-side maxActiveAlerts (Free 3, Lite 20, Pro 50) when adding NEW active alerts!
+    if (incomingActiveAlertKeys.size > 0) {
+      const ent = await getEffectiveUserEntitlement(env, {
+        userId: claims.sub,
+        isAdmin: isCentralHubAdmin(env, claims),
+      });
+      const maxAlerts = ent.limits.maxActiveAlerts;
+      try {
+        const existingRows = await env.DB.prepare(
+          `SELECT entity_key FROM sync_entities
+           WHERE user_id = ? AND entity_type = 'alert' AND deleted = 0
+             AND UPPER(COALESCE(json_extract(payload_json, '$.status'), 'ACTIVE')) = 'ACTIVE'`,
+        )
+          .bind(claims.sub)
+          .all<{ entity_key?: string }>();
+        const existingActive = new Set(
+          (existingRows?.results || []).map((r) => String(r.entity_key || '').trim()).filter(Boolean),
+        );
+        const resultingActive = new Set(existingActive);
+        for (const k of incomingNonActiveAlertKeys) resultingActive.delete(k);
+        let addedNewCount = 0;
+        for (const k of incomingActiveAlertKeys) {
+          if (!existingActive.has(k)) addedNewCount += 1;
+          resultingActive.add(k);
+        }
+        // Only block if adding NEW active alerts pushes total over tier cap (always allow updating existing alerts!)
+        if (addedNewCount > 0 && resultingActive.size > maxAlerts) {
+          return jsonResponse(
+            {
+              ok: false,
+              code: 'ALERT_LIMIT_REACHED',
+              maxActiveAlerts: maxAlerts,
+              currentCount: existingActive.size,
+              requiredTier: maxAlerts < 20 ? 'LITE' : 'PRO',
+              error: `Active alert limit reached (${maxAlerts} alerts on ${ent.effectiveTier} plan). Upgrade for more price alerts.`,
+            },
+            403,
+            cors,
+            { 'Cache-Control': 'no-store' },
+          );
+        }
+      } catch {
+        // Ignore if sync_entities lacks json_extract in minimal mocks
+      }
+    }
+
+    for (const item of body.entities) {
+      if (!item || !VALID_ENTITY_TYPES.has(item.entityType)) continue;
       const entityKey = String(item.entityKey || '').trim().slice(0, 160);
       if (!entityKey) continue;
       const payloadJson = JSON.stringify(item.payload && typeof item.payload === 'object' ? item.payload : {});
@@ -1963,8 +2039,8 @@ export async function handleWorkerRequest(
         {
           ok: false,
           code: 'LICENSE_REQUIRED',
-          requiredTier: 'PRO',
-          error: '24/7 Cloud Alerts require a Pro or Institutional license.',
+          requiredTier: 'LITE',
+          error: '24/7 Cloud Alerts require a Lite or Pro plan.',
         },
         403,
         cors,
@@ -2019,8 +2095,8 @@ export async function handleWorkerRequest(
         {
           ok: false,
           code: 'LICENSE_REQUIRED',
-          requiredTier: 'PRO',
-          error: '24/7 Cloud Alerts require a Pro or Institutional license.',
+          requiredTier: 'LITE',
+          error: '24/7 Cloud Alerts require a Lite or Pro plan.',
         },
         403,
         cors,
@@ -2061,8 +2137,8 @@ export async function handleWorkerRequest(
         {
           ok: false,
           code: 'LICENSE_REQUIRED',
-          requiredTier: 'PRO',
-          error: '24/7 Cloud Alerts require a Pro or Institutional license.',
+          requiredTier: 'LITE',
+          error: '24/7 Cloud Alerts require a Lite or Pro plan.',
         },
         403,
         cors,
@@ -2129,8 +2205,8 @@ export async function handleWorkerRequest(
         {
           ok: false,
           code: 'LICENSE_REQUIRED',
-          requiredTier: 'PRO',
-          error: '24/7 Cloud Alert Push requires a Pro or Institutional license.',
+          requiredTier: 'LITE',
+          error: '24/7 Cloud Alert Push requires a Lite or Pro plan.',
         },
         403,
         cors,
@@ -2439,6 +2515,27 @@ export async function handleWorkerRequest(
       credentials?: Record<string, string | undefined>;
       connectionPurpose?: 'data' | 'trading' | 'both';
     }>(request);
+    const targetBrokerId = String(body?.brokerId || '').trim().toLowerCase();
+    const brokerSlot = await checkBrokerSlotAvailable(env, {
+      userId: session.sub,
+      isAdmin: isCentralHubAdmin(env, session),
+      targetVaultBrokerId: targetBrokerId,
+    });
+    if (!brokerSlot.allowed) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'BROKER_LIMIT_REACHED',
+          currentCount: brokerSlot.currentCount,
+          maxBrokers: brokerSlot.maxBrokers,
+          requiredTier: brokerSlot.requiredTier,
+          error: `Broker limit reached (${brokerSlot.currentCount}/${brokerSlot.maxBrokers} connected). Disconnect a broker or upgrade to ${brokerSlot.requiredTier}.`,
+        },
+        403,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
     const res = await connectUserBroker(
       env,
       session.sub,
@@ -2699,6 +2796,26 @@ export async function handleWorkerRequest(
       defaultLeverage?: number;
       connectionPurpose?: 'data' | 'trading' | 'both';
     }>(request);
+    const deltaSlot = await checkBrokerSlotAvailable(env, {
+      userId: session.sub,
+      isAdmin: isCentralHubAdmin(env, session),
+      targetVaultBrokerId: 'delta_live',
+    });
+    if (!deltaSlot.allowed) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'BROKER_LIMIT_REACHED',
+          currentCount: deltaSlot.currentCount,
+          maxBrokers: deltaSlot.maxBrokers,
+          requiredTier: deltaSlot.requiredTier,
+          error: `Broker limit reached (${deltaSlot.currentCount}/${deltaSlot.maxBrokers} connected). Disconnect a broker or upgrade to ${deltaSlot.requiredTier}.`,
+        },
+        403,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
     const res = await connectDeltaLiveApi(
       env,
       session.sub,
@@ -2774,6 +2891,26 @@ export async function handleWorkerRequest(
       );
     }
     const body = await readJsonBody<{ apiKey?: string }>(request);
+    const binanceSlot = await checkBrokerSlotAvailable(env, {
+      userId: session.sub,
+      isAdmin: isCentralHubAdmin(env, session),
+      targetVaultBrokerId: 'binance_readonly',
+    });
+    if (!binanceSlot.allowed) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'BROKER_LIMIT_REACHED',
+          currentCount: binanceSlot.currentCount,
+          maxBrokers: binanceSlot.maxBrokers,
+          requiredTier: binanceSlot.requiredTier,
+          error: `Broker limit reached (${binanceSlot.currentCount}/${binanceSlot.maxBrokers} connected). Disconnect a broker or upgrade to ${binanceSlot.requiredTier}.`,
+        },
+        403,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
     const res = await connectBinanceByoApiKey(env, session.sub, String(body?.apiKey || ''), fetchFn);
     if (res.body.ok) {
       await appendSecurityAuditEvent(env, {
@@ -3051,6 +3188,26 @@ export async function handleWorkerRequest(
       preferredEnvironment?: 'demo' | 'live';
       connectionPurpose?: 'data' | 'trading' | 'both';
     }>(request);
+    const ctraderSlot = await checkBrokerSlotAvailable(env, {
+      userId: session.sub,
+      isAdmin: isCentralHubAdmin(env, session),
+      targetVaultBrokerId: 'ctrader_live',
+    });
+    if (!ctraderSlot.allowed) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'BROKER_LIMIT_REACHED',
+          currentCount: ctraderSlot.currentCount,
+          maxBrokers: ctraderSlot.maxBrokers,
+          requiredTier: ctraderSlot.requiredTier,
+          error: `Broker limit reached (${ctraderSlot.currentCount}/${ctraderSlot.maxBrokers} connected). Disconnect a broker or upgrade to ${ctraderSlot.requiredTier}.`,
+        },
+        403,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
     const res = await connectCTraderAccount(
       env,
       session.sub,
@@ -3435,6 +3592,26 @@ export async function handleWorkerRequest(
       connectionPurpose?: 'data' | 'trading' | 'both';
       rotateToken?: boolean;
     }>(request);
+    const mt5Slot = await checkBrokerSlotAvailable(env, {
+      userId: session.sub,
+      isAdmin: isCentralHubAdmin(env, session),
+      targetVaultBrokerId: 'mt5_bridge',
+    });
+    if (!mt5Slot.allowed) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'BROKER_LIMIT_REACHED',
+          currentCount: mt5Slot.currentCount,
+          maxBrokers: mt5Slot.maxBrokers,
+          requiredTier: mt5Slot.requiredTier,
+          error: `Broker limit reached (${mt5Slot.currentCount}/${mt5Slot.maxBrokers} connected). Disconnect a broker or upgrade to ${mt5Slot.requiredTier}.`,
+        },
+        403,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
     const res = await setupMt5CloudBridge(env, session.sub, url.origin, {
       connectionPurpose: body?.connectionPurpose,
       rotateToken: Boolean(body?.rotateToken),
@@ -3758,6 +3935,26 @@ export async function handleWorkerRequest(
     }>(request);
     if (!body) {
       return jsonResponse({ ok: false, error: 'Invalid JSON request body.' }, 400, cors, { 'Cache-Control': 'no-store' });
+    }
+    const coindcxSlot = await checkBrokerSlotAvailable(env, {
+      userId: session.sub,
+      isAdmin: isCentralHubAdmin(env, session),
+      targetVaultBrokerId: 'coindcx_live',
+    });
+    if (!coindcxSlot.allowed) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'BROKER_LIMIT_REACHED',
+          currentCount: coindcxSlot.currentCount,
+          maxBrokers: coindcxSlot.maxBrokers,
+          requiredTier: coindcxSlot.requiredTier,
+          error: `Broker limit reached (${coindcxSlot.currentCount}/${coindcxSlot.maxBrokers} connected). Disconnect a broker or upgrade to ${coindcxSlot.requiredTier}.`,
+        },
+        403,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
     }
     const res = await connectCoinDcxLiveAccount(env, session.sub, body, fetchFn);
     if (res.body.ok) {
@@ -4534,12 +4731,38 @@ export async function handleWorkerRequest(
   }
 
   // Per-User Isolated 30-Day Cloud Tick Archive (Whale Prints & Tick-Exact Footprint Bars)
+  const isIndianArchiveInstrument = (rawInst: string): boolean => {
+    const up = String(rawInst || '').trim().toUpperCase();
+    return (
+      up.startsWith('FYERS:') ||
+      up.startsWith('NSE:') ||
+      up.startsWith('NSE_OPT:') ||
+      up.startsWith('BSE:') ||
+      up.startsWith('BSE_OPT:') ||
+      up.startsWith('MCX:') ||
+      up.includes('NIFTY') ||
+      up.includes('SENSEX')
+    );
+  };
+
   if (pathname === '/api/archive/whales' && request.method === 'GET') {
     const claims = await authenticateRequest(request, env);
     if (!claims?.sub) {
       return jsonResponse({ ok: false, error: 'Authentication required to read your whale archive.' }, 401, cors, {
         'Cache-Control': 'private, no-store, max-age=0',
       });
+    }
+    const whaleEnt = await getEffectiveUserEntitlement(env, {
+      userId: claims.sub,
+      isAdmin: isCentralHubAdmin(env, claims),
+    });
+    if (!whaleEnt.features.bigTradeBubbles) {
+      return jsonResponse(
+        { ok: false, code: 'LICENSE_REQUIRED', requiredTier: 'PRO', error: 'Big Trade Bubbles archive requires a Pro plan.' },
+        403,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
     }
     const instrumentId = (url.searchParams.get('instrumentId') || '').trim();
     if (!instrumentId) {
@@ -4575,6 +4798,18 @@ export async function handleWorkerRequest(
     if (!claims) {
       return jsonResponse({ ok: false, error: 'Authentication required to archive whale ticks.' }, 401, cors);
     }
+    const whalePostEnt = await getEffectiveUserEntitlement(env, {
+      userId: claims.sub,
+      isAdmin: isCentralHubAdmin(env, claims),
+    });
+    if (!whalePostEnt.features.bigTradeBubbles) {
+      return jsonResponse(
+        { ok: false, code: 'LICENSE_REQUIRED', requiredTier: 'PRO', error: 'Big Trade Bubbles archive requires a Pro plan.' },
+        403,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
     const rl = await checkSlidingWindowRateLimit(env, {
       bucketKey: `archive:whales:${claims.sub}`,
       maxAttempts: 30,
@@ -4607,6 +4842,28 @@ export async function handleWorkerRequest(
     if (!instrumentId) {
       return jsonResponse({ ok: false, error: 'Missing instrumentId query parameter.' }, 400, cors);
     }
+    const fpEnt = await getEffectiveUserEntitlement(env, {
+      userId: claims.sub,
+      isAdmin: isCentralHubAdmin(env, claims),
+    });
+    const isIndianInst = isIndianArchiveInstrument(instrumentId);
+    if (!fpEnt.features.footprint || (!isIndianInst && !fpEnt.features.footprintAllMarkets)) {
+      const reqTier = !fpEnt.features.footprint && isIndianInst ? 'LITE' : 'PRO';
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'LICENSE_REQUIRED',
+          requiredTier: reqTier,
+          error:
+            reqTier === 'LITE'
+              ? 'Indian Market Footprint archive requires a Lite or Pro plan.'
+              : 'Global Forex/Crypto Footprint archive requires a Pro plan.',
+        },
+        403,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
     const timeframe = (url.searchParams.get('timeframe') || '1m').trim();
     const startTimeMsParam = Number(url.searchParams.get('startTimeMs') || '0');
     const endTimeMsParam = Number(url.searchParams.get('endTimeMs') || '0');
@@ -4634,6 +4891,18 @@ export async function handleWorkerRequest(
     if (!claims) {
       return jsonResponse({ ok: false, error: 'Authentication required to archive footprint bars.' }, 401, cors);
     }
+    const fpPostEnt = await getEffectiveUserEntitlement(env, {
+      userId: claims.sub,
+      isAdmin: isCentralHubAdmin(env, claims),
+    });
+    if (!fpPostEnt.features.footprint) {
+      return jsonResponse(
+        { ok: false, code: 'LICENSE_REQUIRED', requiredTier: 'LITE', error: 'Footprint archive requires a Lite or Pro plan.' },
+        403,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
     const rl = await checkSlidingWindowRateLimit(env, {
       bucketKey: `archive:footprint:${claims.sub}`,
       maxAttempts: 30,
@@ -4648,6 +4917,20 @@ export async function handleWorkerRequest(
     const body = await readJsonBody<{ bars?: unknown[] }>(request);
     if (!body || !Array.isArray(body.bars)) {
       return jsonResponse({ ok: false, error: 'Expected JSON body with bars array.' }, 400, cors);
+    }
+    if (!fpPostEnt.features.footprintAllMarkets) {
+      const hasNonIndian = body.bars.some((b) => {
+        const inst = b && typeof b === 'object' ? String((b as Record<string, unknown>).instrumentId || '') : '';
+        return Boolean(inst) && !isIndianArchiveInstrument(inst);
+      });
+      if (hasNonIndian) {
+        return jsonResponse(
+          { ok: false, code: 'LICENSE_REQUIRED', requiredTier: 'PRO', error: 'Global Forex/Crypto Footprint archive requires a Pro plan.' },
+          403,
+          cors,
+          { 'Cache-Control': 'no-store' },
+        );
+      }
     }
     const result = await upsertCloudFootprintArchive(env.DB, body.bars, Date.now(), claims.sub);
     return jsonResponse({ ok: true, ...result, retentionDays: TICK_ARCHIVE_RETENTION_DAYS }, 200, cors, {
@@ -4685,18 +4968,23 @@ export async function handleWorkerRequest(
         { 'Retry-After': String(quotaRl.retryAfterSec), 'Cache-Control': 'no-store' },
       );
     }
+    const explicitFreeLimitRaw = (env.AI_DAILY_FREE_LIMIT || '').trim();
     const baseAiLimit = resolveDailyFreeAiLimit(env.AI_DAILY_FREE_LIMIT);
-    let dailyLimit = baseAiLimit;
+    let quotaLimit = Math.min(3, baseAiLimit);
+    let quotaPeriod: 'daily' | 'monthly' = 'daily';
     if (claims?.sub) {
+      quotaPeriod = 'monthly';
       const ent = await getEffectiveUserEntitlement(env, {
         userId: claims.sub,
         isAdmin: isCentralHubAdmin(env, claims),
       }).catch(() => null);
-      if (ent && ent.limits?.monthlyAiScans) {
-        dailyLimit = Math.max(baseAiLimit, ent.limits.monthlyAiScans);
-      }
+      const tierMonthly = ent?.limits?.monthlyAiScans ?? 15;
+      quotaLimit =
+        explicitFreeLimitRaw && (!ent || ent.effectiveTier === 'FREE')
+          ? Math.min(tierMonthly, baseAiLimit)
+          : tierMonthly;
     }
-    const quota = await getAiQuotaStatus(env.DB, subjectKey, claims?.sub ?? null, dailyLimit);
+    const quota = await getAiQuotaStatus(env.DB, subjectKey, claims?.sub ?? null, quotaLimit, Date.now(), quotaPeriod);
     return jsonResponse(
       { ok: true, aiAvailable: Boolean(env.AI), quota },
       200,
@@ -4718,16 +5006,21 @@ export async function handleWorkerRequest(
     }
     const ipHash = await getHashedClientIp(request);
     const subjectKey = claims ? `user:${claims.sub}` : `ip:${ipHash}`;
+    const explicitFreeLimitRaw = (env.AI_DAILY_FREE_LIMIT || '').trim();
     const baseAiLimit = resolveDailyFreeAiLimit(env.AI_DAILY_FREE_LIMIT);
-    let dailyLimit = baseAiLimit;
+    let quotaLimit = Math.min(3, baseAiLimit);
+    let quotaPeriod: 'daily' | 'monthly' = 'daily';
     if (claims?.sub) {
+      quotaPeriod = 'monthly';
       const ent = await getEffectiveUserEntitlement(env, {
         userId: claims.sub,
         isAdmin: isCentralHubAdmin(env, claims),
       }).catch(() => null);
-      if (ent && ent.limits?.monthlyAiScans) {
-        dailyLimit = Math.max(baseAiLimit, ent.limits.monthlyAiScans);
-      }
+      const tierMonthly = ent?.limits?.monthlyAiScans ?? 15;
+      quotaLimit =
+        explicitFreeLimitRaw && (!ent || ent.effectiveTier === 'FREE')
+          ? Math.min(tierMonthly, baseAiLimit)
+          : tierMonthly;
     }
 
     // Burst rate limit protection against automated spam (fail-closed on D1 errors)
@@ -4808,7 +5101,7 @@ export async function handleWorkerRequest(
           ? crossTurnAttack
           : tapeAttack;
     if (effectiveFw?.blocked) {
-      const quota = await getAiQuotaStatus(env.DB, subjectKey, claims?.sub ?? null, dailyLimit);
+      const quota = await getAiQuotaStatus(env.DB, subjectKey, claims?.sub ?? null, quotaLimit, Date.now(), quotaPeriod);
       return jsonResponse(
         {
           ok: true,
@@ -4824,7 +5117,7 @@ export async function handleWorkerRequest(
     }
 
     if (!env.AI) {
-      const quota = await getAiQuotaStatus(env.DB, subjectKey, claims?.sub ?? null, dailyLimit);
+      const quota = await getAiQuotaStatus(env.DB, subjectKey, claims?.sub ?? null, quotaLimit, Date.now(), quotaPeriod);
       return jsonResponse(
         {
           ok: false,
@@ -4838,15 +5131,16 @@ export async function handleWorkerRequest(
       );
     }
 
-    // Layer 5: Tamper-Proof Server-Side Daily Free Quota + Paid Wallet Credits Check
+    // Layer 5: Tamper-Proof Server-Side Monthly Plan Quota + Paid Wallet Credits Check
     const tapeDepth = body?.depth === 'deep' ? 'deep' : 'fast';
     const budget = await consumeAiQuotaOrCredit(
       env.DB,
       subjectKey,
       claims?.sub ?? null,
-      dailyLimit,
+      quotaLimit,
       Date.now(),
       tapeDepth === 'deep' ? 'tape_ai_deep' : 'tape_ai_chat',
+      quotaPeriod,
     );
     if (budget.storageError) {
       return jsonResponse(
@@ -4865,7 +5159,10 @@ export async function handleWorkerRequest(
         {
           ok: false,
           quotaExceeded: true,
-          error: `Daily free limit (${budget.quota.dailyLimit}/day) reached. Buy AI Credits or connect your Gemini API Key to continue.`,
+          error:
+            quotaPeriod === 'monthly'
+              ? `Monthly AI scan limit (${budget.quota.monthlyLimit}/month) reached. Upgrade your plan or buy AI Credits to continue.`
+              : `Preview AI limit (${budget.quota.dailyLimit}/day) reached. Sign in with your email for 15 free scans/month.`,
           quota: budget.quota,
         },
         402,
@@ -4909,9 +5206,11 @@ export async function handleWorkerRequest(
         subjectKey,
         claims?.sub ?? null,
         budget.consumedFrom,
-        budget.quota.dayUtc,
+        quotaPeriod === 'monthly' ? budget.quota.monthUtc : budget.quota.dayUtc,
+        Date.now(),
+        quotaPeriod,
       );
-      const refundedQuota = await getAiQuotaStatus(env.DB, subjectKey, claims?.sub ?? null, dailyLimit);
+      const refundedQuota = await getAiQuotaStatus(env.DB, subjectKey, claims?.sub ?? null, quotaLimit, Date.now(), quotaPeriod);
       return jsonResponse(
         {
           ok: false,
@@ -4943,27 +5242,39 @@ export async function handleWorkerRequest(
   if (pathname === '/api/ai/strategy' && request.method === 'POST') {
     const hasBearer = Boolean(extractBearerToken(request));
     const claims = await authenticateRequest(request, env);
-    if (hasBearer && !claims) {
+    if (!claims?.sub) {
       return jsonResponse(
-        { ok: false, code: 'AUTH_TOKEN_INVALID', error: 'Session expired. Please sign in again.' },
+        {
+          ok: false,
+          code: hasBearer ? 'AUTH_TOKEN_INVALID' : 'AUTH_REQUIRED',
+          error: hasBearer ? 'Session expired. Please sign in again.' : 'Sign in with a Pro account to use AI Strategy Coder.',
+        },
         401,
         cors,
         { 'Cache-Control': 'no-store' },
       );
     }
-    const ipHash = await getHashedClientIp(request);
-    const subjectKey = claims ? `user:${claims.sub}` : `ip:${ipHash}`;
-    const baseAiLimit = resolveDailyFreeAiLimit(env.AI_DAILY_FREE_LIMIT);
-    let dailyLimit = baseAiLimit;
-    if (claims?.sub) {
-      const ent = await getEffectiveUserEntitlement(env, {
-        userId: claims.sub,
-        isAdmin: isCentralHubAdmin(env, claims),
-      }).catch(() => null);
-      if (ent && ent.limits?.monthlyAiScans) {
-        dailyLimit = Math.max(baseAiLimit, ent.limits.monthlyAiScans);
-      }
+    // H1: Enforce Pro pythonStudio feature entitlement on /api/ai/strategy
+    const stratEnt = await getEffectiveUserEntitlement(env, {
+      userId: claims.sub,
+      isAdmin: isCentralHubAdmin(env, claims),
+    });
+    if (!stratEnt.features.pythonStudio) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'LICENSE_REQUIRED',
+          requiredTier: 'PRO',
+          error: 'Python Script Studio AI Strategy Coder requires a Pro plan.',
+        },
+        403,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
     }
+    const subjectKey = `user:${claims.sub}`;
+    const stratQuotaLimit = stratEnt.limits.monthlyAiScans;
+    const stratQuotaPeriod: 'monthly' = 'monthly';
 
     const burstRl = await checkSlidingWindowRateLimit(env, {
       bucketKey: `ai:strategy:burst:${subjectKey}`,
@@ -5030,7 +5341,7 @@ export async function handleWorkerRequest(
           ? fwErr
           : fwCombined;
     if (effectiveFw.blocked) {
-      const quota = await getAiQuotaStatus(env.DB, subjectKey, claims?.sub ?? null, dailyLimit);
+      const quota = await getAiQuotaStatus(env.DB, subjectKey, claims.sub, stratQuotaLimit, Date.now(), stratQuotaPeriod);
       return jsonResponse(
         {
           ok: true,
@@ -5047,7 +5358,7 @@ export async function handleWorkerRequest(
 
     // Domain gate: reject non-trading coding/prose abuse before consuming Neurons or quota
     if (!isValidStrategyCoderPrompt(safePrompt, brokenCode, errorHint)) {
-      const quota = await getAiQuotaStatus(env.DB, subjectKey, claims?.sub ?? null, dailyLimit);
+      const quota = await getAiQuotaStatus(env.DB, subjectKey, claims.sub, stratQuotaLimit, Date.now(), stratQuotaPeriod);
       return jsonResponse(
         {
           ok: false,
@@ -5061,7 +5372,7 @@ export async function handleWorkerRequest(
     }
 
     if (!env.AI) {
-      const quota = await getAiQuotaStatus(env.DB, subjectKey, claims?.sub ?? null, dailyLimit);
+      const quota = await getAiQuotaStatus(env.DB, subjectKey, claims.sub, stratQuotaLimit, Date.now(), stratQuotaPeriod);
       return jsonResponse(
         {
           ok: false,
@@ -5075,14 +5386,15 @@ export async function handleWorkerRequest(
       );
     }
 
-    // Layer 5: Shared Tamper-Proof Server-Side Daily Free Quota + Paid Wallet
+    // Layer 5: Shared Tamper-Proof Server-Side Monthly Plan Quota + Paid Wallet
     const budget = await consumeAiQuotaOrCredit(
       env.DB,
       subjectKey,
-      claims?.sub ?? null,
-      dailyLimit,
+      claims.sub,
+      stratQuotaLimit,
       Date.now(),
       'strategy_coder_ai',
+      stratQuotaPeriod,
     );
     if (budget.storageError) {
       return jsonResponse(
@@ -5097,7 +5409,7 @@ export async function handleWorkerRequest(
         {
           ok: false,
           quotaExceeded: true,
-          error: `Daily free limit (${budget.quota.dailyLimit}/day) reached.`,
+          error: `Monthly AI scan limit (${budget.quota.monthlyLimit}/month) reached.`,
           quota: budget.quota,
         },
         402,
@@ -5175,11 +5487,13 @@ export async function handleWorkerRequest(
       await refundAiQuotaOrCredit(
         env.DB,
         subjectKey,
-        claims?.sub ?? null,
+        claims.sub,
         budget.consumedFrom,
-        budget.quota.dayUtc,
+        budget.quota.monthUtc,
+        Date.now(),
+        stratQuotaPeriod,
       );
-      const refundedQuota = await getAiQuotaStatus(env.DB, subjectKey, claims?.sub ?? null, dailyLimit);
+      const refundedQuota = await getAiQuotaStatus(env.DB, subjectKey, claims.sub, stratQuotaLimit, Date.now(), stratQuotaPeriod);
       return jsonResponse(
         {
           ok: false,
@@ -5909,8 +6223,8 @@ export async function handleWorkerRequest(
           email: claims.email,
           isAdmin: isCentralHubAdmin(env, claims),
           orderId,
-          deviceId: body?.deviceId,
-          waitUntil: ctx?.waitUntil,
+          deviceId: body?.deviceId || request.headers.get('X-Device-Id'),
+          waitUntil: waitUntilFn,
         },
         fetchFn as typeof fetch,
       );
@@ -5959,7 +6273,7 @@ export async function handleWorkerRequest(
           rawBody,
           signatureHeader: request.headers.get('X-Razorpay-Signature'),
           eventIdHeader: request.headers.get('x-razorpay-event-id'),
-          waitUntil: ctx?.waitUntil,
+          waitUntil: waitUntilFn,
         },
         fetchFn as typeof fetch,
       );
@@ -5989,7 +6303,7 @@ export async function handleWorkerRequest(
         {
           rawBody,
           signatureHeader: request.headers.get('Stripe-Signature'),
-          waitUntil: ctx?.waitUntil,
+          waitUntil: waitUntilFn,
         },
         fetchFn as typeof fetch,
       );

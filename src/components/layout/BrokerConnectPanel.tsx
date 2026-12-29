@@ -13,6 +13,8 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { sharedCloudSyncClient, DEFAULT_CLOUD_SYNC_URL } from '../../services/cloudSyncClient';
+import { getConnectedBrokersSummary } from '../../services/byoFeedPolicy';
+import { sharedLicenseManager } from '../../services/licenseManager';
 import {
   fetchUserBrokerConnections,
   setPrimaryBrokerAccount,
@@ -376,6 +378,14 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
   };
 
   const handleBrokerCardAction = (broker: UnifiedBrokerCatalogItem) => {
+    const alreadyLinked = isBrokerLinked(broker);
+    if (!alreadyLinked) {
+      const connectedCount = getConnectedBrokersSummary().count;
+      if (!sharedLicenseManager.checkBrokerLimit(connectedCount).allowed) {
+        useAppStore.getState().openLicenseModal('brokerLimit');
+        return;
+      }
+    }
     if (broker.desktopLiveBrokerId) {
       const summary = vaultSummaries[broker.desktopLiveBrokerId];
       if (summary?.connected) {
@@ -390,6 +400,14 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
 
   const handleBrokerConfigure = (e: React.MouseEvent, broker: UnifiedBrokerCatalogItem) => {
     e.stopPropagation();
+    const alreadyLinked = isBrokerLinked(broker);
+    if (!alreadyLinked) {
+      const connectedCount = getConnectedBrokersSummary().count;
+      if (!sharedLicenseManager.checkBrokerLimit(connectedCount).allowed) {
+        useAppStore.getState().openLicenseModal('brokerLimit');
+        return;
+      }
+    }
     if (broker.desktopLiveBrokerId) {
       openTradingBrokerLoginModal(broker.desktopLiveBrokerId);
       return;

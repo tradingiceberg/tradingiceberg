@@ -72,7 +72,7 @@ export interface BillingOrderDto {
 
 interface RawBillingOrderRow {
   id: string;
-  user_id: string;
+  user_id: string | null;
   user_email: string;
   provider: string;
   plan_code: string;
@@ -113,7 +113,7 @@ const DEFAULT_BILLING_PLANS: readonly BillingPlanSku[] = [
     durationDays: 365,
     amountInrPaise: 418_800, // ₹349/mo * 12 = ₹4,188/year
     amountUsdCents: 5_400, // $4.50/mo * 12 = $54/year
-    badge: '₹349/mo · Save 13%',
+    badge: 'Save 13%',
   },
   {
     code: 'PRO_MONTHLY',
@@ -135,7 +135,7 @@ const DEFAULT_BILLING_PLANS: readonly BillingPlanSku[] = [
     durationDays: 365,
     amountInrPaise: 1_018_800, // ₹849/mo * 12 = ₹10,188/year
     amountUsdCents: 12_000, // $10/mo * 12 = $120/year
-    badge: '₹849/mo · Save 6%',
+    badge: 'Save 6%',
   },
 ];
 
@@ -339,7 +339,7 @@ export async function ensureBillingSchema(env: WorkerEnv): Promise<void> {
     env.DB.prepare(
       `CREATE TABLE IF NOT EXISTS billing_orders (
         id TEXT PRIMARY KEY,
-        user_id TEXT NOT NULL,
+        user_id TEXT,
         user_email TEXT NOT NULL,
         provider TEXT NOT NULL,
         plan_code TEXT NOT NULL,
@@ -357,7 +357,7 @@ export async function ensureBillingSchema(env: WorkerEnv): Promise<void> {
         paid_at_ms INTEGER,
         refunded_at_ms INTEGER,
         updated_at_ms INTEGER NOT NULL,
-        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
       )`,
     ),
     env.DB.prepare(
@@ -393,10 +393,12 @@ export async function ensureBillingSchema(env: WorkerEnv): Promise<void> {
 }
 
 function toOrderDto(row: RawBillingOrderRow): BillingOrderDto {
+  const fallbackPlan: BillingPlanCode =
+    row.tier === 'LITE' ? 'LITE_MONTHLY' : row.tier === 'LIFETIME' ? 'LIFETIME' : 'PRO_MONTHLY';
   return {
     id: row.id,
     provider: row.provider === 'stripe' ? 'stripe' : 'razorpay',
-    planCode: (parseBillingPlanCode(row.plan_code) ?? 'PRO_MONTHLY') as BillingPlanCode,
+    planCode: (parseBillingPlanCode(row.plan_code) ?? fallbackPlan) as BillingPlanCode,
     tier: row.tier as LicenseTier,
     durationDays: row.duration_days,
     currency: row.currency === 'USD' ? 'USD' : 'INR',
@@ -613,7 +615,11 @@ function scheduleReceiptEmail(
   }).catch(() => undefined);
 
   if (waitUntil) {
-    waitUntil(sendPromise);
+    try {
+      waitUntil(sendPromise);
+    } catch {
+      // Never allow waitUntil invocation errors to disrupt a committed payment!
+    }
   }
 }
 
@@ -642,6 +648,12 @@ export async function createBillingCheckout(
     return { status: 400, body: { ok: false, error: 'Invalid billing planCode.' } };
   }
 
+  const catalog = resolveBillingPlanCatalog(env);
+  const sku = catalog.find((p) => p.code === planCode);
+  if (!sku) {
+    return { status: 400, body: { ok: false, error: 'Plan SKU not found.' } };
+  }
+
   if (provider === 'razorpay' && !isRazorpayConfigured(env)) {
     return {
       status: 503,
@@ -661,12 +673,6 @@ export async function createBillingCheckout(
         error: 'Stripe checkout is not configured on the server yet. Please use Razorpay or redeem a license key.',
       },
     };
-  }
-
-  const catalog = resolveBillingPlanCatalog(env);
-  const sku = catalog.find((p) => p.code === planCode);
-  if (!sku) {
-    return { status: 400, body: { ok: false, error: 'Plan SKU not found.' } };
   }
 
   // Prevent accidental purchase if user is suspended or already owns a higher/lifetime plan
@@ -978,6 +984,15 @@ async function finalizePaidOrderAtomically(
   error?: string;
 }> {
   if (order.status === 'PAID') {
+    // M1: Backfill provider_payment_id if an earlier payment_link.paid/sync event missed it so future refunds always match!
+    if (!order.provider_payment_id && params.providerPaymentId) {
+      await env.DB.prepare(
+        `UPDATE billing_orders SET provider_payment_id = ?, updated_at_ms = ? WHERE id = ? AND provider_payment_id IS NULL`,
+      )
+        .bind(params.providerPaymentId, params.nowMs, order.id)
+        .run()
+        .catch(() => {});
+    }
     return { ok: true, alreadyPaid: true, activated: false };
   }
   if (order.status === 'REFUNDED') {
@@ -1025,9 +1040,21 @@ async function finalizePaidOrderAtomically(
     return { ok: true, alreadyPaid: false, activated: false, flaggedForReview: true };
   }
 
+  // H10: If the user deleted their account (GDPR Art.17 -> user_id = NULL) while checkout was in flight,
+  // keep the order marked PAID and flag for manual refund instead of looping 500 forever!
+  if (!order.user_id) {
+    logBillingEvent('warn', 'billing_payment_on_deleted_account', {
+      orderId: order.id,
+      provider: order.provider,
+      invoiceNumber: order.invoice_number,
+    });
+    return { ok: true, activated: false, flaggedForReview: true };
+  }
+
   const targetTier = order.tier as Exclude<LicenseTier, 'FREE'>;
+  let actRes: Awaited<ReturnType<typeof activatePaidEntitlementForUser>>;
   try {
-    const actRes = await activatePaidEntitlementForUser(env, {
+    actRes = await activatePaidEntitlementForUser(env, {
       userId: order.user_id,
       email: order.user_email,
       provider: order.provider === 'stripe' ? 'stripe' : 'razorpay',
@@ -1041,24 +1068,6 @@ async function finalizePaidOrderAtomically(
       providerPaymentId: params.providerPaymentId,
       nowMs: params.nowMs,
     });
-    if (actRes.suspended) {
-      logBillingEvent('warn', 'billing_payment_on_suspended_account', {
-        orderId: order.id,
-        provider: order.provider,
-      });
-      return { ok: true, activated: false, flaggedForReview: true };
-    }
-    if (actRes.activated) {
-      scheduleReceiptEmail(env, order, fetchFn, params.waitUntil);
-    }
-    logBillingEvent('info', 'billing_order_activated', {
-      orderId: order.id,
-      provider: order.provider,
-      tier: actRes.tier,
-      activated: actRes.activated,
-      keptHigherTier: Boolean(actRes.keptHigherTier),
-    });
-    return { ok: actRes.ok, activated: actRes.activated, error: actRes.error };
   } catch (err) {
     // Compensating rollback to PENDING on transient D1 failure so provider webhook retry succeeds cleanly
     await env.DB.prepare(
@@ -1069,6 +1078,48 @@ async function finalizePaidOrderAtomically(
       .catch(() => {});
     throw err;
   }
+
+  // Post-commit metadata updates & receipt emails run OUTSIDE the rollback catch so a non-fatal
+  // email/metadata blip can NEVER roll back an already-committed entitlement!
+  if (actRes.suspended) {
+    logBillingEvent('warn', 'billing_payment_on_suspended_account', {
+      orderId: order.id,
+      provider: order.provider,
+    });
+    return { ok: true, activated: false, flaggedForReview: true };
+  }
+  if (actRes.priorTier || actRes.keptHigherTier) {
+    try {
+      const parsedMeta = JSON.parse(order.metadata_json || '{}') as Record<string, unknown>;
+      if (actRes.priorTier) {
+        parsedMeta.priorTier = actRes.priorTier;
+        parsedMeta.priorExpiresAtMs = actRes.priorExpiresAtMs ?? null;
+        parsedMeta.proratedFromLiteDays = actRes.proratedFromLiteDays ?? 0;
+      }
+      if (actRes.keptHigherTier) {
+        parsedMeta.needsManualRefund = true;
+      }
+      await env.DB.prepare(
+        `UPDATE billing_orders SET metadata_json = ?, updated_at_ms = ? WHERE id = ?`,
+      )
+        .bind(JSON.stringify(parsedMeta), params.nowMs, order.id)
+        .run()
+        .catch(() => {});
+    } catch {
+      // Non-fatal metadata persistence
+    }
+  }
+  if (actRes.activated || actRes.keptHigherTier) {
+    scheduleReceiptEmail(env, order, fetchFn, params.waitUntil);
+  }
+  logBillingEvent('info', 'billing_order_activated', {
+    orderId: order.id,
+    provider: order.provider,
+    tier: actRes.tier,
+    activated: actRes.activated,
+    keptHigherTier: Boolean(actRes.keptHigherTier),
+  });
+  return { ok: actRes.ok, activated: actRes.activated, error: actRes.error };
 }
 
 async function processOrderRefundAtomically(
@@ -1101,9 +1152,25 @@ async function processOrderRefundAtomically(
     return { refunded: false, downgradedToFree: false, downgradedUserId: null };
   }
 
-  if (!wasPaid) {
-    // Out-of-order refund arrived before PAID — mark REFUNDED so delayed PAID cannot activate it
+  if (!wasPaid || !order.user_id) {
+    // Out-of-order refund arrived before PAID, or user deleted account — mark REFUNDED cleanly
     return { refunded: true, downgradedToFree: false, downgradedUserId: null };
+  }
+
+  let priorTier: LicenseTier | null = null;
+  let priorExpiresAtMs: number | null = null;
+  let proratedFromLiteDays = 0;
+  try {
+    const meta = JSON.parse(order.metadata_json || '{}') as {
+      priorTier?: LicenseTier;
+      priorExpiresAtMs?: number | null;
+      proratedFromLiteDays?: number;
+    };
+    if (meta.priorTier) priorTier = meta.priorTier;
+    if (typeof meta.priorExpiresAtMs === 'number') priorExpiresAtMs = meta.priorExpiresAtMs;
+    if (typeof meta.proratedFromLiteDays === 'number') proratedFromLiteDays = meta.proratedFromLiteDays;
+  } catch {
+    // ignore malformed metadata
   }
 
   try {
@@ -1115,6 +1182,9 @@ async function processOrderRefundAtomically(
       invoiceNumber: order.invoice_number,
       orderTier: order.tier as Exclude<LicenseTier, 'FREE'>,
       orderDurationDays: order.duration_days,
+      priorTier,
+      priorExpiresAtMs,
+      proratedFromLiteDays,
       reason: params.reason,
       eventType: params.eventType,
       nowMs: params.nowMs,
@@ -1321,17 +1391,37 @@ export async function handleRazorpayWebhook(
     return { status: 200, body: { ok: true, orderId: order.id, retryableFailureRecorded: true } };
   }
 
-  if (eventType === 'refund.created' || eventType === 'refund.processed' || eventType === 'payment.dispute.created') {
+  // M2: Revoke on settled `refund.processed` or `payment.dispute.created` (ignore unsettled `refund.created` so failed refunds don't nuke plans)
+  if (eventType === 'refund.processed' || eventType === 'payment.dispute.created') {
     const isDispute = eventType === 'payment.dispute.created';
     const refundFailed = !isDispute && String(refundEntity?.status || '').toLowerCase() === 'failed';
-    const cumulativeRefunded = Number(paymentEntity?.amount_refunded ?? 0);
+    const cumulativeFromGateway = Number(paymentEntity?.amount_refunded ?? 0);
     const sliceRefunded = Number(refundEntity?.amount ?? 0);
     const refundStatusFull = String(paymentEntity?.refund_status || '').toLowerCase() === 'full';
+
+    // Persist cumulative refunded minor units in metadata_json so split refunds still hit >= order.amount_minor even if paymentEntity omits amount_refunded
+    let trackedCumulative = 0;
+    if (!isDispute && !refundFailed && Number.isFinite(sliceRefunded) && sliceRefunded > 0) {
+      try {
+        const meta = JSON.parse(order.metadata_json || '{}') as Record<string, unknown>;
+        const prevRefunded = Number(meta.refundedMinor ?? 0) || 0;
+        trackedCumulative = Math.max(prevRefunded + sliceRefunded, Number.isFinite(cumulativeFromGateway) ? cumulativeFromGateway : 0);
+        meta.refundedMinor = trackedCumulative;
+        await env.DB.prepare(`UPDATE billing_orders SET metadata_json = ?, updated_at_ms = ? WHERE id = ?`)
+          .bind(JSON.stringify(meta), nowMs, order.id)
+          .run()
+          .catch(() => {});
+      } catch {
+        trackedCumulative = sliceRefunded;
+      }
+    }
+
     const isFullRefund =
       !refundFailed &&
       (isDispute ||
         refundStatusFull ||
-        (Number.isFinite(cumulativeRefunded) && cumulativeRefunded >= Number(order.amount_minor)) ||
+        (Number.isFinite(cumulativeFromGateway) && cumulativeFromGateway >= Number(order.amount_minor)) ||
+        trackedCumulative >= Number(order.amount_minor) ||
         (Number.isFinite(sliceRefunded) && sliceRefunded >= Number(order.amount_minor)));
 
     let downgradedUserId: string | null = null;
@@ -1435,7 +1525,19 @@ export async function handleStripeWebhook(
         headers: { Authorization: `Bearer ${(env.STRIPE_SECRET_KEY || '').trim()}` },
       },
     ).catch(() => null);
-    if (chargeResp?.ok) {
+    // H4: Fail with HTTP 503 on transient Stripe API outage so Stripe retries instead of permanently dropping a chargeback!
+    if (!chargeResp || (!chargeResp.ok && chargeResp.status !== 404)) {
+      logBillingEvent('error', 'billing_stripe_dispute_charge_lookup_failed', {
+        eventId,
+        chargeId: obj.charge,
+        httpStatus: chargeResp?.status ?? 0,
+      });
+      return {
+        status: 503,
+        body: { ok: false, error: 'Temporary Stripe Charge lookup failure; please retry webhook.' },
+      };
+    }
+    if (chargeResp.ok) {
       const chargeJson = (await chargeResp.json().catch(() => null)) as {
         payment_intent?: string;
         metadata?: { order_id?: string };

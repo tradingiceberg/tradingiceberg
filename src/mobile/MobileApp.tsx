@@ -189,7 +189,7 @@ import {
   type LegalDocTab,
 } from '../services/legalCompliance';
 import { sharedLicenseManager, useLicenseSnapshot } from '../services/licenseManager';
-import type { LicenseFeatureId } from '../services/licensePolicy';
+import type { LicenseModalHint } from '../services/licensePolicy';
 import {
   authenticateNativeBiometric,
   buildPlayIntegrityAttestationHeaders,
@@ -254,7 +254,6 @@ import {
   LOCAL_MOBILE_STATE_KEY,
   DESKTOP_BREAKPOINT_PX,
   BACKFILL_CHUNK_LIMIT,
-  MAX_LOADED_CANDLES,
   normalizeAlertSourceKind,
   loadLocalMobileWorkspace,
   formatHistoryDate,
@@ -308,7 +307,7 @@ const LazyMobileOptionChainScreen = lazy(() =>
 export const MobileApp: React.FC = () => {
   const initial = useMemo(() => loadLocalMobileWorkspace(), []);
   const [selectedInstrumentId, setSelectedInstrumentId] = useState(initial.instrumentId);
-  const [timeframe, setTimeframe] = useState<Timeframe>(initial.timeframe);
+  const [timeframe, setTimeframeRaw] = useState<Timeframe>(initial.timeframe);
   const [customTimeframes, setCustomTimeframes] = useState<Timeframe[]>(
     () => initial.customTimeframes ?? [],
   );
@@ -320,14 +319,35 @@ export const MobileApp: React.FC = () => {
   const [customTfError, setCustomTfError] = useState<string | null>(null);
   const [chartType, setChartTypeRaw] = useState<ChartType>(initial.chartType);
   const [licenseModalOpen, setLicenseModalOpen] = useState(false);
-  const [licenseFeatureHint, setLicenseFeatureHint] = useState<LicenseFeatureId | null>(null);
+  const [licenseFeatureHint, setLicenseFeatureHint] = useState<LicenseModalHint | null>(null);
   const [legalModalTab, setLegalModalTab] = useState<LegalDocTab | null>(null);
   const [mobileLegalGateOpen, setMobileLegalGateOpen] = useState<boolean>(false);
   const licenseSnapshot = useLicenseSnapshot();
-  const openLicenseModal = useCallback((hint?: LicenseFeatureId | null) => {
+  const openLicenseModal = useCallback((hint?: LicenseModalHint | null) => {
     setLicenseFeatureHint(hint ?? null);
     setLicenseModalOpen(true);
   }, []);
+  // H1: Guard Mobile timeframe changes (seconds, tick, custom intervals)
+  const setTimeframe = useCallback<React.Dispatch<React.SetStateAction<Timeframe>>>(
+    (updater) => {
+      setTimeframeRaw((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        if (next !== prev) {
+          const tfAccess = sharedLicenseManager.checkTimeframeAccess(
+            next,
+            customTimeframesRef.current.includes(next),
+          );
+          if (!tfAccess.allowed) {
+            setLicenseFeatureHint(tfAccess.featureHint ?? 'secondsTickCharts');
+            setLicenseModalOpen(true);
+            return prev;
+          }
+        }
+        return next;
+      });
+    },
+    [],
+  );
   const setChartType = useCallback<React.Dispatch<React.SetStateAction<ChartType>>>(
     (updater) => {
       setChartTypeRaw((prev) => {
@@ -412,7 +432,22 @@ export const MobileApp: React.FC = () => {
   const closedTradesRef = useRef<MobileClosedTrade[]>(closedTrades);
   closedTradesRef.current = closedTrades;
   const [customOptionSymbols, setCustomOptionSymbols] = useState<MobileSymbolEntry[]>(initial.customOptionSymbols);
-  const [chartDepthSheetOpen, setChartDepthSheetOpen] = useState<boolean>(false);
+  const [chartDepthSheetOpen, setChartDepthSheetOpenRaw] = useState<boolean>(false);
+  // C6: Gate Mobile L2 Orderbook Depth Sheet on PRO bidAskDom entitlement
+  const setChartDepthSheetOpen = useCallback<React.Dispatch<React.SetStateAction<boolean>>>(
+    (updater) => {
+      setChartDepthSheetOpenRaw((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        if (next && !prev && !sharedLicenseManager.checkFeatureAccess('bidAskDom').allowed) {
+          setLicenseFeatureHint('bidAskDom');
+          setLicenseModalOpen(true);
+          return false;
+        }
+        return next;
+      });
+    },
+    [],
+  );
   const [paperQtyInput, setPaperQtyInput] = useState('0.1');
   const [mobilePrimaryTab, setMobilePrimaryTabRaw] = useState<MobilePrimaryTab>('chart');
   const setMobilePrimaryTab = useCallback<React.Dispatch<React.SetStateAction<MobilePrimaryTab>>>(
@@ -446,66 +481,66 @@ export const MobileApp: React.FC = () => {
         | MobileVolumeProfileConfig
         | ((prev: MobileVolumeProfileConfig) => MobileVolumeProfileConfig),
     ) => {
-      let blockedFeature: LicenseFeatureId | null = null;
-      setVpConfigState((prev) => {
-        const rawNext = typeof updater === 'function' ? updater(prev) : updater;
-        const next = { ...rawNext };
-        const canVolProfile = sharedLicenseManager.checkFeatureAccess('volumeProfile').allowed;
-        const canDeltaProfile = sharedLicenseManager.checkFeatureAccess('deltaProfile').allowed;
-        const canMarketProfile = sharedLicenseManager.checkFeatureAccess('marketProfile').allowed;
-        const fpAccess = sharedLicenseManager.checkFootprintMarketAccess({
-          instrumentId: selectedInstrumentId,
-        });
-        const canFootprint = fpAccess.allowed;
-        const canOrderflowZones = sharedLicenseManager.checkFeatureAccess('orderflowZones').allowed;
-        const canImbalance = sharedLicenseManager.checkFeatureAccess('imbalanceLevels').allowed;
-        const canAbsorption = sharedLicenseManager.checkFeatureAccess('heavyAbsorption').allowed;
-        if (next.vrvp && !prev.vrvp && !canVolProfile) {
-          next.vrvp = false;
-          blockedFeature = blockedFeature ?? 'volumeProfile';
-        }
-        if (next.svp && !prev.svp && !canVolProfile) {
-          next.svp = false;
-          blockedFeature = blockedFeature ?? 'volumeProfile';
-        }
-        if (next.pvp && !prev.pvp && !canVolProfile) {
-          next.pvp = false;
-          blockedFeature = blockedFeature ?? 'volumeProfile';
-        }
-        if (next.vdp && !prev.vdp && !canDeltaProfile) {
-          next.vdp = false;
-          blockedFeature = blockedFeature ?? 'deltaProfile';
-        }
-        if (next.tpo && !prev.tpo && !canMarketProfile) {
-          next.tpo = false;
-          blockedFeature = blockedFeature ?? 'marketProfile';
-        }
-        if (next.footprint && !prev.footprint && !canFootprint) {
-          next.footprint = false;
-          blockedFeature = blockedFeature ?? fpAccess.feature.id;
-        }
-        if (next.hvnProfile && !prev.hvnProfile && !canOrderflowZones) {
-          next.hvnProfile = false;
-          blockedFeature = blockedFeature ?? 'orderflowZones';
-        }
-        if (next.imbalanceLevels && !prev.imbalanceLevels && !canImbalance) {
-          next.imbalanceLevels = false;
-          blockedFeature = blockedFeature ?? 'imbalanceLevels';
-        }
-        if (next.heavyAbsorption && !prev.heavyAbsorption && !canAbsorption) {
-          next.heavyAbsorption = false;
-          blockedFeature = blockedFeature ?? 'heavyAbsorption';
-        }
-        const atasChanged =
-          Boolean(prev.hvnProfile) !== Boolean(next.hvnProfile) ||
-          Boolean(prev.imbalanceLevels) !== Boolean(next.imbalanceLevels) ||
-          Boolean(prev.heavyAbsorption) !== Boolean(next.heavyAbsorption);
-        if (atasChanged) {
-          chartOverlaysUpdatedAtRef.current = Date.now();
-          setChartOverlaysVersion((v) => v + 1);
-        }
-        return next;
+      // C7: Compute entitlement checks synchronously outside React state updater using fresh refs!
+      const prev = vpConfigRef.current;
+      const rawNext = typeof updater === 'function' ? updater(prev) : updater;
+      const next = { ...rawNext };
+      let blockedFeature: LicenseModalHint | null = null;
+      const canVolProfile = sharedLicenseManager.checkFeatureAccess('volumeProfile').allowed;
+      const canDeltaProfile = sharedLicenseManager.checkFeatureAccess('deltaProfile').allowed;
+      const canMarketProfile = sharedLicenseManager.checkFeatureAccess('marketProfile').allowed;
+      const fpAccess = sharedLicenseManager.checkFootprintMarketAccess({
+        instrumentId: selectedInstrumentIdRef.current,
       });
+      const canFootprint = fpAccess.allowed;
+      const canOrderflowZones = sharedLicenseManager.checkFeatureAccess('orderflowZones').allowed;
+      const canImbalance = sharedLicenseManager.checkFeatureAccess('imbalanceLevels').allowed;
+      const canAbsorption = sharedLicenseManager.checkFeatureAccess('heavyAbsorption').allowed;
+      if (next.vrvp && !prev.vrvp && !canVolProfile) {
+        next.vrvp = false;
+        blockedFeature = blockedFeature ?? 'volumeProfile';
+      }
+      if (next.svp && !prev.svp && !canVolProfile) {
+        next.svp = false;
+        blockedFeature = blockedFeature ?? 'volumeProfile';
+      }
+      if (next.pvp && !prev.pvp && !canVolProfile) {
+        next.pvp = false;
+        blockedFeature = blockedFeature ?? 'volumeProfile';
+      }
+      if (next.vdp && !prev.vdp && !canDeltaProfile) {
+        next.vdp = false;
+        blockedFeature = blockedFeature ?? 'deltaProfile';
+      }
+      if (next.tpo && !prev.tpo && !canMarketProfile) {
+        next.tpo = false;
+        blockedFeature = blockedFeature ?? 'marketProfile';
+      }
+      if (next.footprint && !prev.footprint && !canFootprint) {
+        next.footprint = false;
+        blockedFeature = blockedFeature ?? fpAccess.feature.id;
+      }
+      if (next.hvnProfile && !prev.hvnProfile && !canOrderflowZones) {
+        next.hvnProfile = false;
+        blockedFeature = blockedFeature ?? 'orderflowZones';
+      }
+      if (next.imbalanceLevels && !prev.imbalanceLevels && !canImbalance) {
+        next.imbalanceLevels = false;
+        blockedFeature = blockedFeature ?? 'imbalanceLevels';
+      }
+      if (next.heavyAbsorption && !prev.heavyAbsorption && !canAbsorption) {
+        next.heavyAbsorption = false;
+        blockedFeature = blockedFeature ?? 'heavyAbsorption';
+      }
+      const atasChanged =
+        Boolean(prev.hvnProfile) !== Boolean(next.hvnProfile) ||
+        Boolean(prev.imbalanceLevels) !== Boolean(next.imbalanceLevels) ||
+        Boolean(prev.heavyAbsorption) !== Boolean(next.heavyAbsorption);
+      if (atasChanged) {
+        chartOverlaysUpdatedAtRef.current = Date.now();
+        setChartOverlaysVersion((v) => v + 1);
+      }
+      setVpConfigState(next);
       if (blockedFeature) {
         setLicenseFeatureHint(blockedFeature);
         setLicenseModalOpen(true);
@@ -614,7 +649,25 @@ export const MobileApp: React.FC = () => {
     }
     return MOBILE_DEFAULT_SYMBOLS;
   });
-  const [activeTool, setActiveTool] = useState<MobileDrawingToolId>('cursor');
+  const [activeTool, setActiveToolRaw] = useState<MobileDrawingToolId>('cursor');
+  // H4: Gate FRVP / AVP profile drawing tools on volumeProfile entitlement
+  const setActiveTool = useCallback<React.Dispatch<React.SetStateAction<MobileDrawingToolId>>>(
+    (updater) => {
+      setActiveToolRaw((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        if (
+          (next === 'frvp' || next === 'avp') &&
+          !sharedLicenseManager.checkFeatureAccess('volumeProfile').allowed
+        ) {
+          setLicenseFeatureHint('volumeProfile');
+          setLicenseModalOpen(true);
+          return prev;
+        }
+        return next;
+      });
+    },
+    [],
+  );
   const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
   const [drawingSettingsOpen, setDrawingSettingsOpen] = useState(false);
   const [drawingAlertModalOpen, setDrawingAlertModalOpen] = useState(false);
@@ -643,27 +696,23 @@ export const MobileApp: React.FC = () => {
 
   const updateVolumeBubbleSettings = useCallback(
     (partial: Partial<InstitutionalVolumeBubbleSettings>) => {
-      let blocked = false;
-      setVolumeBubbleSettings((prev) => {
-        if (
-          partial.enabled === true &&
-          !prev.enabled &&
-          !sharedLicenseManager.checkFeatureAccess('bigTradeBubbles').allowed
-        ) {
-          blocked = true;
-          return prev;
-        }
-        const next = sanitizeVolumeBubbleSettings({ ...prev, ...partial });
-        if (JSON.stringify(prev) !== JSON.stringify(next)) {
-          chartOverlaysUpdatedAtRef.current = Date.now();
-          setChartOverlaysVersion((v) => v + 1);
-        }
-        return next;
-      });
-      if (blocked) {
+      // C7: Evaluate license gate synchronously outside React state updater
+      const prev = volumeBubbleSettingsRef.current;
+      if (
+        partial.enabled === true &&
+        !prev.enabled &&
+        !sharedLicenseManager.checkFeatureAccess('bigTradeBubbles').allowed
+      ) {
         setLicenseFeatureHint('bigTradeBubbles');
         setLicenseModalOpen(true);
+        return;
       }
+      const next = sanitizeVolumeBubbleSettings({ ...prev, ...partial });
+      if (JSON.stringify(prev) !== JSON.stringify(next)) {
+        chartOverlaysUpdatedAtRef.current = Date.now();
+        setChartOverlaysVersion((v) => v + 1);
+      }
+      setVolumeBubbleSettings(next);
     },
     [],
   );
@@ -1490,12 +1539,26 @@ export const MobileApp: React.FC = () => {
     const canImbalance = sharedLicenseManager.checkFeatureAccess('imbalanceLevels').allowed;
     const canAbsorption = sharedLicenseManager.checkFeatureAccess('heavyAbsorption').allowed;
     const canBigBubbles = sharedLicenseManager.checkFeatureAccess('bigTradeBubbles').allowed;
+    const canBidAskDom = sharedLicenseManager.checkFeatureAccess('bidAskDom').allowed;
     const canAtr = sharedLicenseManager.checkFeatureAccess('atrIndicator').allowed;
     const canOptions = sharedLicenseManager.checkFeatureAccess('optionChainPro').allowed;
     const indLimit = sharedLicenseManager.checkIndicatorLimit(0).maxAllowed;
 
     if (!chartAccess.allowed && chartType !== 'candlestick') {
       setChartTypeRaw('candlestick');
+    }
+    const tfAccess = sharedLicenseManager.checkTimeframeAccess(
+      timeframe,
+      customTimeframesRef.current.includes(timeframe),
+    );
+    if (!tfAccess.allowed && timeframe !== '15m') {
+      setTimeframeRaw('15m');
+    }
+    if (!canVolProfile && (activeTool === 'frvp' || activeTool === 'avp')) {
+      setActiveToolRaw('cursor');
+    }
+    if (!canBidAskDom && chartDepthSheetOpen) {
+      setChartDepthSheetOpenRaw(false);
     }
     if (!canOptions && mobilePrimaryTab === 'options') {
       setMobilePrimaryTabRaw('chart');
@@ -1525,7 +1588,7 @@ export const MobileApp: React.FC = () => {
         ? filtered.slice(0, indLimit)
         : prev;
     });
-  }, [licenseSnapshot, simModeActive, cloudState.token, chartType, mobilePrimaryTab, selectedInstrumentId]);
+  }, [licenseSnapshot, simModeActive, cloudState.token, chartType, timeframe, activeTool, chartDepthSheetOpen, mobilePrimaryTab, selectedInstrumentId]);
 
   const mobileByoAuthVersion = useByoAuthVersion();
   const mobileAutoSimStartedRef = useRef(false);
@@ -2267,8 +2330,15 @@ export const MobileApp: React.FC = () => {
   // Infinite Left-Scroll Historical Candle Backfill (zero viewport jump!)
   const loadOlderHistory = useCallback(async () => {
     if (backfillInFlightRef.current || !hasMoreHistoryRef.current) return;
+    const maxPlanBars = sharedLicenseManager.getMaxHistoricBars();
     const current = candlesRef.current;
-    if (current.length === 0 || current.length >= MAX_LOADED_CANDLES) return;
+    if (current.length === 0 || current.length >= maxPlanBars) {
+      if (current.length >= maxPlanBars) {
+        hasMoreHistoryRef.current = false;
+        setHasMoreHistory(false);
+      }
+      return;
+    }
 
     const earliest = current[0];
     const requestKey = activeSeriesKeyRef.current;
@@ -2297,7 +2367,7 @@ export const MobileApp: React.FC = () => {
       const { merged: rawMerged } = mergeAndDedupeCandles(
         olderRes.candles,
         latestCurrent,
-        MAX_LOADED_CANDLES,
+        maxPlanBars,
         { timeframe, instrumentId: sym.id },
       );
       const merged = sanitizeAndAlignMobileCandles(rawMerged, sym, timeframe);
@@ -2863,12 +2933,17 @@ export const MobileApp: React.FC = () => {
       const nextIndicators = res.merged.indicators.filter(
         (i) => !MOBILE_UNSUPPORTED_INDICATOR_IDS.has(String(i.typeId)),
       );
+      const canRemoteAtr = sharedLicenseManager.checkFeatureAccess('atrIndicator').allowed;
+      const remoteIndLimit = sharedLicenseManager.checkIndicatorLimit(0).maxAllowed;
+      const entitledRemoteIndicators = nextIndicators
+        .filter((ind) => canRemoteAtr || ind.typeId !== 'atr')
+        .slice(0, remoteIndLimit);
       if (
-        (res.pulledCount > 0 || nextIndicators.length > 0) &&
-        JSON.stringify(indicatorsRef.current) !== JSON.stringify(nextIndicators)
+        (res.pulledCount > 0 || entitledRemoteIndicators.length > 0) &&
+        JSON.stringify(indicatorsRef.current) !== JSON.stringify(entitledRemoteIndicators)
       ) {
         appliedRemoteState = true;
-        setIndicators(nextIndicators);
+        setIndicators(entitledRemoteIndicators);
       }
       const normalizedMergedAlerts = res.merged.alerts.map((al) => ({
         ...al,
@@ -2984,12 +3059,14 @@ export const MobileApp: React.FC = () => {
           Boolean(remoteOverlays.orderflowMarkers))
       ) {
         const nextSettings = sanitizeChartSettings(remoteOverlays.overlays, chartSettingsRef.current);
-        const nextBubbles = remoteOverlays.volumeBubbles
+        const canRemoteBubbles = sharedLicenseManager.checkFeatureAccess('bigTradeBubbles').allowed;
+        const rawNextBubbles = remoteOverlays.volumeBubbles
           ? sanitizeVolumeBubbleSettings({
               ...volumeBubbleSettingsRef.current,
               ...remoteOverlays.volumeBubbles,
             })
           : volumeBubbleSettingsRef.current;
+        const nextBubbles = canRemoteBubbles ? rawNextBubbles : { ...rawNextBubbles, enabled: false };
         chartOverlaysUpdatedAtRef.current = remoteOverlays.updatedAtMs;
         if (JSON.stringify(chartSettingsRef.current) !== JSON.stringify(nextSettings)) {
           appliedRemoteState = true;
@@ -3001,14 +3078,17 @@ export const MobileApp: React.FC = () => {
         }
         if (remoteOverlays.orderflowMarkers) {
           const rOfm = remoteOverlays.orderflowMarkers;
+          const canZones = sharedLicenseManager.checkFeatureAccess('orderflowZones').allowed;
+          const canImb = sharedLicenseManager.checkFeatureAccess('imbalanceLevels').allowed;
+          const canAbs = sharedLicenseManager.checkFeatureAccess('heavyAbsorption').allowed;
           const nextVp: MobileVolumeProfileConfig = {
             ...vpConfigRef.current,
-            ...(typeof rOfm.hvnProfileEnabled === 'boolean' ? { hvnProfile: rOfm.hvnProfileEnabled } : {}),
+            ...(typeof rOfm.hvnProfileEnabled === 'boolean' ? { hvnProfile: rOfm.hvnProfileEnabled && canZones } : {}),
             ...(typeof rOfm.imbalanceLevelsEnabled === 'boolean'
-              ? { imbalanceLevels: rOfm.imbalanceLevelsEnabled }
+              ? { imbalanceLevels: rOfm.imbalanceLevelsEnabled && canImb }
               : {}),
             ...(typeof rOfm.heavyAbsorptionEnabled === 'boolean'
-              ? { heavyAbsorption: rOfm.heavyAbsorptionEnabled }
+              ? { heavyAbsorption: rOfm.heavyAbsorptionEnabled && canAbs }
               : {}),
           };
           if (JSON.stringify(vpConfigRef.current) !== JSON.stringify(nextVp)) {
@@ -3817,6 +3897,15 @@ export const MobileApp: React.FC = () => {
     handleSelectAlertSound(payload.soundType, false);
     const nowMs = Date.now();
     const existing = alertsRef.current.find((a) => a.drawingId === payload.drawing.id) ?? null;
+    // H3: Enforce active alert limit on new drawing alerts OR reactivating non-ACTIVE drawing alerts
+    if (!existing || existing.status !== 'ACTIVE') {
+      const activeCount = alertsRef.current.filter((a) => a.status === 'ACTIVE').length;
+      if (!sharedLicenseManager.checkAlertLimit(activeCount).allowed) {
+        setDrawingAlertModalOpen(false);
+        openLicenseModal('alertLimit');
+        return;
+      }
+    }
     if (existing) {
       setAlerts((prev) =>
         prev.map((a) =>
@@ -4176,6 +4265,12 @@ export const MobileApp: React.FC = () => {
   const handleCreateOptionStrikeAlert = useCallback(
     (payload: { provider: 'NSE' | 'COINDCX'; underlying: string; strike: number; spotPrice: number }) => {
       if (!Number.isFinite(payload.strike) || payload.strike <= 0) return;
+      // H3: Enforce active alert limit on option strike alerts
+      const activeCount = alertsRef.current.filter((a) => a.status === 'ACTIVE').length;
+      if (!sharedLicenseManager.checkAlertLimit(activeCount).allowed) {
+        openLicenseModal('alertLimit');
+        return;
+      }
       const inst = resolveOptionUnderlyingInstrument(payload.provider, payload.underlying);
       const nowMs = Date.now();
       const condition: PriceAlertCondition =
@@ -4212,12 +4307,20 @@ export const MobileApp: React.FC = () => {
   const handleToggleFavorite = useCallback(
     (instrumentId: string) => {
       triggerMobileHaptic('light', hapticsEnabled);
+      // H2: Enforce Watchlist symbol limit (Free 10, Lite 25, Pro 50) when adding a new symbol
+      if (
+        !favoritesRef.current.includes(instrumentId) &&
+        !sharedLicenseManager.checkWatchlistLimit(favoritesRef.current.length).allowed
+      ) {
+        openLicenseModal('watchlistLimit');
+        return;
+      }
       favoritesUpdatedAtRef.current = Date.now();
       setFavorites((prev) =>
         prev.includes(instrumentId) ? prev.filter((id) => id !== instrumentId) : [instrumentId, ...prev],
       );
     },
-    [hapticsEnabled],
+    [hapticsEnabled, openLicenseModal],
   );
 
   const handleToggleMobileFullscreen = useCallback(() => {
@@ -5484,6 +5587,13 @@ export const MobileApp: React.FC = () => {
       return;
     }
     const canonical = res.parsed.canonical;
+    // H1: Guard Mobile custom timeframe creation (Free blocked, Lite Hr/Day/Month only, Pro Min/Sec/Tick)
+    const tfAccess = sharedLicenseManager.checkTimeframeAccess(canonical, true);
+    if (!tfAccess.allowed) {
+      setTimeframeDropdownOpen(false);
+      openLicenseModal(tfAccess.featureHint ?? 'customIntervalsHrDayMonth');
+      return;
+    }
     setCustomTfError(null);
     setCustomTfInput('');
     if (!MOBILE_TIMEFRAMES.includes(canonical)) {

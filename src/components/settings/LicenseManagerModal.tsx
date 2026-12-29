@@ -50,10 +50,10 @@ import {
   type GeneratedLicenseKeyRecord,
 } from '../../services/licenseManager';
 import {
-  LICENSE_FEATURE_CATALOG,
   LICENSE_TIER_CATALOG,
   LICENSE_TIER_RANK,
   formatLicenseKeyDraft,
+  getLicenseHintBannerMeta,
   getLicenseTierMeta,
   isValidLicenseKeyClientFormat,
   type LicenseTier,
@@ -331,7 +331,10 @@ export const LicenseManagerModal: React.FC = () => {
   );
   const cloudEmail = sharedCloudSyncClient.getState().user?.email || currentUser?.email || null;
 
-  const hintedFeatureMeta = featureHint ? LICENSE_FEATURE_CATALOG[featureHint] : null;
+  const hintedBannerMeta = useMemo(
+    () => getLicenseHintBannerMeta(featureHint, snapshot.effectiveTier, snapshot.features),
+    [featureHint, snapshot.effectiveTier, snapshot.features],
+  );
 
   if (!isOpen) return null;
 
@@ -800,8 +803,8 @@ export const LicenseManagerModal: React.FC = () => {
 
         {/* Scrollable Body */}
         <div style={{ flex: 1, overflowY: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 14 }}>
-          {/* Feature Lock Callout Banner */}
-          {hintedFeatureMeta && !snapshot.features[hintedFeatureMeta.id] && (
+          {/* Feature / Quota Lock Callout Banner */}
+          {hintedBannerMeta && (
             <div
               data-testid="license-feature-gate-banner"
               style={{
@@ -820,10 +823,10 @@ export const LicenseManagerModal: React.FC = () => {
                 <Lock size={16} color="#3B82F6" style={{ marginTop: 2, flexShrink: 0 }} />
                 <div>
                   <div style={{ fontSize: 12.5, fontWeight: 700 }}>
-                    {hintedFeatureMeta.title} requires {hintedFeatureMeta.requiredTier}
+                    {hintedBannerMeta.title}
                   </div>
                   <div style={{ fontSize: 11.5, color: textSecondary, marginTop: 2 }}>
-                    {hintedFeatureMeta.description} Upgrade instantly or redeem a license key below to unlock live broker usage, or test it free in Simulation Mode.
+                    {hintedBannerMeta.description} Upgrade instantly or redeem a license key below to unlock live broker usage, or test it free in Simulation Mode.
                   </div>
                 </div>
               </div>
@@ -1657,7 +1660,13 @@ export const LicenseManagerModal: React.FC = () => {
               </div>
 
               {/* TradingView-Style Full Feature Comparison Table */}
-              <PricingComparisonTable activeTier={snapshot.effectiveTier} isLight={isLight} />
+              <PricingComparisonTable
+                activeTier={snapshot.effectiveTier}
+                isLight={isLight}
+                currency={billingProvider === 'razorpay' ? 'INR' : 'USD'}
+                billingCycle={billingCycle}
+                plans={billingCatalog.plans}
+              />
 
               {/* Recent Payment Orders & Receipts */}
               {billingOrders.length > 0 && (

@@ -21,13 +21,13 @@ import {
   useLicenseSnapshot,
 } from '../services/licenseManager';
 import {
-  LICENSE_FEATURE_CATALOG,
   LICENSE_TIER_CATALOG,
   LICENSE_TIER_RANK,
   formatLicenseKeyDraft,
+  getLicenseHintBannerMeta,
   getLicenseTierMeta,
   isValidLicenseKeyClientFormat,
-  type LicenseFeatureId,
+  type LicenseModalHint,
   type LicenseTier,
 } from '../services/licensePolicy';
 import {
@@ -59,7 +59,7 @@ export interface MobileLicenseModalProps {
   open: boolean;
   onClose: () => void;
   isLightTheme: boolean;
-  featureHint?: LicenseFeatureId | null;
+  featureHint?: LicenseModalHint | null;
   onEnterSimulationMode?: () => void;
   onOpenLegal?: (tab: LegalDocTab) => void;
 }
@@ -253,7 +253,11 @@ export const MobileLicenseModal: React.FC<MobileLicenseModalProps> = ({
   if (!open) return null;
 
   const activeTierMeta = getLicenseTierMeta(snapshot.effectiveTier);
-  const hintedFeatureMeta = featureHint ? LICENSE_FEATURE_CATALOG[featureHint] : null;
+  const hintedBannerMeta = getLicenseHintBannerMeta(
+    featureHint,
+    snapshot.effectiveTier,
+    snapshot.features,
+  );
   const cloudEmail = sharedCloudSyncClient.getState().user?.email || null;
 
   const bg = isLightTheme ? '#FFFFFF' : '#111622';
@@ -510,7 +514,7 @@ export const MobileLicenseModal: React.FC<MobileLicenseModalProps> = ({
             gap: 12,
           }}
         >
-          {hintedFeatureMeta && !snapshot.features[hintedFeatureMeta.id] && (
+          {hintedBannerMeta && (
             <div
               data-testid="mobile-license-feature-gate-banner"
               style={{
@@ -527,10 +531,10 @@ export const MobileLicenseModal: React.FC<MobileLicenseModalProps> = ({
                 <Lock size={15} color="#3B82F6" style={{ marginTop: 2, flexShrink: 0 }} />
                 <div>
                   <div style={{ fontSize: 12.5, fontWeight: 700 }}>
-                    {hintedFeatureMeta.title} requires {hintedFeatureMeta.requiredTier}
+                    {hintedBannerMeta.title}
                   </div>
                   <div style={{ fontSize: 11.5, color: muted, marginTop: 2 }}>
-                    {hintedFeatureMeta.description}
+                    {hintedBannerMeta.description}
                   </div>
                 </div>
               </div>
@@ -895,7 +899,7 @@ export const MobileLicenseModal: React.FC<MobileLicenseModalProps> = ({
                     cursor: 'pointer',
                   }}
                 >
-                  Yearly · Save 13%
+                  Yearly · Save up to 13%
                 </button>
               </div>
               <div role="group" aria-label="Payment gateway" style={{ display: 'inline-flex', gap: 4 }}>
@@ -1203,6 +1207,9 @@ export const MobileLicenseModal: React.FC<MobileLicenseModalProps> = ({
               isLight={isLightTheme}
               compact
               defaultExpanded={false}
+              currency={billingProvider === 'razorpay' ? 'INR' : 'USD'}
+              billingCycle={billingCycle}
+              plans={billingCatalog.plans}
             />
 
             {billingOrders.length > 0 && (

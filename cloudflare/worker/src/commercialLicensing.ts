@@ -758,6 +758,55 @@ export async function getEffectiveUserEntitlement(
   };
 }
 
+export async function checkBrokerSlotAvailable(
+  env: WorkerEnv,
+  params: { userId: string; isAdmin: boolean; targetVaultBrokerId: string; nowMs?: number },
+): Promise<{
+  allowed: boolean;
+  isReconnect: boolean;
+  currentCount: number;
+  maxBrokers: number;
+  requiredTier: 'LITE' | 'PRO';
+}> {
+  const ent = await getEffectiveUserEntitlement(env, {
+    userId: params.userId,
+    isAdmin: params.isAdmin,
+    nowMs: params.nowMs,
+  });
+  const maxBrokers = ent.limits.maxBrokers;
+  const target = String(params.targetVaultBrokerId || '').trim().toLowerCase();
+  const connected = new Set<string>();
+  try {
+    const rows = await env.DB.prepare(
+      `SELECT broker_id FROM user_broker_connections WHERE user_id = ? AND status = 'connected'`,
+    )
+      .bind(params.userId)
+      .all<{ broker_id?: string }>();
+    for (const r of rows?.results || []) {
+      const id = String(r.broker_id || '').trim().toLowerCase();
+      if (id) connected.add(id);
+    }
+  } catch {
+    // Table may not exist in isolated unit test DBs
+  }
+  try {
+    const mt5Row = await env.DB.prepare(
+      `SELECT user_id FROM mt5_bridge_state WHERE user_id = ? AND status != 'disconnected' LIMIT 1`,
+    )
+      .bind(params.userId)
+      .first<{ user_id?: string }>();
+    if (mt5Row?.user_id) connected.add('mt5_bridge');
+  } catch {
+    // Table may not exist in isolated unit test DBs
+  }
+
+  const isReconnect = Boolean(target && connected.has(target));
+  const currentCount = connected.size;
+  const allowed = isReconnect || currentCount < maxBrokers;
+  const requiredTier: 'LITE' | 'PRO' = maxBrokers < 5 ? 'LITE' : 'PRO';
+  return { allowed, isReconnect, currentCount, maxBrokers, requiredTier };
+}
+
 export async function getUserLicenseStatus(
   env: WorkerEnv,
   params: {
@@ -904,7 +953,9 @@ export async function handleLicenseHeartbeat(
   const activeLeases = await loadActiveDeviceLeases(env, params.userId, nowMs);
   const existingIdx = activeLeases.findIndex((d) => d.device_id === deviceId);
   const existing = existingIdx >= 0 ? activeLeases[existingIdx] : null;
-  const isOverflow = existing !== null && activeLeases.length > preStatus.maxDevices;
+  // Align overflow semantics with getUserLicenseStatus: allow the newest `maxDevices` seats (index < maxDevices)
+  // while blocking only excess seats (index >= maxDevices) after a plan downgrade!
+  const isOverflow = existing !== null && existingIdx >= preStatus.maxDevices;
 
   if (existing && !isOverflow) {
     // Non-resurrecting heartbeat: only update while still unrevoked
@@ -984,6 +1035,35 @@ export async function handleLicenseHeartbeat(
       ).bind(params.userId, deviceId, platform, deviceLabel, appVersion, nowMs, nowMs),
     );
     await env.DB.batch(batchStmts);
+
+    // Post-insert race check on takeover too: if two devices raced takeOverOldest concurrently, roll back excess!
+    const postTakeoverActive = await loadActiveDeviceLeases(env, params.userId, nowMs);
+    if (postTakeoverActive.length > preStatus.maxDevices) {
+      await env.DB.prepare(
+        `UPDATE license_device_leases SET revoked_at_ms = ? WHERE user_id = ? AND device_id = ?`,
+      )
+        .bind(nowMs, params.userId, deviceId)
+        .run();
+      const conflictStatus = await getUserLicenseStatus(env, {
+        userId: params.userId,
+        email: params.email,
+        isAdmin: params.isAdmin,
+        deviceId,
+        nowMs,
+      });
+      return {
+        status: 409,
+        body: {
+          ...conflictStatus,
+          ok: false,
+          seatLimitExceeded: true,
+          signedLease: null,
+          leaseExpiresAtMs: null,
+          code: 'DEVICE_SEAT_LIMIT_REACHED',
+          error: `Concurrent takeover race detected (${postTakeoverActive.length}/${preStatus.maxDevices}). Retry seat switch.`,
+        },
+      };
+    }
 
     await appendLicenseAudit(env, {
       userId: params.userId,
@@ -1143,7 +1223,17 @@ export async function redeemLicenseKeyForUser(
       body: {
         ok: false,
         code: 'INVALID_KEY_FORMAT',
-        error: 'Invalid license key format. Expected INSV-PRO-XXXX-XXXX-XXXX (or INST / LIFE).',
+        error: 'Invalid license key format. Expected INSV-LITE-XXXX-XXXX-XXXX or INSV-PRO-XXXX-XXXX-XXXX.',
+      },
+    };
+  }
+  if (params.isAdmin) {
+    return {
+      status: 409,
+      body: {
+        ok: false,
+        code: 'ALREADY_ADMIN_LIFETIME',
+        error: 'Admin accounts already have Lifetime privilege — key redemption skipped so this key is not burned.',
       },
     };
   }
@@ -1188,7 +1278,7 @@ export async function redeemLicenseKeyForUser(
     return { status: 400, body: { ok: false, error: 'License key specifies invalid tier.' } };
   }
 
-  const existing = await loadRawUserLicense(env, params.userId);
+  const existing = await loadRawUserLicenseStrict(env, params.userId);
   if (existing && String(existing.status).toUpperCase() === 'SUSPENDED') {
     return {
       status: 403,
@@ -1201,10 +1291,12 @@ export async function redeemLicenseKeyForUser(
   }
 
   const existingTier = existing ? normalizeLicenseTier(existing.tier) : 'FREE';
-  const existingActive =
+  const existingActive = Boolean(
     existing &&
-    existing.status === 'ACTIVE' &&
-    (existingTier === 'LIFETIME' || (existing.expires_at_ms !== null && existing.expires_at_ms > nowMs));
+      existing.status === 'ACTIVE' &&
+      existingTier !== 'FREE' &&
+      (existing.expires_at_ms === null || existing.expires_at_ms > nowMs),
+  );
 
   if (existingActive && TIER_RANK[existingTier] > TIER_RANK[targetTier]) {
     return {
@@ -1245,23 +1337,47 @@ export async function redeemLicenseKeyForUser(
         ? Math.floor(keyRow.duration_days)
         : 30;
 
+  // Re-read latest entitlement AFTER atomic claim to minimize concurrent stacking loss
+  const latestExisting = await loadRawUserLicenseStrict(env, params.userId);
+  const latestTier = latestExisting ? normalizeLicenseTier(latestExisting.tier) : 'FREE';
+  const latestActive = Boolean(
+    latestExisting &&
+      latestExisting.status === 'ACTIVE' &&
+      latestTier !== 'FREE' &&
+      (latestExisting.expires_at_ms === null || latestExisting.expires_at_ms > nowMs),
+  );
+
   let nextExpiresAtMs: number | null = null;
+  let proratedBonusDays = 0;
   if (targetTier !== 'LIFETIME' && durationDays !== null) {
-    const baseMs =
-      existingActive && existingTier === targetTier && existing?.expires_at_ms && existing.expires_at_ms > nowMs
-        ? existing.expires_at_ms
-        : nowMs;
-    nextExpiresAtMs = baseMs + durationDays * DAY_MS;
+    if (latestActive && latestTier === targetTier && latestExisting?.expires_at_ms && latestExisting.expires_at_ms > nowMs) {
+      nextExpiresAtMs = latestExisting.expires_at_ms + durationDays * DAY_MS;
+    } else if (
+      latestActive &&
+      latestTier === 'LITE' &&
+      targetTier === 'PRO' &&
+      latestExisting?.expires_at_ms &&
+      latestExisting.expires_at_ms > nowMs
+    ) {
+      // Preserve paid LITE value proportionally on LITE -> PRO upgrade (₹399 / ₹899 ratio)
+      const remainingLiteDays = (latestExisting.expires_at_ms - nowMs) / DAY_MS;
+      proratedBonusDays = Math.max(0, Math.floor(remainingLiteDays * (399 / 899)));
+      nextExpiresAtMs = nowMs + (durationDays + proratedBonusDays) * DAY_MS;
+    } else {
+      nextExpiresAtMs = nowMs + durationDays * DAY_MS;
+    }
   }
 
   const resolvedLimits = getTierLimits(targetTier, keyRow.max_devices);
   // Preserve higher custom seat grants when extending the same active tier
   const nextMaxDevices =
-    existingActive && existingTier === targetTier && typeof existing?.max_devices === 'number' && existing.max_devices > resolvedLimits.maxDevices
-      ? existing.max_devices
+    latestActive && latestTier === targetTier && typeof latestExisting?.max_devices === 'number' && latestExisting.max_devices > resolvedLimits.maxDevices
+      ? latestExisting.max_devices
       : resolvedLimits.maxDevices;
   const nextStartedAtMs =
-    existingActive && existingTier === targetTier && existing?.started_at_ms ? existing.started_at_ms : nowMs;
+    latestActive && latestTier === targetTier && latestExisting?.started_at_ms ? latestExisting.started_at_ms : nowMs;
+  const nextUpdatedAtMs =
+    latestExisting && latestExisting.updated_at_ms >= nowMs ? latestExisting.updated_at_ms + 1 : nowMs;
 
   try {
     await env.DB.prepare(
@@ -1285,8 +1401,10 @@ export async function redeemLicenseKeyForUser(
         nextStartedAtMs,
         nextExpiresAtMs,
         keyRow.id,
-        keyRow.batch_label ? `Redeemed ${keyRow.key_prefix} (${keyRow.batch_label})` : `Redeemed ${keyRow.key_prefix}`,
-        nowMs,
+        keyRow.batch_label
+          ? `Redeemed ${keyRow.key_prefix} (${keyRow.batch_label})${proratedBonusDays > 0 ? ` +${proratedBonusDays}d Lite credit` : ''}`
+          : `Redeemed ${keyRow.key_prefix}${proratedBonusDays > 0 ? ` +${proratedBonusDays}d Lite credit` : ''}`,
+        nextUpdatedAtMs,
       )
       .run();
   } catch (err) {
@@ -1482,7 +1600,14 @@ export async function adminListLicenseKeys(
      FROM license_keys`;
   const clauses: string[] = [];
   const binds: unknown[] = [];
-  if (statusFilter !== 'ALL') {
+  const nowMs = Date.now();
+  if (statusFilter === 'EXPIRED') {
+    clauses.push(`status = 'UNUSED' AND valid_until_ms IS NOT NULL AND valid_until_ms <= ?`);
+    binds.push(nowMs);
+  } else if (statusFilter === 'UNUSED') {
+    clauses.push(`status = 'UNUSED' AND (valid_until_ms IS NULL OR valid_until_ms > ?)`);
+    binds.push(nowMs);
+  } else if (statusFilter !== 'ALL') {
     clauses.push('status = ?');
     binds.push(statusFilter);
   }
@@ -1777,6 +1902,9 @@ export async function activatePaidEntitlementForUser(
   keptHigherTier?: boolean;
   tier: LicenseTier;
   expiresAtMs: number | null;
+  priorTier?: LicenseTier | null;
+  priorExpiresAtMs?: number | null;
+  proratedFromLiteDays?: number;
   error?: string;
 }> {
   await ensureLicenseSchema(env);
@@ -1825,7 +1953,8 @@ export async function activatePaidEntitlementForUser(
     const existingActive = Boolean(
       existing &&
         existing.status === 'ACTIVE' &&
-        (existingTier === 'LIFETIME' || (existing.expires_at_ms !== null && existing.expires_at_ms > nowMs)),
+        existingTier !== 'FREE' &&
+        (existing.expires_at_ms === null || existing.expires_at_ms > nowMs),
     );
 
     // Never silently downgrade an active higher tier OR overwrite an existing LIFETIME grant
@@ -1854,12 +1983,30 @@ export async function activatePaidEntitlementForUser(
     }
 
     let nextExpiresAtMs: number | null = null;
+    let proratedFromLiteDays = 0;
+    let priorTier: LicenseTier | null = null;
+    let priorExpiresAtMs: number | null = null;
+
     if (targetTier !== 'LIFETIME' && durationDays !== null) {
-      const baseMs =
-        existingActive && existingTier === targetTier && existing?.expires_at_ms && existing.expires_at_ms > nowMs
-          ? existing.expires_at_ms
-          : nowMs;
-      nextExpiresAtMs = baseMs + durationDays * DAY_MS;
+      if (existingActive && existingTier === targetTier && existing?.expires_at_ms && existing.expires_at_ms > nowMs) {
+        nextExpiresAtMs = existing.expires_at_ms + durationDays * DAY_MS;
+      } else if (
+        existingActive &&
+        existingTier === 'LITE' &&
+        targetTier === 'PRO' &&
+        existing?.expires_at_ms &&
+        existing.expires_at_ms > nowMs
+      ) {
+        // Preserve remaining paid LITE days proportionally (₹399 / ₹899 ratio) AND record prior Lite state
+        // so refunding the PRO upgrade within 7 days cleanly restores the user's paid LITE plan!
+        priorTier = 'LITE';
+        priorExpiresAtMs = existing.expires_at_ms;
+        const remainingLiteDays = (existing.expires_at_ms - nowMs) / DAY_MS;
+        proratedFromLiteDays = Math.max(0, Math.floor(remainingLiteDays * (399 / 899)));
+        nextExpiresAtMs = nowMs + (durationDays + proratedFromLiteDays) * DAY_MS;
+      } else {
+        nextExpiresAtMs = nowMs + durationDays * DAY_MS;
+      }
     }
 
     const resolvedLimits = getTierLimits(targetTier, null);
@@ -1950,6 +2097,7 @@ export async function activatePaidEntitlementForUser(
       activated: true,
       tier: targetTier,
       expiresAtMs: nextExpiresAtMs,
+      ...(priorTier ? { priorTier, priorExpiresAtMs, proratedFromLiteDays } : {}),
     };
   }
 
@@ -1958,11 +2106,12 @@ export async function activatePaidEntitlementForUser(
 
 /**
  * Safely handles a full refund or chargeback dispute on a paid billing order:
- *  - For timed orders (`PRO` / `INSTITUTIONAL`), subtracts the refunded order's exact duration
- *    from `expires_at_ms` whenever the user is currently on that tier (defeating stacked-order
- *    chargeback abuse while preserving legitimately paid days from other non-refunded orders!).
- *  - Downgrades to `FREE / REVOKED` AND revokes active device seats when subtracted expiry <= nowMs,
- *    or when a `LIFETIME` order matching `last_key_id === orderId` is refunded.
+ *  - Uses a 3-attempt optimistic CAS retry loop so concurrent license mutations NEVER silently drop a refund.
+ *  - If refunding a PRO upgrade that replaced an active LITE plan (with `priorTier === 'LITE'` & valid `priorExpiresAtMs`),
+ *    cleanly restores the user's paid LITE entitlement instead of destroying it to FREE!
+ *  - Otherwise subtracts the refunded order's exact duration (+ any prorated bonus days) from `expires_at_ms`.
+ *  - Voluntary `PAYMENT_REFUNDED` downgrades cleanly to `FREE / ACTIVE` (preserving Free account health);
+ *    chargeback disputes (`PAYMENT_DISPUTED`) set `FREE / REVOKED`.
  */
 export async function revokeEntitlementForRefundedOrder(
   env: WorkerEnv,
@@ -1974,23 +2123,42 @@ export async function revokeEntitlementForRefundedOrder(
     invoiceNumber: string;
     orderTier: Exclude<LicenseTier, 'FREE'>;
     orderDurationDays: number | null;
+    priorTier?: LicenseTier | null;
+    priorExpiresAtMs?: number | null;
+    proratedFromLiteDays?: number;
     reason: string;
     eventType: 'PAYMENT_REFUNDED' | 'PAYMENT_DISPUTED';
     nowMs?: number;
   },
-): Promise<{ downgraded: boolean; downgradedToFree: boolean; adjustedExpiryMs: number | null }> {
+): Promise<{ downgraded: boolean; downgradedToFree: boolean; restoredTier?: LicenseTier | null; adjustedExpiryMs: number | null }> {
   await ensureLicenseSchema(env);
   const nowMs = params.nowMs ?? Date.now();
-  const existing = await loadRawUserLicenseStrict(env, params.userId);
-  const existingTier = existing ? normalizeLicenseTier(existing.tier) : 'FREE';
   const refundNote = `${params.eventType}: ${params.invoiceNumber} (${params.reason})`.slice(0, 200);
+  const freeStatus: LicenseStatus = params.eventType === 'PAYMENT_DISPUTED' ? 'REVOKED' : 'ACTIVE';
 
   let downgraded = false;
   let downgradedToFree = false;
-  let adjustedExpiryMs: number | null = existing?.expires_at_ms ?? null;
+  let restoredTier: LicenseTier | null = null;
+  let adjustedExpiryMs: number | null = null;
+  let committed = false;
 
-  if (existing && existing.status === 'ACTIVE') {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const existing = await loadRawUserLicenseStrict(env, params.userId);
+    const existingTier = existing ? normalizeLicenseTier(existing.tier) : 'FREE';
+    adjustedExpiryMs = existing?.expires_at_ms ?? null;
+
+    if (!existing || existing.status !== 'ACTIVE') {
+      committed = true;
+      break;
+    }
+
     const nextUpdatedAtMs = existing.updated_at_ms >= nowMs ? existing.updated_at_ms + 1 : nowMs;
+    const canRestorePriorLite = Boolean(
+      params.orderTier === 'PRO' &&
+        params.priorTier === 'LITE' &&
+        typeof params.priorExpiresAtMs === 'number' &&
+        params.priorExpiresAtMs > nowMs,
+    );
 
     if (
       params.orderTier !== 'LIFETIME' &&
@@ -2001,11 +2169,11 @@ export async function revokeEntitlementForRefundedOrder(
       typeof existing.expires_at_ms === 'number' &&
       existing.expires_at_ms > nowMs
     ) {
-      const subtractMs = Math.min(3650, Math.floor(params.orderDurationDays)) * DAY_MS;
-      const remainingExpiryMs = existing.expires_at_ms - subtractMs;
+      const bonusDays = Math.max(0, Math.floor(params.proratedFromLiteDays || 0));
+      const subtractDays = Math.min(3650, Math.floor(params.orderDurationDays) + bonusDays);
+      const remainingExpiryMs = existing.expires_at_ms - subtractDays * DAY_MS;
 
       if (remainingExpiryMs > nowMs) {
-        // Deduct ONLY the refunded order's days, keeping any other legitimately paid time intact
         const updRes = await env.DB.prepare(
           `UPDATE user_licenses
            SET expires_at_ms = ?, notes = ?, updated_at_ms = ?
@@ -2017,39 +2185,89 @@ export async function revokeEntitlementForRefundedOrder(
         if (changes > 0) {
           downgraded = true;
           adjustedExpiryMs = remainingExpiryMs;
+          committed = true;
+          break;
         }
-      } else {
-        const freeLimits = getTierLimits('FREE');
+        continue; // CAS conflict — retry
+      }
+
+      if (canRestorePriorLite && params.priorExpiresAtMs) {
+        const liteLimits = getTierLimits('LITE');
         const updRes = await env.DB.prepare(
           `UPDATE user_licenses
-           SET tier = 'FREE', status = 'REVOKED', max_devices = ?, expires_at_ms = ?, notes = ?, updated_at_ms = ?
-           WHERE user_id = ? AND updated_at_ms = ?`,
+           SET tier = ?, status = 'ACTIVE', source = ?, max_devices = ?, started_at_ms = ?,
+               expires_at_ms = ?, last_key_id = ?, notes = ?, updated_at_ms = ?
+           WHERE user_id = ? AND updated_at_ms = ? AND status != 'SUSPENDED'`,
         )
-          .bind(freeLimits.maxDevices, nowMs, refundNote, nextUpdatedAtMs, params.userId, existing.updated_at_ms)
+          .bind(
+            'LITE',
+            existing.source || 'RESTORED_LITE',
+            liteLimits.maxDevices,
+            existing.started_at_ms,
+            params.priorExpiresAtMs,
+            existing.last_key_id,
+            `Restored LITE after ${refundNote}`.slice(0, 200),
+            nextUpdatedAtMs,
+            params.userId,
+            existing.updated_at_ms,
+          )
           .run();
         const changes = Number((updRes?.meta as { changes?: number } | undefined)?.changes ?? 0);
         if (changes > 0) {
           downgraded = true;
-          downgradedToFree = true;
-          adjustedExpiryMs = nowMs;
+          downgradedToFree = false;
+          restoredTier = 'LITE';
+          adjustedExpiryMs = params.priorExpiresAtMs;
+          committed = true;
+          break;
         }
+        continue; // CAS conflict — retry
       }
-    } else if (existingTier === params.orderTier && existing.last_key_id === params.orderId) {
+
       const freeLimits = getTierLimits('FREE');
       const updRes = await env.DB.prepare(
         `UPDATE user_licenses
-         SET tier = 'FREE', status = 'REVOKED', max_devices = ?, expires_at_ms = ?, notes = ?, updated_at_ms = ?
-         WHERE user_id = ? AND last_key_id = ?`,
+         SET tier = 'FREE', status = ?, max_devices = ?, expires_at_ms = ?, notes = ?, updated_at_ms = ?
+         WHERE user_id = ? AND updated_at_ms = ?`,
       )
-        .bind(freeLimits.maxDevices, nowMs, refundNote, nextUpdatedAtMs, params.userId, params.orderId)
+        .bind(freeStatus, freeLimits.maxDevices, nowMs, refundNote, nextUpdatedAtMs, params.userId, existing.updated_at_ms)
         .run();
       const changes = Number((updRes?.meta as { changes?: number } | undefined)?.changes ?? 0);
       if (changes > 0) {
         downgraded = true;
         downgradedToFree = true;
         adjustedExpiryMs = nowMs;
+        committed = true;
+        break;
       }
+      continue; // CAS conflict — retry
+    } else if (existingTier === params.orderTier && existing.last_key_id === params.orderId) {
+      const freeLimits = getTierLimits('FREE');
+      const updRes = await env.DB.prepare(
+        `UPDATE user_licenses
+         SET tier = 'FREE', status = ?, max_devices = ?, expires_at_ms = ?, notes = ?, updated_at_ms = ?
+         WHERE user_id = ? AND last_key_id = ?`,
+      )
+        .bind(freeStatus, freeLimits.maxDevices, nowMs, refundNote, nextUpdatedAtMs, params.userId, params.orderId)
+        .run();
+      const changes = Number((updRes?.meta as { changes?: number } | undefined)?.changes ?? 0);
+      if (changes > 0) {
+        downgraded = true;
+        downgradedToFree = true;
+        adjustedExpiryMs = nowMs;
+        committed = true;
+        break;
+      }
+      continue;
+    } else {
+      // Order is for a different/lower tier that is no longer active — preserve current higher entitlement
+      committed = true;
+      break;
     }
+  }
+
+  if (!committed) {
+    throw new Error('Concurrent license update conflict during refund; retry revocation.');
   }
 
   if (downgradedToFree) {
@@ -2086,7 +2304,7 @@ export async function revokeEntitlementForRefundedOrder(
     nowMs,
   });
 
-  return { downgraded, downgradedToFree, adjustedExpiryMs };
+  return { downgraded, downgradedToFree, restoredTier, adjustedExpiryMs };
 }
 
 /**

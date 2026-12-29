@@ -113,7 +113,10 @@ function createBillingMockDb() {
           if (q.startsWith('UPDATE billing_orders SET metadata_json = ?')) {
             const [metaJson, updatedAt, id] = args;
             const row = billingOrders.get(id);
-            if (!row || row.status !== 'PENDING') return { success: true, meta: { changes: 0 } };
+            if (!row) return { success: true, meta: { changes: 0 } };
+            if (q.includes("AND status = 'PENDING'") && row.status !== 'PENDING') {
+              return { success: true, meta: { changes: 0 } };
+            }
             row.metadata_json = metaJson;
             row.updated_at_ms = updatedAt;
             return { success: true, meta: { changes: 1 } };
@@ -253,6 +256,24 @@ function createBillingMockDb() {
             const [expires_at_ms, notes, nextUpdatedAt, user_id, prevUpdatedAt] = args;
             const row = userLicenses.get(user_id);
             if (!row || row.updated_at_ms !== prevUpdatedAt) return { success: true, meta: { changes: 0 } };
+            row.expires_at_ms = expires_at_ms;
+            row.notes = notes;
+            row.updated_at_ms = nextUpdatedAt;
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (q.startsWith("UPDATE user_licenses SET tier = 'FREE', status = ?")) {
+            const [statusVal, max_devices, expires_at_ms, notes, nextUpdatedAt, user_id, guardVal] = args;
+            const row = userLicenses.get(user_id);
+            if (!row) return { success: true, meta: { changes: 0 } };
+            if (q.includes('AND updated_at_ms = ?') && row.updated_at_ms !== guardVal) {
+              return { success: true, meta: { changes: 0 } };
+            }
+            if (q.includes('AND last_key_id = ?') && row.last_key_id !== guardVal) {
+              return { success: true, meta: { changes: 0 } };
+            }
+            row.tier = 'FREE';
+            row.status = statusVal;
+            row.max_devices = max_devices;
             row.expires_at_ms = expires_at_ms;
             row.notes = notes;
             row.updated_at_ms = nextUpdatedAt;
@@ -783,6 +804,9 @@ describe('Step 1 + Deep Audit: Commercial Billing & Webhooks (Razorpay INR + Str
     fireEvent.click(screen.getByTestId('billing-provider-stripe'));
     expect(screen.getByTestId('license-price-LITE')).toHaveTextContent('$4.50');
     expect(screen.getByTestId('license-price-PRO')).toHaveTextContent('$10');
+    // M1: PricingComparisonTable headers dynamically match USD + Yearly selection!
+    expect(screen.getByTestId('comparison-header-LITE')).toHaveTextContent('$4.50/mo');
+    expect(screen.getByTestId('comparison-header-PRO')).toHaveTextContent('$10/mo');
 
     // Verify TradingView comparison matrix renders Indian vs All-Market Footprint
     expect(screen.getByTestId('comparison-row-volume-footprint')).toHaveTextContent(/Indian Market/i);
@@ -884,5 +908,163 @@ describe('Step 1 + Deep Audit: Commercial Billing & Webhooks (Razorpay INR + Str
     expect(lic.features.marketProfile).toBe(true);
     expect(lic.features.orderflowZones).toBe(true);
     expect(lic.features.liquidityRadar).toBe(false);
+  });
+
+  it('Deep-Audit Billing Hardening: LITE->PRO proration & non-destructive refund, throwing waitUntil safety, GDPR deleted-account payment & Stripe dispute 503 retry', async () => {
+    const { db, billingOrders } = createBillingMockDb();
+    const env = makeBillingEnv(db, { RESEND_API_KEY: 're_test_key' });
+    const nowMs = 1_800_000_000_000;
+    const nowSec = Math.floor(nowMs / 1000);
+    let seq = 0;
+
+    const mockFetch = vi.fn(async (url: RequestInfo | URL) => {
+      if (String(url).includes('/v1/payment_links')) {
+        seq += 1;
+        return new Response(
+          JSON.stringify({ id: `plink_upg_${seq}`, short_url: `https://rzp.io/i/upg${seq}` }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (String(url).includes('/v1/charges/ch_outage_1')) {
+        return new Response('Upstream error', { status: 502 });
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as unknown as typeof fetch;
+
+    // 1. User buys LITE_YEARLY (365d) — even with a throwing waitUntil (C1), payment commits & stays PAID!
+    const liteCheckout = await createBillingCheckout(
+      env,
+      { userId: 'u-upg', email: 'upg@example.test', isAdmin: false, provider: 'razorpay', planCode: 'LITE_YEARLY', workerOrigin: 'https://sync.insiderview.in', nowMs },
+      mockFetch,
+    );
+    const liteOrderId = String(liteCheckout.body.orderId);
+    const litePaidBody = JSON.stringify({
+      event: 'payment_link.paid',
+      payload: {
+        payment_link: { entity: { id: 'plink_upg_1', reference_id: liteOrderId, status: 'paid', amount_paid: 418_800, currency: 'INR' } },
+        payment: { entity: { id: 'pay_lite_upg_1', status: 'captured', amount: 418_800, currency: 'INR' } },
+      },
+    });
+    const throwingWaitUntil = () => {
+      throw new TypeError('Illegal invocation');
+    };
+    const litePaidRes = await handleRazorpayWebhook(
+      env,
+      {
+        rawBody: litePaidBody,
+        signatureHeader: await signHmacSha256Hex(litePaidBody, env.RAZORPAY_WEBHOOK_SECRET!),
+        eventIdHeader: 'evt_lite_c1',
+        nowMs: nowMs + 1000,
+        waitUntil: throwingWaitUntil,
+      },
+      mockFetch,
+    );
+    expect(litePaidRes.status).toBe(200);
+    expect(litePaidRes.body.activated).toBe(true);
+    expect(billingOrders.get(liteOrderId)?.status).toBe('PAID');
+
+    // 2. Day 10: User upgrades LITE -> PRO_MONTHLY (30d) -> receives 30d + prorated Lite credit (~157d)
+    const upgradeTime = nowMs + 10 * 86_400_000;
+    const proCheckout = await createBillingCheckout(
+      env,
+      { userId: 'u-upg', email: 'upg@example.test', isAdmin: false, provider: 'razorpay', planCode: 'PRO_MONTHLY', workerOrigin: 'https://sync.insiderview.in', nowMs: upgradeTime },
+      mockFetch,
+    );
+    const proOrderId = String(proCheckout.body.orderId);
+    const proPaidBody = JSON.stringify({
+      event: 'payment_link.paid',
+      payload: {
+        payment_link: { entity: { id: 'plink_upg_2', reference_id: proOrderId, status: 'paid', amount_paid: 89_900, currency: 'INR' } },
+        payment: { entity: { id: 'pay_pro_upg_2', status: 'captured', amount: 89_900, currency: 'INR' } },
+      },
+    });
+    const proPaidRes = await handleRazorpayWebhook(
+      env,
+      {
+        rawBody: proPaidBody,
+        signatureHeader: await signHmacSha256Hex(proPaidBody, env.RAZORPAY_WEBHOOK_SECRET!),
+        eventIdHeader: 'evt_pro_upg',
+        nowMs: upgradeTime + 1000,
+      },
+      mockFetch,
+    );
+    expect(proPaidRes.status).toBe(200);
+    const licPro = await getUserLicenseStatus(env, { userId: 'u-upg', email: 'upg@example.test', isAdmin: false, nowMs: upgradeTime + 2000 });
+    expect(licPro.effectiveTier).toBe('PRO');
+    expect(Number(licPro.expiresAtMs)).toBeGreaterThan(upgradeTime + 180 * 86_400_000);
+
+    // 3. Day 12: User refunds PRO_MONTHLY -> restores LITE_YEARLY instead of destroying to FREE! (C4)
+    const refundTime = nowMs + 12 * 86_400_000;
+    const proRefundBody = JSON.stringify({
+      event: 'refund.processed',
+      payload: {
+        payment: { entity: { id: 'pay_pro_upg_2', amount_refunded: 89_900, refund_status: 'full' } },
+        refund: { entity: { id: 'rfnd_pro_upg_2', payment_id: 'pay_pro_upg_2', amount: 89_900, status: 'processed' } },
+      },
+    });
+    const proRefundRes = await handleRazorpayWebhook(
+      env,
+      {
+        rawBody: proRefundBody,
+        signatureHeader: await signHmacSha256Hex(proRefundBody, env.RAZORPAY_WEBHOOK_SECRET!),
+        eventIdHeader: 'evt_pro_upg_refund',
+        nowMs: refundTime,
+      },
+      mockFetch,
+    );
+    expect(proRefundRes.status).toBe(200);
+    expect(proRefundRes.body.refunded).toBe(true);
+    expect(proRefundRes.downgradedUserId).toBeNull();
+    const licRestored = await getUserLicenseStatus(env, { userId: 'u-upg', email: 'upg@example.test', isAdmin: false, nowMs: refundTime + 1000 });
+    expect(licRestored.effectiveTier).toBe('LITE');
+    expect(licRestored.status).toBe('ACTIVE');
+    expect(licRestored.maxDevices).toBe(2);
+
+    // 4. H10: GDPR deleted account completing in-flight checkout returns HTTP 200 flaggedForReview instead of 500 loop
+    const delCheckout = await createBillingCheckout(
+      env,
+      { userId: 'u-del', email: 'del@example.test', isAdmin: false, provider: 'razorpay', planCode: 'LITE_MONTHLY', workerOrigin: 'https://sync.insiderview.in', nowMs },
+      mockFetch,
+    );
+    const delOrderId = String(delCheckout.body.orderId);
+    const delOrderRow = billingOrders.get(delOrderId);
+    if (delOrderRow) {
+      delOrderRow.user_id = null;
+      delOrderRow.user_email = '[deleted]';
+    }
+    const delPaidBody = JSON.stringify({
+      event: 'payment_link.paid',
+      payload: {
+        payment_link: { entity: { id: 'plink_upg_3', reference_id: delOrderId, status: 'paid', amount_paid: 39_900, currency: 'INR' } },
+        payment: { entity: { id: 'pay_del_1', status: 'captured', amount: 39_900, currency: 'INR' } },
+      },
+    });
+    const delPaidRes = await handleRazorpayWebhook(
+      env,
+      {
+        rawBody: delPaidBody,
+        signatureHeader: await signHmacSha256Hex(delPaidBody, env.RAZORPAY_WEBHOOK_SECRET!),
+        eventIdHeader: 'evt_del_paid',
+        nowMs: nowMs + 5000,
+      },
+      mockFetch,
+    );
+    expect(delPaidRes.status).toBe(200);
+    expect(delPaidRes.body.flaggedForReview).toBe(true);
+
+    // 5. H4: Stripe charge.dispute.created fails with 503 (for retry) on Charge API outage instead of 200 ignored
+    const disputeOutageBody = JSON.stringify({
+      id: 'evt_dispute_outage',
+      type: 'charge.dispute.created',
+      data: { object: { id: 'dp_outage_1', charge: 'ch_outage_1', metadata: {} } },
+    });
+    const tsOut = nowSec + 20;
+    const outSig = await signHmacSha256Hex(`${tsOut}.${disputeOutageBody}`, env.STRIPE_WEBHOOK_SECRET!);
+    const outageRes = await handleStripeWebhook(
+      env,
+      { rawBody: disputeOutageBody, signatureHeader: `t=${tsOut},v1=${outSig}`, nowMs: nowMs + 20_000 },
+      mockFetch,
+    );
+    expect(outageRes.status).toBe(503);
   });
 });

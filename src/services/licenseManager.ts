@@ -20,6 +20,7 @@ import { isSimulationModeActive } from './simulationFeedEngine';
 import {
   LICENSE_FEATURE_CATALOG,
   LICENSE_TIER_RANK,
+  STANDARD_TIMEFRAMES,
   getLicenseFeaturesForTier,
   getLicenseLimitsForTier,
   getMultiChartPaneCountForLayout,
@@ -28,6 +29,7 @@ import {
   type LicenseFeatureMap,
   type LicenseFeatureMeta,
   type LicenseLimits,
+  type LicenseModalHint,
   type LicenseStatus,
   type LicenseTier,
 } from './licensePolicy';
@@ -452,9 +454,11 @@ export class CommercialLicenseManager {
       };
     }
 
+    const serverVal = this.snapshot.features?.[featureId];
     const unlocked =
-      Boolean(this.snapshot.features?.[featureId]) ||
-      isFeatureUnlockedForTier(currentTier, featureId);
+      typeof serverVal === 'boolean'
+        ? serverVal
+        : isFeatureUnlockedForTier(currentTier, featureId);
 
     if (unlocked) {
       return {
@@ -530,7 +534,7 @@ export class CommercialLicenseManager {
   public checkIndicatorTypeAccess(
     indicatorType: string,
     currentCount: number,
-  ): { allowed: boolean; reason?: 'limit' | 'feature'; featureHint?: LicenseFeatureId; maxAllowed: number } {
+  ): { allowed: boolean; reason?: 'limit' | 'feature'; featureHint?: LicenseModalHint; maxAllowed: number } {
     const clean = String(indicatorType || '').trim().toLowerCase();
     if (clean === 'atr') {
       const atrAccess = this.checkFeatureAccess('atrIndicator');
@@ -548,7 +552,7 @@ export class CommercialLicenseManager {
       return {
         allowed: false,
         reason: 'limit',
-        featureHint: 'volumeProfile',
+        featureHint: 'indicatorLimit',
         maxAllowed: limitRes.maxAllowed,
       };
     }
@@ -581,11 +585,21 @@ export class CommercialLicenseManager {
       const res = this.checkFeatureAccess('renkoChart');
       return res.allowed ? { allowed: true } : { allowed: false, featureHint: 'renkoChart' };
     }
-    if (clean === 'volume_candle') {
+    if (clean === 'volume-candles' || clean === 'volume_candle' || clean === 'volume_candles') {
       const res = this.checkFeatureAccess('volumeCandles');
       return res.allowed ? { allowed: true } : { allowed: false, featureHint: 'volumeCandles' };
     }
     return { allowed: true };
+  }
+
+  public resolveEntitledChartType<T extends string>(
+    chartType: T,
+    ctx?: { instrumentId?: string | null; symbol?: string | null; provider?: string | null },
+  ): T {
+    if (this.checkChartTypeAccess(chartType, ctx).allowed) {
+      return chartType;
+    }
+    return 'candlestick' as T;
   }
 
   public checkTimeframeAccess(
@@ -597,7 +611,8 @@ export class CommercialLicenseManager {
       const res = this.checkFeatureAccess('secondsTickCharts');
       return res.allowed ? { allowed: true } : { allowed: false, featureHint: 'secondsTickCharts' };
     }
-    if (!isCustom) {
+    const effectiveCustom = isCustom || (clean.length > 0 && !STANDARD_TIMEFRAMES.has(clean));
+    if (!effectiveCustom) {
       return { allowed: true };
     }
     // Custom minute intervals require Pro; custom hour/day/week/month intervals are included in Lite & Pro.
@@ -610,6 +625,17 @@ export class CommercialLicenseManager {
       return res.allowed ? { allowed: true } : { allowed: false, featureHint: 'customIntervalsHrDayMonth' };
     }
     return { allowed: true };
+  }
+
+  public resolveEntitledTimeframe<T extends string>(
+    timeframe: T,
+    customTimeframes?: readonly string[],
+  ): T {
+    const isCustom = Boolean(customTimeframes?.includes(timeframe));
+    if (this.checkTimeframeAccess(timeframe, isCustom).allowed) {
+      return timeframe;
+    }
+    return '15m' as T;
   }
 
   public checkAlertLimit(currentActiveCount: number): { allowed: boolean; maxAllowed: number } {
@@ -630,6 +656,16 @@ export class CommercialLicenseManager {
       ? getLicenseLimitsForTier('FREE').maxWatchlistSymbols
       : this.snapshot.limits.maxWatchlistSymbols;
     return { allowed: currentCount < maxAllowed, maxAllowed };
+  }
+
+  public checkBrokerLimit(currentConnectedCount: number): { allowed: boolean; maxAllowed: number } {
+    if (this.getEffectiveEnforcementMode() === 'permissive' || isSimulationModeActive()) {
+      return { allowed: true, maxAllowed: 15 };
+    }
+    const maxAllowed = this.snapshot.seatLimitExceeded
+      ? getLicenseLimitsForTier('FREE').maxBrokers
+      : this.snapshot.limits.maxBrokers;
+    return { allowed: currentConnectedCount < maxAllowed, maxAllowed };
   }
 
   public getMaxHistoricBars(): number {
@@ -807,14 +843,17 @@ export class CommercialLicenseManager {
     const tier = (String(data.tier || 'FREE').toUpperCase() as LicenseTier) || 'FREE';
     const effectiveTier = (String(data.effectiveTier || tier).toUpperCase() as LicenseTier) || 'FREE';
     const status = (String(data.status || 'ACTIVE').toUpperCase() as LicenseStatus) || 'ACTIVE';
-    const limits =
+    const defaultLimits = getLicenseLimitsForTier(effectiveTier, Number(data.maxDevices) || undefined);
+    const limits: LicenseLimits =
       data.limits && typeof data.limits === 'object'
-        ? (data.limits as LicenseLimits)
-        : getLicenseLimitsForTier(effectiveTier, Number(data.maxDevices) || undefined);
-    const features =
-      data.features && typeof data.features === 'object'
-        ? (data.features as LicenseFeatureMap)
-        : getLicenseFeaturesForTier(effectiveTier);
+        ? { ...defaultLimits, ...(data.limits as Partial<LicenseLimits>) }
+        : defaultLimits;
+    const features: LicenseFeatureMap = {
+      ...getLicenseFeaturesForTier(effectiveTier),
+      ...(data.features && typeof data.features === 'object'
+        ? (data.features as Partial<LicenseFeatureMap>)
+        : {}),
+    };
     const devices = Array.isArray(data.devices) ? (data.devices as LicenseDeviceSeat[]) : [];
 
     const next: LicenseSnapshot = {

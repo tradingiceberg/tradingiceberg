@@ -16,6 +16,8 @@ import {
   parseTimeframeInput,
 } from '../utils/timeframe';
 import { backendClient } from './backend-client';
+import { sharedLicenseManager } from './licenseManager';
+import { isSimulationModeActive } from './simulationFeedEngine';
 import { isSameInstrumentId } from './cloudSyncClient';
 import type { HardwareProfileBudgets } from '../utils/frameRateLimiter';
 import { mergeCandlePreservingRange } from '../utils/candle-merge';
@@ -604,6 +606,16 @@ export class HistoricalDataManager {
     }
   }
 
+  private getPlanHistoricBarCap(): number | null {
+    if (
+      sharedLicenseManager.getEffectiveEnforcementMode() === 'permissive' ||
+      isSimulationModeActive()
+    ) {
+      return null;
+    }
+    return sharedLicenseManager.getMaxHistoricBars();
+  }
+
   /**
    * Trim active candle window to `maxActiveCandles` while protecting `visibleRange`
    * (with a safety buffer) and preserving `liveCandle` separately if right-edge bars are trimmed.
@@ -616,12 +628,21 @@ export class HistoricalDataManager {
     if (options?.maxActiveCandles && options.maxActiveCandles > (entry.maxActiveCandles ?? 0)) {
       entry.maxActiveCandles = options.maxActiveCandles;
     }
-    const budget = Math.max(
+    const rawBudget = Math.max(
       this.config.maxActiveCandles,
       options?.maxActiveCandles ?? entry.maxActiveCandles ?? 0,
     );
+    const planCap = this.getPlanHistoricBarCap();
+    const budget = planCap !== null ? Math.min(rawBudget, planCap) : rawBudget;
     const excess = entry.candles.length - budget;
     if (excess <= 0) return 0;
+
+    if (planCap !== null && entry.candles.length > planCap) {
+      // Strictly keep the most recent `planCap` bars and halt further older backfill
+      entry.candles = entry.candles.slice(-planCap);
+      entry.hasMoreBefore = false;
+      return excess;
+    }
 
     const total = entry.candles.length;
     const buffer = this.config.prefetchThresholdBars;
@@ -1055,6 +1076,11 @@ export class HistoricalDataManager {
     const key = this.makeSeriesKey(identity, params.timeframe);
     const entry = this.seriesMap.get(key);
     if (!entry || !entry.hasMoreBefore || entry.candles.length === 0) {
+      return null;
+    }
+    const planCap = this.getPlanHistoricBarCap();
+    if (planCap !== null && entry.candles.length >= planCap) {
+      entry.hasMoreBefore = false;
       return null;
     }
 

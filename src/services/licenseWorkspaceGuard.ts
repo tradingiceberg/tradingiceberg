@@ -36,6 +36,7 @@ export function enforceLicenseEntitlementsOnWorkspace(): boolean {
   const canImbalance = sharedLicenseManager.checkFeatureAccess('imbalanceLevels').allowed;
   const canAbsorption = sharedLicenseManager.checkFeatureAccess('heavyAbsorption').allowed;
   const canBigBubbles = sharedLicenseManager.checkFeatureAccess('bigTradeBubbles').allowed;
+  const canBidAskDom = sharedLicenseManager.checkFeatureAccess('bidAskDom').allowed;
   const canRadar = sharedLicenseManager.checkFeatureAccess('liquidityRadar').allowed;
   const canOrderflowMarkers = sharedLicenseManager.checkFeatureAccess('orderflowMarkers').allowed;
   const canAtr = sharedLicenseManager.checkFeatureAccess('atrIndicator').allowed;
@@ -44,15 +45,27 @@ export function enforceLicenseEntitlementsOnWorkspace(): boolean {
   const canPython = sharedLicenseManager.checkFeatureAccess('pythonStudio').allowed;
   const canOptions = sharedLicenseManager.checkFeatureAccess('optionChainPro').allowed;
 
+  // C2: Always sweep EVERY tab in chartTabs (chartType & timeframe), not just when the active tab fails!
+  let tabsDirty = false;
+  const sanitizedTabs = st.chartTabs.map((t) => {
+    const nextChartType = sharedLicenseManager.resolveEntitledChartType(t.chartType, {
+      instrumentId: t.instrumentId,
+      symbol: t.symbol,
+    });
+    const nextTimeframe = sharedLicenseManager.resolveEntitledTimeframe(t.timeframe, st.customTimeframes);
+    if (nextChartType !== t.chartType || nextTimeframe !== t.timeframe) {
+      tabsDirty = true;
+      return { ...t, chartType: nextChartType, timeframe: nextTimeframe };
+    }
+    return t;
+  });
+  if (tabsDirty) {
+    patch.chartTabs = sanitizedTabs;
+    changed = true;
+  }
+
   if (!activeChartAccess.allowed) {
     patch.activeChartType = 'candlestick';
-    patch.chartTabs = st.chartTabs.map((t) => {
-      const tabAccess = sharedLicenseManager.checkChartTypeAccess(t.chartType, {
-        instrumentId: t.instrumentId,
-        symbol: t.symbol,
-      });
-      return tabAccess.allowed ? t : { ...t, chartType: 'candlestick' as const };
-    });
     changed = true;
   }
 
@@ -185,7 +198,7 @@ export function enforceLicenseEntitlementsOnWorkspace(): boolean {
     changed = true;
   }
 
-  if (!canPulse && st.rightDockTab === 'pulse') {
+  if ((!canPulse && st.rightDockTab === 'pulse') || (!canBidAskDom && st.rightDockTab === 'orderbook')) {
     patch.rightDockTab = 'watchlist';
     changed = true;
   }

@@ -23,7 +23,8 @@ import type { CanonicalCandle } from '../../types/market';
 import { fetchMobileOhlcCandles, subscribeMobileLiveCandle } from '../mobileMarketFeed';
 import { markMobileChartFirstRender } from '../mobileTelemetry';
 import { loadCachedWebCandles, mergeAndDedupeCandles, saveCachedWebCandles } from '../webHistoryCache';
-import { INITIAL_CANDLE_LIMIT, MAX_LOADED_CANDLES } from './mobileAppConstants';
+import { INITIAL_CANDLE_LIMIT } from './mobileAppConstants';
+import { sharedLicenseManager } from '../../services/licenseManager';
 import type { UseMobileChartDataStreamParams } from './mobileAppViewTypes';
 
 export function useMobileChartDataStream(params: UseMobileChartDataStreamParams): void {
@@ -207,7 +208,7 @@ export function useMobileChartDataStream(params: UseMobileChartDataStreamParams)
             if (mergedBar === last) return prev;
             return [...prev.slice(0, -1), mergedBar];
           }
-          return [...prev, bar].slice(-MAX_LOADED_CANDLES);
+          return [...prev, bar].slice(-sharedLicenseManager.getMaxHistoricBars());
         });
         // Run alert side effects strictly OUTSIDE React state updater (StrictMode-pure)
         evaluateActiveAlertsRef.current(bar, candlesRef.current);
@@ -408,7 +409,7 @@ export function useMobileChartDataStream(params: UseMobileChartDataStreamParams)
               mergedLiveBar = mergeCandlePreservingRange(last, liveBar);
               curr[curr.length - 1] = mergedLiveBar;
             } else {
-              candlesRef.current = [...curr, liveBar].slice(-MAX_LOADED_CANDLES);
+              candlesRef.current = [...curr, liveBar].slice(-sharedLicenseManager.getMaxHistoricBars());
               isRollover = true;
             }
           }
@@ -484,7 +485,7 @@ export function useMobileChartDataStream(params: UseMobileChartDataStreamParams)
             mergedLiveBar = mergeCandlePreservingRange(last, liveBar);
             curr[curr.length - 1] = mergedLiveBar;
           } else if (liveBar.openTimeMs > last.openTimeMs) {
-            candlesRef.current = [...curr, liveBar].slice(-MAX_LOADED_CANDLES);
+            candlesRef.current = [...curr, liveBar].slice(-sharedLicenseManager.getMaxHistoricBars());
             isRollover = true;
           }
         }
@@ -549,7 +550,7 @@ export function useMobileChartDataStream(params: UseMobileChartDataStreamParams)
               if (cancelled || freshRes.candles.length === 0) return;
               const existing = candlesRef.current;
               const older = existing.filter((b) => b.openTimeMs < freshRes.candles[0].openTimeMs);
-              const { merged: healedRaw } = mergeAndDedupeCandles(older, freshRes.candles, MAX_LOADED_CANDLES, {
+              const { merged: healedRaw } = mergeAndDedupeCandles(older, freshRes.candles, sharedLicenseManager.getMaxHistoricBars(), {
                 timeframe,
                 instrumentId: activeSymbol.id,
               });
@@ -622,7 +623,7 @@ export function useMobileChartDataStream(params: UseMobileChartDataStreamParams)
           res.candles.length > 0
             ? cachedBars.filter((b) => b.openTimeMs < res.candles[0].openTimeMs)
             : cachedBars;
-        const { merged: rawMerged } = mergeAndDedupeCandles(olderCached, res.candles, MAX_LOADED_CANDLES, {
+        const { merged: rawMerged } = mergeAndDedupeCandles(olderCached, res.candles, sharedLicenseManager.getMaxHistoricBars(), {
           timeframe,
           instrumentId: activeSymbol.id,
         });

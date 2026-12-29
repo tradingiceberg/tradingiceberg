@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { handleWorkerRequest } from '../../cloudflare/worker/src/index';
 import {
+  checkBrokerSlotAvailable,
   isValidLicenseKeyFormat,
   signLicenseLeaseToken,
   verifyLicenseLeaseToken,
@@ -15,6 +16,7 @@ import type { D1DatabaseLike, WorkerEnv } from '../../cloudflare/worker/src/type
 import { CommercialLicenseManager, sharedLicenseManager } from '../services/licenseManager';
 import {
   formatLicenseKeyDraft,
+  getMultiChartPaneCountForLayout,
   isValidLicenseKeyClientFormat,
 } from '../services/licensePolicy';
 import { setSimulationModeActive } from '../services/simulationFeedEngine';
@@ -1064,7 +1066,7 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
     useAppStore.getState().closeLicenseModal();
     useAppStore.getState().setMultiChartLayout('2h');
     expect(useAppStore.getState().multiChartLayout).toBe('1x');
-    expect(useAppStore.getState().licenseModalFeatureHint).toBe('multiChart');
+    expect(useAppStore.getState().licenseModalFeatureHint).toBe('multiChartLimit');
 
     useAppStore.getState().closeLicenseModal();
     useAppStore.getState().setRightDockTab('pulse');
@@ -1138,6 +1140,81 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
     useAppStore.getState().toggleVolumeBubbles();
     expect(useAppStore.getState().volumeBubbleSettings.enabled).toBe(false);
     expect(useAppStore.getState().licenseModalFeatureHint).toBe('bigTradeBubbles');
+
+    // 5. Deep-Audit Frontend Regression Suite (C1, C2, C3, C4, C5, C6, H6, H7, H9, M4):
+    // C1: volume-candles blocked on LITE, allowed on PRO
+    expect(sharedLicenseManager.checkChartTypeAccess('volume-candles').allowed).toBe(false);
+    // C2: Symbol switch Footprint downgrade on LITE (Indian NIFTY -> Crypto BTCUSDT)
+    useAppStore.setState({ selectedInstrumentId: 'FYERS:NSE:NIFTY50-INDEX', selectedSymbol: 'NIFTY 50' });
+    useAppStore.getState().setActiveChartType('footprint');
+    expect(useAppStore.getState().activeChartType).toBe('footprint');
+    useAppStore.getState().setSelectedSymbol('BINANCE:SPOT:BTCUSDT');
+    expect(useAppStore.getState().activeChartType).toBe('candlestick');
+    // C3: Custom interval detection works even when isCustom=false
+    expect(sharedLicenseManager.checkTimeframeAccess('7m', false).allowed).toBe(false);
+    expect(sharedLicenseManager.checkTimeframeAccess('5h', false).allowed).toBe(true); // Lite allows custom hours
+    // C4: Historic bar cap clamps candles in setCandlesAndGaps (FREE=3000, LITE=10000)
+    sharedLicenseManager.setSnapshotForTests({ tier: 'FREE', effectiveTier: 'FREE', syncedAtMs: Date.now() });
+    const fakeCandles = Array.from({ length: 3500 }, (_, i) => ({
+      openTimeMs: 1_700_000_000_000 + i * 60_000,
+      closeTimeMs: 1_700_000_059_999 + i * 60_000,
+      open: 100,
+      high: 101,
+      low: 99,
+      close: 100.5,
+      volume: 10,
+      instrumentId: 'FYERS:NSE:NIFTY50-INDEX',
+      symbol: 'NIFTY 50',
+      timeframe: '1m' as const,
+      isComplete: true,
+      source: 'LOCAL_CACHE' as const,
+      ingestedAt: new Date(1_700_000_060_000 + i * 60_000).toISOString(),
+    }));
+    useAppStore.getState().setCandlesAndGaps(fakeCandles, []);
+    expect(useAppStore.getState().candles).toHaveLength(3_000);
+    // C5: Broker limit (FREE=1, LITE=5, PRO=15)
+    expect(sharedLicenseManager.checkBrokerLimit(0).allowed).toBe(true);
+    expect(sharedLicenseManager.checkBrokerLimit(1).allowed).toBe(false);
+    // C6: bidAskDom blocks rightDockTab === 'orderbook' on FREE & LITE
+    useAppStore.getState().closeLicenseModal();
+    useAppStore.getState().setRightDockTab('orderbook');
+    expect(useAppStore.getState().rightDockTab).toBe('watchlist');
+    expect(useAppStore.getState().licenseModalFeatureHint).toBe('bidAskDom');
+    // H6: Cross-watchlist unique cap & createUserWatchlist cap (FREE=10)
+    useAppStore.setState({
+      watchlists: [
+        { id: 'wl-1', name: 'Main', symbols: ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', 'S9', 'S10'] },
+      ],
+    });
+    useAppStore.getState().createUserWatchlist('Second', ['S11', 'S12']);
+    expect(useAppStore.getState().watchlists[1].symbols).toHaveLength(0);
+    useAppStore.getState().addSymbolToWatchlist('wl-1', 'S11');
+    expect(useAppStore.getState().licenseModalFeatureHint).toBe('watchlistLimit');
+    // H7: updatePriceAlert reactivation to ACTIVE blocked when already at FREE alert cap (3)
+    useAppStore.setState({
+      alerts: [
+        { id: 'a1', instrumentId: 'S1', symbol: 'S1', displayName: 'S1', targetPrice: 100, condition: 'crossing_up', triggerMode: 'once', status: 'ACTIVE', createdAtMs: 1, playSound: true, showToast: true },
+        { id: 'a2', instrumentId: 'S2', symbol: 'S2', displayName: 'S2', targetPrice: 100, condition: 'crossing_up', triggerMode: 'once', status: 'ACTIVE', createdAtMs: 2, playSound: true, showToast: true },
+        { id: 'a3', instrumentId: 'S3', symbol: 'S3', displayName: 'S3', targetPrice: 100, condition: 'crossing_up', triggerMode: 'once', status: 'ACTIVE', createdAtMs: 3, playSound: true, showToast: true },
+        { id: 'a4', instrumentId: 'S4', symbol: 'S4', displayName: 'S4', targetPrice: 100, condition: 'crossing_up', triggerMode: 'once', status: 'TRIGGERED', createdAtMs: 4, playSound: true, showToast: true },
+      ],
+    });
+    useAppStore.getState().closeLicenseModal();
+    useAppStore.getState().updatePriceAlert('a4', { status: 'ACTIVE' });
+    expect(useAppStore.getState().alerts.find((a) => a.id === 'a4')?.status).toBe('TRIGGERED');
+    expect(useAppStore.getState().licenseModalFeatureHint).toBe('alertLimit');
+    // H9: Explicit server feature `false` is NEVER overridden by tier rank
+    sharedLicenseManager.setSnapshotForTests({
+      tier: 'PRO',
+      effectiveTier: 'PRO',
+      features: { ...sharedLicenseManager.getSnapshot().features, pythonStudio: false },
+    });
+    expect(sharedLicenseManager.checkFeatureAccess('pythonStudio').allowed).toBe(false);
+    // M4: Multi-chart grid notation parsing
+    expect(getMultiChartPaneCountForLayout('2x2')).toBe(4);
+    expect(getMultiChartPaneCountForLayout('2x3')).toBe(6);
+    expect(getMultiChartPaneCountForLayout('3x2')).toBe(6);
+    expect(getMultiChartPaneCountForLayout('5g')).toBe(5);
   });
 
   it('Desktop LicenseManagerModal: renders feature lock banner, redeems key, hides Admin tab for non-admin, and shows Admin Studio for admin', async () => {
@@ -1182,5 +1259,143 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
     await waitFor(() => {
       expect(screen.getByTestId('admin-revoke-downgrade-checkbox')).toBeInTheDocument();
     });
+  });
+
+  it('Worker Deep-Audit Guards: checkBrokerSlotAvailable (Free 1 + reconnect exemption + Lite 5), /api/ai/strategy Pro gate, and /api/archive footprint Indian vs All-Market gating', async () => {
+    const { db, tables } = createInMemoryLicensingDb();
+    tables.users.set('u-free-g', { id: 'u-free-g', email: 'freeg@example.com', display_name: 'Free G' });
+    tables.users.set('u-lite-g', { id: 'u-lite-g', email: 'liteg@example.com', display_name: 'Lite G' });
+    tables.user_licenses.set('u-lite-g', {
+      user_id: 'u-lite-g',
+      tier: 'LITE',
+      status: 'ACTIVE',
+      source: 'RAZORPAY',
+      max_devices: 2,
+      started_at_ms: Date.now() - 1000,
+      expires_at_ms: Date.now() + 30 * 86_400_000,
+      last_key_id: null,
+      notes: '',
+      updated_at_ms: Date.now(),
+    });
+
+    const connectedBrokers = new Map<string, Set<string>>();
+    connectedBrokers.set('u-free-g', new Set(['fyers']));
+    connectedBrokers.set('u-lite-g', new Set(['fyers', 'binance_readonly']));
+
+    const wrappedDb: D1DatabaseLike = {
+      prepare(query: string) {
+        if (query.includes('FROM user_broker_connections')) {
+          let uid = '';
+          const stmt = {
+            bind(...vals: unknown[]) {
+              uid = String(vals[0] || '');
+              return stmt;
+            },
+            async first<T>() {
+              return null as T | null;
+            },
+            async all<T>() {
+              const rows = Array.from(connectedBrokers.get(uid) || []).map((broker_id) => ({ broker_id }));
+              return { results: rows as T[], success: true };
+            },
+            async run() {
+              return { success: true, meta: { changes: 0 } };
+            },
+          };
+          return stmt;
+        }
+        return db.prepare(query);
+      },
+      batch: db.batch.bind(db),
+    };
+
+    const env: WorkerEnv = {
+      DB: wrappedDb,
+      JWT_SECRET,
+      VAULT_MASTER_KEY: VAULT_SECRET,
+      JWT_ISSUER: 'insiderview-test',
+    };
+
+    // C3: FREE user with 1 connected broker ('fyers') can RECONNECT 'fyers', but is blocked from adding a 2nd broker ('binance_readonly')
+    const freeReconnect = await checkBrokerSlotAvailable(env, {
+      userId: 'u-free-g',
+      isAdmin: false,
+      targetVaultBrokerId: 'fyers',
+    });
+    expect(freeReconnect.allowed).toBe(true);
+    expect(freeReconnect.isReconnect).toBe(true);
+
+    const freeSecond = await checkBrokerSlotAvailable(env, {
+      userId: 'u-free-g',
+      isAdmin: false,
+      targetVaultBrokerId: 'binance_readonly',
+    });
+    expect(freeSecond.allowed).toBe(false);
+    expect(freeSecond.maxBrokers).toBe(1);
+    expect(freeSecond.requiredTier).toBe('LITE');
+
+    // LITE user with 2 connected brokers can add up to 5
+    const liteThird = await checkBrokerSlotAvailable(env, {
+      userId: 'u-lite-g',
+      isAdmin: false,
+      targetVaultBrokerId: 'ctrader_live',
+    });
+    expect(liteThird.allowed).toBe(true);
+    expect(liteThird.maxBrokers).toBe(5);
+
+    // H1: /api/ai/strategy blocks anonymous (401) and LITE users (403 LICENSE_REQUIRED)
+    const anonStrat = await handleWorkerRequest(
+      new Request('https://worker.test/api/ai/strategy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: 'Create EMA crossover strategy' }),
+      }),
+      env,
+    );
+    expect(anonStrat.status).toBe(401);
+
+    const liteToken = await signJwt(
+      { sub: 'u-lite-g', email: 'liteg@example.com', name: 'Lite G', iss: 'insiderview-test', tv: 1 },
+      JWT_SECRET,
+      3600,
+    );
+    const liteStrat = await handleWorkerRequest(
+      new Request('https://worker.test/api/ai/strategy', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${liteToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: 'Create EMA crossover strategy' }),
+      }),
+      env,
+    );
+    expect(liteStrat.status).toBe(403);
+    expect(((await liteStrat.json()) as { code?: string }).code).toBe('LICENSE_REQUIRED');
+
+    // H9: /api/archive/footprint allows Indian market on LITE, blocks Crypto/Forex on LITE (403 PRO)
+    const liteCryptoFp = await handleWorkerRequest(
+      new Request('https://worker.test/api/archive/footprint?instrumentId=BINANCE:BTCUSDT&timeframe=1m', {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${liteToken}` },
+      }),
+      env,
+    );
+    expect(liteCryptoFp.status).toBe(403);
+    expect(((await liteCryptoFp.json()) as { requiredTier?: string }).requiredTier).toBe('PRO');
+
+    // H8: /api/alerts/cloud/channels 403 for FREE user now specifies requiredTier: 'LITE'
+    const freeToken = await signJwt(
+      { sub: 'u-free-g', email: 'freeg@example.com', name: 'Free G', iss: 'insiderview-test', tv: 1 },
+      JWT_SECRET,
+      3600,
+    );
+    const freeCloudAlert = await handleWorkerRequest(
+      new Request('https://worker.test/api/alerts/cloud/channels', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${freeToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: true }),
+      }),
+      env,
+    );
+    expect(freeCloudAlert.status).toBe(403);
+    expect(((await freeCloudAlert.json()) as { requiredTier?: string }).requiredTier).toBe('LITE');
   });
 });

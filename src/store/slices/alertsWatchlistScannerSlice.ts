@@ -117,6 +117,12 @@ export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet):
       ) {
         return { isLicenseModalOpen: true, licenseModalFeatureHint: 'insiderPulse' };
       }
+      if (
+        rightDockTab === 'orderbook' &&
+        !sharedLicenseManager.checkFeatureAccess('bidAskDom').allowed
+      ) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'bidAskDom' };
+      }
       return {
         rightDockTab: VALID_RIGHT_DOCK_TABS.has(rightDockTab) ? rightDockTab : 'watchlist',
       };
@@ -139,9 +145,17 @@ export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet):
     set((prev) => {
       const clean = name.trim().slice(0, 40);
       if (!clean) return prev;
+      const existingUnique = new Set(prev.watchlists.flatMap((w) => w.symbols));
+      const limitCheck = sharedLicenseManager.checkWatchlistLimit(existingUnique.size);
+      const allowedInitial: string[] = [];
+      for (const sym of initialSymbols) {
+        if (existingUnique.has(sym) || existingUnique.size + allowedInitial.length < limitCheck.maxAllowed) {
+          allowedInitial.push(sym);
+        }
+      }
       const id = `wl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
       return {
-        watchlists: [...prev.watchlists, { id, name: clean, symbols: [...initialSymbols], updatedAtMs: Date.now() }],
+        watchlists: [...prev.watchlists, { id, name: clean, symbols: allowedInitial, updatedAtMs: Date.now() }],
         activeWatchlistId: id,
       };
     }),
@@ -178,8 +192,10 @@ export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet):
       if (!target || target.symbols.includes(instrumentId)) {
         return prev;
       }
-      if (!sharedLicenseManager.checkWatchlistLimit(target.symbols.length).allowed) {
-        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'cloudAlerts' };
+      // H6: Enforce watchlist symbol limit across ALL user watchlists combined (unique count)
+      const allUnique = new Set(prev.watchlists.flatMap((w) => w.symbols));
+      if (!allUnique.has(instrumentId) && !sharedLicenseManager.checkWatchlistLimit(allUnique.size).allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'watchlistLimit' };
       }
       return {
         watchlists: prev.watchlists.map((wl) => {
@@ -211,8 +227,9 @@ export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet):
       const target = prev.watchlists.find((wl) => wl.id === watchlistId);
       if (!target) return prev;
       const exists = target.symbols.includes(instrumentId);
-      if (!exists && !sharedLicenseManager.checkWatchlistLimit(target.symbols.length).allowed) {
-        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'cloudAlerts' };
+      const allUnique = new Set(prev.watchlists.flatMap((w) => w.symbols));
+      if (!exists && !allUnique.has(instrumentId) && !sharedLicenseManager.checkWatchlistLimit(allUnique.size).allowed) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'watchlistLimit' };
       }
       return {
         watchlists: prev.watchlists.map((wl) => {
@@ -504,9 +521,21 @@ export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet):
         updatedInstruments = [...prev.instruments, optInst];
       }
 
+      const safeTimeframe = sharedLicenseManager.resolveEntitledTimeframe(timeframe, prev.customTimeframes);
+      const safeChartType = sharedLicenseManager.resolveEntitledChartType(chartType, {
+        instrumentId,
+        symbol,
+      });
+      const sanitizedTabs = updatedTabs.map((t) =>
+        t.id === newId ? { ...t, timeframe: safeTimeframe, chartType: safeChartType } : t,
+      );
+      if (safeTimeframe !== timeframe || safeChartType !== chartType) {
+        persistChartTabs(sanitizedTabs, newId);
+      }
+
       return {
         instruments: updatedInstruments,
-        chartTabs: updatedTabs,
+        chartTabs: sanitizedTabs,
         activeTabId: newId,
         activeWorkspace:
           partialTab?.tabType === 'option-chain'
@@ -515,8 +544,8 @@ export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet):
         selectedInstrumentId: instrumentId,
         selectedSymbol: symbol,
         selectedExchange: tabExchange && tabExchange !== 'ALL' ? tabExchange : prev.selectedExchange,
-        activeTimeframe: timeframe,
-        activeChartType: chartType,
+        activeTimeframe: safeTimeframe,
+        activeChartType: safeChartType,
         candles: [],
         activePythonOverlays: [],
         activePythonMarkers: [],
@@ -871,14 +900,33 @@ export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet):
             }
           : {};
 
+      const safeTargetTf = sharedLicenseManager.resolveEntitledTimeframe(
+        targetTab.timeframe,
+        prev.customTimeframes,
+      );
+      const safeTargetCt = sharedLicenseManager.resolveEntitledChartType(targetTab.chartType, {
+        instrumentId: targetTab.instrumentId,
+        symbol: targetTab.symbol,
+      });
+      const sanitizedTabs =
+        safeTargetTf !== targetTab.timeframe || safeTargetCt !== targetTab.chartType
+          ? prev.chartTabs.map((t) =>
+              t.id === tabId ? { ...t, timeframe: safeTargetTf, chartType: safeTargetCt } : t,
+            )
+          : prev.chartTabs;
+      if (sanitizedTabs !== prev.chartTabs) {
+        persistChartTabs(sanitizedTabs, tabId);
+      }
+
       multiChartSyncBus.clearAll();
       const switchedInstrumentOrTf =
         prev.selectedInstrumentId !== targetTab.instrumentId ||
         prev.selectedSymbol !== targetTab.symbol ||
-        prev.activeTimeframe !== targetTab.timeframe;
+        prev.activeTimeframe !== safeTargetTf;
 
       return {
         instruments: updatedInstruments,
+        chartTabs: sanitizedTabs,
         activeTabId: tabId,
         activeWorkspace: 'chart',
         selectedInstrumentId: targetTab.instrumentId,
@@ -886,8 +934,8 @@ export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet):
         selectedExchange: targetExchange !== 'ALL' ? targetExchange : prev.selectedExchange,
         ...exchangeTzSync,
         ...restoredScaleSettings,
-        activeTimeframe: targetTab.timeframe,
-        activeChartType: targetTab.chartType,
+        activeTimeframe: safeTargetTf,
+        activeChartType: safeTargetCt,
         ...(switchedInstrumentOrTf
           ? { candles: [], activePythonOverlays: [], activePythonMarkers: [] }
           : {}),
@@ -988,7 +1036,7 @@ export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet):
           isCreateAlertModalOpen: false,
           createAlertTarget: null,
           isLicenseModalOpen: true,
-          licenseModalFeatureHint: 'cloudAlerts',
+          licenseModalFeatureHint: 'alertLimit',
         });
         return newAlert;
       }
@@ -1009,6 +1057,22 @@ export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet):
   },
 
   updatePriceAlert: (id, updates) => {
+    if (updates.status === 'ACTIVE') {
+      const curState = get();
+      const existingAlert = curState.alerts.find((a) => a.id === id);
+      if (existingAlert && existingAlert.status !== 'ACTIVE') {
+        const activeCount = curState.alerts.filter((a) => a.status === 'ACTIVE').length;
+        if (!sharedLicenseManager.checkAlertLimit(activeCount).allowed) {
+          set({
+            isCreateAlertModalOpen: false,
+            createAlertTarget: null,
+            isLicenseModalOpen: true,
+            licenseModalFeatureHint: 'alertLimit',
+          });
+          return;
+        }
+      }
+    }
     if (
       'lastEvaluatedPrice' in updates ||
       'lastEvaluatedBarMs' in updates ||

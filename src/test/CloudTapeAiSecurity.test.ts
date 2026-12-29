@@ -330,14 +330,19 @@ describe('Cloudflare Workers Tape AI + 5-Layer Security Firewall + D1 Quota & Wa
     expect(j4.quotaExceeded).toBe(true);
     expect(aiCalls.length).toBe(3);
 
-    // 7. Prune expired daily rows older than 14 days
+    // 7. Prune expired daily (>14d) & monthly (>12mo) rows while keeping current month's usage intact
     raw
       .prepare(`INSERT INTO ai_daily_quota (subject_key, day_utc, used_count, updated_at_ms) VALUES ('user:old', '2020-01-01', 5, 1000)`)
+      .run();
+    raw
+      .prepare(`INSERT INTO ai_monthly_quota (subject_key, month_utc, used_count, updated_at_ms) VALUES ('user:old_mo', '2020-01', 5, 1000)`)
       .run();
     await pruneExpiredAiQuotaRows(db, nowMs);
     const oldRow = raw.prepare(`SELECT * FROM ai_daily_quota WHERE subject_key = 'user:old'`).get();
     expect(oldRow).toBeUndefined();
-    const currentRow = raw.prepare(`SELECT * FROM ai_daily_quota WHERE subject_key = ?`).get(`user:${userId}`);
+    const oldMonthRow = raw.prepare(`SELECT * FROM ai_monthly_quota WHERE subject_key = 'user:old_mo'`).get();
+    expect(oldMonthRow).toBeUndefined();
+    const currentRow = raw.prepare(`SELECT * FROM ai_monthly_quota WHERE subject_key = ?`).get(`user:${userId}`);
     expect(currentRow).toBeDefined();
   });
 
@@ -681,10 +686,10 @@ describe('Cloudflare Workers Tape AI + 5-Layer Security Firewall + D1 Quota & Wa
     expect(okJson.redacted).toBe(false);
     expect(okJson.reply).toContain('Select your entry from the VWAP bounce');
 
-    // Transient D1 error on ai_daily_quota fails CLOSED (503) and NEVER deducts paid wallet credits!
+    // Transient D1 error on ai_monthly_quota/ai_daily_quota fails CLOSED (503) and NEVER deducts paid wallet credits!
     const flakyDb: D1DatabaseLike = {
       prepare(query: string) {
-        if (query.includes('INSERT INTO ai_daily_quota')) {
+        if (query.includes('INSERT INTO ai_daily_quota') || query.includes('INSERT INTO ai_monthly_quota')) {
           return {
             bind() { return this; },
             async first() { throw new Error('SQLITE_BUSY'); },
@@ -748,7 +753,13 @@ describe('Cloudflare Workers Tape AI + 5-Layer Security Firewall + D1 Quota & Wa
         return { response: '### Quick Bias\n• **Strong Bullish** above VWAP `2644`.' };
       },
     };
-    const env: WorkerEnv = { DB: db, JWT_SECRET: jwtSecret, AI: mockAi, AI_DAILY_FREE_LIMIT: '5' };
+    const env: WorkerEnv = {
+      DB: db,
+      JWT_SECRET: jwtSecret,
+      AI: mockAi,
+      AI_DAILY_FREE_LIMIT: '5',
+      ADMIN_USER_EMAILS: 'lvl1@insiderview.test',
+    };
     const headers = {
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',

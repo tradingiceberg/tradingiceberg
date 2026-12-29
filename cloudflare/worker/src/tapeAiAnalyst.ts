@@ -972,10 +972,18 @@ export async function runIsolatedStrategyCoderAi(params: {
 }
 
 // ============================================================================
-// Layer 5: Server-Side Tamper-Proof D1 Daily Free Quota + Paid Credits Wallet
+// Layer 5: Server-Side Tamper-Proof D1 Monthly/Daily Quota + Paid Credits Wallet
 // ============================================================================
 
+export type AiQuotaPeriod = 'daily' | 'monthly';
+
 export interface AiQuotaStatus {
+  period: AiQuotaPeriod;
+  monthlyUsed: number;
+  monthlyLimit: number;
+  monthlyRemaining: number;
+  monthUtc: string;
+  /** Backwards-compatible aliases for existing clients/tests */
   dailyUsed: number;
   dailyLimit: number;
   dailyRemaining: number;
@@ -984,11 +992,40 @@ export interface AiQuotaStatus {
   resetsAtUtc: string;
 }
 
+const initializedMonthlyQuotaDbs = new WeakSet<object>();
+
+async function ensureAiMonthlyQuotaSchema(db: D1DatabaseLike): Promise<void> {
+  if (initializedMonthlyQuotaDbs.has(db as object)) return;
+  try {
+    await db
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS ai_monthly_quota (
+           subject_key TEXT NOT NULL,
+           month_utc TEXT NOT NULL,
+           used_count INTEGER NOT NULL DEFAULT 0,
+           updated_at_ms INTEGER NOT NULL,
+           PRIMARY KEY (subject_key, month_utc)
+         )`,
+      )
+      .run();
+    initializedMonthlyQuotaDbs.add(db as object);
+  } catch {
+    // Ignore if minimal mock DB
+  }
+}
+
 function getUtcDayStamp(nowMs = Date.now()): { dayUtc: string; resetsAtUtc: string } {
   const d = new Date(nowMs);
   const dayUtc = d.toISOString().slice(0, 10);
   const nextMidnight = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1, 0, 0, 0);
   return { dayUtc, resetsAtUtc: new Date(nextMidnight).toISOString() };
+}
+
+function getUtcMonthStamp(nowMs = Date.now()): { monthUtc: string; resetsAtUtc: string } {
+  const d = new Date(nowMs);
+  const monthUtc = d.toISOString().slice(0, 7); // YYYY-MM
+  const nextMonthStart = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1, 0, 0, 0);
+  return { monthUtc, resetsAtUtc: new Date(nextMonthStart).toISOString() };
 }
 
 export function resolveDailyFreeAiLimit(raw?: string): number {
@@ -1001,19 +1038,31 @@ export async function getAiQuotaStatus(
   db: D1DatabaseLike,
   subjectKey: string,
   userId: string | null,
-  dailyLimit = DEFAULT_DAILY_FREE_AI_LIMIT,
+  quotaLimit = DEFAULT_DAILY_FREE_AI_LIMIT,
   nowMs = Date.now(),
+  period: AiQuotaPeriod = 'daily',
 ): Promise<AiQuotaStatus> {
-  const { dayUtc, resetsAtUtc } = getUtcDayStamp(nowMs);
-  let dailyUsed = 0;
+  const { dayUtc, resetsAtUtc: dayResetsAtUtc } = getUtcDayStamp(nowMs);
+  const { monthUtc, resetsAtUtc: monthResetsAtUtc } = getUtcMonthStamp(nowMs);
+  const resetsAtUtc = period === 'monthly' ? monthResetsAtUtc : dayResetsAtUtc;
+  let used = 0;
   let paidCredits = 0;
 
   try {
-    const qRow = await db
-      .prepare('SELECT used_count FROM ai_daily_quota WHERE subject_key = ? AND day_utc = ?')
-      .bind(subjectKey, dayUtc)
-      .first<{ used_count?: number }>();
-    dailyUsed = Math.max(0, Number(qRow?.used_count ?? 0));
+    if (period === 'monthly') {
+      await ensureAiMonthlyQuotaSchema(db);
+      const qRow = await db
+        .prepare('SELECT used_count FROM ai_monthly_quota WHERE subject_key = ? AND month_utc = ?')
+        .bind(subjectKey, monthUtc)
+        .first<{ used_count?: number }>();
+      used = Math.max(0, Number(qRow?.used_count ?? 0));
+    } else {
+      const qRow = await db
+        .prepare('SELECT used_count FROM ai_daily_quota WHERE subject_key = ? AND day_utc = ?')
+        .bind(subjectKey, dayUtc)
+        .first<{ used_count?: number }>();
+      used = Math.max(0, Number(qRow?.used_count ?? 0));
+    }
 
     if (userId) {
       const wRow = await db
@@ -1023,15 +1072,21 @@ export async function getAiQuotaStatus(
       paidCredits = Math.max(0, Number(wRow?.paid_credits ?? 0));
     }
   } catch {
-    // Graceful degradation if migration 0011 hasn't been applied yet
+    // Graceful degradation if migration hasn't been applied yet
   }
 
+  const remaining = Math.max(0, quotaLimit - used);
   return {
-    dailyUsed,
-    dailyLimit,
-    dailyRemaining: Math.max(0, dailyLimit - dailyUsed),
+    period,
+    monthlyUsed: used,
+    monthlyLimit: quotaLimit,
+    monthlyRemaining: remaining,
+    monthUtc,
+    dailyUsed: used,
+    dailyLimit: quotaLimit,
+    dailyRemaining: remaining,
     paidCredits,
-    dayUtc,
+    dayUtc: period === 'monthly' ? monthUtc : dayUtc,
     resetsAtUtc,
   };
 }
@@ -1048,34 +1103,53 @@ export async function consumeAiQuotaOrCredit(
   db: D1DatabaseLike,
   subjectKey: string,
   userId: string | null,
-  dailyLimit = DEFAULT_DAILY_FREE_AI_LIMIT,
+  quotaLimit = DEFAULT_DAILY_FREE_AI_LIMIT,
   nowMs = Date.now(),
   ledgerReason: 'tape_ai_chat' | 'tape_ai_deep' | 'strategy_coder_ai' = 'tape_ai_chat',
+  period: AiQuotaPeriod = 'daily',
 ): Promise<{
   allowed: boolean;
   consumedFrom: 'free_daily' | 'paid_credit' | 'none';
   quota: AiQuotaStatus;
   storageError?: boolean;
 }> {
-  const { dayUtc, resetsAtUtc } = getUtcDayStamp(nowMs);
+  const { dayUtc, resetsAtUtc: dayResetsAtUtc } = getUtcDayStamp(nowMs);
+  const { monthUtc, resetsAtUtc: monthResetsAtUtc } = getUtcMonthStamp(nowMs);
+  const resetsAtUtc = period === 'monthly' ? monthResetsAtUtc : dayResetsAtUtc;
 
-  // 1. Atomic single-statement free daily quota reservation (prevents concurrent race conditions
+  // 1. Atomic single-statement plan/free quota reservation (prevents concurrent race conditions
   // where two simultaneous requests at used_count = limit-1 could both slip through!)
   try {
-    const res = await db
-      .prepare(
-        `INSERT INTO ai_daily_quota (subject_key, day_utc, used_count, updated_at_ms)
-         VALUES (?, ?, 1, ?)
-         ON CONFLICT(subject_key, day_utc) DO UPDATE SET
-           used_count = used_count + 1,
-           updated_at_ms = excluded.updated_at_ms
-         WHERE ai_daily_quota.used_count < ?`,
-      )
-      .bind(subjectKey, dayUtc, nowMs, dailyLimit)
-      .run();
+    let res: { success?: boolean; meta?: unknown };
+    if (period === 'monthly') {
+      await ensureAiMonthlyQuotaSchema(db);
+      res = await db
+        .prepare(
+          `INSERT INTO ai_monthly_quota (subject_key, month_utc, used_count, updated_at_ms)
+           VALUES (?, ?, 1, ?)
+           ON CONFLICT(subject_key, month_utc) DO UPDATE SET
+             used_count = used_count + 1,
+             updated_at_ms = excluded.updated_at_ms
+           WHERE ai_monthly_quota.used_count < ?`,
+        )
+        .bind(subjectKey, monthUtc, nowMs, quotaLimit)
+        .run();
+    } else {
+      res = await db
+        .prepare(
+          `INSERT INTO ai_daily_quota (subject_key, day_utc, used_count, updated_at_ms)
+           VALUES (?, ?, 1, ?)
+           ON CONFLICT(subject_key, day_utc) DO UPDATE SET
+             used_count = used_count + 1,
+             updated_at_ms = excluded.updated_at_ms
+           WHERE ai_daily_quota.used_count < ?`,
+        )
+        .bind(subjectKey, dayUtc, nowMs, quotaLimit)
+        .run();
+    }
     const changes = Number((res.meta as { changes?: number } | undefined)?.changes ?? 0);
     if (res.success && changes > 0) {
-      const updated = await getAiQuotaStatus(db, subjectKey, userId, dailyLimit, nowMs);
+      const updated = await getAiQuotaStatus(db, subjectKey, userId, quotaLimit, nowMs, period);
       return {
         allowed: true,
         consumedFrom: 'free_daily',
@@ -1085,13 +1159,18 @@ export async function consumeAiQuotaOrCredit(
   } catch {
     // Fail CLOSED on any D1 error (including missing migration or transient timeout) so we NEVER
     // silently charge a user's paid wallet when free quota errored, and NEVER fail open unlimited.
-    const fallbackStatus = await getAiQuotaStatus(db, subjectKey, userId, dailyLimit, nowMs).catch(
+    const fallbackStatus = await getAiQuotaStatus(db, subjectKey, userId, quotaLimit, nowMs, period).catch(
       () => ({
+        period,
+        monthlyUsed: 0,
+        monthlyLimit: quotaLimit,
+        monthlyRemaining: quotaLimit,
+        monthUtc,
         dailyUsed: 0,
-        dailyLimit,
-        dailyRemaining: dailyLimit,
+        dailyLimit: quotaLimit,
+        dailyRemaining: quotaLimit,
         paidCredits: 0,
-        dayUtc,
+        dayUtc: period === 'monthly' ? monthUtc : dayUtc,
         resetsAtUtc,
       }),
     );
@@ -1103,7 +1182,7 @@ export async function consumeAiQuotaOrCredit(
     };
   }
 
-  // 2. Daily free allowance cleanly exhausted (changes === 0) — atomically fallback to paid wallet
+  // 2. Plan allowance cleanly exhausted (changes === 0) — atomically fallback to paid wallet
   if (userId) {
     try {
       const upd = await db
@@ -1125,7 +1204,7 @@ export async function consumeAiQuotaOrCredit(
           .bind(ledgerId, userId, ledgerReason, nowMs)
           .run()
           .catch(() => undefined);
-        const updated = await getAiQuotaStatus(db, subjectKey, userId, dailyLimit, nowMs);
+        const updated = await getAiQuotaStatus(db, subjectKey, userId, quotaLimit, nowMs, period);
         return {
           allowed: true,
           consumedFrom: 'paid_credit',
@@ -1133,7 +1212,7 @@ export async function consumeAiQuotaOrCredit(
         };
       }
     } catch {
-      const fallbackStatus = await getAiQuotaStatus(db, subjectKey, userId, dailyLimit, nowMs);
+      const fallbackStatus = await getAiQuotaStatus(db, subjectKey, userId, quotaLimit, nowMs, period);
       return {
         allowed: false,
         consumedFrom: 'none',
@@ -1143,7 +1222,7 @@ export async function consumeAiQuotaOrCredit(
     }
   }
 
-  const finalStatus = await getAiQuotaStatus(db, subjectKey, userId, dailyLimit, nowMs);
+  const finalStatus = await getAiQuotaStatus(db, subjectKey, userId, quotaLimit, nowMs, period);
   return {
     allowed: false,
     consumedFrom: 'none',
@@ -1152,7 +1231,7 @@ export async function consumeAiQuotaOrCredit(
 }
 
 /**
- * Automatically refunds a reserved free daily message or paid credit if upstream Workers AI
+ * Automatically refunds a reserved quota slot or paid credit if upstream Workers AI
  * fails (HTTP 502 / transient model outage), so traders never lose credits on failed calls.
  */
 export async function refundAiQuotaOrCredit(
@@ -1160,20 +1239,35 @@ export async function refundAiQuotaOrCredit(
   subjectKey: string,
   userId: string | null,
   consumedFrom: 'free_daily' | 'paid_credit' | 'none',
-  dayUtc: string,
+  periodStamp: string,
   nowMs = Date.now(),
+  period?: AiQuotaPeriod,
 ): Promise<void> {
+  const effectivePeriod: AiQuotaPeriod =
+    period ?? (/^\d{4}-\d{2}$/.test(periodStamp) ? 'monthly' : 'daily');
   if (consumedFrom === 'free_daily') {
     try {
-      await db
-        .prepare(
-          `UPDATE ai_daily_quota
-           SET used_count = CASE WHEN used_count > 0 THEN used_count - 1 ELSE 0 END,
-               updated_at_ms = ?
-           WHERE subject_key = ? AND day_utc = ?`,
-        )
-        .bind(nowMs, subjectKey, dayUtc)
-        .run();
+      if (effectivePeriod === 'monthly') {
+        await db
+          .prepare(
+            `UPDATE ai_monthly_quota
+             SET used_count = CASE WHEN used_count > 0 THEN used_count - 1 ELSE 0 END,
+                 updated_at_ms = ?
+             WHERE subject_key = ? AND month_utc = ?`,
+          )
+          .bind(nowMs, subjectKey, periodStamp)
+          .run();
+      } else {
+        await db
+          .prepare(
+            `UPDATE ai_daily_quota
+             SET used_count = CASE WHEN used_count > 0 THEN used_count - 1 ELSE 0 END,
+                 updated_at_ms = ?
+             WHERE subject_key = ? AND day_utc = ?`,
+          )
+          .bind(nowMs, subjectKey, periodStamp)
+          .run();
+      }
     } catch {
       // Best-effort refund
     }
@@ -1202,12 +1296,20 @@ export async function refundAiQuotaOrCredit(
 }
 
 /**
- * Helper to prune expired daily quota rows older than 14 days (called from 6h Worker Cron).
+ * Helper to prune expired daily (>14d) and monthly (>12mo) quota rows (called from 6h Worker Cron).
  */
 export async function pruneExpiredAiQuotaRows(db: D1DatabaseLike, nowMs = Date.now()): Promise<void> {
-  const cutoff = new Date(nowMs - 14 * 86_400_000).toISOString().slice(0, 10);
+  const dailyCutoff = new Date(nowMs - 14 * 86_400_000).toISOString().slice(0, 10);
+  const monthlyCutoffDate = new Date(nowMs);
+  monthlyCutoffDate.setUTCMonth(monthlyCutoffDate.getUTCMonth() - 12);
+  const monthlyCutoff = monthlyCutoffDate.toISOString().slice(0, 7);
   try {
-    await db.prepare('DELETE FROM ai_daily_quota WHERE day_utc < ?').bind(cutoff).run();
+    await db.prepare('DELETE FROM ai_daily_quota WHERE day_utc < ?').bind(dailyCutoff).run();
+  } catch {
+    // Ignore if table not yet migrated
+  }
+  try {
+    await db.prepare('DELETE FROM ai_monthly_quota WHERE month_utc < ?').bind(monthlyCutoff).run();
   } catch {
     // Ignore if table not yet migrated
   }

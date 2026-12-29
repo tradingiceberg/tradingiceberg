@@ -339,11 +339,12 @@ export async function getMt5CloudStatus(
     return buildStatusFromRow(null, originUrl, null);
   }
   const connRow = await env.DB.prepare(
-    `SELECT masked_label FROM user_broker_connections WHERE user_id = ? AND broker_id = ? LIMIT 1`,
+    `SELECT client_label FROM user_broker_connections WHERE user_id = ? AND broker_id = ? LIMIT 1`,
   )
     .bind(userId, MT5_BRIDGE_BROKER_ID)
-    .first<{ masked_label: string | null }>();
-  return buildStatusFromRow(row, originUrl, connRow?.masked_label || 'ivmt5c_****');
+    .first<{ client_label: string | null }>()
+    .catch(() => null);
+  return buildStatusFromRow(row, originUrl, connRow?.client_label || 'ivmt5c_****');
 }
 
 export async function setupMt5CloudBridge(
@@ -407,14 +408,15 @@ export async function setupMt5CloudBridge(
 
   await env.DB.prepare(
     `INSERT INTO user_broker_connections (
-       user_id, broker_id, status, is_primary, masked_label, encrypted_payload,
-       last_verified_at_ms, updated_at_ms
-     ) VALUES (?, ?, 'connected', 0, ?, ?, ?, ?)
+       user_id, broker_id, status, is_primary, verified, connect_mode, client_label,
+       encrypted_payload, connected_at_ms, updated_at_ms
+     ) VALUES (?, ?, 'connected', 0, 1, 'ea_bridge', ?, ?, ?, ?)
      ON CONFLICT(user_id, broker_id) DO UPDATE SET
        status = 'connected',
-       masked_label = excluded.masked_label,
+       verified = 1,
+       connect_mode = 'ea_bridge',
+       client_label = excluded.client_label,
        encrypted_payload = excluded.encrypted_payload,
-       last_verified_at_ms = excluded.last_verified_at_ms,
        updated_at_ms = excluded.updated_at_ms`,
   )
     .bind(userId, MT5_BRIDGE_BROKER_ID, preview, encrypted, nowMs, nowMs)
