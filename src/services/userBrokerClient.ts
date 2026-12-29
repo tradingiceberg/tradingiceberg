@@ -231,12 +231,14 @@ function cleanBase(workerUrl: string): string {
 export function getLegalUrls(workerUrl: string): {
   privacyUrl: string;
   termsUrl: string;
+  refundUrl: string;
   deleteAccountUrl: string;
 } {
   const base = cleanBase(workerUrl);
   return {
     privacyUrl: `${base}/privacy`,
     termsUrl: `${base}/terms`,
+    refundUrl: `${base}/refund`,
     deleteAccountUrl: `${base}/account-delete`,
   };
 }

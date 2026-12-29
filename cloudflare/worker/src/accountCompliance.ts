@@ -65,6 +65,8 @@ export async function permanentlyDeleteUserAccount(
   // Delete all dependent user data BEFORE deleting `users` or revoking the caller's session so
   // any transient D1 error leaves the account intact and allows the user to cleanly retry!
   await tryDelete('user_broker_connections', 'DELETE FROM user_broker_connections WHERE user_id = ?', true, cleanUserId);
+  await tryDelete('mt5_bridge_commands', 'DELETE FROM mt5_bridge_commands WHERE user_id = ?', true, cleanUserId);
+  await tryDelete('mt5_bridge_state', 'DELETE FROM mt5_bridge_state WHERE user_id = ?', true, cleanUserId);
   await tryDelete('coindcx_order_idempotency', 'DELETE FROM coindcx_order_idempotency WHERE user_id = ?', true, cleanUserId);
   await tryDelete('user_trading_risk_caps', 'DELETE FROM user_trading_risk_caps WHERE user_id = ?', true, cleanUserId);
   await tryDelete('user_daily_trading_usage', 'DELETE FROM user_daily_trading_usage WHERE user_id = ?', true, cleanUserId);
@@ -78,27 +80,49 @@ export async function permanentlyDeleteUserAccount(
   await tryDelete('ai_credit_ledger', 'DELETE FROM ai_credit_ledger WHERE user_id = ?', true, cleanUserId);
   await tryDelete('revoked_jwt_ids', 'DELETE FROM revoked_jwt_ids WHERE user_id = ?', false, cleanUserId);
   await tryDelete('security_integrity_nonces', 'DELETE FROM security_integrity_nonces WHERE user_id = ?', false, cleanUserId);
-  await tryDelete('oauth_pending_sessions', 'DELETE FROM oauth_pending_sessions WHERE user_id = ?', false, cleanUserId);
-  await tryDelete('oauth_session_refresh_tokens', 'DELETE FROM oauth_session_refresh_tokens WHERE user_id = ?', false, cleanUserId);
+  // Purge pending OAuth handshakes keyed by `state` (neither table has a `user_id` column)
+  const escapedUserIdForJson = cleanUserId.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
+  await tryDelete(
+    'oauth_session_refresh_tokens',
+    `DELETE FROM oauth_session_refresh_tokens WHERE state IN (SELECT state FROM oauth_pending_sessions WHERE user_json LIKE ? ESCAPE '\\')`,
+    false,
+    `%"id":"${escapedUserIdForJson}"%`,
+  );
+  await tryDelete(
+    'oauth_pending_sessions',
+    `DELETE FROM oauth_pending_sessions WHERE user_json LIKE ? ESCAPE '\\'`,
+    false,
+    `%"id":"${escapedUserIdForJson}"%`,
+  );
   await tryDelete('user_alert_channels', 'DELETE FROM user_alert_channels WHERE user_id = ?', false, cleanUserId);
   await tryDelete('cloud_alert_deliveries', 'DELETE FROM cloud_alert_deliveries WHERE user_id = ?', false, cleanUserId);
   await tryDelete('user_broker_purposes', 'DELETE FROM user_broker_purposes WHERE user_id = ?', false, cleanUserId);
   await tryDelete('license_device_leases', 'DELETE FROM license_device_leases WHERE user_id = ?', false, cleanUserId);
   await tryDelete('user_licenses', 'DELETE FROM user_licenses WHERE user_id = ?', false, cleanUserId);
   await tryDelete('license_audit_events', 'DELETE FROM license_audit_events WHERE user_id = ?', false, cleanUserId);
-  // Anonymize redeemed keys & billing order email PII (preserving accounting/anti-fraud records per GDPR Art. 17)
+  // Anonymize redeemed keys & billing order PII while preserving statutory accounting rows (GDPR Art. 17)
   await tryDelete(
     'license_keys_anonymize',
     "UPDATE license_keys SET redeemed_by_user_id = NULL, redeemed_by_email = '[deleted]' WHERE redeemed_by_user_id = ?",
     false,
     cleanUserId,
   );
-  await tryDelete(
-    'billing_orders_anonymize',
-    "UPDATE billing_orders SET user_email = '[deleted]' WHERE user_id = ?",
-    false,
-    cleanUserId,
-  );
+  try {
+    await env.DB.prepare(
+      "UPDATE billing_orders SET user_id = NULL, user_email = '[deleted]' WHERE user_id = ?",
+    )
+      .bind(cleanUserId)
+      .run();
+    clearedScopes.push('billing_orders_anonymize');
+  } catch {
+    // Fallback for pre-0016 schemas where billing_orders.user_id is NOT NULL
+    await tryDelete(
+      'billing_orders_anonymize',
+      "UPDATE billing_orders SET user_email = '[deleted]' WHERE user_id = ?",
+      false,
+      cleanUserId,
+    );
+  }
   if (resolvedEmail) {
     await tryDelete(
       'license_audit_events_email',
@@ -366,6 +390,96 @@ export async function exportUserAccountData(
     cleanUserId,
   );
 
+  const riskCaps =
+    (
+      await safeAll<{
+        enabled: number;
+        max_order_notional_inr: number | null;
+        max_daily_order_notional_inr: number | null;
+        max_daily_orders: number | null;
+        max_leverage: number | null;
+        kill_switch: number;
+        updated_at_ms: number;
+      }>(
+        'SELECT enabled, max_order_notional_inr, max_daily_order_notional_inr, max_daily_orders, max_leverage, kill_switch, updated_at_ms FROM user_trading_risk_caps WHERE user_id = ? LIMIT 1',
+        cleanUserId,
+      )
+    )[0] ?? null;
+
+  const brokerPurposes = await safeAll<{
+    broker_id: string;
+    purpose: string;
+    updated_at_ms: number;
+  }>(
+    'SELECT broker_id, purpose, updated_at_ms FROM user_broker_purposes WHERE user_id = ?',
+    cleanUserId,
+  );
+
+  const billingOrders = await safeAll<{
+    id: string;
+    invoice_number: string;
+    provider: string;
+    plan_code: string;
+    tier: string;
+    currency: string;
+    amount_minor: number;
+    status: string;
+    created_at_ms: number;
+    paid_at_ms: number | null;
+    refunded_at_ms: number | null;
+  }>(
+    'SELECT id, invoice_number, provider, plan_code, tier, currency, amount_minor, status, created_at_ms, paid_at_ms, refunded_at_ms FROM billing_orders WHERE user_id = ? ORDER BY created_at_ms DESC LIMIT 100',
+    cleanUserId,
+  );
+
+  const alertChannels =
+    (
+      await safeAll<{
+        push_enabled: number;
+        telegram_enabled: number;
+        email_enabled: number;
+        webhook_enabled: number;
+        updated_at_ms: number;
+      }>(
+        'SELECT push_enabled, telegram_enabled, email_enabled, webhook_enabled, updated_at_ms FROM user_alert_channels WHERE user_id = ? LIMIT 1',
+        cleanUserId,
+      )
+    )[0] ?? null;
+
+  const mt5Bridge =
+    (
+      await safeAll<{
+        connection_purpose: string;
+        ea_version: string | null;
+        last_heartbeat_ms: number | null;
+        updated_at_ms: number;
+      }>(
+        'SELECT connection_purpose, ea_version, last_heartbeat_ms, updated_at_ms FROM mt5_bridge_state WHERE user_id = ? LIMIT 1',
+        cleanUserId,
+      )
+    )[0] ?? null;
+
+  const knownDevices = await safeAll<{
+    device_id: string;
+    device_label: string | null;
+    first_seen_at_ms: number;
+    last_seen_at_ms: number;
+  }>(
+    'SELECT device_id, device_label, first_seen_at_ms, last_seen_at_ms FROM user_known_devices WHERE user_id = ? ORDER BY last_seen_at_ms DESC LIMIT 50',
+    cleanUserId,
+  );
+
+  const aiWallet =
+    (
+      await safeAll<{
+        balance_credits: number;
+        updated_at_ms: number;
+      }>(
+        'SELECT balance_credits, updated_at_ms FROM user_ai_wallet WHERE user_id = ? LIMIT 1',
+        cleanUserId,
+      )
+    )[0] ?? null;
+
   return {
     status: 200,
     body: {
@@ -431,6 +545,64 @@ export async function exportUserAccountData(
         updatedAtMs: Number(b.updated_at_ms) || null,
       })),
       pushDevicesCount: pushDevices.length,
+      riskCaps: riskCaps
+        ? {
+            enabled: Boolean(riskCaps.enabled),
+            maxOrderNotionalInr: riskCaps.max_order_notional_inr ?? null,
+            maxDailyOrderNotionalInr: riskCaps.max_daily_order_notional_inr ?? null,
+            maxDailyOrders: riskCaps.max_daily_orders ?? null,
+            maxLeverage: riskCaps.max_leverage ?? null,
+            killSwitch: Boolean(riskCaps.kill_switch),
+            updatedAtMs: Number(riskCaps.updated_at_ms) || null,
+          }
+        : null,
+      brokerPurposes: brokerPurposes.map((p) => ({
+        brokerId: p.broker_id,
+        purpose: p.purpose,
+        updatedAtMs: Number(p.updated_at_ms) || null,
+      })),
+      billingOrders: billingOrders.map((o) => ({
+        id: o.id,
+        invoiceNumber: o.invoice_number,
+        provider: o.provider,
+        planCode: o.plan_code,
+        tier: o.tier,
+        currency: o.currency,
+        amountMinor: Number(o.amount_minor) || 0,
+        status: o.status,
+        createdAtMs: Number(o.created_at_ms) || 0,
+        paidAtMs: o.paid_at_ms ?? null,
+        refundedAtMs: o.refunded_at_ms ?? null,
+      })),
+      alertChannels: alertChannels
+        ? {
+            pushEnabled: Boolean(alertChannels.push_enabled),
+            telegramEnabled: Boolean(alertChannels.telegram_enabled),
+            emailEnabled: Boolean(alertChannels.email_enabled),
+            webhookEnabled: Boolean(alertChannels.webhook_enabled),
+            updatedAtMs: Number(alertChannels.updated_at_ms) || null,
+          }
+        : null,
+      mt5Bridge: mt5Bridge
+        ? {
+            connectionPurpose: mt5Bridge.connection_purpose,
+            eaVersion: mt5Bridge.ea_version ?? null,
+            lastHeartbeatMs: mt5Bridge.last_heartbeat_ms ?? null,
+            updatedAtMs: Number(mt5Bridge.updated_at_ms) || null,
+          }
+        : null,
+      knownDevices: knownDevices.map((d) => ({
+        deviceId: d.device_id,
+        deviceLabel: d.device_label ?? null,
+        firstSeenAtMs: Number(d.first_seen_at_ms) || 0,
+        lastSeenAtMs: Number(d.last_seen_at_ms) || 0,
+      })),
+      aiWallet: aiWallet
+        ? {
+            balanceCredits: Number(aiWallet.balance_credits) || 0,
+            updatedAtMs: Number(aiWallet.updated_at_ms) || null,
+          }
+        : null,
       recentSecurityAuditEvents: auditEvents,
     },
   };
@@ -441,7 +613,20 @@ function escapeHtml(raw: string): string {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeSafeHttpOrigin(rawOrigin: string): string {
+  try {
+    const parsed = new URL(String(rawOrigin || '').trim());
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.origin;
+    }
+  } catch {
+    // Fallback below
+  }
+  return 'https://insiderview-cloud-sync.insiderview-app.workers.dev';
 }
 
 function wrapLegalHtml(title: string, bodyHtml: string): string {
@@ -488,7 +673,7 @@ function wrapLegalHtml(title: string, bodyHtml: string): string {
 }
 
 export function renderPrivacyPolicyHtml(workerOrigin: string): string {
-  const origin = escapeHtml(workerOrigin.replace(/\/+$/, ''));
+  const origin = escapeHtml(sanitizeSafeHttpOrigin(workerOrigin));
   return wrapLegalHtml(
     'Privacy Policy',
     `<p>Effective Date: December 29, 2026 · Version 2026-12-v1 · Applies to Insiderview Desktop, Insiderview Web, and Insiderview Mobile (Android).</p>
@@ -569,8 +754,7 @@ export function renderRefundPolicyHtml(): string {
   );
 }
 
-export function renderWebAccountDeletionHtml(workerOrigin: string): string {
-  const origin = escapeHtml(workerOrigin.replace(/\/+$/, ''));
+export function renderWebAccountDeletionHtml(_workerOrigin: string): string {
   return wrapLegalHtml(
     'Delete Account & Cloud Data',
     `<p>Use this page to permanently delete your Insiderview account and erase all associated cloud data (synced charts, drawings, indicators, alerts, paper-trading records, FCM push tokens, and encrypted broker connections).</p>
@@ -608,7 +792,7 @@ export function renderWebAccountDeletionHtml(workerOrigin: string): string {
         msg.style.color = '#93C5FD';
         msg.textContent = 'Deleting account and erasing all cloud records...';
         try {
-          const r = await fetch('${origin}/api/auth/account/delete-by-credentials', {
+          const r = await fetch('/api/auth/account/delete-by-credentials', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ email, password, confirmText: 'DELETE' }),

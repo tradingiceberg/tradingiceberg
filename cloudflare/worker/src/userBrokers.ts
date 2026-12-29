@@ -253,10 +253,10 @@ export type BrokerFetchLike = (input: string, init?: RequestInit) => Promise<Res
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-let userBrokerSchemaEnsured = false;
+const initializedUserBrokerDbs = new WeakSet<object>();
 
-export async function ensureUserBrokersSchema(db: D1DatabaseLike): Promise<void> {
-  if (userBrokerSchemaEnsured) return;
+export async function ensureUserBrokersSchema(db: D1DatabaseLike | null | undefined): Promise<void> {
+  if (!db || initializedUserBrokerDbs.has(db)) return;
   await db.batch([
     db.prepare(
       `CREATE TABLE IF NOT EXISTS user_broker_connections (
@@ -275,7 +275,7 @@ export async function ensureUserBrokersSchema(db: D1DatabaseLike): Promise<void>
       )`,
     ),
   ]);
-  userBrokerSchemaEnsured = true;
+  initializedUserBrokerDbs.add(db);
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -1516,7 +1516,7 @@ async function getPrimaryConnectedBrokerSession(
   const res = await env.DB.prepare(
     `SELECT broker_id, status, is_primary, updated_at_ms, encrypted_payload
      FROM user_broker_connections
-     WHERE user_id = ? AND status = 'connected' AND broker_id NOT IN ('coindcx_live', 'delta_live', 'ctrader_live', 'mt5_bridge')
+     WHERE user_id = ? AND status = 'connected' AND broker_id NOT IN ('coindcx_live', 'delta_live', 'binance_readonly', 'ctrader_live', 'mt5_bridge')
      ORDER BY is_primary DESC, updated_at_ms DESC
      LIMIT 10`,
   )

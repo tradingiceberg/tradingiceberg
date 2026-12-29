@@ -1228,6 +1228,24 @@ export const MobileLicenseModal: React.FC<MobileLicenseModalProps> = ({
                         >
                           {ord.status}
                         </span>
+                        {ord.status === 'PENDING' && ord.checkoutUrl && (
+                          <button
+                            type="button"
+                            onClick={() => void openHostedCheckoutUrl(ord.checkoutUrl!)}
+                            style={{
+                              padding: '3px 7px',
+                              borderRadius: 5,
+                              border: 'none',
+                              background: '#2962FF',
+                              color: '#FFFFFF',
+                              fontSize: 10,
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            Pay
+                          </button>
+                        )}
                         {ord.status === 'PENDING' && (
                           <button
                             type="button"

@@ -1,12 +1,12 @@
 /**
  * Unified Per-User Cross-Platform Broker Cloud Sync Module
  *
- * Powers "1-Login = Desktop + Web + Android Mobile" across ALL 14 brokers in Insiderview:
+ * Powers "1-Login = Desktop + Web + Android Mobile" across ALL 15 brokers in Insiderview:
  *  - Persists each user's per-broker mode (`data` | `trading` | `both`) in D1 (`user_broker_purposes`),
  *    strictly scoped to `user_id` (zero cross-user data leakage).
  *  - Enforces server-side `403 READ_ONLY_DATA_MODE` on live order endpoints when a broker is set to
  *    `Data Feed Only` on ANY device.
- *  - Exposes a single-call `GET /api/brokers/sync-state` aggregation returning all 14 brokers'
+ *  - Exposes a single-call `GET /api/brokers/sync-state` aggregation returning all 15 brokers'
  *    connected status, synced modes, and active personal chart data feeds across Desktop, Web & Mobile.
  */
 
@@ -190,6 +190,15 @@ export async function setUserBrokerPurpose(
     return { status: 500, body: { ok: false, error: 'Database unavailable.' } };
   }
   const cleanPurpose = normalizeCloudBrokerPurpose(purpose);
+  if (cleanId === 'binance' && cleanPurpose !== 'data') {
+    return {
+      status: 400,
+      body: {
+        ok: false,
+        error: 'Binance BYO supports Read-Only Market Data mode only (live order execution is not enabled).',
+      },
+    };
+  }
   await ensureBrokerPurposeSchema(env.DB);
   await env.DB.prepare(
     `INSERT INTO user_broker_purposes (user_id, broker_id, purpose, updated_at_ms)

@@ -274,6 +274,8 @@ export class BackendSupervisor {
       this.storage = new StorageEngine({ baseDir: this.resolveStorageDir() });
     }
     await this.storage.start();
+    // Reset credential cache now that storage is initialized (prevents pre-start null cache poisoning)
+    this.cachedBinanceCreds = undefined;
     if (this.isShuttingDown) {
       return this.getStatus();
     }
@@ -1127,6 +1129,7 @@ export class BackendSupervisor {
     if (filePath && fs.existsSync(filePath)) {
       if (!safeStorage.isEncryptionAvailable()) {
         logDesktopEvent('binance_decrypt_unavailable', 'safeStorage unavailable; failing closed on Binance vault', 'WARN');
+        this.cachedBinanceCreds = null;
         return null;
       }
       try {
@@ -1134,24 +1137,32 @@ export class BackendSupervisor {
         const decrypted = safeStorage.decryptString(buf).trim();
         const rec = decrypted ? (JSON.parse(decrypted) as { apiKey?: unknown }) : null;
         const apiKey = typeof rec?.apiKey === 'string' ? rec.apiKey.trim() : '';
-        if (apiKey) {
+        if (apiKey && /^[A-Za-z0-9]{32,128}$/.test(apiKey)) {
           this.cachedBinanceCreds = { apiKey };
           return this.cachedBinanceCreds;
         }
+        // DPAPI file exists with invalid payload — fail closed without falling back to legacy plaintext
+        this.cachedBinanceCreds = null;
+        return null;
       } catch {
         logDesktopEvent('binance_decrypt_corrupted', 'Failed to decrypt stored Binance API key', 'WARN');
+        // Cache negative decrypt result to avoid synchronous fs.readFileSync storm on every poll tick
+        this.cachedBinanceCreds = null;
         return null;
       }
     }
 
-    // Legacy fallback: read old appStore key if present, then migrate into DPAPI if available
-    if (this.storage?.isStarted()) {
-      const legacy = this.storage.appStore.getSetting('provider_binance_api_key').value as { apiKey?: string } | null;
-      const legacyKey = typeof legacy?.apiKey === 'string' ? legacy.apiKey.trim() : '';
-      if (legacyKey) {
-        if (safeStorage.isEncryptionAvailable() && /^[A-Za-z0-9]{32,128}$/.test(legacyKey)) {
-          this.saveBinanceSecureCredentials(legacyKey);
-        }
+    // Wait for storage startup before caching a permanent negative result (allows legacy migration once ready)
+    if (!this.storage?.isStarted()) {
+      return null;
+    }
+
+    // Legacy fallback: migrate only if DPAPI is available AND key passes strict format check (fail closed otherwise)
+    const legacy = this.storage.appStore.getSetting('provider_binance_api_key').value as { apiKey?: string } | null;
+    const legacyKey = typeof legacy?.apiKey === 'string' ? legacy.apiKey.trim() : '';
+    if (legacyKey && /^[A-Za-z0-9]{32,128}$/.test(legacyKey) && safeStorage.isEncryptionAvailable()) {
+      const migrated = this.saveBinanceSecureCredentials(legacyKey);
+      if (migrated.success) {
         this.cachedBinanceCreds = { apiKey: legacyKey };
         return this.cachedBinanceCreds;
       }
@@ -1229,6 +1240,7 @@ export class BackendSupervisor {
       'https://api3.binance.com',
       'https://api4.binance.com',
     ];
+    let sawGeo451 = false;
     let lastErr = '';
     for (const host of hosts) {
       try {
@@ -1240,18 +1252,30 @@ export class BackendSupervisor {
           },
           signal: AbortSignal.timeout(7_000),
         });
-        if (resp.ok) {
-          const data = await resp.json().catch(() => null);
-          if (Array.isArray(data)) {
-            return {
-              success: true,
-              verified: true,
-              host,
-              message: 'Binance Read-Only API key verified live.',
-            };
-          }
+        const body = await resp.json().catch(() => null);
+        if (resp.ok && Array.isArray(body)) {
+          return {
+            success: true,
+            verified: true,
+            host,
+            message: 'Binance Read-Only API key verified live.',
+          };
         }
-        const errJson = (await resp.json().catch(() => ({}))) as { code?: number; msg?: string };
+        if (resp.status === 451) {
+          sawGeo451 = true;
+          continue;
+        }
+        if (resp.status === 429 || resp.status === 418) {
+          return {
+            success: false,
+            verified: false,
+            message: `Binance rate limit active (HTTP ${resp.status}). Please wait briefly and try again.`,
+          };
+        }
+        const errJson =
+          body && typeof body === 'object' && !Array.isArray(body)
+            ? (body as { code?: number; msg?: string })
+            : {};
         if (
           resp.status === 401 ||
           resp.status === 403 ||
@@ -1270,6 +1294,15 @@ export class BackendSupervisor {
       } catch (err) {
         lastErr = err instanceof Error ? err.message : 'Network error';
       }
+    }
+
+    if (sawGeo451) {
+      return {
+        success: false,
+        verified: false,
+        message:
+          'Binance returned HTTP 451 (regional IP restriction from your current network). Check your Binance regional eligibility or connect CoinDCX / Delta Exchange.',
+      };
     }
 
     return {
@@ -1295,7 +1328,7 @@ export class BackendSupervisor {
       throw new Error('Enter your Binance Read-Only API Key to connect.');
     }
 
-    let verified = true;
+    let verified = false;
     if (!skipLiveVerify) {
       const testRes = await this.testBinanceConnection({ apiKey: effectiveKey });
       if (!testRes.success) {
@@ -1320,7 +1353,11 @@ export class BackendSupervisor {
       );
     }
     this.feedManager?.getBinanceAdapter()?.resetCircuitBreakers();
-    void this.feedManager?.refreshInstruments().catch(() => {});
+    this.liveQuotesService?.invalidateCaches();
+    void this.feedManager
+      ?.refreshInstruments()
+      .then(() => this.checkHealth())
+      .catch(() => {});
     this.notifyBrokerAuthChanged();
     return this.buildLocalBinanceConfigView();
   }
@@ -1338,6 +1375,7 @@ export class BackendSupervisor {
       );
     }
     this.feedManager?.getBinanceAdapter()?.resetCircuitBreakers();
+    this.liveQuotesService?.invalidateCaches();
     this.notifyBrokerAuthChanged();
     return this.buildLocalBinanceConfigView();
   }
@@ -3618,6 +3656,7 @@ export class BackendSupervisor {
     if (!this.liveQuotesService) {
       this.liveQuotesService = new LiveQuotesService({
         getFyersCredentials: () => this.resolveDesktopFyersFeedCredentials(),
+        getBinanceCredentials: () => this.readBinanceSecureCredentials(),
       });
     }
     return this.liveQuotesService;

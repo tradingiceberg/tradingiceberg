@@ -16,6 +16,7 @@ export interface LiveQuotesFyersCredentials {
 }
 
 export type LiveQuotesFyersCredentialsProvider = () => LiveQuotesFyersCredentials | null;
+export type LiveQuotesBinanceCredentialsProvider = () => { apiKey: string } | null;
 
 export interface LiveBannerQuoteItem {
   key: string;
@@ -31,11 +32,18 @@ export interface LiveBannerQuoteItem {
 
 export interface LiveQuotesServiceOptions {
   getFyersCredentials?: LiveQuotesFyersCredentialsProvider;
+  getBinanceCredentials?: LiveQuotesBinanceCredentialsProvider;
   timeoutMs?: number;
 }
 
 const DEFAULT_TIMEOUT_MS = 4500;
 const NSE_FYERS_TTL_MS = 1500;
+const BINANCE_QUOTES_TTL_MS = 2000;
+const BINANCE_SPOT_QUOTE_HOSTS = [
+  'https://api.binance.com',
+  'https://api1.binance.com',
+  'https://api2.binance.com',
+];
 
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -67,14 +75,24 @@ function normalizeQuoteKey(raw: string): string {
 
 export class LiveQuotesService {
   private readonly getFyersCredentials?: LiveQuotesFyersCredentialsProvider;
+  private readonly getBinanceCredentials?: LiveQuotesBinanceCredentialsProvider;
   private readonly timeoutMs: number;
 
   private nseCache: CacheSlot<Record<string, LiveBannerQuoteItem>> | null = null;
   private nseInFlight: Promise<Record<string, LiveBannerQuoteItem>> | null = null;
+  private binanceCache: CacheSlot<Record<string, LiveBannerQuoteItem>> | null = null;
+  private binanceRateLimitUntilMs = 0;
 
   constructor(options?: LiveQuotesServiceOptions) {
     this.getFyersCredentials = options?.getFyersCredentials;
+    this.getBinanceCredentials = options?.getBinanceCredentials;
     this.timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  }
+
+  public invalidateCaches(): void {
+    this.nseCache = null;
+    this.binanceCache = null;
+    this.binanceRateLimitUntilMs = 0;
   }
 
   public async getBatchQuotes(rawKeys?: string[]): Promise<Record<string, LiveBannerQuoteItem>> {
@@ -83,18 +101,97 @@ export class LiveQuotesService {
         ? Array.from(new Set(rawKeys.map(normalizeQuoteKey).filter(Boolean)))
         : ['NIFTY50', 'BANKNIFTY', 'INDIAVIX'];
 
-    // Strict BYO-Broker Mode: only serve NSE quotes when the user has connected their personal FYERS account.
-    // All unauthenticated Binance, Swissquote, Dukascopy, and NSE website scrapers are disabled.
+    // Strict BYO-Broker Mode: serve ONLY NSE quotes via user's personal FYERS and Crypto quotes via user's personal Binance Read-Only API Key.
     const needNse = requestedKeys.some((k) => k === 'NIFTY50' || k === 'BANKNIFTY' || k === 'INDIAVIX');
-    const nseMap = needNse ? await this.fetchNseIndicesQuotes() : ({} as Record<string, LiveBannerQuoteItem>);
+    const binanceKeys = requestedKeys.filter((k) => /(USDT|USDC|BUSD|FDUSD)$/.test(k));
+
+    const [nseMap, binanceMap] = await Promise.all([
+      needNse ? this.fetchNseIndicesQuotes() : Promise.resolve({} as Record<string, LiveBannerQuoteItem>),
+      binanceKeys.length > 0
+        ? this.fetchBinanceQuotes(binanceKeys)
+        : Promise.resolve({} as Record<string, LiveBannerQuoteItem>),
+    ]);
 
     const result: Record<string, LiveBannerQuoteItem> = {};
     for (const k of requestedKeys) {
       if (nseMap[k]) {
         result[k] = nseMap[k];
+      } else if (binanceMap[k]) {
+        result[k] = binanceMap[k];
       }
     }
     return result;
+  }
+
+  private async fetchBinanceQuotes(symbols: string[]): Promise<Record<string, LiveBannerQuoteItem>> {
+    const apiKey = this.getBinanceCredentials?.()?.apiKey?.trim() ?? '';
+    if (!apiKey) return {};
+    const nowMs = Date.now();
+    if (this.binanceRateLimitUntilMs > nowMs) {
+      return this.binanceCache?.data ?? {};
+    }
+    if (
+      this.binanceCache &&
+      nowMs - this.binanceCache.fetchedAtMs < BINANCE_QUOTES_TTL_MS &&
+      symbols.every((s) => Boolean(this.binanceCache?.data[s]))
+    ) {
+      return this.binanceCache.data;
+    }
+
+    const cleanSymbols = Array.from(new Set(symbols.filter((s) => /^[A-Z0-9]{4,20}$/.test(s)))).slice(0, 30);
+    if (cleanSymbols.length === 0) return {};
+    const qs = encodeURIComponent(JSON.stringify(cleanSymbols));
+
+    for (const host of BINANCE_SPOT_QUOTE_HOSTS) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+      try {
+        const res = await fetch(`${host}/api/v3/ticker/24hr?symbols=${qs}`, {
+          method: 'GET',
+          headers: {
+            'User-Agent': BROWSER_UA,
+            Accept: 'application/json',
+            'X-MBX-APIKEY': apiKey,
+          },
+          signal: controller.signal,
+        });
+        if (res.status === 429 || res.status === 418) {
+          this.binanceRateLimitUntilMs = Date.now() + (res.status === 418 ? 120_000 : 30_000);
+          return this.binanceCache?.data ?? {};
+        }
+        if (res.status === 401 || res.status === 403) {
+          return {};
+        }
+        if (!res.ok) continue;
+        const rows = (await res.json().catch(() => null)) as Array<Record<string, string | number>> | null;
+        if (!Array.isArray(rows)) continue;
+        const merged: Record<string, LiveBannerQuoteItem> = { ...(this.binanceCache?.data ?? {}) };
+        const ts = Date.now();
+        for (const row of rows) {
+          const sym = String(row.symbol || '').toUpperCase();
+          const lastPrice = Number(row.lastPrice ?? 0);
+          if (!sym || !Number.isFinite(lastPrice) || lastPrice <= 0) continue;
+          merged[sym] = {
+            key: sym,
+            instrumentId: `BINANCE_SPOT:${sym}`,
+            symbol: sym,
+            lastPrice,
+            changeAbs: Number(row.priceChange ?? 0) || 0,
+            changePercent: Number(row.priceChangePercent ?? 0) || 0,
+            volume: Number(row.volume ?? 0) || 0,
+            source: 'BINANCE_BYO_REST',
+            updatedAtMs: ts,
+          };
+        }
+        this.binanceCache = { data: merged, fetchedAtMs: ts };
+        return merged;
+      } catch {
+        // Try next Binance host
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    return this.binanceCache?.data ?? {};
   }
 
   private async fetchJson<T>(url: string, headers?: Record<string, string>, timeoutOverride?: number): Promise<T> {

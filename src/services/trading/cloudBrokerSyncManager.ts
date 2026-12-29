@@ -4,7 +4,7 @@
  * Keeps Desktop (Electron), Web Terminal, and Android Mobile synchronized from ONE single
  * per-user Cloudflare D1 encrypted broker vault (`GET /api/brokers/sync-state` + `POST /api/brokers/purpose`).
  *
- * - Hydrates all 14 brokers' connection state & `Data Feed | Live Trading | Both` modes on sign-in.
+ * - Hydrates all 15 brokers' connection state & `Data Feed | Live Trading | Both` modes on sign-in.
  * - Deduplicates concurrent refreshes and caches for 15s (force-refreshable after any connect/disconnect).
  * - Automatically invalidates cTrader, MT5 & Indian chart data caches when synced state changes.
  */
@@ -238,6 +238,90 @@ export class CloudBrokerSyncManager {
     return this.snapshot.connectedBrokerIds.includes(brokerId);
   }
 
+  public patchBinanceStatus(status: NonNullable<UnifiedCloudBrokerSyncState['binance']>): void {
+    const base: UnifiedCloudBrokerSyncState = this.snapshot ?? {
+      ok: true,
+      syncedAtMs: Date.now(),
+      purposes: {},
+      indian: [],
+      primaryIndianDataBroker: null,
+      coindcx: {
+        connected: false,
+        verified: false,
+        maskedKey: null,
+        clientLabel: null,
+        defaultMarginCurrency: 'INR',
+        defaultLeverage: 5,
+        defaultMarginMode: 'isolated',
+        connectedAtMs: null,
+        updatedAtMs: null,
+      },
+      delta: {
+        connected: false,
+        verified: false,
+        maskedKey: null,
+        environment: 'india',
+        defaultLeverage: 5,
+        connectedAtMs: null,
+        updatedAtMs: null,
+      },
+      ctrader: {
+        connected: false,
+        verified: false,
+        appOAuthConfigured: false,
+        authSource: null,
+        connectionPurpose: 'both',
+        maskedLabel: null,
+        environment: 'demo',
+        selectedAccountId: null,
+        selectedAccount: null,
+        accounts: [],
+        tokenExpiresAtMs: null,
+        connectedAtMs: null,
+        updatedAtMs: null,
+      },
+      mt5: {
+        connected: false,
+        eaOnline: false,
+        bridgeUrl: null,
+        tokenPreview: null,
+        connectionPurpose: 'both',
+        eaVersion: null,
+        lastHeartbeatMs: null,
+        heartbeatCount: 0,
+        account: null,
+        positionsCount: 0,
+        ordersCount: 0,
+        quotesCount: 0,
+        watchedSymbols: [],
+        updatedAtMs: null,
+      },
+      connectedBrokerIds: [],
+      activeDataBrokers: { indian: null, forex: null, binance: false },
+    };
+
+    const nextIds = status.connected
+      ? Array.from(new Set([...base.connectedBrokerIds, 'binance' as UnifiedBrokerId]))
+      : base.connectedBrokerIds.filter((id) => id !== 'binance');
+
+    this.snapshot = {
+      ...base,
+      syncedAtMs: Date.now(),
+      binance: status,
+      connectedBrokerIds: nextIds,
+      activeDataBrokers: {
+        ...base.activeDataBrokers,
+        binance: Boolean(status.connected),
+      },
+    };
+    const cs = sharedCloudSyncClient.getState();
+    const activeUserId = (cs.user?.id || '').trim();
+    if (activeUserId) {
+      writePersistedCloudBrokerCache(activeUserId, cs.serverUrl || DEFAULT_CLOUD_SYNC_URL, this.snapshot);
+    }
+    this.emit();
+  }
+
   public getPrimaryCloudIndianDataBroker(): string | null {
     return this.snapshot?.activeDataBrokers?.indian ?? null;
   }
@@ -438,13 +522,14 @@ export class CloudBrokerSyncManager {
 
 export const sharedCloudBrokerSyncManager = new CloudBrokerSyncManager();
 
-// Auto-hydrate all 14 brokers whenever the user signs in (OR reloads already signed-in) on any platform
+// Auto-hydrate all 15 brokers whenever the user signs in (OR reloads already signed-in) on any platform
 if (typeof window !== 'undefined') {
   const isVitest =
     typeof process !== 'undefined' &&
     (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test');
   const initState = sharedCloudSyncClient.getState();
   let prevCloudToken = initState.token || '';
+  let prevUserId = initState.user?.id || '';
   let prevHasSession = Boolean(initState.token || initState.refreshToken);
   if (!isVitest && prevHasSession) {
     sharedCloudBrokerSyncManager.hydrateFromLocalCache();
@@ -452,7 +537,16 @@ if (typeof window !== 'undefined') {
   }
   sharedCloudSyncClient.subscribe((nextState) => {
     const nextTok = nextState.token || '';
+    const nextUserId = nextState.user?.id || '';
     const nextHasSession = Boolean(nextTok || nextState.refreshToken);
+    // Clear immediately when switching between two accounts without an intermediate logout
+    if (prevUserId && nextUserId && prevUserId !== nextUserId) {
+      prevUserId = nextUserId;
+      prevCloudToken = '';
+      sharedCloudBrokerSyncManager.clear();
+    } else if (nextUserId) {
+      prevUserId = nextUserId;
+    }
     if (nextTok && nextTok !== prevCloudToken) {
       prevCloudToken = nextTok;
       prevHasSession = true;

@@ -466,10 +466,6 @@ export function registerIpcHandlers(
         safeProductType = cleanProd;
       }
 
-      if (safeProvider === 'BINANCE' && safeProductType === 'FUTURES') {
-        return { count: 0, instruments: [] };
-      }
-
       const safeSearch =
         typeof filter?.search === 'string' ? filter.search.slice(0, 40) : undefined;
       return await supervisor.listInstruments({
@@ -536,11 +532,24 @@ export function registerIpcHandlers(
   });
 
   handleSecure('binance:save-config', async (_event, payload: Record<string, unknown>) => {
-    return await supervisor.saveBinanceConfig(payload);
+    // Strictly whitelist only apiKey from renderer — never allow renderer to pass skipLiveVerify
+    const rawKey =
+      typeof payload?.apiKey === 'string'
+        ? payload.apiKey.slice(0, 256)
+        : typeof payload?.api_key === 'string'
+          ? payload.api_key.slice(0, 256)
+          : '';
+    return await supervisor.saveBinanceConfig({ apiKey: rawKey });
   });
 
   handleSecure('binance:test-connection', async (_event, payload?: Record<string, unknown>) => {
-    return await supervisor.testBinanceConnection(payload);
+    const rawKey =
+      typeof payload?.apiKey === 'string'
+        ? payload.apiKey.slice(0, 256)
+        : typeof payload?.api_key === 'string'
+          ? payload.api_key.slice(0, 256)
+          : undefined;
+    return await supervisor.testBinanceConnection(rawKey !== undefined ? { apiKey: rawKey } : undefined);
   });
 
   handleSecure('binance:disconnect', async () => {

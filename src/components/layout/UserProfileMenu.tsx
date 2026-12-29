@@ -120,10 +120,13 @@ export const UserProfileMenu: React.FC = () => {
     }
   }, [activeInstrument, selectedSymbol, activeTimeframe, providerInfo.provider]);
 
-  // Global shortcut: Ctrl+Alt+S / Cmd+Alt+S
+  // Global shortcut: Ctrl+Alt+S / Cmd+Alt+S (suppressed when First-Launch Legal Gate is open)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.altKey && (e.key === 's' || e.key === 'S')) {
+        if (typeof document !== 'undefined' && document.querySelector('[data-testid="legal-first-launch-gate"]')) {
+          return;
+        }
         e.preventDefault();
         void handleScreenshot('copy');
       }
@@ -256,6 +259,18 @@ export const UserProfileMenu: React.FC = () => {
 
             {activeSub === 'brokers' && (
               <div className="profile-subflyout" data-testid="profile-subflyout-brokers">
+                <button
+                  type="button"
+                  className="profile-menu-item"
+                  data-testid="menu-open-broker-hub-btn"
+                  onClick={() => {
+                    setIsOpen(false);
+                    useAppStore.getState().openBottomTradingMode('connect');
+                  }}
+                >
+                  <Shield size={14} color={appTheme === 'light' ? '#047857' : '#34D399'} />
+                  <span>Open Broker Hub (15 Brokers)</span>
+                </button>
                 <button
                   type="button"
                   className="profile-menu-item"

@@ -33,6 +33,8 @@ import {
   sharedCloudBrokerSyncManager,
   type UnifiedCloudBrokerSyncState,
 } from '../../services/trading/cloudBrokerSyncManager';
+import { fetchBinanceByoStatus } from '../../services/binanceByoClient';
+import { getConnectedDataBrokerLabel } from '../../services/byoFeedPolicy';
 import { getAllSavedBrokerPurposes, type BrokerConnectionPurpose } from '../../services/trading/brokerConnectionPurpose';
 import {
   BROKER_CATEGORY_META,
@@ -121,7 +123,10 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
 
   const isDrilldownOpen = Boolean(activeDrilldownBroker || activeLegacyDrilldownBroker);
   const isDesktopRuntime = Boolean(
-    typeof window !== 'undefined' && window.insiderview?.tradingBroker?.listAccounts,
+    typeof window !== 'undefined' &&
+      window.insiderview &&
+      !window.insiderview.__isWebRuntime &&
+      window.insiderview.tradingBroker?.listAccounts,
   );
   const platform: UnifiedBrokerPlatform = isDesktopRuntime ? 'desktop' : 'web';
 
@@ -168,10 +173,24 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
   }, [isDrilldownOpen, setPaperBottomPanelOpen]);
 
   useEffect(() => {
+    const unsub = sharedCloudBrokerSyncManager.subscribe((snap) => {
+      setCloudSyncSnapshot(snap);
+      if (snap) {
+        setCloudConnections(snap.indian);
+        setDeltaStatus(snap.delta);
+        setCtraderStatus(snap.ctrader);
+        setMt5CloudStatus(snap.mt5);
+      }
+      setBrokerPurposes(getAllSavedBrokerPurposes());
+    });
+    return unsub;
+  }, []);
+
+  useEffect(() => {
     let active = true;
     const loadVaults = async () => {
       try {
-        if (window.insiderview?.tradingBroker?.listAccounts) {
+        if (isDesktopRuntime && window.insiderview?.tradingBroker?.listAccounts) {
           const list = await window.insiderview.tradingBroker.listAccounts();
           if (active && list) {
             setVaultSummaries(list);
@@ -191,7 +210,7 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
       }
 
       try {
-        if (window.insiderview?.binance?.getConfig) {
+        if (isDesktopRuntime && window.insiderview?.binance?.getConfig) {
           const bCfg = await window.insiderview.binance.getConfig();
           if (active) setBinanceDesktopConfigured(Boolean(bCfg?.configured));
         }
@@ -201,7 +220,9 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
 
       try {
         const cs = sharedCloudSyncClient.getState();
-        const token = cs.token;
+        const token =
+          (cs.refreshToken ? await sharedCloudSyncClient.ensureFreshAccessToken().catch(() => null) : cs.token) ||
+          cs.token;
         if (token) {
           const base = cs.serverUrl || DEFAULT_CLOUD_SYNC_URL;
           const unified = await sharedCloudBrokerSyncManager.refresh({
@@ -217,17 +238,21 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
             setMt5CloudStatus(unified.mt5);
             setBrokerPurposes(getAllSavedBrokerPurposes());
           } else {
-            const [list, deltaSt, ctraderSt, mt5CloudSt] = await Promise.all([
+            const [list, deltaSt, ctraderSt, mt5CloudSt, binanceSt] = await Promise.all([
               fetchUserBrokerConnections(base, token),
               fetchDeltaLiveStatus(base, token),
               fetchCTraderLiveStatus(base, token),
               fetchMt5CloudStatus(base, token),
+              fetchBinanceByoStatus({ workerUrl: base, authToken: token }),
             ]);
             if (active) {
               setCloudConnections(list);
               setDeltaStatus(deltaSt);
               setCtraderStatus(ctraderSt);
               setMt5CloudStatus(mt5CloudSt);
+              if (binanceSt?.connected) {
+                sharedCloudBrokerSyncManager.patchBinanceStatus(binanceSt);
+              }
             }
           }
         }
@@ -240,7 +265,7 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
     return () => {
       active = false;
     };
-  }, [tradingBrokerVaultVersion]);
+  }, [tradingBrokerVaultVersion, isDesktopRuntime]);
 
   const countActiveFor = (b: LiveBrokerId) =>
     liveOrders.filter((o) => o.broker === b && (o.status === 'OPEN' || o.status === 'FILLED')).length;
@@ -691,7 +716,7 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
               data-testid="broker-hub-data-status-pill"
               aria-expanded={showDataFeedsPeek}
               onClick={() => setShowDataFeedsPeek((v) => !v)}
-              title="View active built-in & personal chart data feeds"
+              title="View active personal BYO chart data feeds"
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -809,6 +834,76 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
                     <div style={{ fontSize: 10.5, fontWeight: 600, color: feed.accentColor }}>{feed.markets}</div>
                   </div>
                 ))}
+                {(binanceDesktopConfigured || cloudSyncSnapshot?.binance?.connected) && (
+                  <div
+                    data-testid="data-feed-byo-binance"
+                    style={{
+                      padding: '9px 11px',
+                      borderRadius: 9,
+                      border: `1px solid ${modalTheme.border}`,
+                      background: modalTheme.cardBg,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 3,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontSize: 11.5, fontWeight: 800, color: modalTheme.text }}>Binance (Read-Only API)</span>
+                      <span style={{ fontSize: 9, fontWeight: 800, color: isLight ? '#047857' : '#34D399' }}>ACTIVE</span>
+                    </div>
+                    <div style={{ fontSize: 10.5, fontWeight: 600, color: '#F0B90B' }}>Crypto Spot &amp; USD-M Futures</div>
+                  </div>
+                )}
+                {((mt5LocalStatus?.running && mt5LocalStatus.eaOnline) || (mt5CloudStatus?.connected && mt5CloudStatus.eaOnline)) && (
+                  <div
+                    data-testid="data-feed-byo-mt5"
+                    style={{
+                      padding: '9px 11px',
+                      borderRadius: 9,
+                      border: `1px solid ${modalTheme.border}`,
+                      background: modalTheme.cardBg,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 3,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontSize: 11.5, fontWeight: 800, color: modalTheme.text }}>MetaTrader 5 EA</span>
+                      <span style={{ fontSize: 9, fontWeight: 800, color: isLight ? '#047857' : '#34D399' }}>ACTIVE</span>
+                    </div>
+                    <div style={{ fontSize: 10.5, fontWeight: 600, color: '#3B82F6' }}>Forex · Gold · Indices</div>
+                  </div>
+                )}
+                {ctraderStatus?.connected && (
+                  <div
+                    data-testid="data-feed-byo-ctrader"
+                    style={{
+                      padding: '9px 11px',
+                      borderRadius: 9,
+                      border: `1px solid ${modalTheme.border}`,
+                      background: modalTheme.cardBg,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 3,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontSize: 11.5, fontWeight: 800, color: modalTheme.text }}>cTrader Open API</span>
+                      <span style={{ fontSize: 9, fontWeight: 800, color: isLight ? '#047857' : '#34D399' }}>ACTIVE</span>
+                    </div>
+                    <div style={{ fontSize: 10.5, fontWeight: 600, color: '#10B981' }}>24/5 Cloud Forex &amp; CFDs</div>
+                  </div>
+                )}
+                {!cloudConnections.some((c) => c.connected) &&
+                  !binanceDesktopConfigured &&
+                  !cloudSyncSnapshot?.binance?.connected &&
+                  !(mt5LocalStatus?.running && mt5LocalStatus.eaOnline) &&
+                  !(mt5CloudStatus?.connected && mt5CloudStatus.eaOnline) &&
+                  !ctraderStatus?.connected && (
+                    <div style={{ fontSize: 11.5, color: modalTheme.textMuted }}>
+                      Active feeds: <strong>{getConnectedDataBrokerLabel()}</strong>. Connect any personal broker below for live market data.
+                    </div>
+                  )}
               </div>
               {cloudConnections.some((c) => c.connected) && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>

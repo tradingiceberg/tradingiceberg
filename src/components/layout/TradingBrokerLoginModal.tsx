@@ -61,9 +61,11 @@ import {
   connectBinanceByoApiKey,
   disconnectBinanceByoApiKey,
   fetchBinanceByoStatus,
+  hasDesktopBinanceBridge,
   testBinanceByoApiKey,
   type BinanceByoStatus,
 } from '../../services/binanceByoClient';
+import { openSafeExternalUrl } from '../../services/legalCompliance';
 import {
   cancelCTraderPendingOrder,
   closeCTraderOpenPosition,
@@ -123,7 +125,10 @@ export const TradingBrokerLoginModal: React.FC = () => {
   const broker = getUnifiedBrokerById(resolvedUnifiedId);
 
   const isDesktopRuntime = Boolean(
-    typeof window !== 'undefined' && window.insiderview?.tradingBroker?.listAccounts,
+    typeof window !== 'undefined' &&
+      window.insiderview &&
+      !window.insiderview.__isWebRuntime &&
+      window.insiderview.tradingBroker?.listAccounts,
   );
   const platform: UnifiedBrokerPlatform = isDesktopRuntime ? 'desktop' : 'web';
 
@@ -167,6 +172,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
   // Binance Personal Read-Only API Key (Strict BYO Data — Zero API Secret)
   const [binanceStatus, setBinanceStatus] = useState<BinanceByoStatus | null>(null);
   const [binanceApiKeyInput, setBinanceApiKeyInput] = useState('');
+  const [showBinanceKey, setShowBinanceKey] = useState(false);
   const [binanceTesting, setBinanceTesting] = useState(false);
   const binanceMutationEpochRef = React.useRef(0);
 
@@ -4088,19 +4094,33 @@ export const TradingBrokerLoginModal: React.FC = () => {
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                       <ShieldCheck
                         size={16}
-                        color={binanceStatus?.connected ? '#10B981' : '#F0B90B'}
+                        color={
+                          binanceStatus?.connected
+                            ? binanceStatus.verified && (!isDesktopRuntime || binanceStatus.desktopConfigured)
+                              ? '#10B981'
+                              : '#F59E0B'
+                            : '#F0B90B'
+                        }
                       />
                       <div style={{ fontSize: 12, lineHeight: 1.4 }}>
                         <div style={{ fontWeight: 800, color: palette.text }}>
                           {binanceStatus?.connected
-                            ? `Connected · Key ${binanceStatus.maskedKey || '****'}`
+                            ? isDesktopRuntime && binanceStatus.cloudConnected && !binanceStatus.desktopConfigured
+                              ? `Cloud Synced · Key ${binanceStatus.maskedKey || '****'} (Add key on PC for local L2 Depth & Footprint)`
+                              : !binanceStatus.verified
+                                ? `Saved (Unverified Edge) · Key ${binanceStatus.maskedKey || '****'}`
+                                : `Connected · Key ${binanceStatus.maskedKey || '****'}`
                             : 'Read-Only Market Data Only (Zero API Secret)'}
                         </div>
                         <div style={{ fontSize: 11, color: palette.subText }}>
                           {binanceStatus?.connected
-                            ? binanceStatus.verified
-                              ? 'Verified live for Spot & USD-M Futures candles, L2 Depth, Footprint & Heatmap.'
-                              : 'Encrypted in vault (regional edge fallback active; Desktop streams directly from your PC IP).'
+                            ? isDesktopRuntime && binanceStatus.cloudConnected && !binanceStatus.desktopConfigured
+                              ? 'Cloud candles are active now. Paste your Read-Only API Key once on this PC to unlock direct local IP streaming, L2 Order Book, Footprint & Heatmap.'
+                              : binanceStatus.verified
+                                ? isDesktopRuntime
+                                  ? 'Verified live for Spot & USD-M Futures candles, L2 Depth, Footprint & Heatmap.'
+                                  : 'Verified live for Spot & USD-M Futures candles & watchlist quotes (L2 Depth/Footprint on Desktop).'
+                                : 'Encrypted in vault (Cloudflare edge region geo-restricted by Binance; Insiderview Desktop streams directly from your PC IP).'
                             : 'Keep Spot Trading, Futures & Withdrawals OFF in Binance API Management.'}
                         </div>
                       </div>
@@ -4152,11 +4172,36 @@ export const TradingBrokerLoginModal: React.FC = () => {
                   </div>
 
                   <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                    <span style={{ fontSize: 11.5, fontWeight: 700, color: palette.text }}>
-                      Binance API Key (Read-Only)
-                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <span style={{ fontSize: 11.5, fontWeight: 700, color: palette.text }}>
+                        Binance API Key (Read-Only)
+                      </span>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                        {binanceApiKeyInput.trim().length > 0 && (
+                          <span style={{ fontSize: 10.5, color: binanceApiKeyInput.trim().length >= 32 ? '#10B981' : palette.subText }}>
+                            {binanceApiKeyInput.trim().length} chars
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          data-testid="binance-toggle-key-visibility"
+                          onClick={() => setShowBinanceKey((v) => !v)}
+                          style={{
+                            background: 'transparent',
+                            border: 'none',
+                            padding: 0,
+                            color: '#3B82F6',
+                            fontSize: 11,
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {showBinanceKey ? 'Hide' : 'Show'}
+                        </button>
+                      </div>
+                    </div>
                     <input
-                      type="password"
+                      type={showBinanceKey ? 'text' : 'password'}
                       data-testid="binance-api-key-input"
                       aria-label="Binance Read-Only API Key"
                       value={binanceApiKeyInput}
@@ -4234,6 +4279,10 @@ export const TradingBrokerLoginModal: React.FC = () => {
                           href={broker.portalUrl}
                           target="_blank"
                           rel="noopener noreferrer"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            void openSafeExternalUrl(broker.portalUrl);
+                          }}
                           style={{
                             display: 'inline-flex',
                             alignItems: 'center',
@@ -4253,6 +4302,8 @@ export const TradingBrokerLoginModal: React.FC = () => {
 
                   {statusMsg && (
                     <div
+                      role="status"
+                      aria-live="polite"
                       data-testid="broker-modal-status-msg"
                       style={{
                         padding: '8px 10px',
@@ -4274,7 +4325,11 @@ export const TradingBrokerLoginModal: React.FC = () => {
                     <button
                       type="button"
                       data-testid="binance-test-btn"
-                      disabled={busy || binanceTesting || (!binanceApiKeyInput.trim() && !binanceStatus?.connected)}
+                      disabled={
+                        busy ||
+                        binanceTesting ||
+                        (!binanceApiKeyInput.trim() && !(hasDesktopBinanceBridge() && binanceStatus?.desktopConfigured))
+                      }
                       onClick={async () => {
                         setBinanceTesting(true);
                         setStatusMsg(null);

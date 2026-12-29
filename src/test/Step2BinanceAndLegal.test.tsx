@@ -3,18 +3,26 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
   connectBinanceByoApiKey as workerConnectBinance,
   disconnectBinanceByoApiKey as workerDisconnectBinance,
+  fetchPersonalBinanceBulkTickers,
   fetchPersonalBinanceCandles,
+  fetchPersonalBinanceCandlesDetailed,
   fetchPersonalBinanceQuote,
   getBinanceByoStatus,
   isValidBinanceApiKeyFormat,
   verifyBinanceReadOnlyApiKey,
 } from '../../cloudflare/worker/src/binanceByo';
 import {
+  permanentlyDeleteUserAccount,
   renderPrivacyPolicyHtml,
   renderRefundPolicyHtml,
   renderTermsAndDisclaimerHtml,
+  renderWebAccountDeletionHtml,
 } from '../../cloudflare/worker/src/accountCompliance';
-import { buildUnifiedBrokerSyncState } from '../../cloudflare/worker/src/brokerCloudSync';
+import {
+  buildUnifiedBrokerSyncState,
+  setUserBrokerPurpose,
+} from '../../cloudflare/worker/src/brokerCloudSync';
+import { disconnectBinanceByoApiKey as clientDisconnectBinance } from '../services/binanceByoClient';
 import type { D1DatabaseLike, WorkerEnv } from '../../cloudflare/worker/src/types';
 import {
   getConnectedBrokersSummary,
@@ -449,8 +457,130 @@ describe('Step 2 — Binance Personal Read-Only API Key & Commercial Legal Compl
     fireEvent.click(screen.getByTestId('legal-reader-done-btn'));
     expect(onClose).toHaveBeenCalledTimes(1);
 
-    // Direct helper check
+    // Direct helper check & strict multi-user isolation (User A acceptance NEVER leaks to User B!)
     acceptCurrentLegal('u_legal_2');
     expect(hasAcceptedCurrentLegal('u_legal_2')).toBe(true);
+    expect(hasAcceptedCurrentLegal('u_legal_3_different_user')).toBe(false);
+    expect(shouldShowFirstLaunchLegalGate('u_legal_3_different_user')).toBe(true);
+  });
+
+  it('deep-audit hardening: honest Web/Mobile disconnect failure, 451/429 discriminated errors, bulk tickers, read-only guard & GDPR deletion', async () => {
+    // 1) Web/Mobile disconnect returns ok: false when Cloud Vault wipe fails (no false-positive wipe)
+    const failingDisconnectFetch = vi.fn(async () => new Response(JSON.stringify({ ok: false }), { status: 500 }));
+    const failedClientDisc = await clientDisconnectBinance({
+      workerUrl: 'https://edge.test',
+      authToken: 'valid_jwt',
+      fetchFn: failingDisconnectFetch as unknown as typeof fetch,
+    });
+    expect(failedClientDisc.ok).toBe(false);
+    expect(failedClientDisc.cloudCleared).toBe(false);
+
+    // 2) Worker Binance discriminated 451 GEO_RESTRICTED & 429 RATE_LIMITED + bulk tickers + read-only purpose guard
+    const db = createInMemoryBrokerDb();
+    const env: WorkerEnv = {
+      DB: db,
+      JWT_SECRET: 'step2-audit-jwt-secret-2026',
+      VAULT_MASTER_KEY: 'step2-audit-vmk-secret-2026',
+    };
+    const okConnectFetch = vi.fn(async () =>
+      new Response(JSON.stringify([{ id: 1, price: '95000', qty: '0.1' }]), { status: 200 }),
+    );
+    await workerConnectBinance(env, 'audit_u1', VALID_TEST_BINANCE_KEY, okConnectFetch);
+
+    // Rejects setting read-only Binance to 'trading'
+    const badPurpose = await setUserBrokerPurpose(env, 'audit_u1', 'binance', 'trading');
+    expect(badPurpose.status).toBe(400);
+    expect(badPurpose.body.ok).toBe(false);
+
+    // HTTP 451 surfaces GEO_RESTRICTED (never NOT_CONNECTED)
+    const geoFetch = vi.fn(async () => new Response('Unavailable For Legal Reasons', { status: 451 }));
+    const geoRes = await fetchPersonalBinanceCandlesDetailed(
+      env,
+      'audit_u1',
+      { provider: 'BINANCE_SPOT', symbol: 'BTCUSDT', timeframe: '1h', limit: 10 },
+      geoFetch,
+    );
+    expect(geoRes.ok).toBe(false);
+    if (!geoRes.ok) expect(geoRes.reason).toBe('GEO_RESTRICTED');
+
+    // HTTP 429 short-circuits immediately with Retry-After (1 attempt, not 5)
+    const rlFetch = vi.fn(async () => new Response('{}', { status: 429, headers: { 'Retry-After': '45' } }));
+    const rlRes = await fetchPersonalBinanceCandlesDetailed(
+      env,
+      'audit_u1',
+      { provider: 'BINANCE_SPOT', symbol: 'BTCUSDT', timeframe: '1h', limit: 10 },
+      rlFetch,
+    );
+    expect(rlFetch).toHaveBeenCalledTimes(1);
+    expect(rlRes.ok).toBe(false);
+    if (!rlRes.ok) {
+      expect(rlRes.reason).toBe('RATE_LIMITED');
+      expect(rlRes.retryAfterSec).toBe(45);
+    }
+
+    // Bulk tickers fetch returns >4 symbols in 1 authenticated request
+    const bulkFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify([
+          { symbol: 'BTCUSDT', lastPrice: '95000', bidPrice: '94999', askPrice: '95001', priceChangePercent: '2.1' },
+          { symbol: 'ETHUSDT', lastPrice: '3400', bidPrice: '3399', askPrice: '3401', priceChangePercent: '1.4' },
+          { symbol: 'SOLUSDT', lastPrice: '190', bidPrice: '189.9', askPrice: '190.1', priceChangePercent: '4.5' },
+          { symbol: 'BNBUSDT', lastPrice: '690', bidPrice: '689.5', askPrice: '690.5', priceChangePercent: '0.8' },
+          { symbol: 'XRPUSDT', lastPrice: '2.25', bidPrice: '2.249', askPrice: '2.251', priceChangePercent: '3.2' },
+        ]),
+        { status: 200 },
+      ),
+    );
+    const bulk = await fetchPersonalBinanceBulkTickers(
+      env,
+      'audit_u1',
+      ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'],
+      bulkFetch,
+    );
+    expect(bulk.ok).toBe(true);
+    if (bulk.ok) {
+      expect(Object.keys(bulk.tickers)).toHaveLength(5);
+      expect(bulk.tickers.XRPUSDT.price).toBe(2.25);
+    }
+
+    // 3) Account deletion HTML uses relative fetch (no JS-string origin XSS) & deletes mt5_bridge_* tables
+    const delHtml = renderWebAccountDeletionHtml("https://evil.test/'alert(1)//");
+    expect(delHtml).toContain("fetch('/api/auth/account/delete-by-credentials'");
+    expect(delHtml).not.toContain('alert(1)');
+
+    const executedSql: string[] = [];
+    const trackingDb: D1DatabaseLike = {
+      prepare(query: string) {
+        const stmt = {
+          bind() {
+            return stmt;
+          },
+          async run() {
+            executedSql.push(query.replace(/\s+/g, ' ').trim());
+            return { success: true };
+          },
+          async first() {
+            return null;
+          },
+          async all() {
+            return { results: [], success: true };
+          },
+        };
+        return stmt;
+      },
+      async batch() {
+        return [];
+      },
+    };
+    const delRes = await permanentlyDeleteUserAccount(
+      { DB: trackingDb, JWT_SECRET: 'test-jwt' },
+      'u_del_audit',
+      'del@example.com',
+    );
+    expect(delRes.ok).toBe(true);
+    expect(executedSql.some((q) => q.includes('DELETE FROM mt5_bridge_commands'))).toBe(true);
+    expect(executedSql.some((q) => q.includes('DELETE FROM mt5_bridge_state'))).toBe(true);
+    expect(executedSql.some((q) => q.includes('UPDATE billing_orders SET user_id = NULL'))).toBe(true);
+    expect(executedSql.some((q) => q.includes('DELETE FROM oauth_pending_sessions WHERE user_id'))).toBe(false);
   });
 });

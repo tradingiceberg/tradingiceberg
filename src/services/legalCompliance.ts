@@ -216,18 +216,48 @@ function storageKeyFor(userId?: string | null): string {
 export function getLegalAcceptanceRecord(userId?: string | null): LegalAcceptanceRecord | null {
   if (typeof window === 'undefined') return null;
   try {
-    const keys = userId ? [storageKeyFor(userId), LEGAL_ACCEPTANCE_STORAGE_KEY] : [LEGAL_ACCEPTANCE_STORAGE_KEY];
-    for (const k of keys) {
-      const raw = window.localStorage.getItem(k);
-      if (!raw) continue;
-      const parsed = JSON.parse(raw) as Partial<LegalAcceptanceRecord> | null;
-      if (parsed && typeof parsed.version === 'string' && typeof parsed.acceptedAtIso === 'string') {
-        return {
-          version: parsed.version,
-          acceptedAtIso: parsed.acceptedAtIso,
-          userId: parsed.userId ?? null,
-        };
+    const cleanUserId = (userId || '').trim();
+    if (cleanUserId) {
+      const scopedRaw = window.localStorage.getItem(storageKeyFor(cleanUserId));
+      if (scopedRaw) {
+        const parsed = JSON.parse(scopedRaw) as Partial<LegalAcceptanceRecord> | null;
+        if (parsed && typeof parsed.version === 'string' && typeof parsed.acceptedAtIso === 'string') {
+          return {
+            version: parsed.version,
+            acceptedAtIso: parsed.acceptedAtIso,
+            userId: parsed.userId ?? cleanUserId,
+          };
+        }
       }
+      // Only fall back to legacy unscoped storage if it belongs to this same user or had no userId attached
+      const legacyRaw = window.localStorage.getItem(LEGAL_ACCEPTANCE_STORAGE_KEY);
+      if (legacyRaw) {
+        const parsed = JSON.parse(legacyRaw) as Partial<LegalAcceptanceRecord> | null;
+        if (
+          parsed &&
+          typeof parsed.version === 'string' &&
+          typeof parsed.acceptedAtIso === 'string' &&
+          (parsed.userId == null || parsed.userId === cleanUserId)
+        ) {
+          return {
+            version: parsed.version,
+            acceptedAtIso: parsed.acceptedAtIso,
+            userId: parsed.userId ?? null,
+          };
+        }
+      }
+      return null;
+    }
+
+    const raw = window.localStorage.getItem(LEGAL_ACCEPTANCE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LegalAcceptanceRecord> | null;
+    if (parsed && typeof parsed.version === 'string' && typeof parsed.acceptedAtIso === 'string') {
+      return {
+        version: parsed.version,
+        acceptedAtIso: parsed.acceptedAtIso,
+        userId: parsed.userId ?? null,
+      };
     }
     return null;
   } catch {
@@ -241,17 +271,20 @@ export function hasAcceptedCurrentLegal(userId?: string | null): boolean {
 }
 
 export function acceptCurrentLegal(userId?: string | null): LegalAcceptanceRecord {
+  const cleanUserId = (userId || '').trim() || null;
   const record: LegalAcceptanceRecord = {
     version: CURRENT_LEGAL_VERSION,
     acceptedAtIso: new Date().toISOString(),
-    userId: userId ? userId.trim() : null,
+    userId: cleanUserId,
   };
   if (typeof window !== 'undefined') {
     try {
       const serialized = JSON.stringify(record);
-      window.localStorage.setItem(LEGAL_ACCEPTANCE_STORAGE_KEY, serialized);
-      if (record.userId) {
-        window.localStorage.setItem(storageKeyFor(record.userId), serialized);
+      if (cleanUserId) {
+        // Strictly scope per user so User A's acceptance never leaks to User B on the same device
+        window.localStorage.setItem(storageKeyFor(cleanUserId), serialized);
+      } else {
+        window.localStorage.setItem(LEGAL_ACCEPTANCE_STORAGE_KEY, serialized);
       }
     } catch {
       // Ignore storage quota exceptions
@@ -263,13 +296,56 @@ export function acceptCurrentLegal(userId?: string | null): LegalAcceptanceRecor
 export function clearLegalAcceptance(userId?: string | null): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.removeItem(LEGAL_ACCEPTANCE_STORAGE_KEY);
-    if (userId) {
-      window.localStorage.removeItem(storageKeyFor(userId));
+    const cleanUserId = (userId || '').trim();
+    if (cleanUserId) {
+      window.localStorage.removeItem(storageKeyFor(cleanUserId));
+    } else {
+      window.localStorage.removeItem(LEGAL_ACCEPTANCE_STORAGE_KEY);
     }
   } catch {
     // Ignore storage errors
   }
+}
+
+/**
+ * Opens an external HTTPS legal/portal URL safely across ALL 3 runtimes:
+ *  1. Android Capacitor Native -> InsiderviewNative.openExternalBrowser (avoids trapping WebView)
+ *  2. Desktop Electron -> window.open (handled by setWindowOpenHandler -> shell.openExternal)
+ *  3. Web Browser -> window.open(..., '_blank', 'noopener,noreferrer')
+ */
+export async function openSafeExternalUrl(rawUrl: string): Promise<boolean> {
+  const trimmed = String(rawUrl || '').trim();
+  if (!/^https:\/\//i.test(trimmed)) return false;
+
+  if (typeof window !== 'undefined') {
+    const cap = (
+      window as unknown as {
+        Capacitor?: {
+          isNativePlatform?: () => boolean;
+          Plugins?: {
+            InsiderviewNative?: {
+              openExternalBrowser?: (opts: { url: string }) => Promise<{ ok?: boolean }>;
+            };
+          };
+        };
+      }
+    ).Capacitor;
+    if (cap?.isNativePlatform?.() && cap.Plugins?.InsiderviewNative?.openExternalBrowser) {
+      try {
+        const res = await cap.Plugins.InsiderviewNative.openExternalBrowser({ url: trimmed });
+        if (res?.ok !== false) return true;
+      } catch {
+        // Fall through to browser open
+      }
+    }
+    try {
+      window.open(trimmed, '_blank', 'noopener,noreferrer');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 export function shouldShowFirstLaunchLegalGate(userId?: string | null): boolean {

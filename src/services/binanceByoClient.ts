@@ -8,11 +8,14 @@
  *    Cloud Vault (`POST /api/binance/connect`) so Web & Android Mobile sync seamlessly.
  *  - On Web & Android Mobile: verifies and encrypts the key in the user's per-user AES-256-GCM
  *    Cloud Vault via Cloudflare Worker `/api/binance/*` endpoints.
+ *  - Includes 401 refresh-and-retry, honest disconnect failure reporting, monotonic mutation epoch
+ *    guards, and a Desktop Cloud-fallback candle loader when Binance was connected on Mobile/Web.
  */
 
 import { DEFAULT_CLOUD_SYNC_URL, sharedCloudSyncClient } from './cloudSyncClient';
 import { setDesktopBrokerAuthSnapshot } from './byoFeedPolicy';
 import { sharedCloudBrokerSyncManager } from './trading/cloudBrokerSyncManager';
+import type { CanonicalCandle } from '../types/market';
 
 export interface BinanceByoStatus {
   connected: boolean;
@@ -35,7 +38,7 @@ function cleanBaseUrl(url?: string | null): string {
   return String(url || DEFAULT_CLOUD_SYNC_URL).trim().replace(/\/+$/, '');
 }
 
-function hasDesktopBinanceBridge(): boolean {
+export function hasDesktopBinanceBridge(): boolean {
   return Boolean(
     typeof window !== 'undefined' &&
       window.insiderview &&
@@ -44,20 +47,53 @@ function hasDesktopBinanceBridge(): boolean {
   );
 }
 
-async function resolveCloudAuth(opts?: {
-  workerUrl?: string;
-  authToken?: string | null;
-}): Promise<{ baseUrl: string; token: string }> {
+async function resolveCloudAuth(
+  opts?: { workerUrl?: string; authToken?: string | null },
+  forceRefresh = false,
+): Promise<{ baseUrl: string; token: string }> {
   const cs = sharedCloudSyncClient.getState();
   const baseUrl = cleanBaseUrl(opts?.workerUrl || cs.serverUrl || DEFAULT_CLOUD_SYNC_URL);
   if (opts?.authToken !== undefined) {
     return { baseUrl, token: (opts.authToken || '').trim() };
+  }
+  if (forceRefresh && cs.refreshToken) {
+    const refreshed = await sharedCloudSyncClient.refreshSession().catch(() => null);
+    return { baseUrl, token: (refreshed || '').trim() };
   }
   if (cs.refreshToken) {
     const fresh = await sharedCloudSyncClient.ensureFreshAccessToken().catch(() => null);
     if (fresh) return { baseUrl, token: fresh.trim() };
   }
   return { baseUrl, token: (cs.token || '').trim() };
+}
+
+async function fetchCloudWith401Retry(
+  path: string,
+  init: RequestInit,
+  opts?: { workerUrl?: string; authToken?: string | null; fetchFn?: typeof fetch },
+): Promise<{ resp: Response; baseUrl: string; token: string } | null> {
+  const { baseUrl, token } = await resolveCloudAuth(opts, false);
+  if (!baseUrl || !token) return null;
+
+  const doFetch = opts?.fetchFn ?? fetch;
+  const run = (bearer: string) =>
+    doFetch(`${baseUrl}${path}`, {
+      ...init,
+      headers: {
+        ...(init.headers as Record<string, string> | undefined),
+        Authorization: `Bearer ${bearer}`,
+      },
+    });
+
+  let resp = await run(token);
+  if (resp.status === 401 && opts?.authToken === undefined && sharedCloudSyncClient.getState().refreshToken) {
+    const refreshed = await resolveCloudAuth(opts, true);
+    if (refreshed.token && refreshed.token !== token) {
+      resp = await run(refreshed.token);
+      return { resp, baseUrl, token: refreshed.token };
+    }
+  }
+  return { resp, baseUrl, token };
 }
 
 export async function fetchBinanceByoStatus(opts?: {
@@ -82,28 +118,22 @@ export async function fetchBinanceByoStatus(opts?: {
   }
 
   let cloudCfg: Partial<BinanceByoStatus> | null = null;
-  const { baseUrl, token } = await resolveCloudAuth(opts);
-  if (baseUrl && token) {
-    try {
-      const doFetch = opts?.fetchFn ?? fetch;
-      const resp = await doFetch(`${baseUrl}/api/binance/status`, {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: 'application/json',
-        },
-      });
-      if (resp.ok) {
-        const json = (await resp.json().catch(() => null)) as
-          | (Partial<BinanceByoStatus> & { ok?: boolean })
-          | null;
-        if (json && json.ok) {
-          cloudCfg = json;
-        }
+  try {
+    const res = await fetchCloudWith401Retry(
+      '/api/binance/status',
+      { method: 'GET', headers: { Accept: 'application/json' } },
+      opts,
+    );
+    if (res && res.resp.ok) {
+      const json = (await res.resp.json().catch(() => null)) as
+        | (Partial<BinanceByoStatus> & { ok?: boolean })
+        | null;
+      if (json && json.ok) {
+        cloudCfg = json;
       }
-    } catch {
-      // Cloud status optional when offline on Desktop
     }
+  } catch {
+    // Cloud status optional when offline on Desktop
   }
 
   const desktopConfigured = Boolean(desktopCfg?.configured);
@@ -214,72 +244,77 @@ export async function connectBinanceByoApiKey(
   }
 
   // Sync to Cloud Vault (primary on Web/Mobile; best-effort cross-platform sync on Desktop)
-  const { baseUrl, token } = await resolveCloudAuth(opts);
   let cloudSynced = false;
   let cloudStatus: BinanceByoStatus | undefined;
 
-  if (baseUrl && token) {
-    try {
-      const doFetch = opts?.fetchFn ?? fetch;
-      const resp = await doFetch(`${baseUrl}/api/binance/connect`, {
+  try {
+    const cloudCall = await fetchCloudWith401Retry(
+      '/api/binance/connect',
+      {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ apiKey }),
-      });
-      const json = (await resp.json().catch(() => ({}))) as {
+      },
+      opts,
+    );
+
+    if (cloudCall) {
+      const json = (await cloudCall.resp.json().catch(() => ({}))) as {
         ok?: boolean;
         message?: string;
         error?: string;
         status?: BinanceByoStatus;
       };
-      if (resp.ok && json.ok) {
+      if (cloudCall.resp.ok && json.ok) {
         cloudSynced = true;
         cloudStatus = json.status;
-        await sharedCloudBrokerSyncManager.refresh({
-          force: true,
-          workerUrl: baseUrl,
-          authToken: token,
-          fetchFn: opts?.fetchFn,
-        });
+        const patchedStatus: BinanceByoStatus = {
+          connected: true,
+          verified: Boolean(json.status?.verified),
+          maskedKey: json.status?.maskedKey || null,
+          geoRestrictedEdge: Boolean(json.status?.geoRestrictedEdge),
+          connectedAtMs: json.status?.connectedAtMs ?? Date.now(),
+          updatedAtMs: json.status?.updatedAtMs ?? Date.now(),
+          desktopConfigured: desktopConnected,
+          cloudConnected: true,
+        };
+        // Optimistically patch CloudBrokerSyncManager so BYO policy updates immediately even if follow-up refresh hiccups
+        sharedCloudBrokerSyncManager.patchBinanceStatus(patchedStatus);
+        void sharedCloudBrokerSyncManager
+          .refresh({
+            force: true,
+            workerUrl: cloudCall.baseUrl,
+            authToken: cloudCall.token,
+            fetchFn: opts?.fetchFn,
+          })
+          .catch(() => {});
         if (!desktopConnected) {
           return {
             ok: true,
             cloudSynced: true,
             message: json.message || 'Binance Read-Only API key verified and synced to Cloud Vault.',
-            status: {
-              connected: true,
-              verified: Boolean(json.status?.verified),
-              maskedKey: json.status?.maskedKey || null,
-              geoRestrictedEdge: Boolean(json.status?.geoRestrictedEdge),
-              connectedAtMs: json.status?.connectedAtMs ?? Date.now(),
-              updatedAtMs: json.status?.updatedAtMs ?? Date.now(),
-              desktopConfigured: false,
-              cloudConnected: true,
-            },
+            status: patchedStatus,
           };
         }
       } else if (!desktopConnected) {
         return {
           ok: false,
-          message: json.error || `Binance verification failed (HTTP ${resp.status}).`,
+          message: json.error || `Binance verification failed (HTTP ${cloudCall.resp.status}).`,
         };
       }
-    } catch (err) {
-      if (!desktopConnected) {
-        return {
-          ok: false,
-          message: err instanceof Error ? err.message : 'Network error connecting Binance API key.',
-        };
-      }
+    } else if (!desktopConnected) {
+      return {
+        ok: false,
+        message: 'Sign in to Cloud Sync first to store your encrypted Binance Read-Only API key.',
+      };
     }
-  } else if (!desktopConnected) {
-    return {
-      ok: false,
-      message: 'Sign in to Cloud Sync first to store your encrypted Binance Read-Only API key.',
-    };
+  } catch (err) {
+    if (!desktopConnected) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : 'Network error connecting Binance API key.',
+      };
+    }
   }
 
   return {
@@ -304,9 +339,10 @@ export async function disconnectBinanceByoApiKey(opts?: {
   workerUrl?: string;
   authToken?: string | null;
   fetchFn?: typeof fetch;
-}): Promise<{ ok: boolean; message: string }> {
+}): Promise<{ ok: boolean; message: string; desktopCleared?: boolean; cloudCleared?: boolean }> {
+  const isDesktop = hasDesktopBinanceBridge();
   let desktopCleared = false;
-  if (hasDesktopBinanceBridge() && window.insiderview?.binance?.disconnect) {
+  if (isDesktop && window.insiderview?.binance?.disconnect) {
     try {
       binanceMutationEpoch += 1;
       await window.insiderview.binance.disconnect();
@@ -314,41 +350,172 @@ export async function disconnectBinanceByoApiKey(opts?: {
     } catch (err) {
       return {
         ok: false,
+        desktopCleared: false,
+        cloudCleared: false,
         message: err instanceof Error ? err.message : 'Failed to clear Desktop Binance vault.',
       };
     }
     setDesktopBrokerAuthSnapshot({ binance: false });
   }
 
-  const { baseUrl, token } = await resolveCloudAuth(opts);
+  const { baseUrl, token } = await resolveCloudAuth(opts, false);
+  const hasCloudSession = Boolean(baseUrl && token);
   let cloudCleared = false;
-  if (baseUrl && token) {
+  let cloudError = '';
+
+  if (hasCloudSession) {
     try {
-      const doFetch = opts?.fetchFn ?? fetch;
-      const resp = await doFetch(`${baseUrl}/api/binance/disconnect`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
+      const cloudCall = await fetchCloudWith401Retry(
+        '/api/binance/disconnect',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
         },
-        body: '{}',
-      });
-      if (resp.ok) {
+        opts,
+      );
+      if (cloudCall && cloudCall.resp.ok) {
         cloudCleared = true;
-        await sharedCloudBrokerSyncManager.refresh({
-          force: true,
-          workerUrl: baseUrl,
-          authToken: token,
-          fetchFn: opts?.fetchFn,
+        sharedCloudBrokerSyncManager.patchBinanceStatus({
+          connected: false,
+          verified: false,
+          maskedKey: null,
+          connectedAtMs: null,
+          updatedAtMs: null,
         });
+        void sharedCloudBrokerSyncManager
+          .refresh({
+            force: true,
+            workerUrl: cloudCall.baseUrl,
+            authToken: cloudCall.token,
+            fetchFn: opts?.fetchFn,
+          })
+          .catch(() => {});
+      } else {
+        cloudError = `Cloud disconnect failed (HTTP ${cloudCall?.resp.status ?? 'network'})`;
       }
-    } catch {
-      // Non-fatal if Desktop already wiped locally
+    } catch (err) {
+      cloudError = err instanceof Error ? err.message : 'Network error wiping Cloud Vault';
     }
   }
 
+  if (!isDesktop) {
+    if (!hasCloudSession) {
+      return {
+        ok: false,
+        cloudCleared: false,
+        message: 'Sign in to Cloud Sync to disconnect and wipe your Binance API key.',
+      };
+    }
+    if (!cloudCleared) {
+      return {
+        ok: false,
+        cloudCleared: false,
+        message: `${cloudError || 'Could not wipe Binance key from Cloud Vault'}. Check your connection and retry.`,
+      };
+    }
+    return {
+      ok: true,
+      cloudCleared: true,
+      message: 'Binance Read-Only API key wiped from your Cloud Vault.',
+    };
+  }
+
+  // Desktop Electron: report partial failure honestly if Cloud wipe failed while signed in
+  if (hasCloudSession && !cloudCleared) {
+    return {
+      ok: false,
+      desktopCleared,
+      cloudCleared: false,
+      message: `Cleared local Desktop vault, but failed to wipe Cloud Vault (${cloudError || 'network error'}). Retry once online.`,
+    };
+  }
+
   return {
-    ok: desktopCleared || cloudCleared || !hasDesktopBinanceBridge(),
-    message: 'Binance Read-Only API key wiped from vault.',
+    ok: desktopCleared,
+    desktopCleared,
+    cloudCleared,
+    message: cloudCleared
+      ? 'Binance Read-Only API key wiped from Desktop DPAPI vault and Cloud Vault.'
+      : 'Binance Read-Only API key wiped from Desktop DPAPI vault.',
   };
+}
+
+/**
+ * Desktop Cloud Binance Fallback:
+ * When a user connected their Binance Read-Only API Key on Mobile/Web (Cloud Vault)
+ * and opens Insiderview Desktop without having pasted the key locally on this PC yet,
+ * seamlessly loads historical/live candles from the authenticated Worker `/api/market/candles`.
+ */
+export async function tryFetchCloudBinanceCandlesForChart(params: {
+  instrumentId: string;
+  symbol: string;
+  timeframe: string;
+  limit?: number;
+  endTimeMs?: number;
+}): Promise<{ candles: CanonicalCandle[]; source: string } | null> {
+  const snap = sharedCloudBrokerSyncManager.getSnapshot();
+  if (!snap?.binance?.connected) return null;
+
+  const upperId = params.instrumentId.trim().toUpperCase();
+  const isFutures =
+    upperId.startsWith('BINANCE_FUTURES:') ||
+    upperId.startsWith('BINANCE:FUTURES:') ||
+    /(\.P|-PERP|_PERP)$/i.test(params.symbol.trim());
+  const provider = isFutures ? 'BINANCE_FUTURES' : 'BINANCE_SPOT';
+  const cleanSym = params.symbol.trim().toUpperCase().replace(/^.*:/, '').replace(/(\.P|-PERP|_PERP)$/i, '');
+  if (!cleanSym) return null;
+
+  const qs = new URLSearchParams({
+    provider,
+    symbol: cleanSym,
+    timeframe: params.timeframe,
+    limit: String(Math.max(10, Math.min(1000, params.limit ?? 350))),
+  });
+  if (params.endTimeMs && Number.isFinite(params.endTimeMs) && params.endTimeMs > 0) {
+    qs.set('endTimeMs', String(Math.floor(params.endTimeMs)));
+  }
+
+  try {
+    const cloudCall = await fetchCloudWith401Retry(`/api/market/candles?${qs.toString()}`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    });
+    if (!cloudCall || !cloudCall.resp.ok) return null;
+    const json = (await cloudCall.resp.json().catch(() => null)) as {
+      ok?: boolean;
+      source?: string;
+      candles?: Array<{
+        openTimeMs: number;
+        open: number;
+        high: number;
+        low: number;
+        close: number;
+        volume: number;
+        isComplete?: boolean;
+      }>;
+    } | null;
+    if (!json?.ok || !Array.isArray(json.candles) || json.candles.length === 0) return null;
+
+    const nowIso = new Date().toISOString();
+    const candles: CanonicalCandle[] = json.candles.map((c) => ({
+      instrumentId: params.instrumentId,
+      symbol: cleanSym,
+      provider,
+      productType: isFutures ? 'FUTURES' : 'SPOT',
+      timeframe: params.timeframe,
+      openTimeMs: c.openTimeMs,
+      open: c.open,
+      high: c.high,
+      low: c.low,
+      close: c.close,
+      volume: c.volume,
+      isComplete: c.isComplete !== false,
+      source: json.source || 'binance_byo_cloud',
+      ingestedAt: nowIso,
+    }));
+    return { candles, source: json.source || 'binance_byo_cloud' };
+  } catch {
+    return null;
+  }
 }

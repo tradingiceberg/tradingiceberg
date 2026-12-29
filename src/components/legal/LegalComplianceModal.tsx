@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -17,6 +17,7 @@ import {
   acceptCurrentLegal,
   getHostedLegalUrls,
   getLegalAcceptanceRecord,
+  openSafeExternalUrl,
   type LegalDocTab,
 } from '../../services/legalCompliance';
 import { DEFAULT_CLOUD_SYNC_URL, sharedCloudSyncClient } from '../../services/cloudSyncClient';
@@ -38,6 +39,21 @@ const TAB_ICONS: Record<LegalDocTab, React.ComponentType<{ size?: number }>> = {
   refund: Receipt,
 };
 
+function getFocusableElements(container: HTMLElement | null): HTMLElement[] {
+  if (!container) return [];
+  const selector = [
+    'button:not([disabled])',
+    'a[href]',
+    'input:not([disabled])',
+    'select:not([disabled])',
+    'textarea:not([disabled])',
+    '[tabindex]:not([tabindex="-1"])',
+  ].join(', ');
+  return Array.from(container.querySelectorAll<HTMLElement>(selector)).filter(
+    (el) => !el.hasAttribute('aria-hidden') && el.offsetParent !== null,
+  );
+}
+
 export const LegalComplianceModal: React.FC<LegalComplianceModalProps> = ({
   open,
   mode,
@@ -49,6 +65,8 @@ export const LegalComplianceModal: React.FC<LegalComplianceModalProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<LegalDocTab>(initialTab);
   const [acknowledged, setAcknowledged] = useState(false);
+  const dialogCardRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -56,16 +74,62 @@ export const LegalComplianceModal: React.FC<LegalComplianceModalProps> = ({
     setAcknowledged(false);
   }, [open, initialTab]);
 
+  // Capture-phase keyboard handler: focus trap (Tab/Shift+Tab) + single-layer Escape close in reader mode
   useEffect(() => {
-    if (!open || mode === 'gate') return;
+    if (!open) return;
+    previousFocusRef.current =
+      typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+
+    const focusTimer = window.setTimeout(() => {
+      const card = dialogCardRef.current;
+      const focusables = getFocusableElements(card);
+      if (focusables.length > 0) {
+        focusables[0].focus();
+      } else {
+        card?.focus();
+      }
+    }, 10);
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose?.();
+        e.stopImmediatePropagation();
+        if (mode === 'reader') {
+          onClose?.();
+        }
+        return;
+      }
+      if (e.key === 'Tab') {
+        const focusables = getFocusableElements(dialogCardRef.current);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const activeEl = document.activeElement as HTMLElement | null;
+        if (e.shiftKey) {
+          if (!activeEl || activeEl === first || !dialogCardRef.current?.contains(activeEl)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (!activeEl || activeEl === last || !dialogCardRef.current?.contains(activeEl)) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.removeEventListener('keydown', onKeyDown, true);
+      try {
+        previousFocusRef.current?.focus();
+      } catch {
+        // Ignore if previous element was unmounted
+      }
+    };
   }, [open, mode, onClose]);
 
   if (!open) return null;
@@ -97,6 +161,16 @@ export const LegalComplianceModal: React.FC<LegalComplianceModalProps> = ({
     onAccept?.();
   };
 
+  const handleTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      setActiveTab(LEGAL_TAB_ORDER[(idx + 1) % LEGAL_TAB_ORDER.length]);
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      setActiveTab(LEGAL_TAB_ORDER[(idx - 1 + LEGAL_TAB_ORDER.length) % LEGAL_TAB_ORDER.length]);
+    }
+  };
+
   const modalNode = (
     <div
       data-testid={mode === 'gate' ? 'legal-first-launch-gate' : 'legal-compliance-modal'}
@@ -112,19 +186,24 @@ export const LegalComplianceModal: React.FC<LegalComplianceModalProps> = ({
         position: 'fixed',
         inset: 0,
         zIndex: 10090,
-        backgroundColor: 'rgba(2, 6, 23, 0.72)',
+        backgroundColor: 'rgba(2, 6, 23, 0.74)',
         backdropFilter: 'blur(6px)',
         WebkitBackdropFilter: 'blur(6px)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: 16,
+        paddingTop: 'max(16px, env(safe-area-inset-top, 16px))',
+        paddingBottom: 'max(16px, env(safe-area-inset-bottom, 16px))',
+        paddingLeft: 16,
+        paddingRight: 16,
       }}
     >
       <div
+        ref={dialogCardRef}
+        tabIndex={-1}
         style={{
           width: 'min(720px, 96vw)',
-          maxHeight: 'min(86vh, 720px)',
+          maxHeight: 'min(86dvh, 720px)',
           backgroundColor: bg,
           color: text,
           border: `1px solid ${border}`,
@@ -135,6 +214,7 @@ export const LegalComplianceModal: React.FC<LegalComplianceModalProps> = ({
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden',
+          outline: 'none',
           fontFamily: 'var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif)',
         }}
       >
@@ -203,7 +283,7 @@ export const LegalComplianceModal: React.FC<LegalComplianceModalProps> = ({
           )}
         </div>
 
-        {/* Tab Bar */}
+        {/* Tab Bar (WAI-ARIA Tabs with Left/Right arrow support) */}
         <div
           role="tablist"
           aria-label="Legal policy documents"
@@ -217,18 +297,21 @@ export const LegalComplianceModal: React.FC<LegalComplianceModalProps> = ({
             overflowX: 'auto',
           }}
         >
-          {LEGAL_TAB_ORDER.map((tabId) => {
+          {LEGAL_TAB_ORDER.map((tabId, idx) => {
             const spec = LEGAL_DOCUMENTS[tabId];
             const Icon = TAB_ICONS[tabId];
             const active = activeTab === tabId;
             return (
               <button
                 key={tabId}
+                id={`legal-tab-btn-${tabId}`}
                 type="button"
                 role="tab"
                 aria-selected={active}
+                aria-controls={`legal-tabpanel-${tabId}`}
                 data-testid={`legal-tab-${tabId}`}
                 onClick={() => setActiveTab(tabId)}
+                onKeyDown={(e) => handleTabKeyDown(e, idx)}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -253,6 +336,9 @@ export const LegalComplianceModal: React.FC<LegalComplianceModalProps> = ({
 
         {/* Scrollable Document Content */}
         <div
+          id={`legal-tabpanel-${activeTab}`}
+          role="tabpanel"
+          aria-labelledby={`legal-tab-btn-${activeTab}`}
           data-testid={`legal-panel-${activeTab}`}
           style={{
             flex: '1 1 auto',
@@ -270,6 +356,10 @@ export const LegalComplianceModal: React.FC<LegalComplianceModalProps> = ({
               target="_blank"
               rel="noopener noreferrer"
               data-testid="legal-hosted-link"
+              onClick={(e) => {
+                e.preventDefault();
+                void openSafeExternalUrl(hostedHref);
+              }}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',

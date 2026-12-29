@@ -161,10 +161,12 @@ import {
   placeDeltaOrder,
 } from './deltaExchangeTrading';
 import {
+  TOP_BINANCE_WATCHLIST_SYMBOLS,
   connectBinanceByoApiKey,
   disconnectBinanceByoApiKey,
-  fetchPersonalBinanceCandles,
-  fetchPersonalBinanceQuote,
+  fetchPersonalBinanceBulkTickers,
+  fetchPersonalBinanceCandlesDetailed,
+  fetchPersonalBinanceQuoteDetailed,
   getBinanceByoStatus,
 } from './binanceByo';
 import {
@@ -1185,6 +1187,20 @@ export async function handleWorkerRequest(
         { 'Cache-Control': 'private, no-store, max-age=0' },
       );
     }
+    const candleRl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `market:candles:${claims.sub}`,
+      maxAttempts: 120,
+      windowMs: 60 * 1000,
+      blockMs: 30 * 1000,
+    });
+    if (!candleRl.allowed) {
+      return jsonResponse(
+        { ok: false, code: 'RATE_LIMITED', error: 'Candle rate limit exceeded. Please pause briefly.', candles: [], count: 0 },
+        429,
+        cors,
+        { 'Cache-Control': 'private, no-store, max-age=0', 'Retry-After': String(candleRl.retryAfterSec) },
+      );
+    }
 
     const provider = url.searchParams.get('provider') || '';
     const symbol = (url.searchParams.get('symbol') || '').trim();
@@ -1316,13 +1332,13 @@ export async function handleWorkerRequest(
         upperProv === 'BINANCE_SPOT' ||
         upperProv === 'BINANCE_FUTURES'
       ) {
-        const personalBinance = await fetchPersonalBinanceCandles(
+        const personalBinance = await fetchPersonalBinanceCandlesDetailed(
           env,
           claims.sub,
           { provider: upperProv, symbol, timeframe, limit, endTimeMs },
           fetchFn,
         );
-        if (personalBinance && personalBinance.candles.length > 0) {
+        if (personalBinance.ok && personalBinance.candles.length > 0) {
           return jsonResponse(
             {
               ok: true,
@@ -1341,6 +1357,35 @@ export async function handleWorkerRequest(
             {
               'Cache-Control': 'private, no-store, max-age=0',
               'X-OHLC-Cache': 'PERSONAL_BINANCE_BYO',
+            },
+          );
+        }
+        if (!personalBinance.ok && personalBinance.reason !== 'NOT_CONNECTED') {
+          const status =
+            personalBinance.reason === 'GEO_RESTRICTED'
+              ? 451
+              : personalBinance.reason === 'KEY_REJECTED'
+                ? 401
+                : personalBinance.reason === 'RATE_LIMITED'
+                  ? 429
+                  : personalBinance.reason === 'UNSUPPORTED_TIMEFRAME'
+                    ? 400
+                    : 502;
+          const code =
+            personalBinance.reason === 'GEO_RESTRICTED'
+              ? 'BINANCE_GEO_RESTRICTED'
+              : personalBinance.reason === 'KEY_REJECTED'
+                ? 'BINANCE_KEY_REJECTED'
+                : personalBinance.reason === 'RATE_LIMITED'
+                  ? 'BINANCE_RATE_LIMITED'
+                  : personalBinance.reason;
+          return jsonResponse(
+            { ok: false, code, error: personalBinance.error, candles: [], count: 0 },
+            status,
+            cors,
+            {
+              'Cache-Control': 'private, no-store, max-age=0',
+              ...(personalBinance.retryAfterSec ? { 'Retry-After': String(personalBinance.retryAfterSec) } : {}),
             },
           );
         }
@@ -1404,6 +1449,64 @@ export async function handleWorkerRequest(
           );
         }
       }
+      if (scope === 'BINANCE') {
+        const rawSyms = (url.searchParams.get('symbols') || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const personalBinanceTickers = await fetchPersonalBinanceBulkTickers(
+          env,
+          claims.sub,
+          rawSyms.length > 0 ? rawSyms : TOP_BINANCE_WATCHLIST_SYMBOLS,
+          fetchFn,
+        );
+        if (personalBinanceTickers.ok) {
+          return jsonResponse(
+            {
+              ok: true,
+              scope: 'BINANCE',
+              source: personalBinanceTickers.source,
+              count: Object.keys(personalBinanceTickers.tickers).length,
+              tickers: personalBinanceTickers.tickers,
+              updatedAtMs: Date.now(),
+            },
+            200,
+            cors,
+            { 'Cache-Control': 'private, no-store, max-age=0' },
+          );
+        }
+        if (personalBinanceTickers.reason !== 'NOT_CONNECTED') {
+          const status =
+            personalBinanceTickers.reason === 'GEO_RESTRICTED'
+              ? 451
+              : personalBinanceTickers.reason === 'KEY_REJECTED'
+                ? 401
+                : personalBinanceTickers.reason === 'RATE_LIMITED'
+                  ? 429
+                  : 502;
+          return jsonResponse(
+            {
+              ok: false,
+              code:
+                personalBinanceTickers.reason === 'GEO_RESTRICTED'
+                  ? 'BINANCE_GEO_RESTRICTED'
+                  : personalBinanceTickers.reason,
+              error: personalBinanceTickers.error,
+              scope,
+              tickers: {},
+              count: 0,
+            },
+            status,
+            cors,
+            {
+              'Cache-Control': 'private, no-store, max-age=0',
+              ...(personalBinanceTickers.retryAfterSec
+                ? { 'Retry-After': String(personalBinanceTickers.retryAfterSec) }
+                : {}),
+            },
+          );
+        }
+      }
       return byoRetired(
         'Connect your personal broker in Broker Hub to stream live watchlist quotes.',
         403,
@@ -1427,6 +1530,20 @@ export async function handleWorkerRequest(
         401,
         cors,
         { 'Cache-Control': 'private, no-store, max-age=0' },
+      );
+    }
+    const quoteRl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `market:quote:${claims.sub}`,
+      maxAttempts: 180,
+      windowMs: 60 * 1000,
+      blockMs: 30 * 1000,
+    });
+    if (!quoteRl.allowed) {
+      return jsonResponse(
+        { ok: false, code: 'RATE_LIMITED', error: 'Quote rate limit exceeded. Please pause briefly.' },
+        429,
+        cors,
+        { 'Cache-Control': 'private, no-store, max-age=0', 'Retry-After': String(quoteRl.retryAfterSec) },
       );
     }
     const provider = url.searchParams.get('provider') || '';
@@ -1474,17 +1591,47 @@ export async function handleWorkerRequest(
         upperProv === 'BINANCE_SPOT' ||
         upperProv === 'BINANCE_FUTURES'
       ) {
-        const personalBinanceQuote = await fetchPersonalBinanceQuote(
+        const personalBinanceQuote = await fetchPersonalBinanceQuoteDetailed(
           env,
           claims.sub,
           upperProv,
           symbol,
           fetchFn,
         );
-        if (personalBinanceQuote) {
-          return jsonResponse(personalBinanceQuote, 200, cors, {
+        if (personalBinanceQuote.ok) {
+          return jsonResponse(personalBinanceQuote.quote, 200, cors, {
             'Cache-Control': 'private, no-store, max-age=0',
           });
+        }
+        if (personalBinanceQuote.reason !== 'NOT_CONNECTED') {
+          const status =
+            personalBinanceQuote.reason === 'GEO_RESTRICTED'
+              ? 451
+              : personalBinanceQuote.reason === 'KEY_REJECTED'
+                ? 401
+                : personalBinanceQuote.reason === 'RATE_LIMITED'
+                  ? 429
+                  : 502;
+          return jsonResponse(
+            {
+              ok: false,
+              code:
+                personalBinanceQuote.reason === 'GEO_RESTRICTED'
+                  ? 'BINANCE_GEO_RESTRICTED'
+                  : personalBinanceQuote.reason === 'KEY_REJECTED'
+                    ? 'BINANCE_KEY_REJECTED'
+                    : personalBinanceQuote.reason,
+              error: personalBinanceQuote.error,
+            },
+            status,
+            cors,
+            {
+              'Cache-Control': 'private, no-store, max-age=0',
+              ...(personalBinanceQuote.retryAfterSec
+                ? { 'Retry-After': String(personalBinanceQuote.retryAfterSec) }
+                : {}),
+            },
+          );
         }
       }
       return byoRetired('Connect your personal broker in Broker Hub to stream live quotes for this symbol.', 403);
@@ -2640,10 +2787,24 @@ export async function handleWorkerRequest(
     }
     return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
   }
-  if (pathname === '/api/binance/disconnect' && request.method === 'POST') {
+  if (pathname === '/api/binance/disconnect' && (request.method === 'POST' || request.method === 'DELETE')) {
     const session = await authenticateRequest(request, env);
     if (!session) {
       return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `binance:disconnect:${session.sub}`,
+      maxAttempts: 12,
+      windowMs: 10 * 60 * 1000,
+      blockMs: 5 * 60 * 1000,
+    });
+    if (!rl.allowed) {
+      return jsonResponse(
+        { ok: false, error: 'Too many disconnect attempts. Please wait briefly.' },
+        429,
+        cors,
+        { 'Cache-Control': 'no-store', 'Retry-After': String(rl.retryAfterSec) },
+      );
     }
     const res = await disconnectBinanceByoApiKey(env, session.sub);
     if (res.body.ok) {

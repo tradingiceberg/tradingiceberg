@@ -94,14 +94,27 @@ const ALLOWED_EXTERNAL_POPUP_HOSTS = new Set<string>([
   'ctrader.com',
 ]);
 
+const ALLOWED_WORKER_LEGAL_PATHS = new Set<string>([
+  '/privacy',
+  '/terms',
+  '/refund',
+  '/refund-policy',
+  '/account-delete',
+]);
+
 export function isAllowedExternalBrowserPopup(rawUrl: string): URL | null {
   try {
     const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+      return null;
+    }
+    if (ALLOWED_EXTERNAL_POPUP_HOSTS.has(parsed.hostname.toLowerCase())) {
+      return parsed;
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, '') || '/';
     if (
-      parsed.protocol === 'https:' &&
-      !parsed.username &&
-      !parsed.password &&
-      ALLOWED_EXTERNAL_POPUP_HOSTS.has(parsed.hostname.toLowerCase())
+      ALLOWED_WORKER_LEGAL_PATHS.has(cleanPath) &&
+      getPinnedWorkerOrigins().includes(parsed.origin)
     ) {
       return parsed;
     }

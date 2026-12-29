@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { DEFAULT_CLOUD_SYNC_URL, sharedCloudSyncClient } from '../services/cloudSyncClient';
+import { openSafeExternalUrl } from '../services/legalCompliance';
 import { APP_VERSION } from '../utils/appVersion';
 import { runMobileGoogleOAuthFlow } from './mobileNativeBridge';
 
@@ -99,30 +100,30 @@ const MOBILE_AUTH_STYLES = `
   }
 `;
 
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-
 const MOBILE_TERMS_SECTIONS: ReadonlyArray<{ title: string; body: string }> = [
   {
-    title: '1. Beta Software Notice',
-    body: `Insiderview Web & Mobile is currently in Beta (v${APP_VERSION}). Real-time market feeds, cloud synchronization, indicators, drawings, and alert engines are actively evolving. Please verify critical trade levels independently before executing live orders.`,
+    title: '1. Commercial Analytical Software & Refund Policy',
+    body: `Insiderview Web & Mobile (v${APP_VERSION}) provides independent technical charting, orderflow analysis, and workflow tools. Optional commercial upgrades via Razorpay (INR) or Stripe (USD) are protected by our 7-day refund policy and concurrent device seat terms.`,
   },
   {
-    title: '2. Market Data & No Financial Advice',
-    body: 'All charts, OHLC candles, quotes, volume metrics, and indicators displayed inside Insiderview are provided strictly for analytical and educational purposes. Insiderview does not provide investment, legal, or tax advice.',
+    title: '2. Strict BYO Market Data & No SEBI Investment Advice',
+    body: 'Insiderview is NOT a SEBI-registered investment advisor or broker. Live data streams strictly from personal BYO broker accounts you authorize (Indian brokers, MT5 EA, cTrader Open API, CoinDCX, Delta Exchange, or Binance Read-Only API Key). Without a broker, Simulation Mode uses 100% synthetic local data.',
   },
   {
     title: '3. Account Security & Cloud Synchronization',
-    body: 'Your drawings, indicators, alerts, and watchlists synchronize securely across Insiderview Desktop and Web/Mobile through Cloudflare Edge + D1 using encrypted HTTPS transport and PBKDF2 / JWT authentication. You are responsible for keeping your password and OTP codes confidential.',
+    body: 'Your drawings, indicators, alerts, and watchlists synchronize securely across Insiderview Desktop, Web, and Mobile through Cloudflare Edge + D1 using HTTPS transport and PBKDF2 / JWT authentication. Keep your password and OTP codes confidential.',
   },
   {
     title: '4. Data Privacy & Encrypted BYO Broker Vault',
-    body: 'Insiderview Cloud Sync stores your chart workspace entities (drawings, indicators, alerts, watchlists, preferences). If you explicitly connect an optional BYO broker API (Indian brokers, CoinDCX, or Delta Exchange), your keys are encrypted at rest with per-user AES-256-GCM in our isolated Cloud Vault and can be permanently wiped at any time via Disconnect or Delete Account.',
+    body: 'If you explicitly connect an optional BYO broker or Binance Read-Only API Key, your credentials are encrypted at rest with per-user AES-256-GCM in our isolated Cloud Vault and can be permanently wiped at any time via Disconnect or Delete Account.',
   },
   {
     title: '5. Acceptable Use & Availability',
-    body: 'You agree not to abuse, scrape, or overload upstream market data proxies or authentication endpoints. Service uptime depends on third-party exchange feeds and Cloudflare Edge availability.',
+    body: 'You agree not to share paid seats, abuse API rate limits, or commercially redistribute exchange data. Service uptime depends on your connected broker APIs and Cloudflare Edge availability.',
   },
 ];
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 export function isMobileJwtExpired(token: string | null): boolean {
   if (!token) return true;
@@ -1100,6 +1101,10 @@ export const MobileAuthGate: React.FC<MobileAuthGateProps> = ({ onAuthenticated 
               target="_blank"
               rel="noreferrer"
               data-testid="mobile-auth-privacy-link"
+              onClick={(e) => {
+                e.preventDefault();
+                void openSafeExternalUrl(`${DEFAULT_CLOUD_SYNC_URL.replace(/\/+$/, '')}/privacy`);
+              }}
               style={{ color: '#9CA3AF', textDecoration: 'underline', textUnderlineOffset: 2, fontWeight: 500 }}
             >
               Privacy Policy
@@ -1110,9 +1115,27 @@ export const MobileAuthGate: React.FC<MobileAuthGateProps> = ({ onAuthenticated 
               target="_blank"
               rel="noreferrer"
               data-testid="mobile-auth-terms-link"
+              onClick={(e) => {
+                e.preventDefault();
+                void openSafeExternalUrl(`${DEFAULT_CLOUD_SYNC_URL.replace(/\/+$/, '')}/terms`);
+              }}
               style={{ color: '#9CA3AF', textDecoration: 'underline', textUnderlineOffset: 2, fontWeight: 500 }}
             >
               Terms &amp; Disclaimer
+            </a>
+            <span>·</span>
+            <a
+              href={`${DEFAULT_CLOUD_SYNC_URL.replace(/\/+$/, '')}/refund`}
+              target="_blank"
+              rel="noreferrer"
+              data-testid="mobile-auth-refund-link"
+              onClick={(e) => {
+                e.preventDefault();
+                void openSafeExternalUrl(`${DEFAULT_CLOUD_SYNC_URL.replace(/\/+$/, '')}/refund`);
+              }}
+              style={{ color: '#9CA3AF', textDecoration: 'underline', textUnderlineOffset: 2, fontWeight: 500 }}
+            >
+              Refund Policy
             </a>
           </div>
         </div>

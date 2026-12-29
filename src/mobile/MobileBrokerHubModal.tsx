@@ -69,6 +69,8 @@ import {
   fetchBinanceByoStatus,
   type BinanceByoStatus,
 } from '../services/binanceByoClient';
+import { getConnectedDataBrokerLabel } from '../services/byoFeedPolicy';
+import { isSimulationModeActive, setSimulationModeActive } from '../services/simulationFeedEngine';
 import { sharedCloudBrokerSyncManager } from '../services/trading/cloudBrokerSyncManager';
 import { Mt5BridgePanel } from '../components/layout/Mt5BridgePanel';
 import {
@@ -179,10 +181,11 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
   const [requestAck, setRequestAck] = useState<string | null>(null);
 
   // Mobile Delta Exchange Live Connect state (enabled only when allowCoinDcxRealTrading === true)
+  const initialCloudSnap = sharedCloudBrokerSyncManager.getSnapshot();
   const [deltaConnectOpen, setDeltaConnectOpen] = useState(false);
   const [deltaTab, setDeltaTab] = useState<'connect' | 'terms'>('connect');
   const [deltaWhereOpen, setDeltaWhereOpen] = useState(false);
-  const [deltaStatus, setDeltaStatus] = useState<DeltaLiveStatus | null>(null);
+  const [deltaStatus, setDeltaStatus] = useState<DeltaLiveStatus | null>(() => initialCloudSnap?.delta ?? null);
   const [deltaEnv, setDeltaEnv] = useState<DeltaEnvironment>('india');
   const [deltaPurpose, setDeltaPurpose] = useState<BrokerConnectionPurpose>(() =>
     getSavedBrokerPurpose('delta', 'both'),
@@ -197,7 +200,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
   // Mobile cTrader Open API v2 Connect state (24/7 Cloud Forex/Gold/Indices — works even when laptop is off)
   const [ctraderConnectOpen, setCtraderConnectOpen] = useState(false);
   const [ctraderTab, setCtraderTab] = useState<'connect' | 'terms'>('connect');
-  const [ctraderStatus, setCtraderStatus] = useState<CTraderLiveStatus | null>(null);
+  const [ctraderStatus, setCtraderStatus] = useState<CTraderLiveStatus | null>(() => initialCloudSnap?.ctrader ?? null);
   const [ctraderEnv, setCtraderEnv] = useState<CTraderEnvironment>('demo');
   const [ctraderPurpose, setCtraderPurpose] = useState<BrokerConnectionPurpose>(() =>
     getSavedBrokerPurpose('ctrader', allowCoinDcxRealTrading ? 'both' : 'data'),
@@ -210,13 +213,16 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
   const [ctraderBusy, setCtraderBusy] = useState(false);
   const [ctraderFeedback, setCtraderFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [mt5ConnectOpen, setMt5ConnectOpen] = useState(false);
-  const [mt5Status, setMt5Status] = useState<Mt5CloudStatus | null>(null);
+  const [mt5Status, setMt5Status] = useState<Mt5CloudStatus | null>(() => initialCloudSnap?.mt5 ?? null);
   const [mt5Purpose, setMt5Purpose] = useState<BrokerConnectionPurpose>(() =>
     getSavedBrokerPurpose('mt5', allowCoinDcxRealTrading ? 'both' : 'data'),
   );
   // Mobile Binance Personal Read-Only API Key (allowed on both Direct APK & Google Play since Read-Only Market Data)
   const [binanceConnectOpen, setBinanceConnectOpen] = useState(false);
-  const [binanceStatus, setBinanceStatus] = useState<BinanceByoStatus | null>(null);
+  const [binanceTab, setBinanceTab] = useState<'connect' | 'terms'>('connect');
+  const [binanceWhereOpen, setBinanceWhereOpen] = useState(false);
+  const [binanceShowKey, setBinanceShowKey] = useState(false);
+  const [binanceStatus, setBinanceStatus] = useState<BinanceByoStatus | null>(() => initialCloudSnap?.binance ?? null);
   const [binanceApiKeyInput, setBinanceApiKeyInput] = useState('');
   const [binanceBusy, setBinanceBusy] = useState(false);
   const [binanceFeedback, setBinanceFeedback] = useState<{ ok: boolean; text: string } | null>(null);
@@ -238,11 +244,12 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
   const sheetSwipe = useSheetSwipeDismiss(
     () => onClose(),
     {
-      resetKey: `mobile-broker-hub:${open}:${previewBrokerId ?? (deltaConnectOpen ? 'delta' : 'root')}`,
+      resetKey: `mobile-broker-hub:${open}:${previewBrokerId ?? (binanceConnectOpen ? 'binance' : mt5ConnectOpen ? 'mt5' : ctraderConnectOpen ? 'ctrader' : deltaConnectOpen ? 'delta' : 'root')}`,
       onWillDismiss: () => triggerMobileHaptic('light', hapticsEnabled),
     },
   );
 
+  // Reset sub-sheet UI state ONLY when the modal opens (never on background JWT authToken refreshes!)
   useEffect(() => {
     if (!open) return;
     setPreviewBrokerId(null);
@@ -264,6 +271,9 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
     setCtraderFeedback(null);
     setMt5ConnectOpen(false);
     setBinanceConnectOpen(false);
+    setBinanceTab('connect');
+    setBinanceWhereOpen(false);
+    setBinanceShowKey(false);
     setBinanceApiKeyInput('');
     setBinanceFeedback(null);
     setCompareOpen(false);
@@ -272,7 +282,19 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
     setShowDataFeedsPeek(false);
     setMobilePrimaryOverride(null);
     setMobileDataFeedMsg(null);
+    // Seed immediately from cached Cloud Broker Sync snapshot for zero offline/cold flicker
+    const snap = sharedCloudBrokerSyncManager.getSnapshot();
+    if (snap) {
+      if (allowCoinDcxRealTrading && snap.delta) setDeltaStatus(snap.delta);
+      if (snap.ctrader) setCtraderStatus(snap.ctrader);
+      if (snap.mt5) setMt5Status(snap.mt5);
+      if (snap.binance) setBinanceStatus(snap.binance);
+    }
+  }, [open, allowCoinDcxRealTrading]);
 
+  // Hydrate fresh cloud broker statuses when Hub opens or workerUrl changes (independent of volatile authToken)
+  useEffect(() => {
+    if (!open) return;
     let active = true;
     const hydrateDeltaEpoch = deltaMutationEpochRef.current;
     const hydrateBinanceEpoch = binanceMutationEpochRef.current;
@@ -341,7 +363,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
       active = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, allowCoinDcxRealTrading, workerUrl, authToken]);
+  }, [open, allowCoinDcxRealTrading, workerUrl]);
 
   useEffect(() => {
     if (!open) return;
@@ -1721,18 +1743,89 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
               </button>
             </div>
 
+            {/* Connect | Terms & Security Tabs */}
+            <div style={{ display: 'flex', gap: 6 }}>
+              {(
+                [
+                  ['connect', 'Connect Key'],
+                  ['terms', 'Terms & Security'],
+                ] as const
+              ).map(([tabKey, label]) => (
+                <button
+                  key={tabKey}
+                  type="button"
+                  data-testid={`mobile-binance-tab-${tabKey}`}
+                  onClick={() => setBinanceTab(tabKey)}
+                  style={{
+                    flex: 1,
+                    height: 32,
+                    borderRadius: 8,
+                    border: `1px solid ${binanceTab === tabKey ? '#F0B90B' : P.border}`,
+                    backgroundColor: binanceTab === tabKey ? 'rgba(240,185,11,0.14)' : P.inputBg,
+                    color: binanceTab === tabKey ? P.textStrong : P.muted,
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {binanceTab === 'terms' ? (
+              <div
+                data-testid="mobile-binance-terms-panel"
+                style={{
+                  padding: 12,
+                  borderRadius: 10,
+                  border: `1px solid ${P.border}`,
+                  backgroundColor: P.inputBg,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                  fontSize: 11.5,
+                  color: P.text,
+                  lineHeight: 1.5,
+                }}
+              >
+                <div><strong>Scope:</strong> {binanceMeta.termsAndFees.segments}</div>
+                <div><strong>Execution:</strong> {binanceMeta.termsAndFees.brokerageSummary}</div>
+                <div><strong>Security:</strong> {binanceMeta.termsAndFees.sessionPolicy}</div>
+                <div style={{ color: P.muted }}>{binanceMeta.termsAndFees.riskNotice}</div>
+              </div>
+            ) : (
+            <>
             <div
               style={{
                 padding: '10px 12px',
                 borderRadius: 10,
-                border: `1px solid ${binanceStatus?.connected ? 'rgba(16,185,129,0.4)' : 'rgba(240,185,11,0.4)'}`,
-                backgroundColor: binanceStatus?.connected ? 'rgba(16,185,129,0.1)' : 'rgba(240,185,11,0.1)',
+                border: `1px solid ${
+                  binanceStatus?.connected
+                    ? binanceStatus.verified
+                      ? 'rgba(16,185,129,0.4)'
+                      : 'rgba(245,158,11,0.45)'
+                    : 'rgba(240,185,11,0.4)'
+                }`,
+                backgroundColor: binanceStatus?.connected
+                  ? binanceStatus.verified
+                    ? 'rgba(16,185,129,0.1)'
+                    : 'rgba(245,158,11,0.12)'
+                  : 'rgba(240,185,11,0.1)',
                 fontSize: 11.5,
                 color: P.text,
                 lineHeight: 1.45,
               }}
             >
-              <strong>Read-Only Market Data Only:</strong> Enter ONLY your Binance public API Key (never your API Secret). Keep Trading &amp; Withdrawals disabled on Binance.
+              {binanceStatus?.connected && !binanceStatus.verified ? (
+                <>
+                  <strong>Saved (Unverified — Geo-Restricted Edge):</strong> Key encrypted in Cloud Vault; Cloudflare edge region was geo-restricted by Binance. Insiderview Desktop streams directly from your PC IP.
+                </>
+              ) : (
+                <>
+                  <strong>Read-Only Market Data Only:</strong> Enter ONLY your Binance public API Key (never your API Secret). Keep Trading &amp; Withdrawals disabled on Binance.
+                </>
+              )}
             </div>
 
             <form
@@ -1757,6 +1850,9 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                   if (res.ok && res.status) {
                     setBinanceStatus(res.status);
                     setBinanceApiKeyInput('');
+                    if (isSimulationModeActive()) {
+                      setSimulationModeActive(false);
+                    }
                     triggerMobileHaptic('success', hapticsEnabled);
                   }
                 } finally {
@@ -1766,11 +1862,35 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
               style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
             >
               <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                <span style={{ fontSize: 11.5, fontWeight: 700, color: P.textStrong }}>
-                  Binance API Key (Read-Only)
-                </span>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <span style={{ fontSize: 11.5, fontWeight: 700, color: P.textStrong }}>
+                    Binance API Key (Read-Only)
+                  </span>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    {binanceApiKeyInput.trim().length > 0 && (
+                      <span style={{ fontSize: 10, color: binanceApiKeyInput.trim().length >= 32 ? P.green : P.muted }}>
+                        {binanceApiKeyInput.trim().length} chars
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setBinanceShowKey((v) => !v)}
+                      style={{
+                        background: 'transparent',
+                        border: 'none',
+                        color: P.accentText,
+                        fontSize: 11,
+                        fontWeight: 700,
+                        padding: 0,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {binanceShowKey ? 'Hide' : 'Show'}
+                    </button>
+                  </div>
+                </div>
                 <input
-                  type="password"
+                  type={binanceShowKey ? 'text' : 'password'}
                   data-testid="mobile-binance-api-key-input"
                   value={binanceApiKeyInput}
                   onChange={(e) => setBinanceApiKeyInput(e.target.value)}
@@ -1794,8 +1914,50 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                 />
               </label>
 
+              {/* Where do I find my key? */}
+              <div
+                style={{
+                  borderRadius: 9,
+                  border: `1px solid ${P.border}`,
+                  backgroundColor: P.inputBg,
+                  overflow: 'hidden',
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setBinanceWhereOpen((v) => !v)}
+                  style={{
+                    width: '100%',
+                    padding: '8px 10px',
+                    background: 'transparent',
+                    border: 'none',
+                    color: P.textStrong,
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <span>Where do I create a Read-Only key?</span>
+                  {binanceWhereOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                </button>
+                {binanceWhereOpen && (
+                  <ol style={{ margin: 0, padding: '0 12px 10px 26px', fontSize: 11, color: P.muted, lineHeight: 1.5 }}>
+                    {binanceMeta.whereToFindKeySteps.map((step, i) => (
+                      <li key={i} style={{ marginBottom: 3 }}>
+                        {step}
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </div>
+
               {binanceFeedback && (
                 <div
+                  role="status"
+                  aria-live="polite"
                   data-testid="mobile-binance-feedback"
                   style={{
                     padding: '8px 10px',
@@ -1895,6 +2057,8 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                 <ExternalLink size={12} />
               </button>
             </form>
+            </>
+            )}
           </div>
         ) : mt5ConnectOpen && mt5Meta ? (
           <div
@@ -2417,7 +2581,14 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                       (mobilePrimaryOverride &&
                         brokerConnections.find((c) => c.brokerId === mobilePrimaryOverride && c.connected)) ||
                       brokerConnections.find((c) => c.connected && c.isPrimary);
-                    return activePrimary ? `${activePrimary.shortName} (NSE)` : 'Connect Broker';
+                    if (activePrimary) return `${activePrimary.shortName} (NSE)`;
+                    if (binanceStatus?.connected) return 'Binance API';
+                    if (mt5Status?.connected) return 'MT5 Cloud EA';
+                    if (ctraderStatus?.connected) return 'cTrader Open API';
+                    if (allowCoinDcxRealTrading && coinDcxLiveStatus?.connected) return 'CoinDCX API';
+                    if (allowCoinDcxRealTrading && deltaStatus?.connected) return 'Delta API';
+                    const policyLabel = getConnectedDataBrokerLabel();
+                    return policyLabel.startsWith('Not Connected') ? 'Connect Broker' : policyLabel;
                   })()}
                 </strong>
               </button>
@@ -2571,6 +2742,55 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                       <span style={{ fontSize: 10, color: feed.accentColor, fontWeight: 700 }}>{feed.markets}</span>
                     </div>
                   ))}
+                  {binanceStatus?.connected && (
+                    <div
+                      data-testid="mobile-data-feed-binance"
+                      style={{
+                        padding: '7px 9px',
+                        borderRadius: 8,
+                        border: `1px solid ${P.border}`,
+                        backgroundColor: P.surface,
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <strong style={{ fontSize: 11.5, color: P.textStrong }}>Binance (Read-Only API)</strong>
+                      <span style={{ fontSize: 9.5, fontWeight: 800, color: P.green }}>ACTIVE</span>
+                    </div>
+                  )}
+                  {mt5Status?.connected && (
+                    <div
+                      style={{
+                        padding: '7px 9px',
+                        borderRadius: 8,
+                        border: `1px solid ${P.border}`,
+                        backgroundColor: P.surface,
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <strong style={{ fontSize: 11.5, color: P.textStrong }}>MetaTrader 5 Cloud EA</strong>
+                      <span style={{ fontSize: 9.5, fontWeight: 800, color: P.green }}>ACTIVE</span>
+                    </div>
+                  )}
+                  {ctraderStatus?.connected && (
+                    <div
+                      style={{
+                        padding: '7px 9px',
+                        borderRadius: 8,
+                        border: `1px solid ${P.border}`,
+                        backgroundColor: P.surface,
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <strong style={{ fontSize: 11.5, color: P.textStrong }}>cTrader Open API</strong>
+                      <span style={{ fontSize: 9.5, fontWeight: 800, color: P.green }}>ACTIVE</span>
+                    </div>
+                  )}
                   {brokerConnections
                     .filter((c) => c.connected)
                     .map((conn) => {

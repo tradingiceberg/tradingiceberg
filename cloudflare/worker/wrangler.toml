@@ -25,6 +25,7 @@ crons = ["*/5 * * * *", "0 */6 * * *"]
 # Then paste the returned `database_id` below and run:
 #   npx wrangler d1 migrations apply insiderview-sync-db --remote
 #   npx wrangler secret put JWT_SECRET
+#   npx wrangler secret put VAULT_MASTER_KEY
 [[d1_databases]]
 binding = "DB"
 database_name = "insiderview-sync-db"

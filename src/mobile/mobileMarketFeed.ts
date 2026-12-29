@@ -430,9 +430,15 @@ export async function fetchMobileOhlcCandles(
     let liveLtp = meta?.ltp && meta.ltp > 0 ? meta.ltp : undefined;
     let liveIv = meta?.iv && meta.iv > 0 ? meta.iv : undefined;
 
-    // Priority 1 for NSE Option Strikes: Fetch genuine exchange OHLC candles directly from Central FYERS Hub
+    // Priority 1 for NSE Option Strikes: Fetch genuine exchange OHLC candles directly from User's connected Indian Broker
     if (!isCoinDcxOpt && cleanWorkerOpt && meta?.fyersContractSymbol) {
       try {
+        const optTok =
+          (await sharedCloudSyncClient.ensureFreshAccessToken().catch(() => null)) ||
+          sharedCloudSyncClient.getState().token;
+        const optHeaders: Record<string, string> = optTok
+          ? { Accept: 'application/json', Authorization: `Bearer ${optTok}` }
+          : { Accept: 'application/json' };
         const fQs = new URLSearchParams({
           provider: 'FYERS',
           symbol: meta.fyersContractSymbol,
@@ -442,7 +448,7 @@ export async function fetchMobileOhlcCandles(
         });
         if (safeEndTimeMs) fQs.set('endTimeMs', String(safeEndTimeMs));
         const fRes = await fetchWithTimeout(
-          fetchFn,
+          (i, init) => fetchFn(i, { ...init, headers: { ...optHeaders, ...(init?.headers as Record<string, string> | undefined) } }),
           `${cleanWorkerOpt}/api/market/candles?${fQs.toString()}`,
           9_500,
           signal,
@@ -491,7 +497,9 @@ export async function fetchMobileOhlcCandles(
 
     if (cleanWorkerOpt) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-      const authTok = sharedCloudSyncClient.getState().token;
+      const authTok =
+        (await sharedCloudSyncClient.ensureFreshAccessToken().catch(() => null)) ||
+        sharedCloudSyncClient.getState().token;
       const authHeaders: Record<string, string> = authTok
         ? { Accept: 'application/json', Authorization: `Bearer ${authTok}` }
         : { Accept: 'application/json' };
@@ -567,10 +575,17 @@ export async function fetchMobileOhlcCandles(
     };
   }
 
-  // 1. Authenticated personal broker OHLC fetch via Cloudflare Worker (MT5 / cTrader / Indian personal broker).
-  //    Strict BYO-Broker Mode: unauthenticated direct Binance REST /klines fallback permanently removed.
+  // 1. Authenticated personal broker OHLC fetch via Cloudflare Worker (MT5 / cTrader / Indian / Binance BYO).
+  //    Strict BYO-Broker Mode: auto-refreshes expired 1h JWTs and retries once on HTTP 401.
   const cleanWorker = cloudWorkerUrl.trim().replace(/\/+$/, '');
-  const cloudTok = String(sharedCloudSyncClient.getState().token || '').trim();
+  const csInitial = sharedCloudSyncClient.getState();
+  let cloudTok = String(
+    (csInitial.refreshToken
+      ? await sharedCloudSyncClient.ensureFreshAccessToken().catch(() => null)
+      : csInitial.token) ||
+      csInitial.token ||
+      '',
+  ).trim();
   let workerErrorDetail = '';
   if (cleanWorker && cloudTok) {
     try {
@@ -587,15 +602,28 @@ export async function fetchMobileOhlcCandles(
       if (entry.providerPair && (entry.provider === 'COINDCX_SPOT' || entry.provider === 'COINDCX_FUTURES')) {
         qs.set('pair', entry.providerPair);
       }
-      const candleFetchFn = (input: string, init?: RequestInit) =>
-        fetchFn(input, {
-          ...init,
-          headers: {
-            ...(init?.headers as Record<string, string> | undefined),
-            Authorization: `Bearer ${cloudTok}`,
-          },
-        });
-      const res = await fetchWithTimeout(candleFetchFn, `${cleanWorker}/api/market/candles?${qs.toString()}`, 10_000, signal);
+      const runCandleFetch = (bearer: string) =>
+        fetchWithTimeout(
+          (input, init) =>
+            fetchFn(input, {
+              ...init,
+              headers: {
+                ...(init?.headers as Record<string, string> | undefined),
+                Authorization: `Bearer ${bearer}`,
+              },
+            }),
+          `${cleanWorker}/api/market/candles?${qs.toString()}`,
+          10_000,
+          signal,
+        );
+      let res = await runCandleFetch(cloudTok);
+      if (res.status === 401 && sharedCloudSyncClient.getState().refreshToken) {
+        const refreshed = await sharedCloudSyncClient.refreshSession().catch(() => null);
+        if (refreshed && refreshed !== cloudTok) {
+          cloudTok = refreshed;
+          res = await runCandleFetch(cloudTok);
+        }
+      }
       if (res.ok) {
         const json = (await res.json()) as {
           ok?: boolean;
@@ -765,10 +793,16 @@ export async function fetchWatchlistLiveQuotes(
   }
   const cleanWorker = cloudWorkerUrl.trim().replace(/\/+$/, '');
   const allowedScopes = options?.scopes && options.scopes.length > 0 ? new Set(options.scopes) : null;
-  const cleanAuthToken =
+  let cleanAuthToken =
     typeof options?.authToken === 'string' && options.authToken.trim()
       ? options.authToken.trim()
-      : String(sharedCloudSyncClient.getState().token || '').trim();
+      : String(
+          (sharedCloudSyncClient.getState().refreshToken
+            ? await sharedCloudSyncClient.ensureFreshAccessToken().catch(() => null)
+            : sharedCloudSyncClient.getState().token) ||
+            sharedCloudSyncClient.getState().token ||
+            '',
+        ).trim();
 
   // Strict BYO-Broker Mode: require authenticated user session & connected personal broker.
   // All direct public Binance /ticker/24hr and unauthenticated Worker bulk scrapes are removed.
@@ -776,22 +810,36 @@ export async function fetchWatchlistLiveQuotes(
     return out;
   }
 
-  // 1. Authenticated personal Indian broker bulk NSE quotes (strictly when user linked an Indian broker)
+  const fetchAuthedWithRetry = async (url: string, timeoutMs: number): Promise<Response> => {
+    const run = (bearer: string) =>
+      fetchWithTimeout(
+        (i, init) =>
+          fetchFn(i, {
+            ...init,
+            headers: { Accept: 'application/json', Authorization: `Bearer ${bearer}` },
+          }),
+        url,
+        timeoutMs,
+      );
+    let r = await run(cleanAuthToken);
+    if (r.status === 401 && !options?.authToken && sharedCloudSyncClient.getState().refreshToken) {
+      const refreshed = await sharedCloudSyncClient.refreshSession().catch(() => null);
+      if (refreshed && refreshed !== cleanAuthToken) {
+        cleanAuthToken = refreshed;
+        r = await run(cleanAuthToken);
+      }
+    }
+    return r;
+  };
+
+  // 1a. Authenticated personal Indian broker bulk NSE quotes (strictly when user linked an Indian broker)
   const wantNse =
     (!allowedScopes || allowedScopes.has('NSE')) &&
     isFamilyAuthorizedForData('INDIAN') &&
     entries.some((e) => e.provider === 'FYERS' || e.provider === 'NSE');
   if (wantNse) {
     try {
-      const res = await fetchWithTimeout(
-        (i, init) =>
-          fetchFn(i, {
-            ...init,
-            headers: { Accept: 'application/json', Authorization: `Bearer ${cleanAuthToken}` },
-          }),
-        `${cleanWorker}/api/market/tickers?scope=NSE`,
-        6_000,
-      );
+      const res = await fetchAuthedWithRetry(`${cleanWorker}/api/market/tickers?scope=NSE`, 6_000);
       if (res.ok) {
         const json = (await res.json()) as {
           ok?: boolean;
@@ -808,6 +856,48 @@ export async function fetchWatchlistLiveQuotes(
                 bid: null,
                 ask: null,
                 changePct: typeof hit[1] === 'number' && Number.isFinite(hit[1]) ? hit[1] : null,
+              };
+            }
+          }
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  // 1b. Authenticated personal Binance Read-Only API bulk watchlist quotes (eliminates 4-symbol starvation)
+  const binanceEntries = entries.filter(
+    (e) => e.provider === 'BINANCE_SPOT' || e.provider === 'BINANCE_FUTURES',
+  );
+  if (
+    (!allowedScopes || allowedScopes.has('CRYPTO')) &&
+    isFamilyAuthorizedForData('BINANCE') &&
+    binanceEntries.length > 0
+  ) {
+    try {
+      const reqSyms = Array.from(new Set(binanceEntries.map((e) => e.symbol.toUpperCase()))).slice(0, 40);
+      const res = await fetchAuthedWithRetry(
+        `${cleanWorker}/api/market/tickers?scope=BINANCE&symbols=${encodeURIComponent(reqSyms.join(','))}`,
+        6_000,
+      );
+      if (res.ok) {
+        const json = (await res.json()) as {
+          ok?: boolean;
+          tickers?: Record<
+            string,
+            { price?: number; bid?: number | null; ask?: number | null; changePercent?: number | null }
+          >;
+        };
+        if (json?.ok && json.tickers) {
+          for (const e of binanceEntries) {
+            const hit = json.tickers[e.symbol.toUpperCase()];
+            if (hit && typeof hit.price === 'number' && Number.isFinite(hit.price) && hit.price > 0) {
+              out[e.id] = {
+                price: hit.price,
+                bid: typeof hit.bid === 'number' ? hit.bid : null,
+                ask: typeof hit.ask === 'number' ? hit.ask : null,
+                changePct: typeof hit.changePercent === 'number' && Number.isFinite(hit.changePercent) ? hit.changePercent : null,
               };
             }
           }
@@ -1278,20 +1368,37 @@ export function subscribeMobileLiveCandle(
             ? `&pair=${encodeURIComponent(entry.providerPair)}`
             : '';
         const qHeaders: Record<string, string> = { Accept: 'application/json' };
-        const rawLiveTok =
+        let rawLiveTok =
           callbacks?.getAuthToken?.() ?? callbacks?.authToken ?? sharedCloudSyncClient.getState().token;
-        const cleanLiveTok = typeof rawLiveTok === 'string' ? rawLiveTok.trim() : '';
+        let cleanLiveTok = typeof rawLiveTok === 'string' ? rawLiveTok.trim() : '';
+        if (!cleanLiveTok && sharedCloudSyncClient.getState().refreshToken) {
+          cleanLiveTok = (await sharedCloudSyncClient.ensureFreshAccessToken().catch(() => '')) || '';
+        }
         if (!cleanLiveTok) return;
         qHeaders.Authorization = `Bearer ${cleanLiveTok}`;
         const pollAc = typeof AbortController !== 'undefined' ? new AbortController() : null;
         quotePollAbort = pollAc;
-        const res = await fetchWithTimeout(
+        const quoteUrl = `${cleanWorker}/api/market/quote?provider=${encodeURIComponent(entry.provider)}&symbol=${encodeURIComponent(entry.symbol)}${pairQ}&live=1`;
+        let res = await fetchWithTimeout(
           (input, init) =>
             fetch(input, { ...init, cache: 'no-store', headers: qHeaders }),
-          `${cleanWorker}/api/market/quote?provider=${encodeURIComponent(entry.provider)}&symbol=${encodeURIComponent(entry.symbol)}${pairQ}&live=1`,
+          quoteUrl,
           4_500,
           pollAc?.signal,
         );
+        if (res.status === 401 && !closed && sharedCloudSyncClient.getState().refreshToken) {
+          const refreshed = await sharedCloudSyncClient.refreshSession().catch(() => null);
+          if (refreshed && refreshed !== cleanLiveTok && !closed) {
+            qHeaders.Authorization = `Bearer ${refreshed}`;
+            res = await fetchWithTimeout(
+              (input, init) =>
+                fetch(input, { ...init, cache: 'no-store', headers: qHeaders }),
+              quoteUrl,
+              4_500,
+              pollAc?.signal,
+            );
+          }
+        }
         if (!res.ok || closed) return;
         const q = (await res.json()) as {
           ok?: boolean;

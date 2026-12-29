@@ -27,7 +27,14 @@ import {
   BYO_BROKER_REQUIRED_MESSAGE,
   isFamilyAuthorizedForData,
   isInstrumentAuthorizedForData,
+  subscribeByoAuthPolicy,
 } from '../services/byoFeedPolicy';
+import {
+  connectBinanceByoApiKey,
+  disconnectBinanceByoApiKey,
+  fetchBinanceByoStatus,
+  testBinanceByoApiKey,
+} from '../services/binanceByoClient';
 import { CLIENT_SECURITY_REFUSAL_REPLY, checkClientSecurityGuardrail } from '../utils/aiSecurityGuard';
 import {
   DEFAULT_GEMINI_MODEL,
@@ -722,6 +729,29 @@ export function createWebBridge(): InsiderviewBridge {
       }
     }
   };
+
+  // Tear down any active live WebSockets immediately if the user disconnects a BYO broker
+  subscribeByoAuthPolicy(() => {
+    let stoppedAny = false;
+    for (const [streamKey, streamObj] of Array.from(activeStreams.entries())) {
+      if (!isInstrumentAuthorizedForData(streamObj.entry.id, streamObj.entry.symbol, streamObj.entry.provider)) {
+        try {
+          streamObj.stop();
+        } catch {
+          // Isolate teardown error
+        }
+        activeStreams.delete(streamKey);
+        stoppedAny = true;
+      }
+    }
+    if (stoppedAny) {
+      emitStreamEvent('stream_status_changed', {
+        state: activeStreams.size > 0 ? 'CONNECTED' : 'DISCONNECTED',
+        transport: activeStreams.size > 0 ? 'WEBSOCKET' : 'BYO_BROKER',
+        activeStreams: activeStreams.size,
+      });
+    }
+  });
 
   const resolveInstrument = (instrumentId?: string, symbol?: string): Instrument => {
     const rawId = String(instrumentId || '').trim().toUpperCase();
@@ -2518,6 +2548,22 @@ export function createWebBridge(): InsiderviewBridge {
       },
 
       logout: async () => {
+        // Immediately stop all live WebSockets & clear cached candles/quotes so zero background feeds outlive logout
+        for (const [streamKey, streamObj] of Array.from(activeStreams.entries())) {
+          try {
+            streamObj.stop();
+          } catch {
+            // Isolate stop error
+          }
+          activeStreams.delete(streamKey);
+        }
+        latestCandleCache.clear();
+        quotesBatchCache.clear();
+        emitStreamEvent('stream_status_changed', {
+          state: 'DISCONNECTED',
+          transport: 'BYO_BROKER',
+          activeStreams: 0,
+        });
         try {
           if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(WEB_AI_CONFIG_KEY);
           localStorage.removeItem(WEB_AI_CONFIG_KEY);
@@ -3104,6 +3150,45 @@ export function createWebBridge(): InsiderviewBridge {
         logs: [],
         backtest: null,
       }),
+    },
+
+    binance: {
+      getConfig: async () => {
+        const st = await fetchBinanceByoStatus();
+        return {
+          configured: Boolean(st.connected),
+          verified: Boolean(st.verified),
+          maskedApiKey: st.maskedKey || '',
+          updatedAt: st.updatedAtMs ? new Date(st.updatedAtMs).toISOString() : null,
+          lastError: null,
+        };
+      },
+      saveConfig: async (payload) => {
+        const res = await connectBinanceByoApiKey(payload.apiKey);
+        if (!res.ok) throw new Error(res.message);
+        return {
+          configured: Boolean(res.status?.connected),
+          verified: Boolean(res.status?.verified),
+          maskedApiKey: res.status?.maskedKey || '',
+          updatedAt: res.status?.updatedAtMs ? new Date(res.status.updatedAtMs).toISOString() : null,
+          lastError: null,
+        };
+      },
+      testConnection: async (payload) => {
+        const res = await testBinanceByoApiKey(payload?.apiKey);
+        return { success: res.ok, verified: res.ok, message: res.message };
+      },
+      disconnect: async () => {
+        const res = await disconnectBinanceByoApiKey();
+        if (!res.ok) throw new Error(res.message);
+        return {
+          configured: false,
+          verified: false,
+          maskedApiKey: '',
+          updatedAt: null,
+          lastError: null,
+        };
+      },
     },
 
     tradingBroker: {

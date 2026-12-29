@@ -409,12 +409,12 @@ const AppContent: React.FC = () => {
   const [legalGateRequired, setLegalGateRequired] = useState(false);
 
   useEffect(() => {
-    if (authState === 'AUTHENTICATED' && !isPopoutWindow) {
+    if (authState === 'AUTHENTICATED') {
       setLegalGateRequired(shouldShowFirstLaunchLegalGate(currentUserId));
     } else {
       setLegalGateRequired(false);
     }
-  }, [authState, currentUserId, isPopoutWindow]);
+  }, [authState, currentUserId]);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
   );
@@ -1419,6 +1419,11 @@ const AppContent: React.FC = () => {
           target.tagName === 'SELECT' ||
           target.isContentEditable);
 
+      // Block ALL global workspace shortcuts while First-Launch Legal Acceptance Gate is active
+      if (hotkeyGateRef.current.legalGateRequired) {
+        return;
+      }
+
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         toggleCommandPalette();
@@ -1444,11 +1449,13 @@ const AppContent: React.FC = () => {
     splashFinished,
     hasAuthBridge,
     isPopoutWindow,
+    legalGateRequired,
   });
   hotkeyGateRef.current = {
     splashFinished,
     hasAuthBridge,
     isPopoutWindow,
+    legalGateRequired,
   };
 
   // Multi-Monitor Cross-Window Symbol Link Bus Listener (registered unconditionally before early returns)
@@ -1488,9 +1495,10 @@ const AppContent: React.FC = () => {
       const gate = hotkeyGateRef.current;
       const st = useAppStore.getState();
 
-      // Block all hotkeys on StartupSplash or AuthScreen
+      // Block all hotkeys on StartupSplash, AuthScreen, or First-Launch Legal Acceptance Gate
       if (
-        gate.hasAuthBridge && !gate.isPopoutWindow && (!gate.splashFinished || st.authState !== 'AUTHENTICATED')
+        gate.legalGateRequired ||
+        (gate.hasAuthBridge && !gate.isPopoutWindow && (!gate.splashFinished || st.authState !== 'AUTHENTICATED'))
       ) {
         return;
       }

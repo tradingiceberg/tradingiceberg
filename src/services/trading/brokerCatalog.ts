@@ -1,5 +1,5 @@
 /**
- * Unified 13-Broker + Paper Trading Catalog Registry for Insiderview
+ * Unified 15-Broker + Paper Trading Catalog Registry for Insiderview
  * Shared across Desktop (Electron), Web Terminal, and Mobile (Android Capacitor).
  *
  * Keeps broker capabilities, honest LIVE / DATA / SOON badges, portal links,
@@ -87,7 +87,7 @@ export const UNIFIED_BROKER_CATALOG: readonly UnifiedBrokerCatalogItem[] = [
     portalUrl: 'https://myapi.fyers.in/dashboard',
     portalLabel: 'Open FYERS API Dashboard',
     permissionNote:
-      'Credentials are encrypted before storage (Windows DPAPI on Desktop, AES-256-GCM Vault on Cloud/Mobile) and stay isolated from Chart Data API.',
+      'Credentials are encrypted before storage (Windows DPAPI on Desktop, AES-256-GCM Vault on Cloud/Mobile) for your personal NSE data and live execution.',
     whereToFindKeySteps: [
       'Open the FYERS API Dashboard (myapi.fyers.in/dashboard) and sign in with your FYERS ID.',
       'Create or open an app to copy your App ID (ending in -100) and Secret Key.',
@@ -375,7 +375,7 @@ export const UNIFIED_BROKER_CATALOG: readonly UnifiedBrokerCatalogItem[] = [
   },
 
   // ---------------------------------------------------------------------------
-  // CRYPTO BROKERS & EXCHANGES (2)
+  // CRYPTO BROKERS & EXCHANGES (3)
   // ---------------------------------------------------------------------------
   {
     id: 'coindcx',

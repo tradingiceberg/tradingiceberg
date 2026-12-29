@@ -322,9 +322,7 @@ export const MobileApp: React.FC = () => {
   const [licenseModalOpen, setLicenseModalOpen] = useState(false);
   const [licenseFeatureHint, setLicenseFeatureHint] = useState<LicenseFeatureId | null>(null);
   const [legalModalTab, setLegalModalTab] = useState<LegalDocTab | null>(null);
-  const [mobileLegalGateOpen, setMobileLegalGateOpen] = useState<boolean>(() =>
-    shouldShowFirstLaunchLegalGate(sharedCloudSyncClient.getState().user?.id ?? null),
-  );
+  const [mobileLegalGateOpen, setMobileLegalGateOpen] = useState<boolean>(false);
   const licenseSnapshot = useLicenseSnapshot();
   const openLicenseModal = useCallback((hint?: LicenseFeatureId | null) => {
     setLicenseFeatureHint(hint ?? null);
@@ -1265,11 +1263,20 @@ export const MobileApp: React.FC = () => {
       !isAuthenticated ||
       appBiometricLocked ||
       cloudModalOpen ||
+      licenseModalOpen ||
       coinDcxConnectModalOpen ||
       pendingCoinDcxConfirm ||
       menuSensitiveModalOpen ||
       (mobilePrimaryTab === 'trade' && coinDcxLiveTabVisible && Boolean(coinDcxLiveStatus?.connected)),
   );
+  // Re-evaluate First-Launch Legal Gate whenever Android Keystore hydration or active user changes
+  useEffect(() => {
+    if (vaultReady && isAuthenticated) {
+      setMobileLegalGateOpen(shouldShowFirstLaunchLegalGate(cloudState.user?.id ?? null));
+    } else {
+      setMobileLegalGateOpen(false);
+    }
+  }, [vaultReady, isAuthenticated, cloudState.user?.id]);
   const biometricLockPrivacyForced = Boolean(biometricAppLockEnabled && biometricStatus.available);
   const shouldEnforceScreenPrivacy = Boolean(
     !vaultReady ||
@@ -1883,6 +1890,18 @@ export const MobileApp: React.FC = () => {
   // Handle Android hardware Back button cleanly via ref-backed single listener
   backHandlerRef.current = () => {
     if (appBiometricLockedRef.current) {
+      return true;
+    }
+    if (mobileLegalGateOpen) {
+      // Mandatory first-launch legal gate cannot be dismissed via hardware Back
+      return true;
+    }
+    if (legalModalTab) {
+      setLegalModalTab(null);
+      return true;
+    }
+    if (desktopWebBrokerHubOpen) {
+      setDesktopWebBrokerHubOpen(false);
       return true;
     }
     if (chartShareSheet) {
@@ -3144,6 +3163,11 @@ export const MobileApp: React.FC = () => {
     setCoinDcxConnectModalOpen(false);
     setPendingCoinDcxConfirm(null);
     setCloudModalOpen(false);
+    setLicenseModalOpen(false);
+    setLicenseFeatureHint(null);
+    setLegalModalTab(null);
+    setMobileLegalGateOpen(false);
+    setDesktopWebBrokerHubOpen(false);
     setActiveSheet('none');
     setAppBiometricLocked(false);
   }, []);
@@ -7297,6 +7321,7 @@ export const MobileApp: React.FC = () => {
               void runCloudSync({ fullPull: true });
             }}
             onOpenLicenseModal={() => openLicenseModal(null)}
+            onOpenLegal={(tab) => setLegalModalTab(tab)}
           />
         )}
 
@@ -8347,7 +8372,6 @@ export const MobileApp: React.FC = () => {
           setSimulationModeActive(true);
         }}
         onOpenLegal={(tab) => {
-          setLicenseModalOpen(false);
           setLegalModalTab(tab);
         }}
       />

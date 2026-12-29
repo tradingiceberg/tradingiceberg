@@ -55,7 +55,11 @@ import {
   isSimulationModeActive,
   sharedSimulationFeedEngine,
 } from './simulationFeedEngine';
-import { isInstrumentAuthorizedForData } from './byoFeedPolicy';
+import {
+  getDesktopBrokerAuthSnapshot,
+  isInstrumentAuthorizedForData,
+} from './byoFeedPolicy';
+import { tryFetchCloudBinanceCandlesForChart } from './binanceByoClient';
 import {
   DEFAULT_WORKSPACE_LAYOUT,
   persistUiSessionSnapshot,
@@ -951,6 +955,46 @@ export class BackendCommunicationClient {
         }
       } catch {
         // Silent zero-downtime fallback to cTrader or default Exness/Dukascopy chart feed
+      }
+    }
+
+    // Personal Cloud-Synced Binance Read-Only API Key Fallback (when user connected Binance on Mobile/Web and not locally on Desktop DPAPI yet)
+    if (
+      (identityKey.startsWith('BINANCE') ||
+        params.symbol.toUpperCase().startsWith('BINANCE')) &&
+      !getDesktopBrokerAuthSnapshot().binance
+    ) {
+      try {
+        const binanceCloud = await tryFetchCloudBinanceCandlesForChart({
+          instrumentId: identityKey,
+          symbol: params.symbol,
+          timeframe: params.timeframe,
+          limit: params.limit ?? 350,
+          endTimeMs: params.endTimeMs,
+        });
+        if (binanceCloud && binanceCloud.candles.length > 0) {
+          const bResp = {
+            instrumentId: identityKey,
+            symbol: params.symbol.toUpperCase(),
+            timeframe: params.timeframe,
+            count: binanceCloud.candles.length,
+            candles: binanceCloud.candles,
+            gaps: [] as DataGap[],
+            hasMoreBefore: binanceCloud.candles.length >= Math.min(20, params.limit ?? 350),
+          };
+          if (!isRangeQuery && !params.bypassCache) {
+            this.seriesCache.set(key, {
+              candles: bResp.candles,
+              gaps: bResp.gaps,
+              hasMoreBefore: bResp.hasMoreBefore,
+              requestedLimit: params.limit ?? 350,
+              cachedAtMs: Date.now(),
+            });
+          }
+          return bResp;
+        }
+      } catch {
+        // Fall through to local Electron adapter
       }
     }
 

@@ -2546,6 +2546,7 @@ export const MobileMenuScreen: React.FC<{
   autoOpenBrokerHub?: boolean;
   onBrokerHubAutoOpened?: () => void;
   onOpenLicenseModal?: () => void;
+  onOpenLegal?: (tab: import('../services/legalCompliance').LegalDocTab) => void;
 }> = memo(({
   palette: P,
   cloudState,
@@ -2589,6 +2590,7 @@ export const MobileMenuScreen: React.FC<{
   autoOpenBrokerHub = false,
   onBrokerHubAutoOpened,
   onOpenLicenseModal,
+  onOpenLegal,
 }) => {
   const licenseSnap = useLicenseSnapshot();
   const licenseTierMeta =
@@ -3261,7 +3263,7 @@ export const MobileMenuScreen: React.FC<{
                         .filter((b) => b.connected)
                         .map((b) => b.shortName)
                         .join(', ')} · Live Quote Active`
-                    : 'Dhan · Upstox · FYERS · Zerodha · Groww +3'}
+                    : 'Dhan · Upstox · FYERS · Zerodha · Groww +5'}
                 </div>
               </div>
             </div>
@@ -3720,7 +3722,13 @@ export const MobileMenuScreen: React.FC<{
           <button
             type="button"
             data-testid="mobile-menu-privacy-btn"
-            onClick={() => void openNativeExternalBrowser(legalUrls.privacyUrl)}
+            onClick={() => {
+              if (onOpenLegal) {
+                onOpenLegal('privacy');
+              } else {
+                void openNativeExternalBrowser(legalUrls.privacyUrl);
+              }
+            }}
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -3744,7 +3752,13 @@ export const MobileMenuScreen: React.FC<{
           <button
             type="button"
             data-testid="mobile-menu-terms-btn"
-            onClick={() => void openNativeExternalBrowser(legalUrls.termsUrl)}
+            onClick={() => {
+              if (onOpenLegal) {
+                onOpenLegal('terms');
+              } else {
+                void openNativeExternalBrowser(legalUrls.termsUrl);
+              }
+            }}
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -3761,7 +3775,37 @@ export const MobileMenuScreen: React.FC<{
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 9 }}>
               <FileText size={15} color={P.accentText} />
-              Terms &amp; Disclaimer
+              Terms &amp; Risk Disclaimer
+            </span>
+            <ChevronRight size={14} color={P.muted} />
+          </button>
+          <button
+            type="button"
+            data-testid="mobile-menu-refund-btn"
+            onClick={() => {
+              if (onOpenLegal) {
+                onOpenLegal('refund');
+              } else {
+                void openNativeExternalBrowser(legalUrls.refundUrl);
+              }
+            }}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '11px 12px',
+              background: 'transparent',
+              border: 'none',
+              borderBottom: `1px solid ${P.border}`,
+              color: P.textStrong,
+              fontSize: 12.5,
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 9 }}>
+              <FileText size={15} color={P.green} />
+              7-Day Refund &amp; Billing Policy
             </span>
             <ChevronRight size={14} color={P.muted} />
           </button>
@@ -4415,7 +4459,7 @@ export const MobileMenuScreen: React.FC<{
       </div>
     </div>
 
-      {/* Unified 13-Broker + Paper Hub Bottom Sheet */}
+      {/* Unified 15-Broker + Paper Hub Bottom Sheet */}
       <MobileBrokerHubModal
         open={brokerHubOpen}
         palette={P}
@@ -4438,7 +4482,7 @@ export const MobileMenuScreen: React.FC<{
         onClose={() => setBrokerHubOpen(false)}
       />
 
-      {/* 8-Broker Direct Connect Bottom Sheet */}
+      {/* 10-Broker Indian Direct Connect Bottom Sheet */}
       <MobileBrokerConnectModal
         open={selectedBrokerId !== null}
         brokerId={selectedBrokerId}

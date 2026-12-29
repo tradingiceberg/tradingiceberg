@@ -329,6 +329,7 @@ export class BinanceRestAdapter implements MarketFeedAdapter {
   private readonly getCredentials?: () => BinanceUserCredentials | null;
   private readonly deadHostUntilMs = new Map<string, number>();
   private readonly livePollCache = new Map<string, { candles: StoredCandle[]; fetchedAtMs: number }>();
+  private rateLimitUntilMs = 0;
   private preferredSpotUrl: string | null = null;
   private activeFuturesEndpoint: string;
 
@@ -449,6 +450,18 @@ export class BinanceRestAdapter implements MarketFeedAdapter {
 
   public resetCircuitBreakers(): void {
     this.deadHostUntilMs.clear();
+    this.livePollCache.clear();
+    this.rateLimitUntilMs = 0;
+    this.preferredSpotUrl = null;
+    const configured = this.hasValidCredentials();
+    this.spotStats.status = configured ? 'READY' : 'DEGRADED';
+    this.spotStats.lastError = configured ? null : 'BYO_BROKER_REQUIRED';
+    this.futuresStats.status = configured ? 'READY' : 'DEGRADED';
+    this.futuresStats.lastError = configured ? null : 'BYO_BROKER_REQUIRED';
+    if (!configured) {
+      this.spotStats.instrumentCount = 0;
+      this.futuresStats.instrumentCount = 0;
+    }
   }
 
   private setLivePollCache(key: string, candles: StoredCandle[]): void {
@@ -473,7 +486,17 @@ export class BinanceRestAdapter implements MarketFeedAdapter {
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!resp.ok) {
-      throw new Error(`HTTP ${resp.status} on ${url}`);
+      const retryRaw = resp.headers?.get?.('Retry-After');
+      const retrySec = retryRaw ? Number(retryRaw.trim()) : NaN;
+      const err = new Error(`HTTP ${resp.status} on ${url}`) as Error & {
+        httpStatus?: number;
+        retryAfterSec?: number;
+      };
+      err.httpStatus = resp.status;
+      if (Number.isFinite(retrySec) && retrySec > 0) {
+        err.retryAfterSec = Math.min(300, Math.max(5, Math.ceil(retrySec)));
+      }
+      throw err;
     }
     return (await resp.json()) as T;
   }
@@ -485,6 +508,11 @@ export class BinanceRestAdapter implements MarketFeedAdapter {
   ): Promise<T> {
     const rawUrls = productType === 'FUTURES' ? this.futuresBaseUrls : this.spotBaseUrls;
     const stats = productType === 'FUTURES' ? this.futuresStats : this.spotStats;
+    const nowMs = Date.now();
+    if (this.rateLimitUntilMs > nowMs) {
+      const waitSec = Math.max(1, Math.ceil((this.rateLimitUntilMs - nowMs) / 1000));
+      throw new Error(`HTTP 429 Binance rate-limit cooldown (${waitSec}s remaining)`);
+    }
     let lastError: Error | null = null;
 
     // Order URLs: sticky preferred first, healthy hosts next, cooling-down hosts only if no mirror fallback exists
@@ -538,7 +566,26 @@ export class BinanceRestAdapter implements MarketFeedAdapter {
         return data;
       } catch (err) {
         lastError = err instanceof Error ? err : new Error(String(err));
+        const httpStatus = (err as { httpStatus?: number })?.httpStatus;
+        const retryAfterSec = (err as { retryAfterSec?: number })?.retryAfterSec;
         const msg = lastError.message.toLowerCase();
+
+        // Short-circuit immediately on rate-limit/IP-ban (429/418) or invalid/revoked API key (401)
+        if (httpStatus === 429 || httpStatus === 418 || msg.includes('http 429') || msg.includes('http 418')) {
+          const backoffMs = (retryAfterSec ?? (httpStatus === 418 ? 120 : 30)) * 1000;
+          this.rateLimitUntilMs = Date.now() + backoffMs;
+          stats.requestsFailed += 1;
+          stats.status = 'DEGRADED';
+          stats.lastError = lastError.message;
+          throw lastError;
+        }
+        if (httpStatus === 401 || msg.includes('http 401') || msg.includes('byo_broker_required')) {
+          stats.requestsFailed += 1;
+          stats.status = 'DEGRADED';
+          stats.lastError = lastError.message;
+          throw lastError;
+        }
+
         const isTimeoutOrAbort = msg.includes('abort') || msg.includes('timeout');
         // Circuit-break network timeouts, DNS/TCP blocks, and HTTP 451/403 geo-blocks
         // (skip tripping dead-host breaker when a heavy deep-book payload simply timed out)
@@ -655,18 +702,12 @@ export class BinanceRestAdapter implements MarketFeedAdapter {
       this.futuresStats.instrumentCount = futList.length;
       this.futuresStats.lastSyncAt = discoveredAt;
       results.push(...futList);
-    } else if (spotRes.status === 'fulfilled' && Array.isArray(spotRes.value?.symbols)) {
-      // When `fapi.binance.com` is ISP-blocked, synthesize the matching USD-M Perpetual Futures catalog
-      // from unblocked Spot USDT/USDC liquidity pairs so BINANCE_FUTURES stays 100% discoverable!
-      const spotBasedFutures = parseExchangeInfo(
-        spotRes.value.symbols.map((s) => ({ ...s, contractType: 'PERPETUAL', marginAsset: s.quoteAsset })),
-        'FUTURES',
-      );
-      this.futuresStats.instrumentCount = spotBasedFutures.length;
-      this.futuresStats.lastSyncAt = discoveredAt;
-      this.futuresStats.status = 'OK';
-      this.futuresStats.lastError = null;
-      results.push(...spotBasedFutures);
+    } else if (futuresRes.status === 'rejected') {
+      // Honest degradation: do NOT fabricate fake BINANCE_FUTURES pairs from Spot when fapi is unreachable
+      this.futuresStats.instrumentCount = 0;
+      this.futuresStats.status = 'DEGRADED';
+      this.futuresStats.lastError =
+        futuresRes.reason instanceof Error ? futuresRes.reason.message : 'Binance USD-M Futures unavailable';
     }
 
     if (results.length === 0) {
@@ -1316,16 +1357,17 @@ export class BinanceRestAdapter implements MarketFeedAdapter {
   }
 
   public getStatus(): FeedProviderStatus[] {
+    const configured = this.hasValidCredentials();
     return [
       {
         provider: 'BINANCE_SPOT',
         productType: 'SPOT',
         transport: 'HTTP_REST',
-        status: this.spotStats.status,
+        status: configured ? this.spotStats.status : 'DEGRADED',
         endpoint: this.preferredSpotUrl ?? this.spotBaseUrls[0],
-        instrumentCount: this.spotStats.instrumentCount,
+        instrumentCount: configured ? this.spotStats.instrumentCount : 0,
         lastSyncAt: this.spotStats.lastSyncAt,
-        lastError: this.spotStats.lastError,
+        lastError: configured ? this.spotStats.lastError : 'BYO_BROKER_REQUIRED',
         requestsSucceeded: this.spotStats.requestsSucceeded,
         requestsFailed: this.spotStats.requestsFailed,
       },
@@ -1333,11 +1375,11 @@ export class BinanceRestAdapter implements MarketFeedAdapter {
         provider: 'BINANCE_FUTURES',
         productType: 'FUTURES',
         transport: 'HTTP_REST',
-        status: this.futuresStats.status,
+        status: configured ? this.futuresStats.status : 'DEGRADED',
         endpoint: this.activeFuturesEndpoint,
-        instrumentCount: this.futuresStats.instrumentCount,
+        instrumentCount: configured ? this.futuresStats.instrumentCount : 0,
         lastSyncAt: this.futuresStats.lastSyncAt,
-        lastError: this.futuresStats.lastError,
+        lastError: configured ? this.futuresStats.lastError : 'BYO_BROKER_REQUIRED',
         requestsSucceeded: this.futuresStats.requestsSucceeded,
         requestsFailed: this.futuresStats.requestsFailed,
       },

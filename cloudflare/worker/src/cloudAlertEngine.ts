@@ -40,6 +40,10 @@ import {
   fetchPersonalCTraderCandlesIfEnabled,
   fetchPersonalCTraderQuoteIfEnabled,
 } from './ctraderTrading';
+import {
+  fetchPersonalBinanceCandles,
+  fetchPersonalBinanceQuote,
+} from './binanceByo';
 import type { CloudOhlcCandle, D1DatabaseLike, WorkerEnv } from './types';
 
 const DEFAULT_CADENCE_SEC = 15;
@@ -970,6 +974,19 @@ async function resolveUserAlertQuote(
     return null;
   }
 
+  // 3) Crypto (Binance) -> User's OWN connected Binance Read-Only API Key
+  if (prov === 'BINANCE' || prov === 'BINANCE_SPOT' || prov === 'BINANCE_FUTURES') {
+    try {
+      const bq = await fetchPersonalBinanceQuote(env, userId, prov, symbol, fetchFn);
+      if (bq && Number.isFinite(bq.price) && bq.price > 0) {
+        return { price: bq.price, source: bq.source || 'binance_byo' };
+      }
+    } catch {
+      // Strictly BYO-only: no fallback to public crypto endpoints
+    }
+    return null;
+  }
+
   // Strict BYO-Broker policy: no unauthenticated public crypto/exchange quote fallbacks
   return null;
 }
@@ -1013,6 +1030,23 @@ async function resolveUserAlertCandles(
       }
     } catch {
       // Strictly BYO-only: no fallback to public proxy
+    }
+    return null;
+  }
+
+  if (prov === 'BINANCE' || prov === 'BINANCE_SPOT' || prov === 'BINANCE_FUTURES') {
+    try {
+      const bc = await fetchPersonalBinanceCandles(
+        env,
+        userId,
+        { provider: prov, symbol, timeframe: tf, limit },
+        fetchFn,
+      );
+      if (bc && bc.candles.length >= 10) {
+        return { candles: bc.candles, source: bc.source };
+      }
+    } catch {
+      // Strictly BYO-only
     }
     return null;
   }

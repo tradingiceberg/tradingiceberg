@@ -1479,13 +1479,13 @@ export const AuthScreen: React.FC<{ initialMode?: AuthMode }> = ({
               onScroll={handleTermsScroll}
             >
               <section className="auth-terms-section">
-                <h3>1. Beta Software Release Notice</h3>
+                <h3>1. Commercial Analytical Software License</h3>
                 <p>
-                  Insiderview Desktop is currently provided as a <strong>Beta Release</strong>.
-                  Features, charting modules, indicator engines, cloud synchronization APIs, and
-                  broker integrations are actively evolving. While engineered for stability and
-                  data durability, beta builds may occasionally contain defects, layout adjustments,
-                  or service interruptions.
+                  Insiderview Desktop, Web, and Mobile provide independent technical charting,
+                  orderflow visualization, market scanners, option-chain analytics, and workflow
+                  automation. Paid upgrades (Pro, Institutional, Lifetime) via Razorpay (INR) or
+                  Stripe (USD) grant a personal, non-transferable license subject to concurrent
+                  device seat limits and our transparent <strong>7-day refund policy</strong>.
                 </p>
               </section>
 
@@ -1493,9 +1493,9 @@ export const AuthScreen: React.FC<{ initialMode?: AuthMode }> = ({
                 <h3>2. No Financial, Legal, or Investment Advice</h3>
                 <p>
                   All charts, candlesticks, Renko/Range transformations, technical indicators,
-                  Volume/Delta Profiles, Smart Money Concepts, Compare Symbol overlays,
+                  Volume/Delta Profiles, Footprint/Heatmap visuals, Smart Money Concepts,
                   Python Strategy Tester backtests, and AI Assistant responses inside Insiderview
-                  Desktop are strictly for <strong>analytical, informational, and educational purposes</strong>.
+                  are strictly for <strong>analytical, informational, and educational purposes</strong>.
                   Nothing in this software constitutes financial advice, SEBI-registered investment
                   advisory, or a solicitation to buy or sell any financial instrument.
                 </p>
@@ -1508,40 +1508,36 @@ export const AuthScreen: React.FC<{ initialMode?: AuthMode }> = ({
               </section>
 
               <section className="auth-terms-section">
-                <h3>3. Third-Party Market Data &amp; Feed Disclaimer</h3>
+                <h3>3. Strict Bring-Your-Own-Broker (BYO) Data &amp; Simulation Mode</h3>
                 <p>
-                  Live quotes, historical OHLC candles, and tick streams are sourced from third-party
-                  exchanges and liquidity feeds (including Binance, CoinDCX, Swissquote/Dukascopy,
-                  and FYERS). Insiderview does not guarantee uninterrupted uptime, zero latency, or
-                  tick-for-tick parity with every brokerage execution venue. Exchange API rate limits,
-                  maintenance windows, or network drops may temporarily delay or pause updates.
+                  Insiderview operates in strict <strong>BYO-Broker mode</strong> and does not
+                  redistribute third-party exchange feeds. Live market data streams exclusively
+                  from personal brokerage or exchange accounts you explicitly connect (Indian
+                  brokers, MT5 EA Bridge, cTrader Open API, CoinDCX, Delta Exchange, or your
+                  personal Binance Read-Only API Key). Without a connected broker, Simulation Mode
+                  displays 100% locally synthesized mathematical data clearly badged as simulated.
                 </p>
               </section>
 
               <section className="auth-terms-section">
-                <h3>4. Account Security, Local Vault &amp; Cloud Sync Privacy</h3>
+                <h3>4. Account Security, Local DPAPI &amp; Encrypted Cloud Vault Privacy</h3>
                 <p>
-                  Your local Insiderview password is salted and hashed using <code>scrypt</code> inside
-                  your local SQLite database, and remembered sessions as well as broker API credentials
-                  are protected using Windows DPAPI hardware-backed encryption. Your market history and
-                  trading journals reside locally inside your Windows user data directory.
-                </p>
-                <p>
-                  If you optionally enable Cloudflare Cloud Sync for Web Browser or Mobile Companion
-                  access, only non-sensitive workspace metadata (drawings, indicator settings, price
-                  alerts, and watchlists) is synced. Broker API keys, trading passwords, and private
-                  tokens are <strong>never uploaded</strong> to cloud sync servers.
+                  Passwords are salted and hashed with PBKDF2-SHA256 / <code>scrypt</code>. Optional
+                  broker credentials and Read-Only API keys are encrypted at rest with Windows DPAPI
+                  (user-only ACLs) on Desktop and per-user <strong>AES-256-GCM HKDF</strong> in our
+                  isolated Cloud Vault when Cloud Sync is enabled — allowing seamless cross-device
+                  sync across Desktop, Web, and Mobile while letting you wipe keys or permanently
+                  delete your account at any time.
                 </p>
               </section>
 
               <section className="auth-terms-section">
-                <h3>5. Paper Trading vs. Live Broker Execution</h3>
+                <h3>5. Paper Trading vs. Optional Live Broker Execution</h3>
                 <p>
-                  The built-in Paper Trading simulator uses virtual balances for practice and strategy
-                  evaluation and does not reflect real market slippage, liquidity impact, or broker
-                  charges. If you explicitly connect a live brokerage account and arm live order
-                  execution, orders are transmitted directly to your broker under your broker&apos;s
-                  terms, margin rules, and regulatory jurisdiction.
+                  Simulated Paper Trading wallets use virtual funds only and mathematical fee /
+                  slippage estimates that differ from live exchange fills. If you explicitly connect
+                  a live brokerage account and arm live execution, orders route directly to your
+                  broker under your broker&apos;s terms, margin rules, and regulatory jurisdiction.
                 </p>
               </section>
 

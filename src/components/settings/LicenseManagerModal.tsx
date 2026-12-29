@@ -314,7 +314,7 @@ export const LicenseManagerModal: React.FC = () => {
   useEffect(() => {
     if (!isOpen) return;
     const onEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !useAppStore.getState().legalModalTab) {
         closeLicenseModal();
       }
     };
