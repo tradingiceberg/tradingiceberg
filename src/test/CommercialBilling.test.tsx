@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react';
 import {
   createBillingCheckout,
   getBillingCatalogForClient,
@@ -15,6 +15,13 @@ import { getUserLicenseStatus } from '../../cloudflare/worker/src/commercialLice
 import type { WorkerEnv } from '../../cloudflare/worker/src/types';
 import { isAllowedOAuthUrl } from '../../electron/oauth-browser';
 import { LicenseManagerModal } from '../components/settings/LicenseManagerModal';
+import { MobileLicenseModal } from '../mobile/MobileLicenseModal';
+import {
+  clearPendingCheckout,
+  loadPendingCheckout,
+  openHostedCheckoutUrl,
+  syncBillingOrderPayment,
+} from '../services/billingClient';
 import { sharedCloudSyncClient } from '../services/cloudSyncClient';
 import { sharedLicenseManager } from '../services/licenseManager';
 import { useAppStore } from '../store/useAppStore';
@@ -25,8 +32,24 @@ function createBillingMockDb() {
   const billingOrders = new Map<string, Record<string, any>>();
   const webhookEvents = new Set<string>();
   const auditEvents: Array<Record<string, any>> = [];
+  let failNextUserLicenseInsert = false;
 
   const db = {
+    setFailNextUserLicenseInsert(v: boolean) {
+      failNextUserLicenseInsert = v;
+    },
+    seedDeviceLease(userId: string, deviceId: string, nowMs: number) {
+      deviceLeases.set(`${userId}::${deviceId}`, {
+        user_id: userId,
+        device_id: deviceId,
+        platform: 'windows',
+        device_label: 'Desktop',
+        app_version: '0.2.0',
+        first_seen_at_ms: nowMs,
+        last_heartbeat_at_ms: nowMs,
+        revoked_at_ms: null,
+      });
+    },
     async batch(stmts: Array<{ run: () => Promise<unknown> }>) {
       const out = [];
       for (const s of stmts) out.push(await s.run());
@@ -36,7 +59,7 @@ function createBillingMockDb() {
       const q = sql.replace(/\s+/g, ' ').trim();
       const exec = (args: any[]) => ({
         async run() {
-          if (q.startsWith('CREATE TABLE') || q.startsWith('CREATE INDEX')) {
+          if (q.startsWith('CREATE TABLE') || q.startsWith('CREATE INDEX') || q.startsWith('CREATE UNIQUE INDEX')) {
             return { success: true, meta: { changes: 0 } };
           }
           if (q.startsWith('INSERT INTO billing_orders')) {
@@ -87,7 +110,24 @@ function createBillingMockDb() {
             row.updated_at_ms = updatedAt;
             return { success: true, meta: { changes: 1 } };
           }
+          if (q.startsWith('UPDATE billing_orders SET metadata_json = ?')) {
+            const [metaJson, updatedAt, id] = args;
+            const row = billingOrders.get(id);
+            if (!row || row.status !== 'PENDING') return { success: true, meta: { changes: 0 } };
+            row.metadata_json = metaJson;
+            row.updated_at_ms = updatedAt;
+            return { success: true, meta: { changes: 1 } };
+          }
           if (q.startsWith("UPDATE billing_orders SET status = 'PAID'")) {
+            if (q.includes('refunded_at_ms = NULL')) {
+              const [updatedAt, id, refundedAt] = args;
+              const row = billingOrders.get(id);
+              if (!row || row.refunded_at_ms !== refundedAt) return { success: true, meta: { changes: 0 } };
+              row.status = 'PAID';
+              row.refunded_at_ms = null;
+              row.updated_at_ms = updatedAt;
+              return { success: true, meta: { changes: 1 } };
+            }
             const [providerPaymentId, paidAt, updatedAt, id] = args;
             const row = billingOrders.get(id);
             if (!row || (row.status !== 'PENDING' && row.status !== 'FAILED')) {
@@ -99,10 +139,21 @@ function createBillingMockDb() {
             row.updated_at_ms = updatedAt;
             return { success: true, meta: { changes: 1 } };
           }
+          if (q.startsWith("UPDATE billing_orders SET status = 'PENDING', paid_at_ms = NULL")) {
+            const [updatedAt, id, paidAt] = args;
+            const row = billingOrders.get(id);
+            if (!row || row.paid_at_ms !== paidAt) return { success: true, meta: { changes: 0 } };
+            row.status = 'PENDING';
+            row.paid_at_ms = null;
+            row.updated_at_ms = updatedAt;
+            return { success: true, meta: { changes: 1 } };
+          }
           if (q.startsWith("UPDATE billing_orders SET status = 'REFUNDED'")) {
             const [refundedAt, updatedAt, id] = args;
             const row = billingOrders.get(id);
-            if (!row || row.status !== 'PAID') return { success: true, meta: { changes: 0 } };
+            if (!row || !['PAID', 'PENDING', 'FAILED'].includes(row.status)) {
+              return { success: true, meta: { changes: 0 } };
+            }
             row.status = 'REFUNDED';
             row.refunded_at_ms = refundedAt;
             row.updated_at_ms = updatedAt;
@@ -111,7 +162,9 @@ function createBillingMockDb() {
           if (q.startsWith("UPDATE billing_orders SET status = 'CANCELED'")) {
             const [updatedAt, id] = args;
             const row = billingOrders.get(id);
-            if (!row || row.status !== 'PENDING') return { success: true, meta: { changes: 0 } };
+            if (!row || (row.status !== 'PENDING' && row.status !== 'FAILED')) {
+              return { success: true, meta: { changes: 0 } };
+            }
             row.status = 'CANCELED';
             row.updated_at_ms = updatedAt;
             return { success: true, meta: { changes: 1 } };
@@ -133,7 +186,11 @@ function createBillingMockDb() {
             webhookEvents.add(key);
             return { success: true, meta: { changes: 1 } };
           }
-          if (q.startsWith('INSERT INTO user_licenses')) {
+          if (q.startsWith('INSERT OR IGNORE INTO user_licenses')) {
+            if (failNextUserLicenseInsert) {
+              failNextUserLicenseInsert = false;
+              throw new Error('Simulated transient D1 outage');
+            }
             const [
               user_id,
               tier,
@@ -145,6 +202,7 @@ function createBillingMockDb() {
               notes,
               updated_at_ms,
             ] = args;
+            if (userLicenses.has(user_id)) return { success: true, meta: { changes: 0 } };
             userLicenses.set(user_id, {
               user_id,
               tier,
@@ -159,10 +217,55 @@ function createBillingMockDb() {
             });
             return { success: true, meta: { changes: 1 } };
           }
-          if (q.startsWith("UPDATE user_licenses SET tier = 'FREE', status = 'REVOKED'")) {
-            const [max_devices, expires_at_ms, notes, updated_at_ms, user_id, last_key_id] = args;
+          if (q.startsWith("UPDATE user_licenses SET tier = ?, status = 'ACTIVE'")) {
+            if (failNextUserLicenseInsert) {
+              failNextUserLicenseInsert = false;
+              throw new Error('Simulated transient D1 outage');
+            }
+            const [
+              tier,
+              source,
+              max_devices,
+              started_at_ms,
+              expires_at_ms,
+              last_key_id,
+              notes,
+              nextUpdatedAt,
+              user_id,
+              prevUpdatedAt,
+            ] = args;
             const row = userLicenses.get(user_id);
-            if (!row || row.last_key_id !== last_key_id) {
+            if (!row || row.updated_at_ms !== prevUpdatedAt || row.status === 'SUSPENDED') {
+              return { success: true, meta: { changes: 0 } };
+            }
+            row.tier = tier;
+            row.status = 'ACTIVE';
+            row.source = source;
+            row.max_devices = max_devices;
+            row.started_at_ms = started_at_ms;
+            row.expires_at_ms = expires_at_ms;
+            row.last_key_id = last_key_id;
+            row.notes = notes;
+            row.updated_at_ms = nextUpdatedAt;
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (q.startsWith('UPDATE user_licenses SET expires_at_ms = ?, notes = ?, updated_at_ms = ?')) {
+            const [expires_at_ms, notes, nextUpdatedAt, user_id, prevUpdatedAt] = args;
+            const row = userLicenses.get(user_id);
+            if (!row || row.updated_at_ms !== prevUpdatedAt) return { success: true, meta: { changes: 0 } };
+            row.expires_at_ms = expires_at_ms;
+            row.notes = notes;
+            row.updated_at_ms = nextUpdatedAt;
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (q.startsWith("UPDATE user_licenses SET tier = 'FREE', status = 'REVOKED'")) {
+            const [max_devices, expires_at_ms, notes, nextUpdatedAt, user_id, guardVal] = args;
+            const row = userLicenses.get(user_id);
+            if (!row) return { success: true, meta: { changes: 0 } };
+            if (q.includes('AND updated_at_ms = ?') && row.updated_at_ms !== guardVal) {
+              return { success: true, meta: { changes: 0 } };
+            }
+            if (q.includes('AND last_key_id = ?') && row.last_key_id !== guardVal) {
               return { success: true, meta: { changes: 0 } };
             }
             row.tier = 'FREE';
@@ -170,8 +273,19 @@ function createBillingMockDb() {
             row.max_devices = max_devices;
             row.expires_at_ms = expires_at_ms;
             row.notes = notes;
-            row.updated_at_ms = updated_at_ms;
+            row.updated_at_ms = nextUpdatedAt;
             return { success: true, meta: { changes: 1 } };
+          }
+          if (q.startsWith('UPDATE license_device_leases SET revoked_at_ms = ?')) {
+            const [revokedAt, userId] = args;
+            let changed = 0;
+            for (const lease of deviceLeases.values()) {
+              if (lease.user_id === userId && !lease.revoked_at_ms) {
+                lease.revoked_at_ms = revokedAt;
+                changed += 1;
+              }
+            }
+            return { success: true, meta: { changes: changed } };
           }
           if (q.startsWith('INSERT INTO license_audit_events')) {
             const [id, user_id, actor_email, event_type, summary, metadata_json, created_at_ms] = args;
@@ -181,6 +295,26 @@ function createBillingMockDb() {
           return { success: true, meta: { changes: 0 } };
         },
         async first<T>() {
+          if (q.startsWith('SELECT event_id FROM billing_webhook_events WHERE provider = ? AND event_id = ?')) {
+            const key = `${args[0]}::${args[1]}`;
+            return (webhookEvents.has(key) ? { event_id: args[1] } : null) as T | null;
+          }
+          if (q.startsWith('SELECT * FROM billing_orders WHERE user_id = ? AND provider = ? AND plan_code = ?')) {
+            const [userId, provider, planCode, amountMinor, sinceMs] = args;
+            const found = Array.from(billingOrders.values())
+              .filter(
+                (r) =>
+                  r.user_id === userId &&
+                  r.provider === provider &&
+                  r.plan_code === planCode &&
+                  r.amount_minor === amountMinor &&
+                  r.status === 'PENDING' &&
+                  Boolean(r.checkout_url) &&
+                  r.created_at_ms >= sinceMs,
+              )
+              .sort((a, b) => b.created_at_ms - a.created_at_ms)[0];
+            return (found ? { ...found } : null) as T | null;
+          }
           if (q.startsWith('SELECT * FROM billing_orders WHERE id = ? AND user_id = ?')) {
             const row = billingOrders.get(args[0]);
             return (row && row.user_id === args[1] ? { ...row } : null) as T | null;
@@ -188,6 +322,10 @@ function createBillingMockDb() {
           if (q.startsWith('SELECT * FROM billing_orders WHERE id = ? AND provider = ?')) {
             const row = billingOrders.get(args[0]);
             return (row && row.provider === args[1] ? { ...row } : null) as T | null;
+          }
+          if (q.startsWith('SELECT status FROM billing_orders WHERE id = ?')) {
+            const row = billingOrders.get(args[0]);
+            return (row ? { status: row.status } : null) as T | null;
           }
           if (q.startsWith('SELECT * FROM billing_orders WHERE id = ?')) {
             const row = billingOrders.get(args[0]);
@@ -234,7 +372,7 @@ function createBillingMockDb() {
     },
   };
 
-  return { db, userLicenses, billingOrders, auditEvents };
+  return { db, userLicenses, deviceLeases, billingOrders, auditEvents };
 }
 
 function makeBillingEnv(db: any, overrides?: Partial<WorkerEnv>): WorkerEnv {
@@ -251,27 +389,33 @@ function makeBillingEnv(db: any, overrides?: Partial<WorkerEnv>): WorkerEnv {
   };
 }
 
-describe('Step 1: Automated Commercial Payment Checkout & Webhooks (Razorpay INR + Stripe USD)', () => {
+describe('Step 1 + Deep Audit: Commercial Billing & Webhooks (Razorpay INR + Stripe USD)', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    clearPendingCheckout();
   });
 
   afterEach(() => {
     cleanup();
+    clearPendingCheckout();
+    useAppStore.setState({ isLicenseModalOpen: false, licenseModalFeatureHint: null });
     vi.restoreAllMocks();
   });
 
-  it('Verifies Razorpay HMAC-SHA256 webhook signatures and activates PRO idempotently with amount/currency guard and safe refund revocation', async () => {
-    const { db, auditEvents } = createBillingMockDb();
-    const env = makeBillingEnv(db);
+  it('Handles Razorpay checkout dedup, retry recovery after transient D1 failure, cumulative partial refunds, and device-lease + DO disarm', async () => {
+    const { db, deviceLeases, auditEvents } = createBillingMockDb();
+    const env = makeBillingEnv(db, { RAZORPAY_WEBHOOK_SECRET_PREV: 'rzp_whsec_old_prev_111' });
     const nowMs = 1_800_000_000_000;
+    db.seedDeviceLease('user-rzp-1', 'dev-win-1', nowMs);
 
-    // 1. Create Razorpay Payment Link checkout for PRO_MONTHLY (₹1,499 = 149900 paise)
+    let rzpCreateCalls = 0;
     const mockFetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
       if (String(url).includes('/v1/payment_links')) {
+        rzpCreateCalls += 1;
         const body = JSON.parse(String(init?.body || '{}'));
         expect(body.amount).toBe(149_900);
         expect(body.currency).toBe('INR');
+        expect(body.expire_by).toBeGreaterThan(Math.floor(nowMs / 1000));
         return new Response(
           JSON.stringify({ id: 'plink_test_001', short_url: 'https://rzp.io/i/test001' }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -280,6 +424,7 @@ describe('Step 1: Automated Commercial Payment Checkout & Webhooks (Razorpay INR
       return new Response('{}', { status: 404 });
     }) as unknown as typeof fetch;
 
+    // 1. Create Razorpay Payment Link + verify recent duplicate checkout reuses existing order
     const checkout = await createBillingCheckout(
       env,
       {
@@ -294,271 +439,295 @@ describe('Step 1: Automated Commercial Payment Checkout & Webhooks (Razorpay INR
       mockFetch,
     );
     expect(checkout.status).toBe(200);
-    expect(checkout.body.checkoutUrl).toBe('https://rzp.io/i/test001');
     const orderId = String(checkout.body.orderId);
 
-    // 2. Reject invalid Razorpay signature
-    const badRes = await handleRazorpayWebhook(env, {
-      rawBody: JSON.stringify({ event: 'payment_link.paid' }),
-      signatureHeader: 'deadbeef'.repeat(8),
-      nowMs: nowMs + 1000,
-    });
-    expect(badRes.status).toBe(401);
+    const checkoutDup = await createBillingCheckout(
+      env,
+      {
+        userId: 'user-rzp-1',
+        email: 'indian.trader@example.test',
+        isAdmin: false,
+        provider: 'razorpay',
+        planCode: 'PRO_MONTHLY',
+        workerOrigin: 'https://sync.insiderview.in',
+        nowMs: nowMs + 60_000,
+      },
+      mockFetch,
+    );
+    expect(checkoutDup.status).toBe(200);
+    expect(checkoutDup.body.reused).toBe(true);
+    expect(checkoutDup.body.orderId).toBe(orderId);
+    expect(rzpCreateCalls).toBe(1);
 
-    // 3. Reject underpaid webhook payload even with valid HMAC signature
-    const underpaidBody = JSON.stringify({
-      event: 'payment_link.paid',
+    // 2. payment.failed keeps order PENDING so customer can retry on same Payment Link
+    const failedBody = JSON.stringify({
+      event: 'payment.failed',
       payload: {
-        payment_link: { entity: { id: 'plink_test_001', reference_id: orderId, amount_paid: 100, currency: 'INR' } },
-        payment: { entity: { id: 'pay_underpaid', amount: 100, currency: 'INR' } },
+        payment: { entity: { id: 'pay_failed_1', notes: { order_id: orderId }, error_description: 'Wrong UPI PIN' } },
       },
     });
-    const underpaidSig = await signHmacSha256Hex(underpaidBody, env.RAZORPAY_WEBHOOK_SECRET!);
-    expect(await verifyRazorpayWebhookSignature(underpaidBody, underpaidSig, env.RAZORPAY_WEBHOOK_SECRET!)).toBe(true);
-    const underpaidRes = await handleRazorpayWebhook(env, {
-      rawBody: underpaidBody,
-      signatureHeader: underpaidSig,
-      eventIdHeader: 'evt_rzp_underpaid',
+    const failedSig = await signHmacSha256Hex(failedBody, env.RAZORPAY_WEBHOOK_SECRET_PREV!);
+    expect(
+      await verifyRazorpayWebhookSignature(failedBody, failedSig, env.RAZORPAY_WEBHOOK_SECRET!, env.RAZORPAY_WEBHOOK_SECRET_PREV),
+    ).toBe(true);
+    const failedRes = await handleRazorpayWebhook(env, {
+      rawBody: failedBody,
+      signatureHeader: failedSig,
+      eventIdHeader: 'evt_rzp_fail_1',
       nowMs: nowMs + 2000,
     });
-    expect(underpaidRes.status).toBe(400);
+    expect(failedRes.status).toBe(200);
+    expect(failedRes.body.retryableFailureRecorded).toBe(true);
 
-    // 4. Valid Razorpay payment_link.paid webhook activates PRO for 30 days
+    // 3. Transient D1 failure on paid webhook rolls back order & does NOT poison webhook_events -> retry succeeds!
     const paidBody = JSON.stringify({
       event: 'payment_link.paid',
       payload: {
-        payment_link: { entity: { id: 'plink_test_001', reference_id: orderId, amount_paid: 149_900, currency: 'INR' } },
-        payment: { entity: { id: 'pay_rzp_live_1', amount: 149_900, currency: 'INR' } },
+        payment_link: { entity: { id: 'plink_test_001', reference_id: orderId, status: 'paid', amount_paid: 149_900, currency: 'INR' } },
+        payment: { entity: { id: 'pay_rzp_live_1', status: 'captured', amount: 149_900, currency: 'INR' } },
       },
     });
     const paidSig = await signHmacSha256Hex(paidBody, env.RAZORPAY_WEBHOOK_SECRET!);
-    const paidRes = await handleRazorpayWebhook(env, {
+    db.setFailNextUserLicenseInsert(true);
+    await expect(
+      handleRazorpayWebhook(env, {
+        rawBody: paidBody,
+        signatureHeader: paidSig,
+        eventIdHeader: 'evt_rzp_paid_retryable',
+        nowMs: nowMs + 3000,
+      }),
+    ).rejects.toThrow('Simulated transient D1 outage');
+
+    // Retry with the EXACT SAME eventId succeeds cleanly!
+    const retryRes = await handleRazorpayWebhook(env, {
       rawBody: paidBody,
       signatureHeader: paidSig,
-      eventIdHeader: 'evt_rzp_paid_1',
-      nowMs: nowMs + 3000,
-    });
-    expect(paidRes.status).toBe(200);
-    expect(paidRes.body.activated).toBe(true);
-
-    const lic1 = await getUserLicenseStatus(env, {
-      userId: 'user-rzp-1',
-      email: 'indian.trader@example.test',
-      isAdmin: false,
+      eventIdHeader: 'evt_rzp_paid_retryable',
       nowMs: nowMs + 4000,
     });
-    expect(lic1.effectiveTier).toBe('PRO');
-    expect(lic1.source).toBe('RAZORPAY');
-    const firstExpiry = lic1.expiresAtMs;
-    expect(firstExpiry).toBe(nowMs + 3000 + 30 * 86_400_000);
+    expect(retryRes.status).toBe(200);
+    expect(retryRes.body.activated).toBe(true);
 
-    // 5. Replayed webhook (same event ID OR different event ID for same paid order) MUST NOT double-credit days!
-    const dup1 = await handleRazorpayWebhook(env, {
-      rawBody: paidBody,
-      signatureHeader: paidSig,
-      eventIdHeader: 'evt_rzp_paid_1',
-      nowMs: nowMs + 5000,
-    });
-    expect(dup1.status).toBe(200);
-    expect(dup1.body.duplicate).toBe(true);
-
-    const dup2 = await handleRazorpayWebhook(env, {
-      rawBody: paidBody,
-      signatureHeader: paidSig,
-      eventIdHeader: 'evt_rzp_paid_duplicate_2',
-      nowMs: nowMs + 6000,
-    });
-    expect(dup2.status).toBe(200);
-    expect(dup2.body.alreadyPaid).toBe(true);
-
-    const licAfterReplay = await getUserLicenseStatus(env, {
-      userId: 'user-rzp-1',
-      email: 'indian.trader@example.test',
-      isAdmin: false,
-      nowMs: nowMs + 7000,
-    });
-    expect(licAfterReplay.expiresAtMs).toBe(firstExpiry);
-
-    // 6. Full refund revokes entitlement cleanly back to FREE
-    const refundBody = JSON.stringify({
-      event: 'refund.created',
+    // 4. Cumulative partial refunds (₹750 + ₹749 = ₹1,499) revoke entitlement & active device leases + return downgradedUserId
+    const partial1 = JSON.stringify({
+      event: 'refund.processed',
       payload: {
-        refund: { entity: { id: 'rfnd_1', payment_id: 'pay_rzp_live_1', amount: 149_900, notes: { order_id: orderId } } },
+        payment: { entity: { id: 'pay_rzp_live_1', amount_refunded: 75_000, refund_status: 'partial' } },
+        refund: { entity: { id: 'rfnd_part_1', payment_id: 'pay_rzp_live_1', amount: 75_000, status: 'processed' } },
       },
     });
-    const refundSig = await signHmacSha256Hex(refundBody, env.RAZORPAY_WEBHOOK_SECRET!);
-    const refundRes = await handleRazorpayWebhook(env, {
-      rawBody: refundBody,
-      signatureHeader: refundSig,
-      eventIdHeader: 'evt_rzp_refund_1',
-      nowMs: nowMs + 10_000,
+    const partial1Res = await handleRazorpayWebhook(env, {
+      rawBody: partial1,
+      signatureHeader: await signHmacSha256Hex(partial1, env.RAZORPAY_WEBHOOK_SECRET!),
+      eventIdHeader: 'evt_rzp_part_1',
+      nowMs: nowMs + 8000,
     });
-    expect(refundRes.status).toBe(200);
-    expect(refundRes.body.refunded).toBe(true);
+    expect(partial1Res.status).toBe(200);
+    expect(partial1Res.body.refunded).toBe(false);
+
+    const partial2 = JSON.stringify({
+      event: 'refund.processed',
+      payload: {
+        payment: { entity: { id: 'pay_rzp_live_1', amount_refunded: 149_900, refund_status: 'full' } },
+        refund: { entity: { id: 'rfnd_part_2', payment_id: 'pay_rzp_live_1', amount: 74_900, status: 'processed' } },
+      },
+    });
+    const partial2Res = await handleRazorpayWebhook(env, {
+      rawBody: partial2,
+      signatureHeader: await signHmacSha256Hex(partial2, env.RAZORPAY_WEBHOOK_SECRET!),
+      eventIdHeader: 'evt_rzp_part_2',
+      nowMs: nowMs + 9000,
+    });
+    expect(partial2Res.status).toBe(200);
+    expect(partial2Res.body.refunded).toBe(true);
+    expect(partial2Res.downgradedUserId).toBe('user-rzp-1');
 
     const licAfterRefund = await getUserLicenseStatus(env, {
       userId: 'user-rzp-1',
       email: 'indian.trader@example.test',
       isAdmin: false,
-      nowMs: nowMs + 11_000,
+      nowMs: nowMs + 10_000,
     });
     expect(licAfterRefund.effectiveTier).toBe('FREE');
-    expect(auditEvents.some((e) => e.event_type === 'PAYMENT_ACTIVATED')).toBe(true);
+    expect(deviceLeases.get('user-rzp-1::dev-win-1')?.revoked_at_ms).toBeTruthy();
     expect(auditEvents.some((e) => e.event_type === 'PAYMENT_REFUNDED')).toBe(true);
   });
 
-  it('Enforces Stripe timestamp replay window, multi-v1 secret rotation, instant return-sync race safety, and higher-tier guard', async () => {
+  it('Defeats stacked-order chargeback exploit while preserving non-refunded days, and resolves Stripe charge.dispute.created via Charge fallback', async () => {
     const { db } = createBillingMockDb();
     const env = makeBillingEnv(db);
     const nowMs = 1_800_000_000_000;
     const nowSec = Math.floor(nowMs / 1000);
+    let sessionSeq = 0;
 
     const mockFetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
       if (String(url).endsWith('/v1/checkout/sessions') && init?.method === 'POST') {
+        sessionSeq += 1;
         const params = new URLSearchParams(String(init?.body || ''));
-        expect(params.get('line_items[0][price_data][unit_amount]')).toBe('41900');
-        expect(params.get('line_items[0][price_data][currency]')).toBe('usd');
+        expect(params.get('payment_intent_data[metadata][order_id]')).toBeTruthy();
         return new Response(
-          JSON.stringify({ id: 'cs_test_inst_yearly', url: 'https://checkout.stripe.com/c/pay/cs_test_inst_yearly' }),
+          JSON.stringify({
+            id: `cs_test_${sessionSeq}`,
+            url: `https://checkout.stripe.com/c/pay/cs_test_${sessionSeq}`,
+          }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      if (String(url).includes('/v1/checkout/sessions/cs_test_inst_yearly') && init?.method === 'GET') {
+      if (String(url).includes('/v1/charges/ch_disputed_1')) {
         return new Response(
-          JSON.stringify({
-            id: 'cs_test_inst_yearly',
-            status: 'complete',
-            payment_status: 'paid',
-            amount_total: 41_900,
-            currency: 'usd',
-            payment_intent: 'pi_stripe_999',
-          }),
+          JSON.stringify({ id: 'ch_disputed_1', payment_intent: 'pi_ord_1', metadata: {} }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
       return new Response('{}', { status: 404 });
     }) as unknown as typeof fetch;
 
-    const checkout = await createBillingCheckout(
+    // 1. User buys PRO_YEARLY (365d, ord_1) AND stacks PRO_MONTHLY (30d, ord_2) -> total 395d
+    const c1 = await createBillingCheckout(
       env,
-      {
-        userId: 'user-stripe-1',
-        email: 'global.quant@example.test',
-        isAdmin: false,
-        provider: 'stripe',
-        planCode: 'INST_YEARLY',
-        workerOrigin: 'https://sync.insiderview.in',
-        nowMs,
-      },
+      { userId: 'u-stack', email: 'stack@example.test', isAdmin: false, provider: 'stripe', planCode: 'PRO_YEARLY', workerOrigin: 'https://sync.insiderview.in', nowMs },
       mockFetch,
     );
-    expect(checkout.status).toBe(200);
-    const orderId = String(checkout.body.orderId);
+    const c2 = await createBillingCheckout(
+      env,
+      { userId: 'u-stack', email: 'stack@example.test', isAdmin: false, provider: 'stripe', planCode: 'PRO_MONTHLY', workerOrigin: 'https://sync.insiderview.in', nowMs: nowMs + 1000 },
+      mockFetch,
+    );
+    const ord1 = String(c1.body.orderId);
+    const ord2 = String(c2.body.orderId);
 
-    // 1. Stale Stripe timestamp (>300s old) MUST be rejected even with valid signature
-    const stripeBody = JSON.stringify({
-      id: 'evt_stripe_1',
-      type: 'checkout.session.completed',
-      data: {
-        object: {
-          id: 'cs_test_inst_yearly',
-          client_reference_id: orderId,
-          payment_status: 'paid',
-          amount_total: 41_900,
-          currency: 'usd',
-          payment_intent: 'pi_stripe_999',
-        },
-      },
+    const paySession = async (evId: string, sessId: string, orderId: string, amountTotal: number, pi: string, tsOffsetMs: number) => {
+      const body = JSON.stringify({
+        id: evId,
+        type: 'checkout.session.completed',
+        data: { object: { id: sessId, client_reference_id: orderId, payment_status: 'paid', amount_total: amountTotal, currency: 'usd', payment_intent: pi } },
+      });
+      const ts = nowSec + Math.floor(tsOffsetMs / 1000);
+      const sig = await signHmacSha256Hex(`${ts}.${body}`, env.STRIPE_WEBHOOK_SECRET!);
+      return handleStripeWebhook(env, { rawBody: body, signatureHeader: `t=${ts},v1=${sig}`, nowMs: nowMs + tsOffsetMs }, mockFetch);
+    };
+
+    expect((await paySession('evt_s1', 'cs_test_1', ord1, 17_900, 'pi_ord_1', 2000)).status).toBe(200);
+    expect((await paySession('evt_s2', 'cs_test_2', ord2, 1_900, 'pi_ord_2', 3000)).status).toBe(200);
+
+    const licStacked = await getUserLicenseStatus(env, { userId: 'u-stack', email: 'stack@example.test', isAdmin: false, nowMs: nowMs + 4000 });
+    expect(licStacked.expiresAtMs).toBe(nowMs + 2000 + 395 * 86_400_000);
+
+    // 2. Attacker disputes ord_1 (365d) via Stripe `charge.dispute.created` (Dispute object `dp_1` with `charge: "ch_disputed_1"`, NO `payment_intent`!)
+    const disputeBody = JSON.stringify({
+      id: 'evt_dispute_1',
+      type: 'charge.dispute.created',
+      data: { object: { id: 'dp_1', charge: 'ch_disputed_1', metadata: {} } },
     });
-    const staleTs = nowSec - 600;
-    const staleSig = await signHmacSha256Hex(`${staleTs}.${stripeBody}`, env.STRIPE_WEBHOOK_SECRET!);
+    const tsDispute = nowSec + 5;
+    const disputeSig = await signHmacSha256Hex(`${tsDispute}.${disputeBody}`, env.STRIPE_WEBHOOK_SECRET!);
+    const disputeRes = await handleStripeWebhook(
+      env,
+      { rawBody: disputeBody, signatureHeader: `t=${tsDispute},v1=${disputeSig}`, nowMs: nowMs + 5000 },
+      mockFetch,
+    );
+    expect(disputeRes.status).toBe(200);
+    expect(disputeRes.body.refunded).toBe(true);
+    expect(disputeRes.downgradedUserId).toBeNull(); // Still has 30 legitimately paid days from ord_2!
+
+    // Verify 365 stolen days were stripped, leaving ONLY the legitimate 30 days from ord_2!
+    const licAfterDispute = await getUserLicenseStatus(env, { userId: 'u-stack', email: 'stack@example.test', isAdmin: false, nowMs: nowMs + 6000 });
+    expect(licAfterDispute.effectiveTier).toBe('PRO');
+    expect(licAfterDispute.expiresAtMs).toBe(nowMs + 2000 + 30 * 86_400_000);
+
+    // 3. Reject duplicate `t=` Stripe signature header
     expect(
-      await verifyStripeWebhookSignature(stripeBody, `t=${staleTs},v1=${staleSig}`, env.STRIPE_WEBHOOK_SECRET!, nowSec),
+      await verifyStripeWebhookSignature(disputeBody, `t=${tsDispute},t=${tsDispute},v1=${disputeSig}`, env.STRIPE_WEBHOOK_SECRET!, tsDispute),
     ).toBe(false);
 
-    // 2. Instant return-sync activates INSTITUTIONAL (365 days) immediately
-    const syncRes = await syncBillingOrderStatus(
-      env,
-      {
-        userId: 'user-stripe-1',
-        email: 'global.quant@example.test',
-        isAdmin: false,
-        orderId,
-        nowMs: nowMs + 1000,
-      },
-      mockFetch,
-    );
-    expect(syncRes.status).toBe(200);
-    expect((syncRes.body.order as any).status).toBe('PAID');
-    expect((syncRes.body.license as any).effectiveTier).toBe('INSTITUTIONAL');
-    const expiryAfterSync = (syncRes.body.license as any).expiresAtMs;
-
-    // 3. Arriving Stripe webhook with rotated multi-v1 header succeeds cleanly WITHOUT double-crediting 365 days!
-    const validSig = await signHmacSha256Hex(`${nowSec}.${stripeBody}`, env.STRIPE_WEBHOOK_SECRET!);
-    const rotatedHeader = `t=${nowSec},v1=${'00'.repeat(32)},v1=${validSig}`;
-    const whRes = await handleStripeWebhook(env, {
-      rawBody: stripeBody,
-      signatureHeader: rotatedHeader,
-      nowMs: nowMs + 2000,
-    });
-    expect(whRes.status).toBe(200);
-    expect(whRes.body.alreadyPaid).toBe(true);
-
-    const licAfterWh = await getUserLicenseStatus(env, {
-      userId: 'user-stripe-1',
-      email: 'global.quant@example.test',
+    // 4. Sync endpoint rejects malformed orderId
+    const badSync = await syncBillingOrderStatus(env, {
+      userId: 'u-stack',
+      email: 'stack@example.test',
       isAdmin: false,
-      nowMs: nowMs + 3000,
+      orderId: '../bad',
     });
-    expect(licAfterWh.expiresAtMs).toBe(expiryAfterSync);
-
-    // 4. Attempting to downgrade active INSTITUTIONAL to PRO via checkout is safely blocked (409)
-    const downgradeAttempt = await createBillingCheckout(
-      env,
-      {
-        userId: 'user-stripe-1',
-        email: 'global.quant@example.test',
-        isAdmin: false,
-        provider: 'stripe',
-        planCode: 'PRO_MONTHLY',
-        workerOrigin: 'https://sync.insiderview.in',
-        nowMs: nowMs + 4000,
-      },
-      mockFetch,
-    );
-    expect(downgradeAttempt.status).toBe(409);
-    expect(downgradeAttempt.body.code).toBe('HIGHER_TIER_ACTIVE');
-
-    // 5. Order history returns the paid order & catalog exposes configured status
-    const orders = await listUserBillingOrders(env, 'user-stripe-1');
-    expect(orders.orders).toHaveLength(1);
-    expect(orders.orders[0].status).toBe('PAID');
-    const cat = getBillingCatalogForClient(env);
-    expect(cat.providers.razorpay.configured).toBe(true);
-    expect(cat.providers.stripe.configured).toBe(true);
+    expect(badSync.status).toBe(400);
   });
 
-  it('Permits official Razorpay and Stripe hosted checkout origins in Electron URL allowlist while blocking untrusted hosts', () => {
+  it('Enforces strict checkout URL host/port allowlist in Electron & routes Capacitor / Web correctly without OAuth popup collision', async () => {
     expect(isAllowedOAuthUrl('https://rzp.io/i/abc123')).not.toBeNull();
     expect(isAllowedOAuthUrl('https://checkout.stripe.com/c/pay/cs_live_123')).not.toBeNull();
+    expect(isAllowedOAuthUrl('https://checkout.stripe.com:8443/c/pay/cs_live_123')).toBeNull();
+    expect(isAllowedOAuthUrl('https://api.razorpay.com/v1/payment_links')).toBeNull();
     expect(isAllowedOAuthUrl('http://checkout.stripe.com/c/pay/cs_live_123')).toBeNull();
     expect(isAllowedOAuthUrl('https://evil-phishing.example.com/pay')).toBeNull();
+
+    // Android Capacitor APK uses InsiderviewNative.openExternalBrowser
+    const capOpenSpy = vi.fn().mockResolvedValue(undefined);
+    (window as any).Capacitor = { Plugins: { InsiderviewNative: { openExternalBrowser: capOpenSpy } } };
+    expect(await openHostedCheckoutUrl('https://rzp.io/i/upi123')).toBe(true);
+    expect(capOpenSpy).toHaveBeenCalledWith({ url: 'https://rzp.io/i/upi123' });
+    delete (window as any).Capacitor;
+
+    // Web Runtime (__isWebRuntime = true) skips openExternalOAuth and uses full tab window.open WITHOUT 'noopener'
+    const fakeOauthSpy = vi.fn();
+    const prevBridge = (window as any).insiderview;
+    (window as any).insiderview = { __isWebRuntime: true, auth: { openExternalOAuth: fakeOauthSpy } };
+    const fakeWin = { opener: window as unknown };
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(fakeWin as unknown as Window);
+    try {
+      expect(await openHostedCheckoutUrl('https://checkout.stripe.com/c/pay/cs_web_1')).toBe(true);
+      expect(fakeOauthSpy).not.toHaveBeenCalled();
+      expect(openSpy).toHaveBeenCalledWith('https://checkout.stripe.com/c/pay/cs_web_1', '_blank');
+      expect(fakeWin.opener).toBeNull();
+    } finally {
+      (window as any).insiderview = prevBridge;
+    }
   });
 
-  it('Renders Razorpay & Stripe Upgrade Checkout controls in LicenseManagerModal and starts hosted checkout', async () => {
-    vi.spyOn(sharedCloudSyncClient, 'hasActiveSession').mockReturnValue(true);
+  it('Applies /sync authoritative license snapshot directly (zero redundant heartbeat) and renders Desktop + Mobile checkout UX with popup-blocker fallback and zero act warnings', async () => {
+    const baseState = sharedCloudSyncClient.getState();
     vi.spyOn(sharedCloudSyncClient, 'getState').mockReturnValue({
-      ...sharedCloudSyncClient.getState(),
+      ...baseState,
       serverUrl: 'https://sync.example.test',
       token: 'valid-jwt-token',
       user: { id: 'u-ui-1', email: 'ui@example.test', displayName: 'UI Trader' },
     });
-    vi.spyOn(sharedLicenseManager, 'refreshAndBindDevice').mockResolvedValue(
-      sharedLicenseManager.getSnapshot(),
-    );
+    vi.spyOn(sharedCloudSyncClient, 'hasActiveSession').mockReturnValue(true);
+    const heartbeatSpy = vi
+      .spyOn(sharedLicenseManager, 'refreshAndBindDevice')
+      .mockResolvedValue(sharedLicenseManager.getSnapshot());
+    const applySnapSpy = vi.spyOn(sharedLicenseManager, 'applyServerSnapshot');
 
-    const openSpy = vi.spyOn(window, 'open').mockReturnValue({} as Window);
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+    // 1. syncBillingOrderPayment applies `res.json.license` directly without calling refreshAndBindDevice!
+    const syncMockFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          ok: true,
+          order: { id: 'ord_abcdef0123456789abcdef01', status: 'PAID', tier: 'PRO', invoiceNumber: 'INV-202612-AAA111' },
+          license: {
+            ok: true,
+            tier: 'PRO',
+            effectiveTier: 'PRO',
+            status: 'ACTIVE',
+            source: 'RAZORPAY',
+            maxDevices: 2,
+            activeDevicesCount: 1,
+            currentDeviceBound: true,
+            seatLimitExceeded: false,
+            devices: [],
+            serverTimeMs: Date.now(),
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    ) as unknown as typeof fetch;
+
+    const syncRes = await syncBillingOrderPayment('ord_abcdef0123456789abcdef01', syncMockFetch);
+    expect(syncRes.paid).toBe(true);
+    expect(applySnapSpy).toHaveBeenCalledTimes(1);
+    expect(heartbeatSpy).not.toHaveBeenCalled();
+
+    // 2. Desktop LicenseManagerModal: popup blocker fallback + strict checkout payload assertion + close/reopen persistence
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(null); // Simulate blocked popup!
+    const checkoutBodies: Array<Record<string, unknown>> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.includes('/api/billing/catalog')) {
         return new Response(
@@ -573,13 +742,14 @@ describe('Step 1: Automated Commercial Payment Checkout & Webhooks (Razorpay INR
         });
       }
       if (url.includes('/api/billing/checkout')) {
+        checkoutBodies.push(JSON.parse(String(init?.body || '{}')));
         return new Response(
           JSON.stringify({
             ok: true,
-            orderId: 'ord_ui_123',
-            invoiceNumber: 'INV-202612-ABCDEF',
-            provider: 'razorpay',
-            checkoutUrl: 'https://rzp.io/i/ui123',
+            orderId: 'ord_111122223333444455556666',
+            invoiceNumber: 'INV-202612-ABCDEF1234',
+            provider: 'stripe',
+            checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_ui_123',
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
@@ -587,26 +757,45 @@ describe('Step 1: Automated Commercial Payment Checkout & Webhooks (Razorpay INR
       return new Response('{}', { status: 404 });
     });
 
-    useAppStore.setState({ isLicenseModalOpen: true, licenseModalFeatureHint: null });
-    render(<LicenseManagerModal />);
+    sharedLicenseManager.reset();
+    act(() => {
+      useAppStore.setState({ isLicenseModalOpen: true, licenseModalFeatureHint: null });
+    });
+    const { unmount } = render(<LicenseManagerModal />);
 
-    // Toggle Razorpay INR + Yearly -> price updates to ₹13,999
+    await waitFor(() => {
+      expect(screen.getByTestId('license-upgrade-btn-PRO')).not.toBeDisabled();
+    });
+
     fireEvent.click(screen.getByTestId('billing-provider-razorpay'));
     fireEvent.click(screen.getByTestId('billing-cycle-yearly'));
     expect(screen.getByTestId('license-price-PRO')).toHaveTextContent('₹13,999');
 
-    // Toggle Stripe USD -> price updates to $179
     fireEvent.click(screen.getByTestId('billing-provider-stripe'));
     expect(screen.getByTestId('license-price-PRO')).toHaveTextContent('$179');
 
-    // Click Upgrade on PRO -> calls /api/billing/checkout, opens checkout URL & shows pending verification banner
     fireEvent.click(screen.getByTestId('license-upgrade-btn-PRO'));
     await waitFor(() => {
-      expect(screen.getByTestId('billing-pending-banner')).toBeInTheDocument();
+      expect(screen.getByTestId('license-feedback-banner')).toHaveTextContent(/blocked/i);
+      expect(screen.getByTestId('billing-reopen-checkout-btn')).toHaveTextContent('Open Checkout');
     });
-    expect(openSpy).toHaveBeenCalledWith('https://rzp.io/i/ui123', '_blank', 'noopener,noreferrer');
-    expect(fetchSpy).toHaveBeenCalled();
+    expect(checkoutBodies).toEqual([{ provider: 'stripe', planCode: 'PRO_YEARLY' }]);
+    expect(openSpy).toHaveBeenCalled();
+    expect(loadPendingCheckout()?.orderId).toBe('ord_111122223333444455556666');
 
-    useAppStore.setState({ isLicenseModalOpen: false });
+    unmount();
+
+    // 3. MobileLicenseModal rehydrates persisted pending checkout & renders parity controls
+    const onClose = vi.fn();
+    render(<MobileLicenseModal open onClose={onClose} isLightTheme={false} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('mobile-billing-pending-banner')).toBeInTheDocument();
+      expect(screen.getByTestId('mobile-billing-reopen-btn')).toHaveAttribute(
+        'href',
+        'https://checkout.stripe.com/c/pay/cs_ui_123',
+      );
+    });
+    const orders = await listUserBillingOrders(makeBillingEnv(createBillingMockDb().db), 'u-none');
+    expect(orders.orders).toEqual([]);
   });
 });

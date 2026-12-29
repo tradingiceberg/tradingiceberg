@@ -323,7 +323,10 @@ export class CommercialLicenseManager {
   private snapshot: LicenseSnapshot;
   private readonly listeners = new Set<LicenseSnapshotListener>();
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private onlineListener: (() => void) | null = null;
+  private visibilityListener: (() => void) | null = null;
   private inFlightRefresh: Promise<LicenseSnapshot> | null = null;
+  private stateEpoch = 0;
   private testEnforcementOverride: 'enforced' | 'permissive' | null = null;
   private lastSyncedCloudUserKey = '';
 
@@ -744,16 +747,36 @@ export class CommercialLicenseManager {
     return next;
   }
 
+  /**
+   * Applies an authoritative license payload already returned by another authenticated Worker endpoint
+   * (e.g. `/api/billing/orders/:id/sync`) without an extra heartbeat round-trip.
+   * Increments `stateEpoch` so any older in-flight refresh cannot overwrite this newer state.
+   */
+  public async applyServerSnapshot(
+    data: Record<string, unknown>,
+    opts?: { bindIfUnbound?: boolean; fetchFn?: typeof fetch },
+  ): Promise<LicenseSnapshot> {
+    this.stateEpoch += 1;
+    const cloudUserId = sharedCloudSyncClient.getState().user?.id || '';
+    const next = this.applyServerResponse(data, cloudUserId);
+    if (opts?.bindIfUnbound && !next.currentDeviceBound && !next.seatLimitExceeded) {
+      return this.refreshAndBindDevice({ fetchFn: opts.fetchFn, force: true });
+    }
+    return next;
+  }
+
   public async refreshAndBindDevice(opts?: {
     takeOverOldest?: boolean;
+    force?: boolean;
     workerUrl?: string;
     authToken?: string | null;
     fetchFn?: typeof fetch;
   }): Promise<LicenseSnapshot> {
-    if (this.inFlightRefresh && !opts?.takeOverOldest) {
+    if (this.inFlightRefresh && !opts?.takeOverOldest && !opts?.force) {
       return this.inFlightRefresh;
     }
 
+    const reqEpoch = this.stateEpoch;
     const run = (async (): Promise<LicenseSnapshot> => {
       const doFetch = opts?.fetchFn ?? fetch;
       const { platform, label } = detectClientPlatform();
@@ -779,7 +802,7 @@ export class CommercialLicenseManager {
           }),
           opts,
         );
-        if (!result) {
+        if (!result || reqEpoch !== this.stateEpoch) {
           return this.snapshot;
         }
         const { res, userId } = result;
@@ -794,18 +817,31 @@ export class CommercialLicenseManager {
           return this.snapshot;
         }
         const json = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+        if (reqEpoch !== this.stateEpoch) {
+          return this.snapshot;
+        }
         if (json && (res.ok || res.status === 409)) {
+          const incomingServerMs = Number(json.serverTimeMs) || 0;
+          if (
+            this.snapshot.syncedAtMs > 0 &&
+            incomingServerMs > 0 &&
+            incomingServerMs < this.snapshot.serverTimeMs
+          ) {
+            return this.snapshot;
+          }
           return this.applyServerResponse(json, userId || cloudUserId);
         }
       } catch {
         // Offline network blip: fall back to verified 72h offline grace lease if present
-        if (cloudUserId) {
+        if (reqEpoch === this.stateEpoch && cloudUserId) {
           this.restoreOfflineLeaseIfValid(cloudUserId);
         }
       }
       return this.snapshot;
     })().finally(() => {
-      this.inFlightRefresh = null;
+      if (this.inFlightRefresh === run) {
+        this.inFlightRefresh = null;
+      }
     });
 
     this.inFlightRefresh = run;
@@ -818,6 +854,23 @@ export class CommercialLicenseManager {
       if (typeof document !== 'undefined' && document.hidden) return;
       void this.refreshAndBindDevice().catch(() => {});
     }, HEARTBEAT_INTERVAL_MS);
+
+    if (typeof window !== 'undefined' && !this.onlineListener) {
+      this.onlineListener = () => {
+        void this.refreshAndBindDevice().catch(() => {});
+      };
+      window.addEventListener('online', this.onlineListener);
+    }
+    if (typeof document !== 'undefined' && !this.visibilityListener) {
+      this.visibilityListener = () => {
+        if (document.hidden) return;
+        // Re-sync cleanly if user returns after >60s (e.g. upgraded on another device or browser tab)
+        if (Date.now() - this.snapshot.syncedAtMs >= 60_000) {
+          void this.refreshAndBindDevice().catch(() => {});
+        }
+      };
+      document.addEventListener('visibilitychange', this.visibilityListener);
+    }
   }
 
   public stopAutoHeartbeat(): void {
@@ -825,9 +878,19 @@ export class CommercialLicenseManager {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
     }
+    if (typeof window !== 'undefined' && this.onlineListener) {
+      window.removeEventListener('online', this.onlineListener);
+      this.onlineListener = null;
+    }
+    if (typeof document !== 'undefined' && this.visibilityListener) {
+      document.removeEventListener('visibilitychange', this.visibilityListener);
+      this.visibilityListener = null;
+    }
   }
 
   public reset(): void {
+    this.stateEpoch += 1;
+    this.inFlightRefresh = null;
     this.stopAutoHeartbeat();
     this.clearOfflineLease();
     this.snapshot = createDefaultFreeSnapshot(

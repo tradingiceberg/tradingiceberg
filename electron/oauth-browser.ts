@@ -38,21 +38,31 @@ let activeOAuthBrowserSession: TrackedOAuthBrowserSession | null = null;
  */
 export function isAllowedOAuthUrl(rawUrl: string): URL | null {
   try {
-    const parsed = new URL(String(rawUrl || '').trim());
+    const trimmed = String(rawUrl || '').trim();
+    if (!trimmed || trimmed.length > 4096) {
+      return null;
+    }
+    const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
       return null;
     }
     const host = parsed.hostname.toLowerCase();
-    const isGoogleAuth = host === 'accounts.google.com';
     const isPinnedWorker = getPinnedWorkerOrigins().includes(parsed.origin);
-    const isHostedCheckout =
-      host === 'checkout.stripe.com' ||
-      host === 'billing.stripe.com' ||
-      host === 'rzp.io' ||
-      host === 'pages.razorpay.com' ||
-      host === 'links.razorpay.com' ||
-      host === 'api.razorpay.com';
-    if (isGoogleAuth || isPinnedWorker || isHostedCheckout) {
+    if (isPinnedWorker) {
+      return parsed;
+    }
+    // Reject non-default ports on all external OAuth & payment hosts
+    if (parsed.port !== '') {
+      return null;
+    }
+    const isGoogleAuth = host === 'accounts.google.com';
+    const isStripeCheckout =
+      host === 'checkout.stripe.com' &&
+      (parsed.pathname.startsWith('/c/pay/') || parsed.pathname.startsWith('/pay/'));
+    const isRazorpayCheckout =
+      (host === 'rzp.io' || host === 'pages.razorpay.com' || host === 'links.razorpay.com') &&
+      parsed.pathname.length > 1;
+    if (isGoogleAuth || isStripeCheckout || isRazorpayCheckout) {
       return parsed;
     }
   } catch {

@@ -544,6 +544,19 @@ async function loadRawUserLicense(env: WorkerEnv, userId: string): Promise<RawUs
   }
 }
 
+/**
+ * Strict variant for state-mutating paths (billing activation, refund revocation):
+ * rethrows transient D1 read failures so callers never mistake a DB outage for a missing license row.
+ */
+async function loadRawUserLicenseStrict(env: WorkerEnv, userId: string): Promise<RawUserLicenseRow | null> {
+  return await env.DB.prepare(
+    `SELECT user_id, tier, status, source, max_devices, started_at_ms, expires_at_ms, last_key_id, notes, updated_at_ms
+     FROM user_licenses WHERE user_id = ?`,
+  )
+    .bind(userId)
+    .first<RawUserLicenseRow>();
+}
+
 async function loadActiveDeviceLeases(
   env: WorkerEnv,
   userId: string,
@@ -1654,7 +1667,8 @@ export async function adminGrantUserLicense(
 /**
  * Atomically activates or stacks a paid commercial plan (`PRO` | `INSTITUTIONAL` | `LIFETIME`)
  * after a cryptographically verified Razorpay or Stripe payment succeeds.
- * Preserves active higher tiers, stacks days on same-tier renewals, and writes an immutable audit log.
+ * Uses strict D1 reads + optimistic CAS retry to prevent lost-update day wipes or suspension clobbers,
+ * preserves active higher/LIFETIME tiers, stacks days on same-tier renewals, and writes an audit log.
  */
 export async function activatePaidEntitlementForUser(
   env: WorkerEnv,
@@ -1675,6 +1689,7 @@ export async function activatePaidEntitlementForUser(
 ): Promise<{
   ok: boolean;
   activated: boolean;
+  suspended?: boolean;
   keptHigherTier?: boolean;
   tier: LicenseTier;
   expiresAtMs: number | null;
@@ -1683,153 +1698,187 @@ export async function activatePaidEntitlementForUser(
   await ensureLicenseSchema(env);
   const nowMs = params.nowMs ?? Date.now();
   const targetTier = params.tier;
-  const existing = await loadRawUserLicense(env, params.userId);
-
-  if (existing && String(existing.status).toUpperCase() === 'SUSPENDED') {
-    await appendLicenseAudit(env, {
-      userId: params.userId,
-      actorEmail: params.email,
-      eventType: 'PAYMENT_BLOCKED_SUSPENDED',
-      summary: `Payment ${params.invoiceNumber} received for suspended account; manual review required`,
-      metadata: {
-        orderId: params.orderId,
-        provider: params.provider,
-        planCode: params.planCode,
-        amountMinor: params.amountMinor,
-        currency: params.currency,
-      },
-      nowMs,
-    });
-    return {
-      ok: false,
-      activated: false,
-      tier: normalizeLicenseTier(existing.tier),
-      expiresAtMs: existing.expires_at_ms,
-      error: 'Account is suspended; payment flagged for manual review.',
-    };
-  }
-
-  const existingTier = existing ? normalizeLicenseTier(existing.tier) : 'FREE';
-  const existingActive = Boolean(
-    existing &&
-      existing.status === 'ACTIVE' &&
-      (existingTier === 'LIFETIME' || (existing.expires_at_ms !== null && existing.expires_at_ms > nowMs)),
-  );
-
-  // Never silently downgrade an active higher tier (e.g. LIFETIME or INSTITUTIONAL)
-  if (existingActive && TIER_RANK[existingTier] > TIER_RANK[targetTier]) {
-    await appendLicenseAudit(env, {
-      userId: params.userId,
-      actorEmail: params.email,
-      eventType: 'PAYMENT_HIGHER_TIER_KEPT',
-      summary: `Payment ${params.invoiceNumber} (${targetTier}) kept active higher tier ${existingTier}`,
-      metadata: {
-        orderId: params.orderId,
-        provider: params.provider,
-        planCode: params.planCode,
-        existingTier,
-        targetTier,
-      },
-      nowMs,
-    });
-    return {
-      ok: true,
-      activated: false,
-      keptHigherTier: true,
-      tier: existingTier,
-      expiresAtMs: existing?.expires_at_ms ?? null,
-    };
-  }
-
-  const durationDays =
-    targetTier === 'LIFETIME'
-      ? null
-      : typeof params.durationDays === 'number' && params.durationDays > 0
-        ? Math.floor(params.durationDays)
-        : 30;
-
-  let nextExpiresAtMs: number | null = null;
-  if (targetTier !== 'LIFETIME' && durationDays !== null) {
-    const baseMs =
-      existingActive && existingTier === targetTier && existing?.expires_at_ms && existing.expires_at_ms > nowMs
-        ? existing.expires_at_ms
-        : nowMs;
-    nextExpiresAtMs = baseMs + durationDays * DAY_MS;
-  }
-
-  const resolvedLimits = getTierLimits(targetTier, null);
-  const nextMaxDevices =
-    existingActive &&
-    existingTier === targetTier &&
-    typeof existing?.max_devices === 'number' &&
-    existing.max_devices > resolvedLimits.maxDevices
-      ? existing.max_devices
-      : resolvedLimits.maxDevices;
-  const nextStartedAtMs =
-    existingActive && existingTier === targetTier && existing?.started_at_ms
-      ? existing.started_at_ms
-      : nowMs;
   const sourceLabel = params.provider === 'razorpay' ? 'RAZORPAY' : 'STRIPE';
   const notes = `${sourceLabel} ${params.invoiceNumber} (${params.planCode})`;
 
-  await env.DB.prepare(
-    `INSERT INTO user_licenses (user_id, tier, status, source, max_devices, started_at_ms, expires_at_ms, last_key_id, notes, updated_at_ms)
-     VALUES (?, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(user_id) DO UPDATE SET
-       tier = excluded.tier,
-       status = 'ACTIVE',
-       source = excluded.source,
-       max_devices = excluded.max_devices,
-       started_at_ms = excluded.started_at_ms,
-       expires_at_ms = excluded.expires_at_ms,
-       last_key_id = excluded.last_key_id,
-       notes = excluded.notes,
-       updated_at_ms = excluded.updated_at_ms`,
-  )
-    .bind(
-      params.userId,
-      targetTier,
-      sourceLabel,
-      nextMaxDevices,
-      nextStartedAtMs,
-      nextExpiresAtMs,
-      params.orderId,
-      notes,
+  const rawDur = params.durationDays;
+  const durationDays =
+    targetTier === 'LIFETIME'
+      ? null
+      : typeof rawDur === 'number' && Number.isFinite(rawDur) && rawDur >= 1
+        ? Math.min(3650, Math.floor(rawDur))
+        : 30;
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const existing = await loadRawUserLicenseStrict(env, params.userId);
+
+    if (existing && String(existing.status).toUpperCase() === 'SUSPENDED') {
+      await appendLicenseAudit(env, {
+        userId: params.userId,
+        actorEmail: params.email,
+        eventType: 'PAYMENT_BLOCKED_SUSPENDED',
+        summary: `Payment ${params.invoiceNumber} received for suspended account; manual review required`,
+        metadata: {
+          orderId: params.orderId,
+          provider: params.provider,
+          planCode: params.planCode,
+          amountMinor: params.amountMinor,
+          currency: params.currency,
+        },
+        nowMs,
+      });
+      return {
+        ok: false,
+        activated: false,
+        suspended: true,
+        tier: normalizeLicenseTier(existing.tier),
+        expiresAtMs: existing.expires_at_ms,
+        error: 'Account is suspended; payment flagged for manual review.',
+      };
+    }
+
+    const existingTier = existing ? normalizeLicenseTier(existing.tier) : 'FREE';
+    const existingActive = Boolean(
+      existing &&
+        existing.status === 'ACTIVE' &&
+        (existingTier === 'LIFETIME' || (existing.expires_at_ms !== null && existing.expires_at_ms > nowMs)),
+    );
+
+    // Never silently downgrade an active higher tier OR overwrite an existing LIFETIME grant
+    if (existingActive && (TIER_RANK[existingTier] > TIER_RANK[targetTier] || existingTier === 'LIFETIME')) {
+      await appendLicenseAudit(env, {
+        userId: params.userId,
+        actorEmail: params.email,
+        eventType: 'PAYMENT_HIGHER_TIER_KEPT',
+        summary: `Payment ${params.invoiceNumber} (${targetTier}) kept active ${existingTier} plan`,
+        metadata: {
+          orderId: params.orderId,
+          provider: params.provider,
+          planCode: params.planCode,
+          existingTier,
+          targetTier,
+        },
+        nowMs,
+      });
+      return {
+        ok: true,
+        activated: false,
+        keptHigherTier: true,
+        tier: existingTier,
+        expiresAtMs: existing?.expires_at_ms ?? null,
+      };
+    }
+
+    let nextExpiresAtMs: number | null = null;
+    if (targetTier !== 'LIFETIME' && durationDays !== null) {
+      const baseMs =
+        existingActive && existingTier === targetTier && existing?.expires_at_ms && existing.expires_at_ms > nowMs
+          ? existing.expires_at_ms
+          : nowMs;
+      nextExpiresAtMs = baseMs + durationDays * DAY_MS;
+    }
+
+    const resolvedLimits = getTierLimits(targetTier, null);
+    const nextMaxDevices =
+      existingActive &&
+      existingTier === targetTier &&
+      typeof existing?.max_devices === 'number' &&
+      existing.max_devices > resolvedLimits.maxDevices
+        ? existing.max_devices
+        : resolvedLimits.maxDevices;
+    const nextStartedAtMs =
+      existingActive && existingTier === targetTier && existing?.started_at_ms
+        ? existing.started_at_ms
+        : nowMs;
+    const nextUpdatedAtMs = existing && existing.updated_at_ms >= nowMs ? existing.updated_at_ms + 1 : nowMs;
+
+    let committed = false;
+    if (existing) {
+      const updRes = await env.DB.prepare(
+        `UPDATE user_licenses
+         SET tier = ?, status = 'ACTIVE', source = ?, max_devices = ?, started_at_ms = ?,
+             expires_at_ms = ?, last_key_id = ?, notes = ?, updated_at_ms = ?
+         WHERE user_id = ? AND updated_at_ms = ? AND status != 'SUSPENDED'`,
+      )
+        .bind(
+          targetTier,
+          sourceLabel,
+          nextMaxDevices,
+          nextStartedAtMs,
+          nextExpiresAtMs,
+          params.orderId,
+          notes,
+          nextUpdatedAtMs,
+          params.userId,
+          existing.updated_at_ms,
+        )
+        .run();
+      const changes = Number((updRes?.meta as { changes?: number } | undefined)?.changes ?? 0);
+      committed = Boolean(updRes?.success && changes === 1);
+    } else {
+      const insRes = await env.DB.prepare(
+        `INSERT OR IGNORE INTO user_licenses
+           (user_id, tier, status, source, max_devices, started_at_ms, expires_at_ms, last_key_id, notes, updated_at_ms)
+         VALUES (?, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, ?)`,
+      )
+        .bind(
+          params.userId,
+          targetTier,
+          sourceLabel,
+          nextMaxDevices,
+          nextStartedAtMs,
+          nextExpiresAtMs,
+          params.orderId,
+          notes,
+          nextUpdatedAtMs,
+        )
+        .run();
+      const changes = Number((insRes?.meta as { changes?: number } | undefined)?.changes ?? 0);
+      committed = Boolean(insRes?.success && changes === 1);
+    }
+
+    if (!committed) {
+      continue;
+    }
+
+    await appendLicenseAudit(env, {
+      userId: params.userId,
+      actorEmail: params.email,
+      eventType: 'PAYMENT_ACTIVATED',
+      summary: `Activated ${targetTier}${durationDays ? ` (${durationDays}d)` : ' (Lifetime)'} via ${sourceLabel} ${params.invoiceNumber}`,
+      metadata: {
+        orderId: params.orderId,
+        invoiceNumber: params.invoiceNumber,
+        provider: params.provider,
+        providerPaymentId: params.providerPaymentId || null,
+        planCode: params.planCode,
+        tier: targetTier,
+        durationDays,
+        amountMinor: params.amountMinor,
+        currency: params.currency,
+        expiresAtMs: nextExpiresAtMs,
+      },
       nowMs,
-    )
-    .run();
+    });
 
-  await appendLicenseAudit(env, {
-    userId: params.userId,
-    actorEmail: params.email,
-    eventType: 'PAYMENT_ACTIVATED',
-    summary: `Activated ${targetTier}${durationDays ? ` (${durationDays}d)` : ' (Lifetime)'} via ${sourceLabel} ${params.invoiceNumber}`,
-    metadata: {
-      orderId: params.orderId,
-      invoiceNumber: params.invoiceNumber,
-      provider: params.provider,
-      providerPaymentId: params.providerPaymentId || null,
-      planCode: params.planCode,
+    return {
+      ok: true,
+      activated: true,
       tier: targetTier,
-      durationDays,
-      amountMinor: params.amountMinor,
-      currency: params.currency,
       expiresAtMs: nextExpiresAtMs,
-    },
-    nowMs,
-  });
+    };
+  }
 
-  return {
-    ok: true,
-    activated: true,
-    tier: targetTier,
-    expiresAtMs: nextExpiresAtMs,
-  };
+  throw new Error('Concurrent license update conflict; retry activation.');
 }
 
 /**
- * Safely handles a full refund or chargeback dispute on a paid billing order.
- * Only downgrades `user_licenses` if the user's current active entitlement came from this exact order.
+ * Safely handles a full refund or chargeback dispute on a paid billing order:
+ *  - For timed orders (`PRO` / `INSTITUTIONAL`), subtracts the refunded order's exact duration
+ *    from `expires_at_ms` whenever the user is currently on that tier (defeating stacked-order
+ *    chargeback abuse while preserving legitimately paid days from other non-refunded orders!).
+ *  - Downgrades to `FREE / REVOKED` AND revokes active device seats when subtracted expiry <= nowMs,
+ *    or when a `LIFETIME` order matching `last_key_id === orderId` is refunded.
  */
 export async function revokeEntitlementForRefundedOrder(
   env: WorkerEnv,
@@ -1839,51 +1888,121 @@ export async function revokeEntitlementForRefundedOrder(
     provider: 'razorpay' | 'stripe';
     orderId: string;
     invoiceNumber: string;
+    orderTier: Exclude<LicenseTier, 'FREE'>;
+    orderDurationDays: number | null;
     reason: string;
     eventType: 'PAYMENT_REFUNDED' | 'PAYMENT_DISPUTED';
     nowMs?: number;
   },
-): Promise<{ downgraded: boolean }> {
+): Promise<{ downgraded: boolean; downgradedToFree: boolean; adjustedExpiryMs: number | null }> {
   await ensureLicenseSchema(env);
   const nowMs = params.nowMs ?? Date.now();
-  const existing = await loadRawUserLicense(env, params.userId);
-  let downgraded = false;
+  const existing = await loadRawUserLicenseStrict(env, params.userId);
+  const existingTier = existing ? normalizeLicenseTier(existing.tier) : 'FREE';
+  const refundNote = `${params.eventType}: ${params.invoiceNumber} (${params.reason})`.slice(0, 200);
 
-  if (existing && existing.last_key_id === params.orderId) {
-    const freeLimits = getTierLimits('FREE');
-    await env.DB.prepare(
-      `UPDATE user_licenses
-       SET tier = 'FREE', status = 'REVOKED', max_devices = ?, expires_at_ms = ?, notes = ?, updated_at_ms = ?
-       WHERE user_id = ? AND last_key_id = ?`,
-    )
-      .bind(
-        freeLimits.maxDevices,
-        nowMs,
-        `${params.eventType}: ${params.invoiceNumber} (${params.reason})`.slice(0, 200),
-        nowMs,
-        params.userId,
-        params.orderId,
+  let downgraded = false;
+  let downgradedToFree = false;
+  let adjustedExpiryMs: number | null = existing?.expires_at_ms ?? null;
+
+  if (existing && existing.status === 'ACTIVE') {
+    const nextUpdatedAtMs = existing.updated_at_ms >= nowMs ? existing.updated_at_ms + 1 : nowMs;
+
+    if (
+      params.orderTier !== 'LIFETIME' &&
+      existingTier === params.orderTier &&
+      typeof params.orderDurationDays === 'number' &&
+      Number.isFinite(params.orderDurationDays) &&
+      params.orderDurationDays > 0 &&
+      typeof existing.expires_at_ms === 'number' &&
+      existing.expires_at_ms > nowMs
+    ) {
+      const subtractMs = Math.min(3650, Math.floor(params.orderDurationDays)) * DAY_MS;
+      const remainingExpiryMs = existing.expires_at_ms - subtractMs;
+
+      if (remainingExpiryMs > nowMs) {
+        // Deduct ONLY the refunded order's days, keeping any other legitimately paid time intact
+        const updRes = await env.DB.prepare(
+          `UPDATE user_licenses
+           SET expires_at_ms = ?, notes = ?, updated_at_ms = ?
+           WHERE user_id = ? AND updated_at_ms = ?`,
+        )
+          .bind(remainingExpiryMs, refundNote, nextUpdatedAtMs, params.userId, existing.updated_at_ms)
+          .run();
+        const changes = Number((updRes?.meta as { changes?: number } | undefined)?.changes ?? 0);
+        if (changes > 0) {
+          downgraded = true;
+          adjustedExpiryMs = remainingExpiryMs;
+        }
+      } else {
+        const freeLimits = getTierLimits('FREE');
+        const updRes = await env.DB.prepare(
+          `UPDATE user_licenses
+           SET tier = 'FREE', status = 'REVOKED', max_devices = ?, expires_at_ms = ?, notes = ?, updated_at_ms = ?
+           WHERE user_id = ? AND updated_at_ms = ?`,
+        )
+          .bind(freeLimits.maxDevices, nowMs, refundNote, nextUpdatedAtMs, params.userId, existing.updated_at_ms)
+          .run();
+        const changes = Number((updRes?.meta as { changes?: number } | undefined)?.changes ?? 0);
+        if (changes > 0) {
+          downgraded = true;
+          downgradedToFree = true;
+          adjustedExpiryMs = nowMs;
+        }
+      }
+    } else if (existingTier === params.orderTier && existing.last_key_id === params.orderId) {
+      const freeLimits = getTierLimits('FREE');
+      const updRes = await env.DB.prepare(
+        `UPDATE user_licenses
+         SET tier = 'FREE', status = 'REVOKED', max_devices = ?, expires_at_ms = ?, notes = ?, updated_at_ms = ?
+         WHERE user_id = ? AND last_key_id = ?`,
       )
-      .run();
-    downgraded = true;
+        .bind(freeLimits.maxDevices, nowMs, refundNote, nextUpdatedAtMs, params.userId, params.orderId)
+        .run();
+      const changes = Number((updRes?.meta as { changes?: number } | undefined)?.changes ?? 0);
+      if (changes > 0) {
+        downgraded = true;
+        downgradedToFree = true;
+        adjustedExpiryMs = nowMs;
+      }
+    }
+  }
+
+  if (downgradedToFree) {
+    await env.DB.prepare(
+      `UPDATE license_device_leases SET revoked_at_ms = ? WHERE user_id = ? AND revoked_at_ms IS NULL`,
+    )
+      .bind(nowMs, params.userId)
+      .run()
+      .catch(() => {});
   }
 
   await appendLicenseAudit(env, {
     userId: params.userId,
     actorEmail: params.email,
     eventType: params.eventType,
-    summary: `${params.eventType} for ${params.invoiceNumber} (${params.provider})${downgraded ? ' — entitlement revoked' : ' — newer plan preserved'}`,
+    summary: `${params.eventType} for ${params.invoiceNumber} (${params.provider})${
+      downgradedToFree
+        ? ' — entitlement downgraded to FREE'
+        : downgraded
+          ? ' — refunded duration deducted cleanly'
+          : ' — active higher/separate plan preserved'
+    }`,
     metadata: {
       orderId: params.orderId,
       invoiceNumber: params.invoiceNumber,
       provider: params.provider,
+      orderTier: params.orderTier,
+      orderDurationDays: params.orderDurationDays,
       reason: params.reason,
       downgraded,
+      downgradedToFree,
+      adjustedExpiryMs,
     },
     nowMs,
   });
 
-  return { downgraded };
+  return { downgraded, downgradedToFree, adjustedExpiryMs };
 }
 
 /**

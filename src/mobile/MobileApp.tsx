@@ -1930,6 +1930,11 @@ export const MobileApp: React.FC = () => {
       setCloudModalOpen(false);
       return true;
     }
+    if (licenseModalOpen) {
+      setLicenseModalOpen(false);
+      setLicenseFeatureHint(null);
+      return true;
+    }
     if (paperDrawerOpen) {
       setPaperDrawerOpen(false);
       return true;

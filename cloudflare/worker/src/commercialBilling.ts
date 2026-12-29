@@ -1,20 +1,24 @@
 /**
- * Commercial Automated Billing & Payment Webhook Engine (Razorpay INR + Stripe USD).
+ * Commercial Automated Billing & Payment Webhook Engine (Razorpay INR + Stripe USD, Deep-Audited).
  *
  * Security & Reliability Guarantees:
- *  1. Zero client-side price tampering: authoritative plan SKUs, tiers, durations & minor-unit
- *     amounts are resolved exclusively on the Cloudflare Worker (`resolveBillingPlanCatalog`).
- *  2. Cryptographic constant-time HMAC-SHA256 verification on both Razorpay (`X-Razorpay-Signature`)
- *     and Stripe (`Stripe-Signature` with strict 5-minute replay tolerance and secret rotation support).
- *  3. Double-layer idempotency:
- *     - `billing_webhook_events (provider, event_id)` deduplicates replayed webhooks.
- *     - Atomic `UPDATE billing_orders SET status = 'PAID' WHERE id = ? AND status IN ('PENDING', 'FAILED')`
- *       checks `meta.changes === 1` so simultaneous webhook + return-sync calls NEVER double-credit days.
- *  4. Amount & currency verification: webhook/sync payloads MUST match the D1 order's currency and
- *     >= `amount_minor` before activating any entitlement.
- *  5. Safe refund/dispute handling: revokes entitlement ONLY if `user_licenses.last_key_id === order.id`.
+ *  1. Zero client-side price tampering: authoritative plan SKUs, tiers, durations & bounded
+ *     minor-unit amounts are resolved exclusively on the Cloudflare Worker.
+ *  2. Constant-time Web Crypto HMAC-SHA256 verification on both Razorpay (`X-Razorpay-Signature`,
+ *     with `RAZORPAY_WEBHOOK_SECRET_PREV` rotation) and Stripe (`Stripe-Signature`, strict 5-min
+ *     replay window, duplicate-`t` rejection, max 8 `v1` caps, single key import, `_PREV` rotation).
+ *  3. Failure-safe idempotency:
+ *     - Fast-path read checks `billing_webhook_events`; writes ONLY after processing succeeds so
+ *       transient D1 failures NEVER swallow provider retries.
+ *     - Atomic `UPDATE billing_orders ... WHERE id = ? AND status IN ('PENDING', 'FAILED')`
+ *       with `meta.changes === 1` guarantees webhook + `/sync` races NEVER double-credit days.
+ *  4. Real-world payload accuracy: Stripe `payment_intent_data.metadata` propagation + Dispute
+ *     Charge fallback lookup; Razorpay cumulative partial-refund & `dispute.entity` support.
+ *  5. Non-blocking receipts via `waitUntil`, strict `AbortSignal.timeout` on every upstream fetch,
+ *     recent-pending checkout dedup, 24h Razorpay link expiry, and 6-hour cron maintenance.
  */
 
+import { sha256Hex } from './auth';
 import {
   activatePaidEntitlementForUser,
   getUserLicenseStatus,
@@ -143,8 +147,65 @@ const DEFAULT_BILLING_PLANS: readonly BillingPlanSku[] = [
 ];
 
 const STRIPE_WEBHOOK_TOLERANCE_SEC = 300; // 5-minute replay guard
+const STRIPE_MAX_V1_SIGNATURES = 8;
 const WEBHOOK_RETENTION_MS = 90 * 86_400_000;
+const STALE_PENDING_ORDER_MS = 48 * 3_600_000;
+const RECENT_PENDING_REUSE_MS = 10 * 60_000;
+const MAX_INR_PAISE = 50_000_000; // ₹5,00,000 upper sanity cap
+const MAX_USD_CENTS = 500_000; // $5,000 upper sanity cap
+const ORDER_ID_REGEX = /^ord_[0-9a-f]{12,48}$/i;
+
 const initializedBillingDbs = new WeakSet<object>();
+
+function logBillingEvent(level: 'info' | 'warn' | 'error', event: string, meta: Record<string, unknown>): void {
+  const payload = JSON.stringify({ event, ...meta });
+  if (level === 'error') {
+    console.error(payload);
+  } else if (level === 'warn') {
+    console.warn(payload);
+  } else {
+    console.log(payload);
+  }
+}
+
+function withTimeoutSignal(ms: number): AbortSignal | undefined {
+  try {
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+      return AbortSignal.timeout(ms);
+    }
+  } catch {
+    // Fallback if runtime lacks AbortSignal.timeout
+  }
+  return undefined;
+}
+
+export function isValidBillingOrderId(raw: unknown): boolean {
+  return ORDER_ID_REGEX.test(String(raw || '').trim());
+}
+
+export function isTrustedHostedCheckoutUrl(rawUrl: string, provider: BillingProviderId): boolean {
+  try {
+    const trimmed = String(rawUrl || '').trim();
+    if (!trimmed || trimmed.length > 2048) return false;
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port !== '') {
+      return false;
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (provider === 'stripe') {
+      return (
+        host === 'checkout.stripe.com' &&
+        (parsed.pathname.startsWith('/c/pay/') || parsed.pathname.startsWith('/pay/'))
+      );
+    }
+    return (
+      (host === 'rzp.io' || host === 'pages.razorpay.com' || host === 'links.razorpay.com') &&
+      parsed.pathname.length > 1
+    );
+  } catch {
+    return false;
+  }
+}
 
 export function parseBillingProvider(raw: unknown): BillingProviderId | null {
   const clean = String(raw || '').trim().toLowerCase();
@@ -183,11 +244,11 @@ export function resolveBillingPlanCatalog(env: WorkerEnv): BillingPlanSku[] {
   return DEFAULT_BILLING_PLANS.map((sku) => {
     const ov = overrides[sku.code];
     const amountInrPaise =
-      ov && typeof ov.INR === 'number' && Number.isFinite(ov.INR) && ov.INR >= 100
+      ov && typeof ov.INR === 'number' && Number.isFinite(ov.INR) && ov.INR >= 100 && ov.INR <= MAX_INR_PAISE
         ? Math.floor(ov.INR)
         : sku.amountInrPaise;
     const amountUsdCents =
-      ov && typeof ov.USD === 'number' && Number.isFinite(ov.USD) && ov.USD >= 50
+      ov && typeof ov.USD === 'number' && Number.isFinite(ov.USD) && ov.USD >= 50 && ov.USD <= MAX_USD_CENTS
         ? Math.floor(ov.USD)
         : sku.amountUsdCents;
     return {
@@ -199,11 +260,18 @@ export function resolveBillingPlanCatalog(env: WorkerEnv): BillingPlanSku[] {
 }
 
 export function isRazorpayConfigured(env: WorkerEnv): boolean {
-  return Boolean((env.RAZORPAY_KEY_ID || '').trim() && (env.RAZORPAY_KEY_SECRET || '').trim());
+  return Boolean(
+    (env.RAZORPAY_KEY_ID || '').trim() &&
+      (env.RAZORPAY_KEY_SECRET || '').trim() &&
+      (env.RAZORPAY_WEBHOOK_SECRET || '').trim(),
+  );
 }
 
 export function isStripeConfigured(env: WorkerEnv): boolean {
-  return Boolean((env.STRIPE_SECRET_KEY || '').trim());
+  return Boolean(
+    (env.STRIPE_SECRET_KEY || '').trim() &&
+      (env.STRIPE_WEBHOOK_SECRET || '').trim(),
+  );
 }
 
 export function getBillingCatalogForClient(env: WorkerEnv) {
@@ -251,7 +319,8 @@ export async function ensureBillingSchema(env: WorkerEnv): Promise<void> {
         created_at_ms INTEGER NOT NULL,
         paid_at_ms INTEGER,
         refunded_at_ms INTEGER,
-        updated_at_ms INTEGER NOT NULL
+        updated_at_ms INTEGER NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       )`,
     ),
     env.DB.prepare(
@@ -259,6 +328,15 @@ export async function ensureBillingSchema(env: WorkerEnv): Promise<void> {
     ),
     env.DB.prepare(
       `CREATE INDEX IF NOT EXISTS idx_billing_orders_provider_ref ON billing_orders(provider, provider_order_id)`,
+    ),
+    env.DB.prepare(
+      `CREATE INDEX IF NOT EXISTS idx_billing_orders_provider_payment ON billing_orders(provider, provider_payment_id)`,
+    ),
+    env.DB.prepare(
+      `CREATE INDEX IF NOT EXISTS idx_billing_orders_status_created ON billing_orders(status, created_at_ms DESC)`,
+    ),
+    env.DB.prepare(
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_billing_orders_invoice ON billing_orders(invoice_number)`,
     ),
     env.DB.prepare(
       `CREATE TABLE IF NOT EXISTS billing_webhook_events (
@@ -269,6 +347,9 @@ export async function ensureBillingSchema(env: WorkerEnv): Promise<void> {
         processed_at_ms INTEGER NOT NULL,
         PRIMARY KEY (provider, event_id)
       )`,
+    ),
+    env.DB.prepare(
+      `CREATE INDEX IF NOT EXISTS idx_billing_webhook_events_processed ON billing_webhook_events(processed_at_ms)`,
     ),
   ]);
   initializedBillingDbs.add(env.DB as object);
@@ -294,10 +375,10 @@ function toOrderDto(row: RawBillingOrderRow): BillingOrderDto {
   };
 }
 
-function hexToBytes(hex: string): Uint8Array | null {
+function hexToBytes(hex: string): Uint8Array<ArrayBuffer> | null {
   const clean = hex.trim().toLowerCase();
   if (!/^[0-9a-f]+$/.test(clean) || clean.length % 2 !== 0) return null;
-  const out = new Uint8Array(clean.length / 2);
+  const out = new Uint8Array(new ArrayBuffer(clean.length / 2));
   for (let i = 0; i < out.length; i += 1) {
     out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
   }
@@ -318,20 +399,32 @@ export async function signHmacSha256Hex(message: string, secret: string): Promis
     .join('');
 }
 
-async function verifyHmacSha256Hex(message: string, expectedHex: string, secret: string): Promise<boolean> {
+function encodeUtf8Buffer(input: string): Uint8Array<ArrayBuffer> {
+  const encoded = new TextEncoder().encode(input);
+  const copy = new Uint8Array(new ArrayBuffer(encoded.byteLength));
+  copy.set(encoded);
+  return copy;
+}
+
+async function importHmacVerifyKey(secret: string): Promise<CryptoKey> {
+  return crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['verify'],
+  );
+}
+
+async function verifyHmacWithKey(
+  key: CryptoKey,
+  messageBytes: Uint8Array<ArrayBuffer>,
+  expectedHex: string,
+): Promise<boolean> {
   const sigBytes = hexToBytes(expectedHex);
   if (!sigBytes || sigBytes.byteLength !== 32) return false;
   try {
-    const key = await crypto.subtle.importKey(
-      'raw',
-      new TextEncoder().encode(secret),
-      { name: 'HMAC', hash: 'SHA-256' },
-      false,
-      ['verify'],
-    );
-    const sigCopy = new Uint8Array(sigBytes.byteLength);
-    sigCopy.set(sigBytes);
-    return await crypto.subtle.verify('HMAC', key, sigCopy, new TextEncoder().encode(message));
+    return await crypto.subtle.verify('HMAC', key, sigBytes, messageBytes);
   } catch {
     return false;
   }
@@ -339,34 +432,41 @@ async function verifyHmacSha256Hex(message: string, expectedHex: string, secret:
 
 /**
  * Verifies Razorpay's `X-Razorpay-Signature` header (hex HMAC-SHA256 of raw request body)
- * using Web Crypto constant-time verification.
+ * using Web Crypto constant-time verification. Supports zero-downtime secret rotation.
  */
 export async function verifyRazorpayWebhookSignature(
   rawBody: string,
   signatureHeader: string | null | undefined,
   webhookSecret: string,
+  prevWebhookSecret?: string | null,
 ): Promise<boolean> {
   const sig = String(signatureHeader || '').trim();
-  const secret = String(webhookSecret || '').trim();
-  if (!sig || !secret) return false;
-  return verifyHmacSha256Hex(rawBody, sig, secret);
+  const secrets = [String(webhookSecret || '').trim(), String(prevWebhookSecret || '').trim()].filter(Boolean);
+  if (!sig || secrets.length === 0) return false;
+  const msgBytes = encodeUtf8Buffer(rawBody);
+  for (const sec of secrets) {
+    const key = await importHmacVerifyKey(sec);
+    if (await verifyHmacWithKey(key, msgBytes, sig)) return true;
+  }
+  return false;
 }
 
 /**
  * Verifies Stripe's `Stripe-Signature` header (`t=<unix>,v1=<hex>[,v1=<hex2>]`) with:
- *  - strict 5-minute timestamp replay window
- *  - constant-time Web Crypto HMAC-SHA256 verification of `${t}.${rawBody}`
- *  - multi-v1 support for zero-downtime webhook secret rotation
+ *  - strict 5-minute timestamp replay window & duplicate `t=` rejection
+ *  - capped v1 signature count (max 8) + single HMAC key import per secret
+ *  - zero-downtime `_PREV` secret rotation support
  */
 export async function verifyStripeWebhookSignature(
   rawBody: string,
   signatureHeader: string | null | undefined,
   webhookSecret: string,
   nowSec = Math.floor(Date.now() / 1000),
+  prevWebhookSecret?: string | null,
 ): Promise<boolean> {
   const header = String(signatureHeader || '').trim();
-  const secret = String(webhookSecret || '').trim();
-  if (!header || !secret) return false;
+  const secrets = [String(webhookSecret || '').trim(), String(prevWebhookSecret || '').trim()].filter(Boolean);
+  if (!header || secrets.length === 0 || header.length > 2048) return false;
 
   let timestampSec: number | null = null;
   const v1Sigs: string[] = [];
@@ -376,22 +476,29 @@ export async function verifyStripeWebhookSignature(
     const key = part.slice(0, eqIdx).trim();
     const val = part.slice(eqIdx + 1).trim();
     if (key === 't') {
+      if (timestampSec !== null) return false; // Reject ambiguous duplicate timestamps
+      if (!/^\d{9,12}$/.test(val)) return false;
       const parsed = Number(val);
       if (Number.isInteger(parsed) && parsed > 0) {
         timestampSec = parsed;
       }
     } else if (key === 'v1' && val) {
-      v1Sigs.push(val);
+      if (v1Sigs.length < STRIPE_MAX_V1_SIGNATURES) {
+        v1Sigs.push(val);
+      }
     }
   }
 
   if (timestampSec === null || v1Sigs.length === 0) return false;
   if (Math.abs(nowSec - timestampSec) > STRIPE_WEBHOOK_TOLERANCE_SEC) return false;
 
-  const signedPayload = `${timestampSec}.${rawBody}`;
-  for (const sig of v1Sigs) {
-    if (await verifyHmacSha256Hex(signedPayload, sig, secret)) {
-      return true;
+  const signedBytes = encodeUtf8Buffer(`${timestampSec}.${rawBody}`);
+  for (const sec of secrets) {
+    const key = await importHmacVerifyKey(sec);
+    for (const sig of v1Sigs) {
+      if (await verifyHmacWithKey(key, signedBytes, sig)) {
+        return true;
+      }
     }
   }
   return false;
@@ -400,13 +507,12 @@ export async function verifyStripeWebhookSignature(
 function generateInvoiceNumber(nowMs: number): string {
   const d = new Date(nowMs);
   const ym = `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
-  const rnd = new Uint8Array(4);
+  const rnd = new Uint8Array(5);
   crypto.getRandomValues(rnd);
   const suffix = Array.from(rnd)
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('')
-    .toUpperCase()
-    .slice(0, 6);
+    .toUpperCase();
   return `INV-${ym}-${suffix}`;
 }
 
@@ -419,45 +525,47 @@ function generateOrderId(): string {
   return `ord_${hex}`;
 }
 
-async function sendOptionalPaymentReceiptEmail(
+function scheduleReceiptEmail(
   env: WorkerEnv,
   order: RawBillingOrderRow,
-  fetchFn: typeof fetch = fetch,
-): Promise<void> {
+  fetchFn: typeof fetch,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): void {
   const apiKey = (env.RESEND_API_KEY || '').trim();
-  if (!apiKey || !order.user_email) return;
+  if (!apiKey || !order.user_email || order.user_email === '[deleted]') return;
   const from = (env.OTP_FROM_EMAIL || 'Insiderview Billing <onboarding@resend.dev>').trim();
   const formattedAmt =
     order.currency === 'INR'
       ? `₹${(order.amount_minor / 100).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`
       : `$${(order.amount_minor / 100).toFixed(2)} USD`;
   const durationLabel = order.duration_days ? `${order.duration_days} days` : 'Lifetime';
-  try {
-    await fetchFn('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        from,
-        to: [order.user_email],
-        subject: `Insiderview Payment Receipt · ${order.invoice_number} (${order.tier})`,
-        html: `<div style="font-family:Inter,Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;background:#0b1220;color:#f8fafc;border-radius:12px;">
-          <h2 style="margin:0 0 8px;color:#38bdf8;">Payment Confirmed</h2>
-          <p style="color:#cbd5e1;font-size:14px;">Your Insiderview commercial license is now active across Desktop, Web, and Mobile.</p>
-          <table style="width:100%;border-collapse:collapse;margin:16px 0;font-size:13px;">
-            <tr><td style="padding:6px 0;color:#94a3b8;">Invoice</td><td style="text-align:right;font-weight:700;">${escapeHtml(order.invoice_number)}</td></tr>
-            <tr><td style="padding:6px 0;color:#94a3b8;">Plan</td><td style="text-align:right;font-weight:700;">${escapeHtml(order.tier)} (${escapeHtml(durationLabel)})</td></tr>
-            <tr><td style="padding:6px 0;color:#94a3b8;">Amount Paid</td><td style="text-align:right;font-weight:700;">${escapeHtml(formattedAmt)}</td></tr>
-            <tr><td style="padding:6px 0;color:#94a3b8;">Gateway</td><td style="text-align:right;">${escapeHtml(order.provider.toUpperCase())}</td></tr>
-          </table>
-          <p style="font-size:12px;color:#94a3b8;margin-top:16px;">Open Insiderview and click Refresh in License Manager if the plan does not appear within 5 seconds.</p>
-        </div>`,
-      }),
-    });
-  } catch {
-    // Non-fatal: receipt email delivery must never fail license activation
+  const sendPromise = fetchFn('https://api.resend.com/emails', {
+    method: 'POST',
+    signal: withTimeoutSignal(5_000),
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from,
+      to: [order.user_email],
+      subject: `Insiderview Payment Receipt · ${order.invoice_number} (${order.tier})`,
+      html: `<div style="font-family:Inter,Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;background:#0b1220;color:#f8fafc;border-radius:12px;">
+        <h2 style="margin:0 0 8px;color:#38bdf8;">Payment Confirmed</h2>
+        <p style="color:#cbd5e1;font-size:14px;">Your Insiderview commercial license is now active across Desktop, Web, and Mobile.</p>
+        <table style="width:100%;border-collapse:collapse;margin:16px 0;font-size:13px;">
+          <tr><td style="padding:6px 0;color:#94a3b8;">Invoice</td><td style="text-align:right;font-weight:700;">${escapeHtml(order.invoice_number)}</td></tr>
+          <tr><td style="padding:6px 0;color:#94a3b8;">Plan</td><td style="text-align:right;font-weight:700;">${escapeHtml(order.tier)} (${escapeHtml(durationLabel)})</td></tr>
+          <tr><td style="padding:6px 0;color:#94a3b8;">Amount Paid</td><td style="text-align:right;font-weight:700;">${escapeHtml(formattedAmt)}</td></tr>
+          <tr><td style="padding:6px 0;color:#94a3b8;">Gateway</td><td style="text-align:right;">${escapeHtml(order.provider.toUpperCase())}</td></tr>
+        </table>
+        <p style="font-size:12px;color:#94a3b8;margin-top:16px;">Open Insiderview and click Refresh in License Manager if the plan does not appear within 5 seconds.</p>
+      </div>`,
+    }),
+  }).catch(() => undefined);
+
+  if (waitUntil) {
+    waitUntil(sendPromise);
   }
 }
 
@@ -551,10 +659,37 @@ export async function createBillingCheckout(
     };
   }
 
-  const orderId = generateOrderId();
-  const invoiceNumber = generateInvoiceNumber(nowMs);
   const currency: 'INR' | 'USD' = provider === 'razorpay' ? 'INR' : 'USD';
   const amountMinor = provider === 'razorpay' ? sku.amountInrPaise : sku.amountUsdCents;
+
+  // Reuse an active recent (< 10m) identical PENDING checkout session to prevent accidental double-orders
+  const recentPending = await env.DB.prepare(
+    `SELECT * FROM billing_orders
+     WHERE user_id = ? AND provider = ? AND plan_code = ? AND amount_minor = ?
+       AND status = 'PENDING' AND checkout_url IS NOT NULL AND created_at_ms >= ?
+     ORDER BY created_at_ms DESC LIMIT 1`,
+  )
+    .bind(params.userId, provider, sku.code, amountMinor, nowMs - RECENT_PENDING_REUSE_MS)
+    .first<RawBillingOrderRow>()
+    .catch(() => null);
+
+  if (recentPending && recentPending.checkout_url && isTrustedHostedCheckoutUrl(recentPending.checkout_url, provider)) {
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        reused: true,
+        orderId: recentPending.id,
+        invoiceNumber: recentPending.invoice_number,
+        provider,
+        checkoutUrl: recentPending.checkout_url,
+        order: toOrderDto(recentPending),
+      },
+    };
+  }
+
+  const orderId = generateOrderId();
+  const invoiceNumber = generateInvoiceNumber(nowMs);
   const cleanOrigin = params.workerOrigin.trim().replace(/\/+$/, '');
   const returnSuccessUrl = `${cleanOrigin}/api/billing/return?provider=${provider}&orderId=${encodeURIComponent(orderId)}`;
   const returnCancelUrl = `${cleanOrigin}/api/billing/return?provider=${provider}&orderId=${encodeURIComponent(orderId)}&canceled=1`;
@@ -587,8 +722,10 @@ export async function createBillingCheckout(
 
     if (provider === 'razorpay') {
       const authToken = btoa(`${(env.RAZORPAY_KEY_ID || '').trim()}:${(env.RAZORPAY_KEY_SECRET || '').trim()}`);
+      const expireBySec = Math.floor(nowMs / 1000) + 24 * 3600;
       const resp = await fetchFn('https://api.razorpay.com/v1/payment_links', {
         method: 'POST',
+        signal: withTimeoutSignal(12_000),
         headers: {
           Authorization: `Basic ${authToken}`,
           'Content-Type': 'application/json',
@@ -597,6 +734,7 @@ export async function createBillingCheckout(
           amount: amountMinor,
           currency: 'INR',
           accept_partial: false,
+          expire_by: expireBySec,
           reference_id: orderId,
           description: `${sku.name} (${invoiceNumber})`,
           customer: {
@@ -623,7 +761,15 @@ export async function createBillingCheckout(
         error?: { description?: string };
       };
       if (!resp.ok || !json.id || !json.short_url) {
-        throw new Error(json.error?.description || `Razorpay checkout creation failed (HTTP ${resp.status}).`);
+        logBillingEvent('error', 'billing_razorpay_create_failed', {
+          orderId,
+          httpStatus: resp.status,
+          gatewayError: json.error?.description || 'unknown',
+        });
+        throw new Error('Razorpay checkout could not be initialized. Please retry or use Stripe.');
+      }
+      if (!isTrustedHostedCheckoutUrl(json.short_url, 'razorpay')) {
+        throw new Error('Razorpay returned an untrusted checkout URL.');
       }
       providerOrderId = json.id;
       checkoutUrl = json.short_url;
@@ -639,15 +785,21 @@ export async function createBillingCheckout(
       form.set('line_items[0][price_data][product_data][name]', sku.name);
       form.set('line_items[0][price_data][product_data][description]', sku.description.slice(0, 240));
       form.set('line_items[0][quantity]', '1');
+      // Attach metadata on BOTH the Checkout Session AND the underlying PaymentIntent/Charge (required for charge.refunded / charge.dispute.created!)
       form.set('metadata[order_id]', orderId);
       form.set('metadata[user_id]', params.userId);
       form.set('metadata[plan_code]', sku.code);
       form.set('metadata[tier]', sku.tier);
       form.set('metadata[duration_days]', sku.durationDays === null ? 'LIFETIME' : String(sku.durationDays));
       form.set('metadata[invoice_number]', invoiceNumber);
+      form.set('payment_intent_data[metadata][order_id]', orderId);
+      form.set('payment_intent_data[metadata][user_id]', params.userId);
+      form.set('payment_intent_data[metadata][plan_code]', sku.code);
+      form.set('payment_intent_data[metadata][invoice_number]', invoiceNumber);
 
       const resp = await fetchFn('https://api.stripe.com/v1/checkout/sessions', {
         method: 'POST',
+        signal: withTimeoutSignal(12_000),
         headers: {
           Authorization: `Bearer ${(env.STRIPE_SECRET_KEY || '').trim()}`,
           'Content-Type': 'application/x-www-form-urlencoded',
@@ -661,7 +813,15 @@ export async function createBillingCheckout(
         error?: { message?: string };
       };
       if (!resp.ok || !json.id || !json.url) {
-        throw new Error(json.error?.message || `Stripe checkout creation failed (HTTP ${resp.status}).`);
+        logBillingEvent('error', 'billing_stripe_create_failed', {
+          orderId,
+          httpStatus: resp.status,
+          gatewayError: json.error?.message || 'unknown',
+        });
+        throw new Error('Stripe checkout could not be initialized. Please retry or use Razorpay.');
+      }
+      if (!isTrustedHostedCheckoutUrl(json.url, 'stripe')) {
+        throw new Error('Stripe returned an untrusted checkout URL.');
       }
       providerOrderId = json.id;
       checkoutUrl = json.url;
@@ -676,6 +836,15 @@ export async function createBillingCheckout(
     const updated = await env.DB.prepare('SELECT * FROM billing_orders WHERE id = ?')
       .bind(orderId)
       .first<RawBillingOrderRow>();
+
+    logBillingEvent('info', 'billing_checkout_created', {
+      orderId,
+      invoiceNumber,
+      provider,
+      planCode: sku.code,
+      amountMinor,
+      currency,
+    });
 
     return {
       status: 200,
@@ -693,35 +862,47 @@ export async function createBillingCheckout(
       .bind(Date.now(), orderId)
       .run()
       .catch(() => {});
+    const isSafeMessage =
+      err instanceof Error &&
+      (err.message.includes('checkout could not be initialized') ||
+        err.message.includes('untrusted checkout URL'));
     return {
       status: 502,
       body: {
         ok: false,
-        error: err instanceof Error ? err.message : 'Payment gateway checkout creation failed.',
+        error: isSafeMessage ? err.message : 'Payment gateway checkout creation failed. Please try again.',
       },
     };
   }
 }
 
-async function claimWebhookEventOnce(
+async function hasProcessedWebhookEvent(
+  env: WorkerEnv,
+  provider: BillingProviderId,
+  eventId: string,
+): Promise<boolean> {
+  const row = await env.DB.prepare(
+    `SELECT event_id FROM billing_webhook_events WHERE provider = ? AND event_id = ?`,
+  )
+    .bind(provider, eventId)
+    .first<{ event_id: string }>();
+  return Boolean(row?.event_id);
+}
+
+async function recordProcessedWebhookEvent(
   env: WorkerEnv,
   provider: BillingProviderId,
   eventId: string,
   eventType: string,
   orderId: string | null,
   nowMs: number,
-): Promise<boolean> {
-  const res = await env.DB.prepare(
+): Promise<void> {
+  await env.DB.prepare(
     `INSERT OR IGNORE INTO billing_webhook_events (provider, event_id, event_type, order_id, processed_at_ms)
      VALUES (?, ?, ?, ?, ?)`,
   )
     .bind(provider, eventId, eventType, orderId, nowMs)
     .run();
-  const changes =
-    typeof (res?.meta as { changes?: number } | undefined)?.changes === 'number'
-      ? Number((res.meta as { changes: number }).changes)
-      : 0;
-  return Boolean(res?.success && changes > 0);
 }
 
 async function finalizePaidOrderAtomically(
@@ -732,22 +913,27 @@ async function finalizePaidOrderAtomically(
     paidAmountMinor: number;
     paidCurrency: string;
     nowMs: number;
+    waitUntil?: (promise: Promise<unknown>) => void;
   },
   fetchFn: typeof fetch = fetch,
 ): Promise<{
   ok: boolean;
   alreadyPaid?: boolean;
   activated?: boolean;
+  flaggedForReview?: boolean;
   error?: string;
 }> {
   if (order.status === 'PAID') {
     return { ok: true, alreadyPaid: true, activated: false };
   }
+  if (order.status === 'REFUNDED') {
+    return { ok: true, alreadyPaid: false, activated: false, flaggedForReview: true };
+  }
   const cleanCurr = params.paidCurrency.trim().toUpperCase();
-  if (cleanCurr !== order.currency.toUpperCase()) {
+  if (!cleanCurr || cleanCurr !== order.currency.toUpperCase()) {
     return {
       ok: false,
-      error: `Payment currency mismatch (expected ${order.currency}, got ${cleanCurr}).`,
+      error: `Payment currency mismatch (expected ${order.currency}, got ${cleanCurr || 'MISSING'}).`,
     };
   }
   if (!Number.isFinite(params.paidAmountMinor) || params.paidAmountMinor < Number(order.amount_minor)) {
@@ -766,12 +952,23 @@ async function finalizePaidOrderAtomically(
     .bind(params.providerPaymentId, params.nowMs, params.nowMs, order.id)
     .run();
 
-  const changes =
-    typeof (updRes?.meta as { changes?: number } | undefined)?.changes === 'number'
-      ? Number((updRes.meta as { changes: number }).changes)
-      : 0;
-  if (!updRes?.success || changes === 0) {
-    return { ok: true, alreadyPaid: true, activated: false };
+  if (!updRes?.success) {
+    throw new Error('Failed to persist paid order status in D1.');
+  }
+  const changes = Number((updRes?.meta as { changes?: number } | undefined)?.changes ?? 0);
+  if (changes === 0) {
+    const latest = await env.DB.prepare('SELECT status FROM billing_orders WHERE id = ?')
+      .bind(order.id)
+      .first<{ status?: string }>();
+    if (latest?.status === 'PAID') {
+      return { ok: true, alreadyPaid: true, activated: false };
+    }
+    logBillingEvent('warn', 'billing_paid_on_non_pending_order', {
+      orderId: order.id,
+      provider: order.provider,
+      observedStatus: latest?.status || order.status,
+    });
+    return { ok: true, alreadyPaid: false, activated: false, flaggedForReview: true };
   }
 
   const targetTier = order.tier as Exclude<LicenseTier, 'FREE'>;
@@ -790,14 +987,100 @@ async function finalizePaidOrderAtomically(
       providerPaymentId: params.providerPaymentId,
       nowMs: params.nowMs,
     });
-    if (actRes.activated) {
-      await sendOptionalPaymentReceiptEmail(env, order, fetchFn);
+    if (actRes.suspended) {
+      logBillingEvent('warn', 'billing_payment_on_suspended_account', {
+        orderId: order.id,
+        provider: order.provider,
+      });
+      return { ok: true, activated: false, flaggedForReview: true };
     }
+    if (actRes.activated) {
+      scheduleReceiptEmail(env, order, fetchFn, params.waitUntil);
+    }
+    logBillingEvent('info', 'billing_order_activated', {
+      orderId: order.id,
+      provider: order.provider,
+      tier: actRes.tier,
+      activated: actRes.activated,
+      keptHigherTier: Boolean(actRes.keptHigherTier),
+    });
     return { ok: actRes.ok, activated: actRes.activated, error: actRes.error };
   } catch (err) {
-    // Roll back order to PENDING on transient D1 failure so webhook retry can succeed cleanly
+    // Compensating rollback to PENDING on transient D1 failure so provider webhook retry succeeds cleanly
     await env.DB.prepare(
       `UPDATE billing_orders SET status = 'PENDING', paid_at_ms = NULL, updated_at_ms = ? WHERE id = ? AND paid_at_ms = ?`,
+    )
+      .bind(Date.now(), order.id, params.nowMs)
+      .run()
+      .catch(() => {});
+    throw err;
+  }
+}
+
+async function processOrderRefundAtomically(
+  env: WorkerEnv,
+  order: RawBillingOrderRow,
+  params: {
+    provider: BillingProviderId;
+    reason: string;
+    eventType: 'PAYMENT_REFUNDED' | 'PAYMENT_DISPUTED';
+    nowMs: number;
+  },
+): Promise<{ refunded: boolean; downgradedToFree: boolean; downgradedUserId: string | null }> {
+  if (order.status === 'REFUNDED') {
+    return { refunded: false, downgradedToFree: false, downgradedUserId: null };
+  }
+  const wasPaid = order.status === 'PAID';
+  const updRes = await env.DB.prepare(
+    `UPDATE billing_orders
+     SET status = 'REFUNDED', refunded_at_ms = ?, updated_at_ms = ?
+     WHERE id = ? AND status IN ('PAID', 'PENDING', 'FAILED')`,
+  )
+    .bind(params.nowMs, params.nowMs, order.id)
+    .run();
+
+  if (!updRes?.success) {
+    throw new Error('Failed to persist refunded order status in D1.');
+  }
+  const changes = Number((updRes?.meta as { changes?: number } | undefined)?.changes ?? 0);
+  if (changes === 0) {
+    return { refunded: false, downgradedToFree: false, downgradedUserId: null };
+  }
+
+  if (!wasPaid) {
+    // Out-of-order refund arrived before PAID — mark REFUNDED so delayed PAID cannot activate it
+    return { refunded: true, downgradedToFree: false, downgradedUserId: null };
+  }
+
+  try {
+    const rev = await revokeEntitlementForRefundedOrder(env, {
+      userId: order.user_id,
+      email: order.user_email,
+      provider: params.provider,
+      orderId: order.id,
+      invoiceNumber: order.invoice_number,
+      orderTier: order.tier as Exclude<LicenseTier, 'FREE'>,
+      orderDurationDays: order.duration_days,
+      reason: params.reason,
+      eventType: params.eventType,
+      nowMs: params.nowMs,
+    });
+    logBillingEvent('info', 'billing_order_refunded', {
+      orderId: order.id,
+      provider: params.provider,
+      eventType: params.eventType,
+      downgraded: rev.downgraded,
+      downgradedToFree: rev.downgradedToFree,
+    });
+    return {
+      refunded: true,
+      downgradedToFree: rev.downgradedToFree,
+      downgradedUserId: rev.downgradedToFree ? order.user_id : null,
+    };
+  } catch (err) {
+    // Compensating rollback so webhook retry can cleanly complete entitlement revocation
+    await env.DB.prepare(
+      `UPDATE billing_orders SET status = 'PAID', refunded_at_ms = NULL, updated_at_ms = ? WHERE id = ? AND refunded_at_ms = ?`,
     )
       .bind(Date.now(), order.id, params.nowMs)
       .run()
@@ -843,15 +1126,22 @@ export async function handleRazorpayWebhook(
     signatureHeader: string | null;
     eventIdHeader?: string | null;
     nowMs?: number;
+    waitUntil?: (promise: Promise<unknown>) => void;
   },
   fetchFn: typeof fetch = fetch,
-): Promise<{ status: number; body: Record<string, unknown> }> {
+): Promise<{ status: number; body: Record<string, unknown>; downgradedUserId?: string | null }> {
   const secret = (env.RAZORPAY_WEBHOOK_SECRET || '').trim();
   if (!secret) {
     return { status: 503, body: { ok: false, error: 'Razorpay webhook secret not configured.' } };
   }
-  const sigValid = await verifyRazorpayWebhookSignature(params.rawBody, params.signatureHeader, secret);
+  const sigValid = await verifyRazorpayWebhookSignature(
+    params.rawBody,
+    params.signatureHeader,
+    secret,
+    env.RAZORPAY_WEBHOOK_SECRET_PREV,
+  );
   if (!sigValid) {
+    logBillingEvent('warn', 'billing_razorpay_invalid_signature', {});
     return { status: 401, body: { ok: false, error: 'Invalid Razorpay webhook signature.' } };
   }
 
@@ -868,6 +1158,7 @@ export async function handleRazorpayWebhook(
   const plinkEntity = payload?.payload?.payment_link?.entity;
   const paymentEntity = payload?.payload?.payment?.entity;
   const refundEntity = payload?.payload?.refund?.entity;
+  const disputeEntity = payload?.payload?.dispute?.entity;
 
   const orderIdRef =
     String(
@@ -875,15 +1166,19 @@ export async function handleRazorpayWebhook(
         plinkEntity?.notes?.order_id ||
         paymentEntity?.notes?.order_id ||
         refundEntity?.notes?.order_id ||
+        disputeEntity?.notes?.order_id ||
         '',
     ).trim() || null;
   const providerOrderId = String(plinkEntity?.id || '').trim() || null;
-  const providerPaymentId = String(paymentEntity?.id || refundEntity?.payment_id || '').trim() || null;
-  const fallbackEventKey = `${eventType}:${providerPaymentId || providerOrderId || orderIdRef || nowMs}`;
-  const eventId = (params.eventIdHeader || '').trim() || fallbackEventKey;
+  const providerPaymentId =
+    String(paymentEntity?.id || refundEntity?.payment_id || disputeEntity?.payment_id || '').trim() || null;
 
-  const isNewEvent = await claimWebhookEventOnce(env, 'razorpay', eventId, eventType, orderIdRef, nowMs);
-  if (!isNewEvent) {
+  const explicitEventId = (params.eventIdHeader || '').trim();
+  const eventId =
+    explicitEventId ||
+    `${eventType}:${refundEntity?.id || disputeEntity?.id || providerPaymentId || providerOrderId || (await sha256Hex(params.rawBody)).slice(0, 24)}`;
+
+  if (await hasProcessedWebhookEvent(env, 'razorpay', eventId)) {
     return { status: 200, body: { ok: true, duplicate: true, eventId } };
   }
 
@@ -897,8 +1192,22 @@ export async function handleRazorpayWebhook(
   }
 
   if (eventType === 'payment_link.paid' || eventType === 'payment.captured') {
-    const paidAmount = Number(paymentEntity?.amount ?? plinkEntity?.amount_paid ?? plinkEntity?.amount ?? 0);
-    const paidCurrency = String(paymentEntity?.currency ?? plinkEntity?.currency ?? 'INR');
+    // Verify explicit captured/paid state when provided in the entity payload
+    if (eventType === 'payment_link.paid' && plinkEntity?.status && String(plinkEntity.status).toLowerCase() !== 'paid') {
+      await recordProcessedWebhookEvent(env, 'razorpay', eventId, eventType, order.id, nowMs);
+      return { status: 200, body: { ok: true, ignored: true, reason: 'payment_link_not_paid' } };
+    }
+    if (eventType === 'payment.captured' && paymentEntity?.status && String(paymentEntity.status).toLowerCase() !== 'captured') {
+      await recordProcessedWebhookEvent(env, 'razorpay', eventId, eventType, order.id, nowMs);
+      return { status: 200, body: { ok: true, ignored: true, reason: 'payment_not_captured' } };
+    }
+    const paidAmount = Number(
+      paymentEntity?.amount ??
+        plinkEntity?.amount_paid ??
+        (String(plinkEntity?.status || '').toLowerCase() === 'paid' ? plinkEntity?.amount : 0) ??
+        0,
+    );
+    const paidCurrency = String(paymentEntity?.currency ?? plinkEntity?.currency ?? '');
     const fin = await finalizePaidOrderAtomically(
       env,
       order,
@@ -907,56 +1216,91 @@ export async function handleRazorpayWebhook(
         paidAmountMinor: paidAmount,
         paidCurrency,
         nowMs,
+        waitUntil: params.waitUntil,
       },
       fetchFn,
     );
     if (!fin.ok) {
       return { status: 400, body: { ok: false, error: fin.error } };
     }
-    return { status: 200, body: { ok: true, orderId: order.id, activated: Boolean(fin.activated), alreadyPaid: Boolean(fin.alreadyPaid) } };
+    await recordProcessedWebhookEvent(env, 'razorpay', eventId, eventType, order.id, nowMs);
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        orderId: order.id,
+        activated: Boolean(fin.activated),
+        alreadyPaid: Boolean(fin.alreadyPaid),
+        ...(fin.flaggedForReview ? { flaggedForReview: true } : {}),
+      },
+    };
   }
 
   if (eventType === 'payment_link.cancelled' || eventType === 'payment_link.expired') {
     await env.DB.prepare(
-      `UPDATE billing_orders SET status = 'CANCELED', updated_at_ms = ? WHERE id = ? AND status = 'PENDING'`,
+      `UPDATE billing_orders SET status = 'CANCELED', updated_at_ms = ? WHERE id = ? AND status IN ('PENDING', 'FAILED')`,
     )
       .bind(nowMs, order.id)
       .run();
+    await recordProcessedWebhookEvent(env, 'razorpay', eventId, eventType, order.id, nowMs);
     return { status: 200, body: { ok: true, orderId: order.id, status: 'CANCELED' } };
   }
 
   if (eventType === 'payment.failed') {
+    // Razorpay Payment Links allow the user to retry on the SAME link after a failed UPI/card attempt,
+    // so keep status = 'PENDING' and record the failure reason in metadata_json until link expires/cancels!
+    let nextMeta = order.metadata_json || '{}';
+    try {
+      const parsed = JSON.parse(nextMeta) as Record<string, unknown>;
+      parsed.lastFailureReason = String(paymentEntity?.error_description || paymentEntity?.error_code || 'payment_failed').slice(0, 120);
+      parsed.lastFailureAtMs = nowMs;
+      nextMeta = JSON.stringify(parsed);
+    } catch {
+      // Keep original metadata
+    }
     await env.DB.prepare(
-      `UPDATE billing_orders SET status = 'FAILED', updated_at_ms = ? WHERE id = ? AND status = 'PENDING'`,
+      `UPDATE billing_orders SET metadata_json = ?, updated_at_ms = ? WHERE id = ? AND status = 'PENDING'`,
     )
-      .bind(nowMs, order.id)
+      .bind(nextMeta, nowMs, order.id)
       .run();
-    return { status: 200, body: { ok: true, orderId: order.id, status: 'FAILED' } };
+    await recordProcessedWebhookEvent(env, 'razorpay', eventId, eventType, order.id, nowMs);
+    return { status: 200, body: { ok: true, orderId: order.id, retryableFailureRecorded: true } };
   }
 
   if (eventType === 'refund.created' || eventType === 'refund.processed' || eventType === 'payment.dispute.created') {
-    const refundAmt = Number(refundEntity?.amount ?? order.amount_minor);
-    const isFullRefund = eventType === 'payment.dispute.created' || refundAmt >= Number(order.amount_minor);
-    if (isFullRefund && order.status === 'PAID') {
-      await env.DB.prepare(
-        `UPDATE billing_orders SET status = 'REFUNDED', refunded_at_ms = ?, updated_at_ms = ? WHERE id = ? AND status = 'PAID'`,
-      )
-        .bind(nowMs, nowMs, order.id)
-        .run();
-      await revokeEntitlementForRefundedOrder(env, {
-        userId: order.user_id,
-        email: order.user_email,
+    const isDispute = eventType === 'payment.dispute.created';
+    const refundFailed = !isDispute && String(refundEntity?.status || '').toLowerCase() === 'failed';
+    const cumulativeRefunded = Number(paymentEntity?.amount_refunded ?? 0);
+    const sliceRefunded = Number(refundEntity?.amount ?? 0);
+    const refundStatusFull = String(paymentEntity?.refund_status || '').toLowerCase() === 'full';
+    const isFullRefund =
+      !refundFailed &&
+      (isDispute ||
+        refundStatusFull ||
+        (Number.isFinite(cumulativeRefunded) && cumulativeRefunded >= Number(order.amount_minor)) ||
+        (Number.isFinite(sliceRefunded) && sliceRefunded >= Number(order.amount_minor)));
+
+    let downgradedUserId: string | null = null;
+    let refunded = false;
+    if (isFullRefund) {
+      const res = await processOrderRefundAtomically(env, order, {
         provider: 'razorpay',
-        orderId: order.id,
-        invoiceNumber: order.invoice_number,
         reason: eventType,
-        eventType: eventType === 'payment.dispute.created' ? 'PAYMENT_DISPUTED' : 'PAYMENT_REFUNDED',
+        eventType: isDispute ? 'PAYMENT_DISPUTED' : 'PAYMENT_REFUNDED',
         nowMs,
       });
+      refunded = res.refunded;
+      downgradedUserId = res.downgradedUserId;
     }
-    return { status: 200, body: { ok: true, orderId: order.id, refunded: isFullRefund } };
+    await recordProcessedWebhookEvent(env, 'razorpay', eventId, eventType, order.id, nowMs);
+    return {
+      status: 200,
+      body: { ok: true, orderId: order.id, refunded },
+      downgradedUserId,
+    };
   }
 
+  await recordProcessedWebhookEvent(env, 'razorpay', eventId, eventType, order.id, nowMs);
   return { status: 200, body: { ok: true, ignored: true, eventType } };
 }
 
@@ -966,9 +1310,10 @@ export async function handleStripeWebhook(
     rawBody: string;
     signatureHeader: string | null;
     nowMs?: number;
+    waitUntil?: (promise: Promise<unknown>) => void;
   },
   fetchFn: typeof fetch = fetch,
-): Promise<{ status: number; body: Record<string, unknown> }> {
+): Promise<{ status: number; body: Record<string, unknown>; downgradedUserId?: string | null }> {
   const secret = (env.STRIPE_WEBHOOK_SECRET || '').trim();
   if (!secret) {
     return { status: 503, body: { ok: false, error: 'Stripe webhook secret not configured.' } };
@@ -979,8 +1324,10 @@ export async function handleStripeWebhook(
     params.signatureHeader,
     secret,
     Math.floor(nowMs / 1000),
+    env.STRIPE_WEBHOOK_SECRET_PREV,
   );
   if (!sigValid) {
+    logBillingEvent('warn', 'billing_stripe_invalid_signature', {});
     return { status: 401, body: { ok: false, error: 'Invalid or expired Stripe webhook signature.' } };
   }
 
@@ -996,27 +1343,60 @@ export async function handleStripeWebhook(
   const eventType = String(payload?.type || '').trim();
   const obj = payload?.data?.object ?? {};
 
-  const orderIdRef =
-    String(obj?.client_reference_id || obj?.metadata?.order_id || '').trim() || null;
-  const providerOrderId =
-    (eventType.startsWith('checkout.session.') ? String(obj?.id || '').trim() : '') || null;
-  const providerPaymentId =
-    String(obj?.payment_intent || (eventType.startsWith('charge.') ? obj?.id : '') || '').trim() || null;
-
   if (!eventId) {
     return { status: 400, body: { ok: false, error: 'Missing Stripe event id.' } };
   }
-
-  const isNewEvent = await claimWebhookEventOnce(env, 'stripe', eventId, eventType, orderIdRef, nowMs);
-  if (!isNewEvent) {
+  if (await hasProcessedWebhookEvent(env, 'stripe', eventId)) {
     return { status: 200, body: { ok: true, duplicate: true, eventId } };
   }
 
-  const order = await lookupOrderForWebhook(env, 'stripe', {
+  const isDisputeEvent = eventType.startsWith('charge.dispute.');
+  let orderIdRef =
+    String(obj?.client_reference_id || obj?.metadata?.order_id || '').trim() || null;
+  const providerOrderId =
+    (eventType.startsWith('checkout.session.') ? String(obj?.id || '').trim() : '') || null;
+  const rawPi =
+    typeof obj?.payment_intent === 'string'
+      ? obj.payment_intent
+      : typeof obj?.payment_intent?.id === 'string'
+        ? obj.payment_intent.id
+        : '';
+  // Never treat a Dispute ID (`dp_...`) as a payment ID!
+  let providerPaymentId =
+    String(rawPi || (!isDisputeEvent && eventType.startsWith('charge.') ? obj?.id : '') || '').trim() || null;
+
+  let order = await lookupOrderForWebhook(env, 'stripe', {
     orderId: orderIdRef,
     providerOrderId,
     providerPaymentId,
   });
+
+  // Fallback for `charge.dispute.created`: Dispute objects carry `charge: "ch_..."`, so fetch the Charge to recover `payment_intent` & `metadata.order_id`
+  if (!order && isDisputeEvent && typeof obj?.charge === 'string' && (env.STRIPE_SECRET_KEY || '').trim()) {
+    const chargeResp = await fetchFn(
+      `https://api.stripe.com/v1/charges/${encodeURIComponent(obj.charge)}`,
+      {
+        method: 'GET',
+        signal: withTimeoutSignal(8_000),
+        headers: { Authorization: `Bearer ${(env.STRIPE_SECRET_KEY || '').trim()}` },
+      },
+    ).catch(() => null);
+    if (chargeResp?.ok) {
+      const chargeJson = (await chargeResp.json().catch(() => null)) as {
+        payment_intent?: string;
+        metadata?: { order_id?: string };
+      } | null;
+      if (chargeJson) {
+        orderIdRef = String(chargeJson.metadata?.order_id || '').trim() || orderIdRef;
+        providerPaymentId = String(chargeJson.payment_intent || '').trim() || providerPaymentId;
+        order = await lookupOrderForWebhook(env, 'stripe', {
+          orderId: orderIdRef,
+          providerPaymentId,
+        });
+      }
+    }
+  }
+
   if (!order) {
     return { status: 200, body: { ok: true, ignored: true, reason: 'order_not_found' } };
   }
@@ -1024,10 +1404,11 @@ export async function handleStripeWebhook(
   if (eventType === 'checkout.session.completed' || eventType === 'checkout.session.async_payment_succeeded') {
     const paymentStatus = String(obj?.payment_status || '').toLowerCase();
     if (paymentStatus !== 'paid') {
+      await recordProcessedWebhookEvent(env, 'stripe', eventId, eventType, order.id, nowMs);
       return { status: 200, body: { ok: true, orderId: order.id, pendingPayment: true } };
     }
     const paidAmount = Number(obj?.amount_total ?? 0);
-    const paidCurrency = String(obj?.currency || 'USD').toUpperCase();
+    const paidCurrency = String(obj?.currency || '').toUpperCase();
     const fin = await finalizePaidOrderAtomically(
       env,
       order,
@@ -1036,22 +1417,44 @@ export async function handleStripeWebhook(
         paidAmountMinor: paidAmount,
         paidCurrency,
         nowMs,
+        waitUntil: params.waitUntil,
       },
       fetchFn,
     );
     if (!fin.ok) {
       return { status: 400, body: { ok: false, error: fin.error } };
     }
-    return { status: 200, body: { ok: true, orderId: order.id, activated: Boolean(fin.activated), alreadyPaid: Boolean(fin.alreadyPaid) } };
+    await recordProcessedWebhookEvent(env, 'stripe', eventId, eventType, order.id, nowMs);
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        orderId: order.id,
+        activated: Boolean(fin.activated),
+        alreadyPaid: Boolean(fin.alreadyPaid),
+        ...(fin.flaggedForReview ? { flaggedForReview: true } : {}),
+      },
+    };
   }
 
   if (eventType === 'checkout.session.expired') {
     await env.DB.prepare(
-      `UPDATE billing_orders SET status = 'CANCELED', updated_at_ms = ? WHERE id = ? AND status = 'PENDING'`,
+      `UPDATE billing_orders SET status = 'CANCELED', updated_at_ms = ? WHERE id = ? AND status IN ('PENDING', 'FAILED')`,
     )
       .bind(nowMs, order.id)
       .run();
+    await recordProcessedWebhookEvent(env, 'stripe', eventId, eventType, order.id, nowMs);
     return { status: 200, body: { ok: true, orderId: order.id, status: 'CANCELED' } };
+  }
+
+  if (eventType === 'checkout.session.async_payment_failed') {
+    await env.DB.prepare(
+      `UPDATE billing_orders SET status = 'FAILED', updated_at_ms = ? WHERE id = ? AND status = 'PENDING'`,
+    )
+      .bind(nowMs, order.id)
+      .run();
+    await recordProcessedWebhookEvent(env, 'stripe', eventId, eventType, order.id, nowMs);
+    return { status: 200, body: { ok: true, orderId: order.id, status: 'FAILED' } };
   }
 
   if (eventType === 'charge.refunded' || eventType === 'charge.dispute.created') {
@@ -1059,32 +1462,33 @@ export async function handleStripeWebhook(
       eventType === 'charge.dispute.created' ||
       Boolean(obj?.refunded) ||
       Number(obj?.amount_refunded ?? 0) >= Number(order.amount_minor);
-    if (refundedFull && order.status === 'PAID') {
-      await env.DB.prepare(
-        `UPDATE billing_orders SET status = 'REFUNDED', refunded_at_ms = ?, updated_at_ms = ? WHERE id = ? AND status = 'PAID'`,
-      )
-        .bind(nowMs, nowMs, order.id)
-        .run();
-      await revokeEntitlementForRefundedOrder(env, {
-        userId: order.user_id,
-        email: order.user_email,
+    let downgradedUserId: string | null = null;
+    let refunded = false;
+    if (refundedFull) {
+      const res = await processOrderRefundAtomically(env, order, {
         provider: 'stripe',
-        orderId: order.id,
-        invoiceNumber: order.invoice_number,
         reason: eventType,
         eventType: eventType === 'charge.dispute.created' ? 'PAYMENT_DISPUTED' : 'PAYMENT_REFUNDED',
         nowMs,
       });
+      refunded = res.refunded;
+      downgradedUserId = res.downgradedUserId;
     }
-    return { status: 200, body: { ok: true, orderId: order.id, refunded: refundedFull } };
+    await recordProcessedWebhookEvent(env, 'stripe', eventId, eventType, order.id, nowMs);
+    return {
+      status: 200,
+      body: { ok: true, orderId: order.id, refunded },
+      downgradedUserId,
+    };
   }
 
+  await recordProcessedWebhookEvent(env, 'stripe', eventId, eventType, order.id, nowMs);
   return { status: 200, body: { ok: true, ignored: true, eventType } };
 }
 
 /**
  * Direct server-to-provider verification for instant post-checkout unlock while webhook
- * delivery is in flight (user clicks "Check Payment Status" or polls automatically).
+ * delivery is in flight (supports PENDING and retryable FAILED orders).
  */
 export async function syncBillingOrderStatus(
   env: WorkerEnv,
@@ -1095,14 +1499,15 @@ export async function syncBillingOrderStatus(
     orderId: string;
     deviceId?: string | null;
     nowMs?: number;
+    waitUntil?: (promise: Promise<unknown>) => void;
   },
   fetchFn: typeof fetch = fetch,
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   await ensureBillingSchema(env);
   const nowMs = params.nowMs ?? Date.now();
   const cleanOrderId = String(params.orderId || '').trim();
-  if (!cleanOrderId) {
-    return { status: 400, body: { ok: false, error: 'orderId is required.' } };
+  if (!isValidBillingOrderId(cleanOrderId)) {
+    return { status: 400, body: { ok: false, error: 'Valid orderId is required.' } };
   }
 
   const order = await env.DB.prepare('SELECT * FROM billing_orders WHERE id = ? AND user_id = ?')
@@ -1112,37 +1517,47 @@ export async function syncBillingOrderStatus(
     return { status: 404, body: { ok: false, error: 'Order not found.' } };
   }
 
-  if (order.status === 'PENDING' && order.provider_order_id) {
+  if ((order.status === 'PENDING' || order.status === 'FAILED') && order.provider_order_id) {
     if (order.provider === 'razorpay' && isRazorpayConfigured(env)) {
       const authToken = btoa(`${(env.RAZORPAY_KEY_ID || '').trim()}:${(env.RAZORPAY_KEY_SECRET || '').trim()}`);
       const resp = await fetchFn(
         `https://api.razorpay.com/v1/payment_links/${encodeURIComponent(order.provider_order_id)}`,
-        { method: 'GET', headers: { Authorization: `Basic ${authToken}` } },
+        {
+          method: 'GET',
+          signal: withTimeoutSignal(8_000),
+          headers: { Authorization: `Basic ${authToken}` },
+        },
       ).catch(() => null);
       if (resp?.ok) {
         const plink = (await resp.json().catch(() => null)) as {
           status?: string;
+          reference_id?: string;
           amount_paid?: number;
           amount?: number;
           currency?: string;
-          payments?: Array<{ payment_id?: string }>;
+          payments?: Array<{ payment_id?: string; status?: string }>;
         } | null;
-        if (plink?.status === 'paid') {
-          const payId = plink.payments?.[0]?.payment_id || null;
+        const refMatches = !plink?.reference_id || plink.reference_id === order.id;
+        if (plink?.status === 'paid' && refMatches) {
+          const payId =
+            plink.payments?.find((p) => String(p?.status || '').toLowerCase() === 'captured')?.payment_id ||
+            plink.payments?.[0]?.payment_id ||
+            null;
           await finalizePaidOrderAtomically(
             env,
             order,
             {
               providerPaymentId: payId,
               paidAmountMinor: Number(plink.amount_paid ?? plink.amount ?? 0),
-              paidCurrency: String(plink.currency || 'INR'),
+              paidCurrency: String(plink.currency || ''),
               nowMs,
+              waitUntil: params.waitUntil,
             },
             fetchFn,
           );
-        } else if (plink?.status === 'cancelled' || plink?.status === 'expired') {
+        } else if ((plink?.status === 'cancelled' || plink?.status === 'expired') && refMatches) {
           await env.DB.prepare(
-            `UPDATE billing_orders SET status = 'CANCELED', updated_at_ms = ? WHERE id = ? AND status = 'PENDING'`,
+            `UPDATE billing_orders SET status = 'CANCELED', updated_at_ms = ? WHERE id = ? AND status IN ('PENDING', 'FAILED')`,
           )
             .bind(nowMs, order.id)
             .run();
@@ -1153,32 +1568,36 @@ export async function syncBillingOrderStatus(
         `https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(order.provider_order_id)}`,
         {
           method: 'GET',
+          signal: withTimeoutSignal(8_000),
           headers: { Authorization: `Bearer ${(env.STRIPE_SECRET_KEY || '').trim()}` },
         },
       ).catch(() => null);
       if (resp?.ok) {
         const session = (await resp.json().catch(() => null)) as {
           status?: string;
+          client_reference_id?: string;
           payment_status?: string;
           amount_total?: number;
           currency?: string;
           payment_intent?: string;
         } | null;
-        if (session?.payment_status === 'paid') {
+        const refMatches = !session?.client_reference_id || session.client_reference_id === order.id;
+        if (session?.payment_status === 'paid' && refMatches) {
           await finalizePaidOrderAtomically(
             env,
             order,
             {
               providerPaymentId: typeof session.payment_intent === 'string' ? session.payment_intent : null,
               paidAmountMinor: Number(session.amount_total ?? 0),
-              paidCurrency: String(session.currency || 'USD').toUpperCase(),
+              paidCurrency: String(session.currency || '').toUpperCase(),
               nowMs,
+              waitUntil: params.waitUntil,
             },
             fetchFn,
           );
-        } else if (session?.status === 'expired') {
+        } else if (session?.status === 'expired' && refMatches) {
           await env.DB.prepare(
-            `UPDATE billing_orders SET status = 'CANCELED', updated_at_ms = ? WHERE id = ? AND status = 'PENDING'`,
+            `UPDATE billing_orders SET status = 'CANCELED', updated_at_ms = ? WHERE id = ? AND status IN ('PENDING', 'FAILED')`,
           )
             .bind(nowMs, order.id)
             .run();
@@ -1241,9 +1660,13 @@ export function renderBillingReturnHtml(params: {
   canceled: boolean;
   webAppOrigin: string;
 }): string {
-  const safeOrderId = escapeHtml(params.orderId.slice(0, 64));
-  const safeProvider = escapeHtml(params.provider.toUpperCase().slice(0, 20));
-  const safeWebUrl = escapeHtml(params.webAppOrigin.replace(/\/+$/, ''));
+  const parsedProv = parseBillingProvider(params.provider);
+  const safeProvider = parsedProv === 'razorpay' ? 'RAZORPAY' : parsedProv === 'stripe' ? 'STRIPE' : 'INSIDERVIEW BILLING';
+  const safeOrderId = isValidBillingOrderId(params.orderId) ? escapeHtml(params.orderId.trim()) : '';
+  const cleanWebOrigin = String(params.webAppOrigin || '').trim().replace(/\/+$/, '');
+  const safeWebUrl = escapeHtml(
+    cleanWebOrigin.startsWith('https://') ? cleanWebOrigin : 'https://insiderview-web.pages.dev',
+  );
   const title = params.canceled ? 'Checkout Canceled — Insiderview' : 'Payment Submitted — Insiderview';
   const heading = params.canceled ? 'Checkout Canceled' : 'Payment Received — Activating License';
   const message = params.canceled
@@ -1269,7 +1692,7 @@ export function renderBillingReturnHtml(params: {
 </head>
 <body>
   <div class="card">
-    <div class="badge">${safeProvider || 'INSIDERVIEW BILLING'}</div>
+    <div class="badge">${safeProvider}</div>
     <h1>${heading}</h1>
     <p>${message}</p>
     ${safeOrderId ? `<div class="meta">Order Ref: ${safeOrderId}</div>` : ''}
@@ -1282,17 +1705,30 @@ export function renderBillingReturnHtml(params: {
 export async function pruneBillingWebhookEvents(
   db: WorkerEnv['DB'],
   nowMs = Date.now(),
-): Promise<{ prunedEvents: number }> {
+): Promise<{ prunedEvents: number; expiredPendingOrders: number }> {
   const cutoff = nowMs - WEBHOOK_RETENTION_MS;
+  const stalePendingCutoff = nowMs - STALE_PENDING_ORDER_MS;
+  let prunedEvents = 0;
+  let expiredPendingOrders = 0;
   try {
     const res = await db
       .prepare('DELETE FROM billing_webhook_events WHERE processed_at_ms < ?')
       .bind(cutoff)
       .run();
-    return {
-      prunedEvents: Number((res?.meta as { changes?: number } | undefined)?.changes ?? 0),
-    };
+    prunedEvents = Number((res?.meta as { changes?: number } | undefined)?.changes ?? 0);
   } catch {
-    return { prunedEvents: 0 };
+    // Table may not exist yet
   }
+  try {
+    const res2 = await db
+      .prepare(
+        `UPDATE billing_orders SET status = 'CANCELED', updated_at_ms = ? WHERE status = 'PENDING' AND created_at_ms < ?`,
+      )
+      .bind(nowMs, stalePendingCutoff)
+      .run();
+    expiredPendingOrders = Number((res2?.meta as { changes?: number } | undefined)?.changes ?? 0);
+  } catch {
+    // Table may not exist yet
+  }
+  return { prunedEvents, expiredPendingOrders };
 }

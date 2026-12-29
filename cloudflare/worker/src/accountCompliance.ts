@@ -86,10 +86,16 @@ export async function permanentlyDeleteUserAccount(
   await tryDelete('license_device_leases', 'DELETE FROM license_device_leases WHERE user_id = ?', false, cleanUserId);
   await tryDelete('user_licenses', 'DELETE FROM user_licenses WHERE user_id = ?', false, cleanUserId);
   await tryDelete('license_audit_events', 'DELETE FROM license_audit_events WHERE user_id = ?', false, cleanUserId);
-  // Anonymize redeemed keys (preserving burned key hashes for anti-fraud while erasing user PII per GDPR Art. 17)
+  // Anonymize redeemed keys & billing order email PII (preserving accounting/anti-fraud records per GDPR Art. 17)
   await tryDelete(
     'license_keys_anonymize',
     "UPDATE license_keys SET redeemed_by_user_id = NULL, redeemed_by_email = '[deleted]' WHERE redeemed_by_user_id = ?",
+    false,
+    cleanUserId,
+  );
+  await tryDelete(
+    'billing_orders_anonymize',
+    "UPDATE billing_orders SET user_email = '[deleted]' WHERE user_id = ?",
     false,
     cleanUserId,
   );

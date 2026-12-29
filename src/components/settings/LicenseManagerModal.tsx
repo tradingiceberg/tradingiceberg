@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -24,17 +24,23 @@ import { useDraggableModal } from '../../hooks/useDraggableModal';
 import { sharedCloudSyncClient } from '../../services/cloudSyncClient';
 import {
   DEFAULT_CLIENT_BILLING_PLANS,
+  clearPendingCheckout,
   createBillingCheckoutSession,
   detectDefaultBillingProvider,
   fetchBillingCatalog,
   fetchBillingOrders,
   formatBillingPrice,
+  loadPendingCheckout,
   openHostedCheckoutUrl,
+  pickRecentPendingOrderFromHistory,
   resolvePlanCodeForTier,
+  savePendingCheckout,
+  startPendingCheckoutMonitor,
   syncBillingOrderPayment,
   type BillingCatalogResponse,
   type BillingOrderRecord,
   type BillingProviderId,
+  type PendingCheckoutRecord,
 } from '../../services/billingClient';
 import {
   sharedLicenseManager,
@@ -91,19 +97,24 @@ export const LicenseManagerModal: React.FC = () => {
   const { cardRef, dragStyle, headerDragProps } = useDraggableModal(isOpen);
 
   const snapshot = useLicenseSnapshot();
-  const [cloudConnected, setCloudConnected] = useState<boolean>(() =>
-    sharedCloudSyncClient.hasActiveSession(),
-  );
+  const hasCloudSession = (cs = sharedCloudSyncClient.getState()): boolean =>
+    Boolean(cs.user && (cs.token || cs.refreshToken));
+  const [cloudConnected, setCloudConnected] = useState<boolean>(() => hasCloudSession());
   const [activeTab, setActiveTab] = useState<LicenseTabId>('plan');
   const [keyInput, setKeyInput] = useState('');
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [feedback, setFeedback] = useState<{
+    ok: boolean;
+    kind?: 'success' | 'info' | 'error';
+    text: string;
+  } | null>(null);
 
   // Automated Payment Checkout state (Razorpay INR + Stripe USD)
   const [billingCycle, setBillingCycle] = useState<'monthly' | 'yearly'>('monthly');
   const [billingProvider, setBillingProvider] = useState<BillingProviderId>(() =>
     detectDefaultBillingProvider(),
   );
+  const [catalogStatus, setCatalogStatus] = useState<'loading' | 'loaded' | 'fallback'>('loading');
   const [billingCatalog, setBillingCatalog] = useState<BillingCatalogResponse>({
     ok: true,
     plans: [...DEFAULT_CLIENT_BILLING_PLANS],
@@ -122,15 +133,22 @@ export const LicenseManagerModal: React.FC = () => {
       },
     },
   });
-  const [pendingCheckout, setPendingCheckout] = useState<{
-    orderId: string;
-    invoiceNumber: string;
-    provider: BillingProviderId;
-    checkoutUrl: string;
-    planLabel: string;
-  } | null>(null);
+  const [pendingCheckout, setPendingCheckout] = useState<PendingCheckoutRecord | null>(() =>
+    loadPendingCheckout(),
+  );
+  const [autoCheckPaused, setAutoCheckPaused] = useState(false);
+  const [popupBlockedCheckout, setPopupBlockedCheckout] = useState(false);
   const [billingOrders, setBillingOrders] = useState<BillingOrderRecord[]>([]);
   const [showOrderHistory, setShowOrderHistory] = useState(false);
+  const checkoutInFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // Admin Key Studio state
   const [genTier, setGenTier] = useState<Exclude<LicenseTier, 'FREE'>>('PRO');
@@ -157,9 +175,15 @@ export const LicenseManagerModal: React.FC = () => {
   });
 
   useEffect(() => {
-    setCloudConnected(sharedCloudSyncClient.hasActiveSession());
+    setCloudConnected(hasCloudSession());
     return sharedCloudSyncClient.subscribe((cs) => {
-      setCloudConnected(Boolean(cs.token && cs.user));
+      const nextConnected = hasCloudSession(cs);
+      setCloudConnected(nextConnected);
+      if (!nextConnected) {
+        clearPendingCheckout();
+        setPendingCheckout(null);
+        setBillingOrders([]);
+      }
     });
   }, []);
 
@@ -167,6 +191,13 @@ export const LicenseManagerModal: React.FC = () => {
     if (!isOpen) return;
     let cancelled = false;
     setFeedback(null);
+    setPopupBlockedCheckout(false);
+    setAutoCheckPaused(false);
+    // Restore any active pending checkout that survived modal close/reopen
+    const persisted = loadPendingCheckout();
+    if (persisted) {
+      setPendingCheckout(persisted);
+    }
     if (sharedLicenseManager.getSnapshot().seatLimitExceeded && !featureHint) {
       setActiveTab('devices');
     } else {
@@ -177,9 +208,11 @@ export const LicenseManagerModal: React.FC = () => {
         setActiveTab('devices');
       }
     });
+    setCatalogStatus('loading');
     void fetchBillingCatalog().then((cat) => {
       if (cancelled) return;
       setBillingCatalog(cat);
+      setCatalogStatus(cat.fromFallback ? 'fallback' : 'loaded');
       // Auto-select whichever gateway is configured if the default one isn't
       setBillingProvider((prev) => {
         if (prev === 'razorpay' && !cat.providers.razorpay.configured && cat.providers.stripe.configured) {
@@ -191,49 +224,66 @@ export const LicenseManagerModal: React.FC = () => {
         return prev;
       });
     });
-    if (sharedCloudSyncClient.hasActiveSession()) {
-      void fetchBillingOrders().then((res) => {
-        if (!cancelled && res.ok) setBillingOrders(res.orders);
-      });
-    }
     return () => {
       cancelled = true;
     };
   }, [isOpen, featureHint]);
 
-  // Background poll while awaiting hosted Razorpay/Stripe checkout completion
+  // Reactively fetch orders whenever modal is open & Cloud Sync session becomes active
+  useEffect(() => {
+    if (!isOpen || !cloudConnected) return;
+    let cancelled = false;
+    void fetchBillingOrders().then((res) => {
+      if (cancelled || !res.ok) return;
+      setBillingOrders(res.orders);
+      setPendingCheckout((prev) => {
+        if (prev) return prev;
+        const recent = pickRecentPendingOrderFromHistory(res.orders);
+        if (recent) {
+          savePendingCheckout(recent);
+        }
+        return recent;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, cloudConnected]);
+
+  // Progressive-backoff polling + instant focus/visibilitychange sync while awaiting payment
   useEffect(() => {
     if (!isOpen || !pendingCheckout) return;
     let cancelled = false;
-    let attempts = 0;
-    const timer = window.setInterval(() => {
-      if (cancelled) return;
-      attempts += 1;
-      if (attempts > 24) {
-        window.clearInterval(timer);
-        return;
-      }
-      void syncBillingOrderPayment(pendingCheckout.orderId).then((res) => {
+    setAutoCheckPaused(false);
+    const monitor = startPendingCheckoutMonitor({
+      orderId: pendingCheckout.orderId,
+      onResult: (res) => {
         if (cancelled) return;
         if (res.paid) {
-          window.clearInterval(timer);
           setPendingCheckout(null);
-          setFeedback({ ok: true, text: res.message });
+          setPopupBlockedCheckout(false);
+          setFeedback({ ok: true, kind: 'success', text: res.message });
           void fetchBillingOrders().then((ordRes) => {
             if (!cancelled && ordRes.ok) setBillingOrders(ordRes.orders);
           });
-        } else if (res.order?.status === 'CANCELED') {
-          window.clearInterval(timer);
+        } else if (res.terminal) {
           setPendingCheckout(null);
-          setFeedback({ ok: false, text: res.message });
+          setPopupBlockedCheckout(false);
+          setFeedback({ ok: false, kind: 'error', text: res.message });
+          void fetchBillingOrders().then((ordRes) => {
+            if (!cancelled && ordRes.ok) setBillingOrders(ordRes.orders);
+          });
         }
-      });
-    }, 5_000);
+      },
+      onAutoCheckPaused: () => {
+        if (!cancelled) setAutoCheckPaused(true);
+      },
+    });
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      monitor.stop();
     };
-  }, [isOpen, pendingCheckout]);
+  }, [isOpen, pendingCheckout?.orderId]);
 
   const loadAdminKeys = useCallback(
     async (statusFilter = adminStatusFilter) => {
@@ -284,45 +334,74 @@ export const LicenseManagerModal: React.FC = () => {
   if (!isOpen) return null;
 
   const handleStartCheckout = async (tier: Exclude<LicenseTier, 'FREE'>, label: string) => {
+    if (checkoutInFlightRef.current) return;
     if (!cloudConnected) {
       setFeedback({
         ok: false,
+        kind: 'error',
         text: 'Sign in to Cloud Sync first so your paid license binds directly to your Insiderview account.',
       });
       return;
     }
     const planCode = resolvePlanCodeForTier(tier, billingCycle);
+    checkoutInFlightRef.current = true;
     setBusyAction(`checkout:${tier}`);
     setFeedback(null);
+    setPopupBlockedCheckout(false);
     try {
       const res = await createBillingCheckoutSession({
         provider: billingProvider,
         planCode,
       });
+      if (!mountedRef.current) return;
       if (!res.ok || !res.checkoutUrl || !res.orderId) {
         setFeedback({
           ok: false,
+          kind: 'error',
           text: res.error || 'Unable to create checkout session. Try the alternate gateway or redeem a key.',
         });
         return;
       }
-      setPendingCheckout({
+      const savedPending = savePendingCheckout({
         orderId: res.orderId,
         invoiceNumber: res.invoiceNumber || res.orderId,
         provider: billingProvider,
         checkoutUrl: res.checkoutUrl,
         planLabel: label,
       });
-      await openHostedCheckoutUrl(res.checkoutUrl);
-      setFeedback({
-        ok: true,
-        text: `Checkout opened via ${billingProvider === 'razorpay' ? 'Razorpay' : 'Stripe'} (${res.invoiceNumber || res.orderId}). Complete payment in your browser — your plan unlocks automatically.`,
-      });
+      setPendingCheckout(savedPending);
+      const opened = await openHostedCheckoutUrl(res.checkoutUrl);
+      if (!mountedRef.current) return;
+      if (opened) {
+        setFeedback({
+          ok: true,
+          kind: 'success',
+          text: `Checkout opened via ${billingProvider === 'razorpay' ? 'Razorpay' : 'Stripe'} (${savedPending.invoiceNumber}). Complete payment in your browser — your plan unlocks automatically when you return.`,
+        });
+      } else {
+        setPopupBlockedCheckout(true);
+        setFeedback({
+          ok: false,
+          kind: 'info',
+          text: `Your browser blocked the automatic checkout tab. Click "Open Checkout" below to complete payment (${savedPending.invoiceNumber}).`,
+        });
+      }
       void fetchBillingOrders().then((ordRes) => {
-        if (ordRes.ok) setBillingOrders(ordRes.orders);
+        if (mountedRef.current && ordRes.ok) setBillingOrders(ordRes.orders);
       });
+    } catch {
+      if (mountedRef.current) {
+        setFeedback({
+          ok: false,
+          kind: 'error',
+          text: 'Network error starting checkout. Please check your connection and try again.',
+        });
+      }
     } finally {
-      setBusyAction(null);
+      checkoutInFlightRef.current = false;
+      if (mountedRef.current) {
+        setBusyAction(null);
+      }
     }
   };
 
@@ -331,14 +410,30 @@ export const LicenseManagerModal: React.FC = () => {
     setFeedback(null);
     try {
       const res = await syncBillingOrderPayment(orderId);
-      setFeedback({ ok: Boolean(res.paid || res.ok), text: res.message });
-      if (res.paid || res.order?.status === 'CANCELED') {
+      if (!mountedRef.current) return;
+      setFeedback({
+        ok: Boolean(res.paid),
+        kind: res.paid ? 'success' : res.terminal || !res.ok ? 'error' : 'info',
+        text: res.message,
+      });
+      if (res.paid || res.terminal) {
         setPendingCheckout((prev) => (prev?.orderId === orderId ? null : prev));
+        setPopupBlockedCheckout(false);
       }
       const ordRes = await fetchBillingOrders();
-      if (ordRes.ok) setBillingOrders(ordRes.orders);
+      if (mountedRef.current && ordRes.ok) setBillingOrders(ordRes.orders);
+    } catch {
+      if (mountedRef.current) {
+        setFeedback({
+          ok: false,
+          kind: 'error',
+          text: 'Network error verifying payment status. Please try again.',
+        });
+      }
     } finally {
-      setBusyAction(null);
+      if (mountedRef.current) {
+        setBusyAction(null);
+      }
     }
   };
 
@@ -724,7 +819,7 @@ export const LicenseManagerModal: React.FC = () => {
                     {hintedFeatureMeta.title} requires {hintedFeatureMeta.requiredTier}
                   </div>
                   <div style={{ fontSize: 11.5, color: textSecondary, marginTop: 2 }}>
-                    {hintedFeatureMeta.description} Redeem a license key below to unlock live broker usage, or test it free in Simulation Mode.
+                    {hintedFeatureMeta.description} Upgrade instantly or redeem a license key below to unlock live broker usage, or test it free in Simulation Mode.
                   </div>
                 </div>
               </div>
@@ -804,30 +899,51 @@ export const LicenseManagerModal: React.FC = () => {
             </div>
           )}
 
-          {feedback && (
-            <div
-              role="status"
-              aria-live="polite"
-              data-testid="license-feedback-banner"
-              style={{
-                padding: '9px 12px',
-                borderRadius: 8,
-                fontSize: 12,
-                fontWeight: 600,
-                border: `1px solid ${feedback.ok ? 'rgba(16, 185, 129, 0.45)' : 'rgba(239, 68, 68, 0.45)'}`,
-                background: feedback.ok ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.12)',
-                color: feedback.ok
+          {feedback && (() => {
+            const kind = feedback.kind ?? (feedback.ok ? 'success' : 'error');
+            const borderCss =
+              kind === 'success'
+                ? 'rgba(16, 185, 129, 0.45)'
+                : kind === 'info'
+                  ? 'rgba(245, 158, 11, 0.5)'
+                  : 'rgba(239, 68, 68, 0.45)';
+            const bgCss =
+              kind === 'success'
+                ? 'rgba(16, 185, 129, 0.12)'
+                : kind === 'info'
+                  ? 'rgba(245, 158, 11, 0.14)'
+                  : 'rgba(239, 68, 68, 0.12)';
+            const colorCss =
+              kind === 'success'
+                ? isLight
+                  ? '#065F46'
+                  : '#6EE7B7'
+                : kind === 'info'
                   ? isLight
-                    ? '#065F46'
-                    : '#6EE7B7'
+                    ? '#92400E'
+                    : '#FCD34D'
                   : isLight
                     ? '#991B1B'
-                    : '#FCA5A5',
-              }}
-            >
-              {feedback.text}
-            </div>
-          )}
+                    : '#FCA5A5';
+            return (
+              <div
+                role="status"
+                aria-live="polite"
+                data-testid="license-feedback-banner"
+                style={{
+                  padding: '9px 12px',
+                  borderRadius: 8,
+                  fontSize: 12,
+                  fontWeight: 600,
+                  border: `1px solid ${borderCss}`,
+                  background: bgCss,
+                  color: colorCss,
+                }}
+              >
+                {feedback.text}
+              </div>
+            );
+          })()}
 
           {/* TAB 1: PLAN & REDEEM KEY */}
           {activeTab === 'plan' && (
@@ -952,6 +1068,7 @@ export const LicenseManagerModal: React.FC = () => {
                   <div style={{ display: 'flex', gap: 8 }}>
                     <input
                       type="text"
+                      aria-label="License activation key"
                       data-testid="license-key-input"
                       value={keyInput}
                       onChange={(e) => setKeyInput(formatLicenseKeyDraft(e.target.value))}
@@ -996,119 +1113,190 @@ export const LicenseManagerModal: React.FC = () => {
               </div>
 
               {/* Automated Upgrade Checkout Controls (Razorpay INR + Stripe USD) */}
-              <div
-                data-testid="license-billing-controls"
-                style={{
-                  padding: '10px 12px',
-                  borderRadius: 10,
-                  background: surfaceBg,
-                  border: `1px solid ${borderCol}`,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 10,
-                  flexWrap: 'wrap',
-                }}
-              >
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <CreditCard size={14} color="#2962FF" />
-                  <span style={{ fontSize: 12, fontWeight: 700 }}>Instant Upgrade</span>
-                  <div
-                    role="group"
-                    aria-label="Billing cycle"
-                    style={{
-                      display: 'inline-flex',
-                      padding: 2,
-                      borderRadius: 7,
-                      background: panelBg,
-                      border: `1px solid ${borderCol}`,
-                      marginLeft: 4,
-                    }}
-                  >
-                    <button
-                      type="button"
-                      data-testid="billing-cycle-monthly"
-                      onClick={() => setBillingCycle('monthly')}
-                      style={{
-                        padding: '3px 9px',
-                        borderRadius: 5,
-                        border: 'none',
-                        background: billingCycle === 'monthly' ? '#2962FF' : 'transparent',
-                        color: billingCycle === 'monthly' ? '#FFFFFF' : textSecondary,
-                        fontSize: 11,
-                        fontWeight: 700,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      Monthly
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="billing-cycle-yearly"
-                      onClick={() => setBillingCycle('yearly')}
-                      style={{
-                        padding: '3px 9px',
-                        borderRadius: 5,
-                        border: 'none',
-                        background: billingCycle === 'yearly' ? '#2962FF' : 'transparent',
-                        color: billingCycle === 'yearly' ? '#FFFFFF' : textSecondary,
-                        fontSize: 11,
-                        fontWeight: 700,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      Yearly · Save 22%
-                    </button>
-                  </div>
-                </div>
+              {(() => {
+                const anyCheckoutBusy = Boolean(busyAction?.startsWith('checkout:'));
+                const rzpReady = billingCatalog.providers.razorpay.configured;
+                const stripeReady = billingCatalog.providers.stripe.configured;
+                const selectedReady = billingProvider === 'razorpay' ? rzpReady : stripeReady;
+                const altProvider: BillingProviderId = billingProvider === 'razorpay' ? 'stripe' : 'razorpay';
+                const altReady = altProvider === 'razorpay' ? rzpReady : stripeReady;
 
-                <div
-                  role="group"
-                  aria-label="Payment gateway"
-                  style={{
-                    display: 'inline-flex',
-                    padding: 2,
-                    borderRadius: 7,
-                    background: panelBg,
-                    border: `1px solid ${borderCol}`,
-                  }}
-                >
-                  <button
-                    type="button"
-                    data-testid="billing-provider-razorpay"
-                    onClick={() => setBillingProvider('razorpay')}
-                    style={{
-                      padding: '3px 10px',
-                      borderRadius: 5,
-                      border: 'none',
-                      background: billingProvider === 'razorpay' ? '#059669' : 'transparent',
-                      color: billingProvider === 'razorpay' ? '#FFFFFF' : textSecondary,
-                      fontSize: 11,
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    ₹ INR · Razorpay (UPI/Card)
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="billing-provider-stripe"
-                    onClick={() => setBillingProvider('stripe')}
-                    style={{
-                      padding: '3px 10px',
-                      borderRadius: 5,
-                      border: 'none',
-                      background: billingProvider === 'stripe' ? '#635BFF' : 'transparent',
-                      color: billingProvider === 'stripe' ? '#FFFFFF' : textSecondary,
-                      fontSize: 11,
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    $ USD · Stripe (Global)
-                  </button>
-                </div>
-              </div>
+                return (
+                  <>
+                    <div
+                      data-testid="license-billing-controls"
+                      style={{
+                        padding: '10px 12px',
+                        borderRadius: 10,
+                        background: surfaceBg,
+                        border: `1px solid ${borderCol}`,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <CreditCard size={14} color="#2962FF" />
+                        <span style={{ fontSize: 12, fontWeight: 700 }}>Instant Upgrade</span>
+                        <div
+                          role="group"
+                          aria-label="Billing cycle"
+                          style={{
+                            display: 'inline-flex',
+                            padding: 2,
+                            borderRadius: 7,
+                            background: panelBg,
+                            border: `1px solid ${borderCol}`,
+                            marginLeft: 4,
+                          }}
+                        >
+                          <button
+                            type="button"
+                            aria-pressed={billingCycle === 'monthly'}
+                            disabled={anyCheckoutBusy}
+                            data-testid="billing-cycle-monthly"
+                            onClick={() => setBillingCycle('monthly')}
+                            style={{
+                              padding: '3px 9px',
+                              borderRadius: 5,
+                              border: 'none',
+                              background: billingCycle === 'monthly' ? '#2962FF' : 'transparent',
+                              color: billingCycle === 'monthly' ? '#FFFFFF' : textSecondary,
+                              fontSize: 11,
+                              fontWeight: 700,
+                              cursor: anyCheckoutBusy ? 'not-allowed' : 'pointer',
+                            }}
+                          >
+                            Monthly
+                          </button>
+                          <button
+                            type="button"
+                            aria-pressed={billingCycle === 'yearly'}
+                            disabled={anyCheckoutBusy}
+                            data-testid="billing-cycle-yearly"
+                            onClick={() => setBillingCycle('yearly')}
+                            style={{
+                              padding: '3px 9px',
+                              borderRadius: 5,
+                              border: 'none',
+                              background: billingCycle === 'yearly' ? '#2962FF' : 'transparent',
+                              color: billingCycle === 'yearly' ? '#FFFFFF' : textSecondary,
+                              fontSize: 11,
+                              fontWeight: 700,
+                              cursor: anyCheckoutBusy ? 'not-allowed' : 'pointer',
+                            }}
+                          >
+                            Yearly · Save 22%
+                          </button>
+                        </div>
+                      </div>
+
+                      <div
+                        role="group"
+                        aria-label="Payment gateway"
+                        style={{
+                          display: 'inline-flex',
+                          padding: 2,
+                          borderRadius: 7,
+                          background: panelBg,
+                          border: `1px solid ${borderCol}`,
+                        }}
+                      >
+                        <button
+                          type="button"
+                          aria-pressed={billingProvider === 'razorpay'}
+                          disabled={anyCheckoutBusy}
+                          data-testid="billing-provider-razorpay"
+                          onClick={() => setBillingProvider('razorpay')}
+                          style={{
+                            padding: '3px 10px',
+                            borderRadius: 5,
+                            border: 'none',
+                            background: billingProvider === 'razorpay' ? '#047857' : 'transparent',
+                            color: billingProvider === 'razorpay' ? '#FFFFFF' : textSecondary,
+                            fontSize: 11,
+                            fontWeight: 700,
+                            cursor: anyCheckoutBusy ? 'not-allowed' : 'pointer',
+                            opacity: catalogStatus === 'loaded' && !rzpReady && billingProvider !== 'razorpay' ? 0.65 : 1,
+                          }}
+                        >
+                          ₹ INR · Razorpay (UPI/Card)
+                          {catalogStatus === 'loaded' && !rzpReady ? ' · Pending' : ''}
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={billingProvider === 'stripe'}
+                          disabled={anyCheckoutBusy}
+                          data-testid="billing-provider-stripe"
+                          onClick={() => setBillingProvider('stripe')}
+                          style={{
+                            padding: '3px 10px',
+                            borderRadius: 5,
+                            border: 'none',
+                            background: billingProvider === 'stripe' ? '#635BFF' : 'transparent',
+                            color: billingProvider === 'stripe' ? '#FFFFFF' : textSecondary,
+                            fontSize: 11,
+                            fontWeight: 700,
+                            cursor: anyCheckoutBusy ? 'not-allowed' : 'pointer',
+                            opacity: catalogStatus === 'loaded' && !stripeReady && billingProvider !== 'stripe' ? 0.65 : 1,
+                          }}
+                        >
+                          $ USD · Stripe (Global)
+                          {catalogStatus === 'loaded' && !stripeReady ? ' · Pending' : ''}
+                        </button>
+                      </div>
+                    </div>
+
+                    {catalogStatus === 'loaded' && !selectedReady && (
+                      <div
+                        data-testid="billing-gateway-unavailable-notice"
+                        style={{
+                          padding: '8px 12px',
+                          borderRadius: 8,
+                          border: '1px solid rgba(245, 158, 11, 0.42)',
+                          background: isLight ? 'rgba(245, 158, 11, 0.1)' : 'rgba(245, 158, 11, 0.12)',
+                          color: isLight ? '#92400E' : '#FCD34D',
+                          fontSize: 11.5,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 10,
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <span>
+                          {billingProvider === 'razorpay' ? 'Razorpay (INR)' : 'Stripe (USD)'} checkout is not enabled on the server yet.
+                          {altReady
+                            ? ` Switch to ${altProvider === 'razorpay' ? 'Razorpay' : 'Stripe'} or redeem a license key above.`
+                            : ' Redeem a license key above to activate immediately.'}
+                        </span>
+                        {altReady && (
+                          <button
+                            type="button"
+                            data-testid="billing-switch-alt-gateway-btn"
+                            onClick={() => setBillingProvider(altProvider)}
+                            style={{
+                              padding: '4px 9px',
+                              borderRadius: 6,
+                              border: 'none',
+                              background: altProvider === 'razorpay' ? '#047857' : '#635BFF',
+                              color: '#FFFFFF',
+                              fontSize: 11,
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            Switch to {altProvider === 'razorpay' ? 'Razorpay (₹)' : 'Stripe ($)'}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
 
               {pendingCheckout && (
                 <div
@@ -1116,8 +1304,16 @@ export const LicenseManagerModal: React.FC = () => {
                   style={{
                     padding: '10px 12px',
                     borderRadius: 9,
-                    border: '1px solid rgba(16, 185, 129, 0.45)',
-                    background: isLight ? 'rgba(16, 185, 129, 0.08)' : 'rgba(16, 185, 129, 0.14)',
+                    border: popupBlockedCheckout
+                      ? '1px solid rgba(245, 158, 11, 0.55)'
+                      : '1px solid rgba(16, 185, 129, 0.45)',
+                    background: popupBlockedCheckout
+                      ? isLight
+                        ? 'rgba(245, 158, 11, 0.1)'
+                        : 'rgba(245, 158, 11, 0.14)'
+                      : isLight
+                        ? 'rgba(16, 185, 129, 0.08)'
+                        : 'rgba(16, 185, 129, 0.14)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
@@ -1126,16 +1322,29 @@ export const LicenseManagerModal: React.FC = () => {
                   }}
                 >
                   <div style={{ fontSize: 11.5 }}>
-                    <strong>Waiting for {pendingCheckout.provider === 'razorpay' ? 'Razorpay' : 'Stripe'} confirmation</strong>
+                    <strong>
+                      {popupBlockedCheckout
+                        ? 'Browser blocked checkout popup — open payment below'
+                        : autoCheckPaused
+                          ? 'Auto-check paused — click Verify Payment Now'
+                          : `Waiting for ${pendingCheckout.provider === 'razorpay' ? 'Razorpay' : 'Stripe'} confirmation`}
+                    </strong>
                     <span style={{ color: textSecondary }}>
                       {' '}· {pendingCheckout.planLabel} ({pendingCheckout.invoiceNumber})
                     </span>
                   </div>
-                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                    <button
-                      type="button"
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <a
+                      href={pendingCheckout.checkoutUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
                       data-testid="billing-reopen-checkout-btn"
-                      onClick={() => void openHostedCheckoutUrl(pendingCheckout.checkoutUrl)}
+                      onClick={(e) => {
+                        if (typeof window !== 'undefined' && window.insiderview && !window.insiderview.__isWebRuntime) {
+                          e.preventDefault();
+                          void openHostedCheckoutUrl(pendingCheckout.checkoutUrl);
+                        }
+                      }}
                       style={{
                         display: 'inline-flex',
                         alignItems: 'center',
@@ -1147,12 +1356,13 @@ export const LicenseManagerModal: React.FC = () => {
                         color: textPrimary,
                         fontSize: 11,
                         fontWeight: 600,
+                        textDecoration: 'none',
                         cursor: 'pointer',
                       }}
                     >
                       <ExternalLink size={11} />
-                      <span>Re-open Checkout</span>
-                    </button>
+                      <span>{popupBlockedCheckout ? 'Open Checkout' : 'Re-open Checkout'}</span>
+                    </a>
                     <button
                       type="button"
                       data-testid="billing-check-status-btn"
@@ -1162,11 +1372,12 @@ export const LicenseManagerModal: React.FC = () => {
                         padding: '5px 10px',
                         borderRadius: 6,
                         border: 'none',
-                        background: '#10B981',
+                        background: '#047857',
                         color: '#FFFFFF',
                         fontSize: 11,
                         fontWeight: 700,
-                        cursor: 'pointer',
+                        cursor: busyAction === `sync:${pendingCheckout.orderId}` ? 'not-allowed' : 'pointer',
+                        opacity: busyAction === `sync:${pendingCheckout.orderId}` ? 0.6 : 1,
                       }}
                     >
                       {busyAction === `sync:${pendingCheckout.orderId}`
@@ -1213,15 +1424,20 @@ export const LicenseManagerModal: React.FC = () => {
                     snapshot.status === 'ACTIVE' &&
                     LICENSE_TIER_RANK[snapshot.effectiveTier] > LICENSE_TIER_RANK[tierCard.tier];
                   const isLifetimeOwned = snapshot.effectiveTier === 'LIFETIME';
+                  const isSuspended = snapshot.status === 'SUSPENDED';
                   const providerConfigured =
                     billingProvider === 'razorpay'
                       ? billingCatalog.providers.razorpay.configured
                       : billingCatalog.providers.stripe.configured;
+                  const gatewayUnavailable = catalogStatus === 'loaded' && !providerConfigured;
+                  const anyCheckoutBusy = Boolean(busyAction?.startsWith('checkout:'));
                   const checkoutDisabled =
                     !isPaidTier ||
                     isHigherActive ||
                     isLifetimeOwned ||
-                    busyAction === `checkout:${tierCard.tier}`;
+                    isSuspended ||
+                    gatewayUnavailable ||
+                    anyCheckoutBusy;
 
                   return (
                     <div
@@ -1243,20 +1459,36 @@ export const LicenseManagerModal: React.FC = () => {
                         <span style={{ fontSize: 13, fontWeight: 700, color: tierCard.accentColor }}>
                           {tierCard.label}
                         </span>
-                        {isCurrent && (
-                          <span
-                            style={{
-                              fontSize: 9.5,
-                              fontWeight: 700,
-                              padding: '2px 6px',
-                              borderRadius: 999,
-                              background: tierCard.badgeBg,
-                              color: tierCard.accentColor,
-                            }}
-                          >
-                            ACTIVE
-                          </span>
-                        )}
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                          {sku?.badge && !isCurrent && (
+                            <span
+                              style={{
+                                fontSize: 9.5,
+                                fontWeight: 700,
+                                padding: '2px 6px',
+                                borderRadius: 999,
+                                background: isLight ? 'rgba(37, 99, 235, 0.12)' : 'rgba(59, 130, 246, 0.2)',
+                                color: isLight ? '#1D4ED8' : '#93C5FD',
+                              }}
+                            >
+                              {sku.badge}
+                            </span>
+                          )}
+                          {isCurrent && (
+                            <span
+                              style={{
+                                fontSize: 9.5,
+                                fontWeight: 700,
+                                padding: '2px 6px',
+                                borderRadius: 999,
+                                background: tierCard.badgeBg,
+                                color: tierCard.accentColor,
+                              }}
+                            >
+                              ACTIVE
+                            </span>
+                          )}
+                        </span>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'baseline', gap: 4 }}>
                         <span
@@ -1291,9 +1523,11 @@ export const LicenseManagerModal: React.FC = () => {
                           data-testid={`license-upgrade-btn-${tierCard.tier}`}
                           disabled={checkoutDisabled}
                           title={
-                            !providerConfigured
-                              ? `${billingProvider === 'razorpay' ? 'Razorpay' : 'Stripe'} server keys not configured yet — click for details`
-                              : `Pay securely via ${billingProvider === 'razorpay' ? 'Razorpay (UPI/Card)' : 'Stripe'}`
+                            isSuspended
+                              ? 'Account is suspended'
+                              : gatewayUnavailable
+                                ? `${billingProvider === 'razorpay' ? 'Razorpay' : 'Stripe'} checkout not configured yet`
+                                : `Pay securely via ${billingProvider === 'razorpay' ? 'Razorpay (UPI/Card)' : 'Stripe'}`
                           }
                           onClick={() =>
                             void handleStartCheckout(
@@ -1312,7 +1546,7 @@ export const LicenseManagerModal: React.FC = () => {
                                 ? 'rgba(15, 23, 42, 0.08)'
                                 : 'rgba(255, 255, 255, 0.08)'
                               : billingProvider === 'razorpay'
-                                ? '#059669'
+                                ? '#047857'
                                 : '#635BFF',
                             color: checkoutDisabled ? textSecondary : '#FFFFFF',
                             fontSize: 11.5,
@@ -1323,13 +1557,17 @@ export const LicenseManagerModal: React.FC = () => {
                         >
                           {busyAction === `checkout:${tierCard.tier}`
                             ? 'Opening Checkout…'
-                            : isLifetimeOwned
-                              ? 'Lifetime Active'
-                              : isHigherActive
-                                ? 'Included in Plan'
-                                : isCurrent
-                                  ? `Extend via ${billingProvider === 'razorpay' ? 'Razorpay' : 'Stripe'}`
-                                  : `Upgrade · ${billingProvider === 'razorpay' ? 'UPI / Card' : 'Stripe'}`}
+                            : isSuspended
+                              ? 'Account Suspended'
+                              : isLifetimeOwned
+                                ? 'Lifetime Active'
+                                : isHigherActive
+                                  ? 'Included in Plan'
+                                  : gatewayUnavailable
+                                    ? 'Gateway Unavailable'
+                                    : isCurrent
+                                      ? `Extend via ${billingProvider === 'razorpay' ? 'Razorpay' : 'Stripe'}`
+                                      : `Upgrade · ${billingProvider === 'razorpay' ? 'UPI / Card' : 'Stripe'}`}
                         </button>
                       )}
                     </div>
@@ -1352,6 +1590,8 @@ export const LicenseManagerModal: React.FC = () => {
                 >
                   <button
                     type="button"
+                    aria-expanded={showOrderHistory}
+                    aria-controls="billing-orders-history-list"
                     data-testid="billing-orders-toggle-btn"
                     onClick={() => setShowOrderHistory((v) => !v)}
                     style={{
@@ -1376,7 +1616,7 @@ export const LicenseManagerModal: React.FC = () => {
                     </span>
                   </button>
                   {showOrderHistory && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div id="billing-orders-history-list" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                       {billingOrders.map((ord) => (
                         <div
                           key={ord.id}
@@ -1415,14 +1655,46 @@ export const LicenseManagerModal: React.FC = () => {
                                       : 'rgba(239, 68, 68, 0.16)',
                                 color:
                                   ord.status === 'PAID'
-                                    ? '#10B981'
+                                    ? isLight
+                                      ? '#047857'
+                                      : '#34D399'
                                     : ord.status === 'PENDING'
-                                      ? '#F59E0B'
-                                      : '#EF4444',
+                                      ? isLight
+                                        ? '#B45309'
+                                        : '#FBBF24'
+                                      : isLight
+                                        ? '#B91C1C'
+                                        : '#FCA5A5',
                               }}
                             >
                               {ord.status}
                             </span>
+                            {ord.status === 'PENDING' && ord.checkoutUrl && (
+                              <a
+                                href={ord.checkoutUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={(e) => {
+                                  if (typeof window !== 'undefined' && window.insiderview && !window.insiderview.__isWebRuntime) {
+                                    e.preventDefault();
+                                    void openHostedCheckoutUrl(ord.checkoutUrl!);
+                                  }
+                                }}
+                                style={{
+                                  padding: '3px 7px',
+                                  borderRadius: 5,
+                                  border: `1px solid ${borderCol}`,
+                                  background: 'transparent',
+                                  color: textPrimary,
+                                  fontSize: 10,
+                                  fontWeight: 600,
+                                  textDecoration: 'none',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                Pay
+                              </a>
+                            )}
                             {ord.status === 'PENDING' && (
                               <button
                                 type="button"

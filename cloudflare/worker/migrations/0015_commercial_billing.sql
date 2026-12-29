@@ -36,6 +36,9 @@ CREATE INDEX IF NOT EXISTS idx_billing_orders_provider_payment
 CREATE INDEX IF NOT EXISTS idx_billing_orders_status_created
   ON billing_orders(status, created_at_ms DESC);
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_billing_orders_invoice
+  ON billing_orders(invoice_number);
+
 CREATE TABLE IF NOT EXISTS billing_webhook_events (
   provider TEXT NOT NULL,
   event_id TEXT NOT NULL,

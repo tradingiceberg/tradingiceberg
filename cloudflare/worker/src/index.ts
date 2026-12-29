@@ -120,6 +120,7 @@ import {
   getBillingCatalogForClient,
   handleRazorpayWebhook,
   handleStripeWebhook,
+  isValidBillingOrderId,
   listUserBillingOrders,
   pruneBillingWebhookEvents,
   renderBillingReturnHtml,
@@ -5506,8 +5507,9 @@ export async function handleWorkerRequest(
       );
       return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
     } catch (err) {
+      console.error(JSON.stringify({ event: 'billing_checkout_error', error: err instanceof Error ? err.message : String(err) }));
       return jsonResponse(
-        { ok: false, error: err instanceof Error ? err.message : 'Checkout initialization failed.' },
+        { ok: false, error: 'Checkout initialization failed. Please try again.' },
         500,
         cors,
         { 'Cache-Control': 'no-store' },
@@ -5536,8 +5538,9 @@ export async function handleWorkerRequest(
       const res = await listUserBillingOrders(env, claims.sub, Number(url.searchParams.get('limit') || '25'));
       return jsonResponse(res, 200, cors, { 'Cache-Control': 'no-store' });
     } catch (err) {
+      console.error(JSON.stringify({ event: 'billing_orders_error', error: err instanceof Error ? err.message : String(err) }));
       return jsonResponse(
-        { ok: false, error: err instanceof Error ? err.message : 'Failed to load orders.' },
+        { ok: false, error: 'Failed to load billing orders.' },
         500,
         cors,
         { 'Cache-Control': 'no-store' },
@@ -5569,6 +5572,9 @@ export async function handleWorkerRequest(
     } catch {
       return jsonResponse({ ok: false, error: 'Malformed orderId.' }, 400, cors, { 'Cache-Control': 'no-store' });
     }
+    if (!isValidBillingOrderId(orderId)) {
+      return jsonResponse({ ok: false, error: 'Invalid orderId format.' }, 400, cors, { 'Cache-Control': 'no-store' });
+    }
     const body = await readJsonBody<{ deviceId?: string }>(request);
     try {
       const res = await syncBillingOrderStatus(
@@ -5579,13 +5585,15 @@ export async function handleWorkerRequest(
           isAdmin: isCentralHubAdmin(env, claims),
           orderId,
           deviceId: body?.deviceId,
+          waitUntil: ctx?.waitUntil,
         },
         fetchFn as typeof fetch,
       );
       return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
     } catch (err) {
+      console.error(JSON.stringify({ event: 'billing_sync_error', orderId, error: err instanceof Error ? err.message : String(err) }));
       return jsonResponse(
-        { ok: false, error: err instanceof Error ? err.message : 'Order status sync failed.' },
+        { ok: false, error: 'Order status sync failed.' },
         500,
         cors,
         { 'Cache-Control': 'no-store' },
@@ -5615,8 +5623,8 @@ export async function handleWorkerRequest(
   }
 
   if (pathname === '/api/billing/webhooks/razorpay' && request.method === 'POST') {
-    const rawBody = await request.text();
-    if (rawBody.length > 256 * 1024) {
+    const rawBody = await readBoundedText(request, 256 * 1024);
+    if (rawBody === null) {
       return jsonResponse({ ok: false, error: 'Webhook payload too large.' }, 413, cors, { 'Cache-Control': 'no-store' });
     }
     try {
@@ -5626,13 +5634,18 @@ export async function handleWorkerRequest(
           rawBody,
           signatureHeader: request.headers.get('X-Razorpay-Signature'),
           eventIdHeader: request.headers.get('x-razorpay-event-id'),
+          waitUntil: ctx?.waitUntil,
         },
         fetchFn as typeof fetch,
       );
+      if (res.downgradedUserId) {
+        await disarmUserAlertEngineIfBound(env, res.downgradedUserId);
+      }
       return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
     } catch (err) {
+      console.error(JSON.stringify({ event: 'billing_razorpay_webhook_error', error: err instanceof Error ? err.message : String(err) }));
       return jsonResponse(
-        { ok: false, error: err instanceof Error ? err.message : 'Razorpay webhook processing failed.' },
+        { ok: false, error: 'Razorpay webhook processing failed.' },
         500,
         cors,
         { 'Cache-Control': 'no-store' },
@@ -5641,8 +5654,8 @@ export async function handleWorkerRequest(
   }
 
   if (pathname === '/api/billing/webhooks/stripe' && request.method === 'POST') {
-    const rawBody = await request.text();
-    if (rawBody.length > 256 * 1024) {
+    const rawBody = await readBoundedText(request, 256 * 1024);
+    if (rawBody === null) {
       return jsonResponse({ ok: false, error: 'Webhook payload too large.' }, 413, cors, { 'Cache-Control': 'no-store' });
     }
     try {
@@ -5651,13 +5664,18 @@ export async function handleWorkerRequest(
         {
           rawBody,
           signatureHeader: request.headers.get('Stripe-Signature'),
+          waitUntil: ctx?.waitUntil,
         },
         fetchFn as typeof fetch,
       );
+      if (res.downgradedUserId) {
+        await disarmUserAlertEngineIfBound(env, res.downgradedUserId);
+      }
       return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
     } catch (err) {
+      console.error(JSON.stringify({ event: 'billing_stripe_webhook_error', error: err instanceof Error ? err.message : String(err) }));
       return jsonResponse(
-        { ok: false, error: err instanceof Error ? err.message : 'Stripe webhook processing failed.' },
+        { ok: false, error: 'Stripe webhook processing failed.' },
         500,
         cors,
         { 'Cache-Control': 'no-store' },
