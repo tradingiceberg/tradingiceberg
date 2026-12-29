@@ -321,7 +321,7 @@ export const CloudAlertEngineCard: React.FC<{
         >
           {!signedIn ? (
             <div style={{ color: P.muted, lineHeight: 1.45 }}>
-              Sign in to <strong>Insiderview Cloud Sync</strong> to run Price, Trendline &amp; Indicator alerts 24/7 on Cloudflare Edge — even when your laptop &amp; phone are closed.
+              Sign in to <strong>TradingIceberg Cloud Sync</strong> to run Price, Trendline &amp; Indicator alerts 24/7 on Cloudflare Edge — even when your laptop &amp; phone are closed.
             </div>
           ) : (
             <form onSubmit={(e) => void handleSave(e)} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>

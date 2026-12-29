@@ -140,30 +140,22 @@ export const InsiderviewBrandGlyph: React.FC<{ size?: number; className?: string
   size = 24,
   className,
 }) => (
-  <svg
+  <img
+    src="./brand-emblem.png"
+    alt="TradingIceberg"
     width={size}
     height={size}
-    viewBox="0 0 64 64"
-    fill="none"
     aria-hidden="true"
     className={className}
-  >
-    <rect
-      x="4"
-      y="4"
-      width="56"
-      height="56"
-      rx="14"
-      fill="#FFFFFF"
-    />
-    <path
-      d="M12 34.5h9.5l6.2-17.5 10.2 29.5 6.8-18.2 4.6 6.2H52"
-      stroke="#090B10"
-      strokeWidth="5.2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-  </svg>
+    style={{
+      width: size,
+      height: size,
+      borderRadius: Math.max(4, Math.round(size * 0.22)),
+      objectFit: 'cover',
+      display: 'block',
+      flexShrink: 0,
+    }}
+  />
 );
 
 export const AuthShowcaseStage: React.FC = React.memo(() => {
@@ -310,7 +302,7 @@ export const AuthShowcaseStage: React.FC = React.memo(() => {
           clearly.
         </h2>
         <p className="auth-hero-desc">
-          Insiderview, our next-generation charting platform, with Gemini AI &amp;
+          TradingIceberg, our next-generation charting platform, with Gemini AI &amp;
           Custom Script built in. <strong>Free to start.</strong>
         </p>
       </div>
@@ -328,7 +320,7 @@ export const AuthShowcaseStage: React.FC = React.memo(() => {
               <span className="auth-mini-brand-dot">
                 <Activity size={10} strokeWidth={2.6} />
               </span>
-              <span className="auth-mini-brand-label">Insiderview</span>
+              <span className="auth-mini-brand-label">TradingIceberg</span>
               <span className="auth-mini-sep">/</span>
               <span
                 className={`auth-mini-ai-chip ${isAiPanelOpen || phase === 'ai_approach' ? 'active' : ''}`}
@@ -748,15 +740,22 @@ export const AuthShowcaseStage: React.FC = React.memo(() => {
               />
             </g>
 
-            {/* Phase 2B: Solid Crisp Pure-White Luxury Brand Reveal */}
+            {/* Phase 2B: Solid Crisp Brand Reveal */}
+            <defs>
+              <clipPath id="authLogoEmblemClip">
+                <rect x="32" y="32" width="176" height="176" rx="40" />
+              </clipPath>
+            </defs>
             <g className="auth-logo-solid-mark">
-              <rect x="32" y="32" width="176" height="176" rx="40" fill="#FFFFFF" />
-              <path
-                d="M52 126h28l18-52 31 88 21-54 14 18h24"
-                stroke="#05060A"
-                strokeWidth="15"
-                strokeLinecap="round"
-                strokeLinejoin="round"
+              <rect x="32" y="32" width="176" height="176" rx="40" fill="#010717" />
+              <image
+                href="./brand-emblem.png"
+                x="32"
+                y="32"
+                width="176"
+                height="176"
+                preserveAspectRatio="xMidYMid slice"
+                clipPath="url(#authLogoEmblemClip)"
               />
             </g>
           </svg>

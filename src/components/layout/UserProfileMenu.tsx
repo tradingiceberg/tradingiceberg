@@ -592,7 +592,7 @@ export const UserProfileMenu: React.FC = () => {
             }}
           >
             <Info size={15} color={appTheme === 'light' ? '#0078D4' : '#38BDF8'} />
-            <span>About Insiderview</span>
+            <span>About TradingIceberg</span>
           </button>
 
           <div className="popover-divider" />

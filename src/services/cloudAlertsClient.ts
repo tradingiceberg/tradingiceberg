@@ -129,7 +129,7 @@ export async function saveCloudAlertChannels(
 ): Promise<{ ok: boolean; channels?: CloudAlertChannelsConfig; message?: string; error?: string }> {
   const { baseUrl, token } = await resolveContext(opts);
   if (!baseUrl || !token) {
-    return { ok: false, error: 'Sign in to Insiderview Cloud Sync first.' };
+    return { ok: false, error: 'Sign in to TradingIceberg Cloud Sync first.' };
   }
   const doFetch = opts?.fetchFn ?? fetch;
   try {
@@ -165,7 +165,7 @@ export async function testCloudAlertChannel(
 ): Promise<{ ok: boolean; receipts: ChannelDeliveryReceipt[]; message?: string; error?: string }> {
   const { baseUrl, token } = await resolveContext(opts);
   if (!baseUrl || !token) {
-    return { ok: false, receipts: [], error: 'Sign in to Insiderview Cloud Sync first.' };
+    return { ok: false, receipts: [], error: 'Sign in to TradingIceberg Cloud Sync first.' };
   }
   const doFetch = opts?.fetchFn ?? fetch;
   try {
@@ -206,7 +206,7 @@ export async function runCloudAlertsNow(
 }> {
   const { baseUrl, token } = await resolveContext(opts);
   if (!baseUrl || !token) {
-    return { ok: false, error: 'Sign in to Insiderview Cloud Sync first.' };
+    return { ok: false, error: 'Sign in to TradingIceberg Cloud Sync first.' };
   }
   const doFetch = opts?.fetchFn ?? fetch;
   try {

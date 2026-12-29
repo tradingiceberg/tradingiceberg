@@ -324,7 +324,7 @@ export const AuthScreen: React.FC<{ initialMode?: AuthMode }> = ({
         }
       }
       setInfoNotice(
-        'Google Sign-In opened in your browser. Complete sign-in there — Insiderview unlocks automatically when you return.',
+        'Google Sign-In opened in your browser. Complete sign-in there — TradingIceberg unlocks automatically when you return.',
       );
 
       const useSingleHop = Boolean(window.insiderview?.auth?.pollGoogleOAuthAndLogin);
@@ -798,13 +798,13 @@ export const AuthScreen: React.FC<{ initialMode?: AuthMode }> = ({
           <section
             className="auth-card"
             role="region"
-            aria-label="Insiderview Account Authentication"
+            aria-label="TradingIceberg Account Authentication"
           >
             {/* Top-Left Brand Lockup matching Luxury Split Layout */}
             <div className="auth-right-topbar">
               <div className="auth-right-brand">
                 <InsiderviewBrandGlyph size={24} />
-                <span className="auth-right-brand-name">Insiderview</span>
+                <span className="auth-right-brand-name">Trading<span style={{ color: '#38BDF8' }}>Iceberg</span></span>
                 <span className="auth-hero-beta-badge" data-testid="auth-beta-badge">
                   BETA
                 </span>
@@ -820,7 +820,7 @@ export const AuthScreen: React.FC<{ initialMode?: AuthMode }> = ({
                   <p className="auth-subtitle">
                     {mode === 'login'
                       ? 'Continue with Google or use your email address'
-                      : 'Set up your encrypted Insiderview workspace in seconds'}
+                      : 'Set up your encrypted TradingIceberg workspace in seconds'}
                   </p>
                 </div>
 
@@ -1362,7 +1362,7 @@ export const AuthScreen: React.FC<{ initialMode?: AuthMode }> = ({
                       }}
                     />
                     <span>
-                      I accept the Insiderview Desktop{' '}
+                      I accept the TradingIceberg Desktop{' '}
                       <button
                         type="button"
                         className="auth-link-btn auth-terms-inline-link"
@@ -1449,7 +1449,7 @@ export const AuthScreen: React.FC<{ initialMode?: AuthMode }> = ({
                     Terms &amp; Conditions &amp; Risk Disclosure
                   </h2>
                   <div className="auth-terms-meta">
-                    Insiderview Desktop (Beta Release) · Please scroll to the end to accept
+                    TradingIceberg Desktop (Beta Release) · Please scroll to the end to accept
                   </div>
                 </div>
               </div>
@@ -1481,7 +1481,7 @@ export const AuthScreen: React.FC<{ initialMode?: AuthMode }> = ({
               <section className="auth-terms-section">
                 <h3>1. Commercial Analytical Software License</h3>
                 <p>
-                  Insiderview Desktop, Web, and Mobile provide independent technical charting,
+                  TradingIceberg Desktop, Web, and Mobile provide independent technical charting,
                   orderflow visualization, market scanners, option-chain analytics, and workflow
                   automation. Paid upgrades (Pro, Institutional, Lifetime) via Razorpay (INR) or
                   Stripe (USD) grant a personal, non-transferable license subject to concurrent
@@ -1494,7 +1494,7 @@ export const AuthScreen: React.FC<{ initialMode?: AuthMode }> = ({
                 <p>
                   All charts, candlesticks, Renko/Range transformations, technical indicators,
                   Volume/Delta Profiles, Footprint/Heatmap visuals, Smart Money Concepts,
-                  Python Strategy Tester backtests, and AI Assistant responses inside Insiderview
+                  Python Strategy Tester backtests, and AI Assistant responses inside TradingIceberg
                   are strictly for <strong>analytical, informational, and educational purposes</strong>.
                   Nothing in this software constitutes financial advice, SEBI-registered investment
                   advisory, or a solicitation to buy or sell any financial instrument.
@@ -1510,7 +1510,7 @@ export const AuthScreen: React.FC<{ initialMode?: AuthMode }> = ({
               <section className="auth-terms-section">
                 <h3>3. Strict Bring-Your-Own-Broker (BYO) Data &amp; Simulation Mode</h3>
                 <p>
-                  Insiderview operates in strict <strong>BYO-Broker mode</strong> and does not
+                  TradingIceberg operates in strict <strong>BYO-Broker mode</strong> and does not
                   redistribute third-party exchange feeds. Live market data streams exclusively
                   from personal brokerage or exchange accounts you explicitly connect (Indian
                   brokers, MT5 EA Bridge, cTrader Open API, CoinDCX, Delta Exchange, or your
@@ -1544,7 +1544,7 @@ export const AuthScreen: React.FC<{ initialMode?: AuthMode }> = ({
               <section className="auth-terms-section">
                 <h3>6. Acceptable Use &amp; Intellectual Property</h3>
                 <p>
-                  Insiderview Desktop, its charting renderer, UI design, and proprietary analytics
+                  TradingIceberg Desktop, its charting renderer, UI design, and proprietary analytics
                   modules are protected intellectual property. You agree not to reverse-engineer,
                   redistribute unauthorized builds, abuse third-party exchange rate limits, or use
                   the software for unlawful market manipulation.
@@ -1554,7 +1554,7 @@ export const AuthScreen: React.FC<{ initialMode?: AuthMode }> = ({
               <section className="auth-terms-section">
                 <h3>7. Limitation of Liability &amp; Updates</h3>
                 <p>
-                  To the maximum extent permitted by applicable law, Insiderview Technologies shall
+                  To the maximum extent permitted by applicable law, TradingIceberg Technologies shall
                   not be liable for any direct, indirect, incidental, or consequential trading losses,
                   missed fills, data discrepancies, or system downtime arising from the use of this
                   Beta software. Continued use after software updates constitutes acceptance of

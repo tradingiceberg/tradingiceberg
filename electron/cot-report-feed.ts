@@ -94,7 +94,7 @@ async function fetchJsonSafe(url: string, timeoutMs: number): Promise<unknown | 
   try {
     const res = await fetch(url, {
       signal: ctrl.signal,
-      headers: { Accept: 'application/json', 'User-Agent': 'InsiderviewDesktop/0.2' },
+      headers: { Accept: 'application/json', 'User-Agent': 'TradingIcebergDesktop/0.2' },
     });
     if (!res.ok) return null;
     return await res.json();

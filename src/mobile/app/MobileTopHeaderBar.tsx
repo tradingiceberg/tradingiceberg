@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  Activity,
   Cloud,
   History,
   Maximize2,
@@ -93,23 +92,21 @@ export const MobileTopHeaderBar: React.FC<{ ctx: MobileAppViewContext }> = ({ ct
               flexShrink: 0,
             }}
           >
-            <div
+            <img
+              src="./brand-emblem.png"
+              alt="TradingIceberg"
+              width={24}
+              height={24}
               style={{
                 width: 24,
                 height: 24,
                 borderRadius: 6,
-                background: 'linear-gradient(135deg, #2962FF 0%, #3B82F6 100%)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: '#FFFFFF',
-                boxShadow: '0 2px 8px rgba(41,98,255,0.35)',
+                objectFit: 'cover',
+                boxShadow: '0 2px 8px rgba(56,189,248,0.28)',
               }}
-            >
-              <Activity size={14} strokeWidth={2.5} />
-            </div>
+            />
             <span style={{ fontSize: 13.5, fontWeight: 800, color: P.textStrong, letterSpacing: '-0.02em' }}>
-              Insiderview
+              Trading<span style={{ color: '#38BDF8' }}>Iceberg</span>
             </span>
             <span
               style={{

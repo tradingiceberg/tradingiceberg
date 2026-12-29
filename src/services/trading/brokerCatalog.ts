@@ -61,7 +61,7 @@ export interface UnifiedBrokerCatalogItem {
 }
 
 export const PAPER_TRADING_BANNER = Object.freeze({
-  title: 'Paper Trading by Insiderview',
+  title: 'Paper Trading by TradingIceberg',
   badge: 'LIVE' as const,
   subtitle:
     'Practice strategies with Simulated Mode or your connected personal broker feed across 4 isolated paper wallets (NSE INR, Exness USD, CoinDCX INR, Binance USD).',
@@ -99,7 +99,7 @@ export const UNIFIED_BROKER_CATALOG: readonly UnifiedBrokerCatalogItem[] = [
       sessionPolicy: 'SEBI rule: FYERS OAuth access tokens expire daily at 06:00 IST and require re-authentication.',
       apiCost: 'Free FYERS API v3 for active FYERS account holders.',
       riskNotice:
-        'Insiderview is a charting & execution interface, not a SEBI-registered advisor or broker. Orders placed in Live mode execute directly in your FYERS account.',
+        'TradingIceberg is a charting & execution interface, not a SEBI-registered advisor or broker. Orders placed in Live mode execute directly in your FYERS account.',
     },
     keywords: ['fyers', 'nse', 'india', 'nifty', 'banknifty', 'mcx', 'options', 'stocks', 'fo'],
   },
@@ -129,7 +129,7 @@ export const UNIFIED_BROKER_CATALOG: readonly UnifiedBrokerCatalogItem[] = [
       sessionPolicy: 'DhanHQ manual access tokens expire every 24 hours per SEBI API guidelines.',
       apiCost: 'DhanHQ Data / Trading API plans apply per DhanHQ subscription.',
       riskNotice:
-        'Supports live personal NSE quotes and DhanHQ v2 order execution (Place / Modify / Cancel / Positions). Insiderview is not a SEBI-registered advisor or broker.',
+        'Supports live personal NSE quotes and DhanHQ v2 order execution (Place / Modify / Cancel / Positions). TradingIceberg is not a SEBI-registered advisor or broker.',
     },
     keywords: ['dhan', 'dhanhq', 'nse', 'india', 'nifty', 'options', 'stocks'],
   },
@@ -189,7 +189,7 @@ export const UNIFIED_BROKER_CATALOG: readonly UnifiedBrokerCatalogItem[] = [
       sessionPolicy: 'Upstox access tokens expire daily at 03:30 AM IST.',
       apiCost: 'Free Upstox API v2 access for eligible account holders.',
       riskNotice:
-        'Supports live personal NSE quotes and Upstox v2 order execution (Place / Modify / Cancel / Positions). Insiderview is not a SEBI-registered advisor or broker.',
+        'Supports live personal NSE quotes and Upstox v2 order execution (Place / Modify / Cancel / Positions). TradingIceberg is not a SEBI-registered advisor or broker.',
     },
     keywords: ['upstox', 'nse', 'india', 'nifty', 'stocks', 'options'],
   },
@@ -219,7 +219,7 @@ export const UNIFIED_BROKER_CATALOG: readonly UnifiedBrokerCatalogItem[] = [
       sessionPolicy: 'Daily SmartAPI JWT login with TOTP per SEBI rules; MPIN and TOTP are never persisted.',
       apiCost: 'Free SmartAPI access for Angel One clients.',
       riskNotice:
-        'Supports live personal NSE quotes and Angel One SmartAPI order execution (Place / Modify / Cancel / Positions). Insiderview is not a SEBI-registered advisor or broker.',
+        'Supports live personal NSE quotes and Angel One SmartAPI order execution (Place / Modify / Cancel / Positions). TradingIceberg is not a SEBI-registered advisor or broker.',
     },
     keywords: ['angel', 'angel one', 'smartapi', 'nse', 'india', 'nifty', 'stocks', 'options'],
   },
@@ -401,7 +401,7 @@ export const UNIFIED_BROKER_CATALOG: readonly UnifiedBrokerCatalogItem[] = [
     termsAndFees: {
       brokerageSummary: 'Spot: ~0.2%–0.5% (+ 1% TDS on INR sells) · Futures: Maker 0.02% / Taker 0.05% + GST.',
       segments: 'Crypto Spot (INR / USDT) · USDT & INR-Margined Perpetual Futures (up to 100x on Mobile/Web)',
-      sessionPolicy: 'HMAC-SHA256 API keys remain active until revoked on CoinDCX or wiped from Insiderview.',
+      sessionPolicy: 'HMAC-SHA256 API keys remain active until revoked on CoinDCX or wiped from TradingIceberg.',
       apiCost: 'Free CoinDCX API keys for KYC-verified users.',
       riskNotice:
         'Crypto trading and leveraged perpetual futures carry high risk of total capital loss. Use pre-trade risk caps and kill-switch protection.',
@@ -450,20 +450,20 @@ export const UNIFIED_BROKER_CATALOG: readonly UnifiedBrokerCatalogItem[] = [
     portalUrl: 'https://www.binance.com/en/my/settings/api-management',
     portalLabel: 'Open Binance API Management',
     permissionNote:
-      'Read-Only Market Data ONLY. Insiderview only asks for your public API Key — NEVER your API Secret. Keep Spot Trading, Futures, and Withdrawals strictly DISABLED on Binance.',
+      'Read-Only Market Data ONLY. TradingIceberg only asks for your public API Key — NEVER your API Secret. Keep Spot Trading, Futures, and Withdrawals strictly DISABLED on Binance.',
     whereToFindKeySteps: [
       'Sign in to Binance and open Profile -> API Management (binance.com/en/my/settings/api-management).',
-      'Click Create API -> System generated, label it "Insiderview Read-Only", and keep ONLY "Enable Reading" checked (leave Trading & Withdrawals OFF).',
+      'Click Create API -> System generated, label it "TradingIceberg Read-Only", and keep ONLY "Enable Reading" checked (leave Trading & Withdrawals OFF).',
       'Copy the 64-character API Key (do NOT copy the Secret Key), paste it below, and click Verify & Connect.',
     ],
     termsAndFees: {
-      brokerageSummary: 'Market data only — zero live order execution through Binance from Insiderview.',
+      brokerageSummary: 'Market data only — zero live order execution through Binance from TradingIceberg.',
       segments: 'Binance Spot (BTCUSDT, ETHUSDT, SOLUSDT…) · USD-M Perpetual Futures · L2 Depth & Footprint',
       sessionPolicy:
         'Encrypted locally with Windows DPAPI on Desktop and per-user AES-256-GCM on Cloud/Mobile; wipe or revoke on Binance anytime.',
       apiCost: 'Free Binance Read-Only API key for Binance account holders (subject to Binance regional eligibility & API terms).',
       riskNotice:
-        'Personal BYO-data connection only. Insiderview does not redistribute Binance market feeds and never requests trading or withdrawal permissions.',
+        'Personal BYO-data connection only. TradingIceberg does not redistribute Binance market feeds and never requests trading or withdrawal permissions.',
     },
     keywords: ['binance', 'crypto', 'btc', 'btcusdt', 'eth', 'ethusdt', 'sol', 'futures', 'spot', 'orderflow', 'l2', 'heatmap'],
   },
@@ -529,17 +529,17 @@ export const UNIFIED_BROKER_CATALOG: readonly UnifiedBrokerCatalogItem[] = [
     portalUrl: 'https://www.metatrader5.com/',
     portalLabel: 'Open MetaTrader 5 / Broker Docs',
     permissionNote:
-      'Zero-DLL native MQL5 Expert Advisor (Insiderview_MT5_Bridge.mq5). Use built-in Local Bridge (127.0.0.1) on Desktop or encrypted Cloud Relay to stream MT5 quotes, OHLC candles, and execute orders across Desktop, Web & Mobile.',
+      'Zero-DLL native MQL5 Expert Advisor (TradingIceberg_MT5_Bridge.mq5). Use built-in Local Bridge (127.0.0.1) on Desktop or encrypted Cloud Relay to stream MT5 quotes, OHLC candles, and execute orders across Desktop, Web & Mobile.',
     whereToFindKeySteps: [
       'Click "Start Local MT5 Bridge" (Desktop) or "Enable MT5 Cloud Relay" (Web/Mobile) to generate your private Bridge Token.',
-      'Click "Auto-Install to MT5" or "Download Insiderview_MT5_Bridge.mq5", compile in MetaEditor (F7), and drag it onto any chart in MT5.',
+      'Click "Auto-Install to MT5" or "Download TradingIceberg_MT5_Bridge.mq5", compile in MetaEditor (F7), and drag it onto any chart in MT5.',
       'In MetaTrader 5 -> Tools -> Options -> Expert Advisors, enable "Allow WebRequest" for the Bridge URL shown below.',
     ],
     termsAndFees: {
       brokerageSummary: 'Raw Spread / Standard / Zero account spreads & commissions per your MT5 broker (e.g. Exness).',
       segments: 'Forex Majors/Minors, Metals (XAUUSD, XAGUSD), Indices, Energy CFDs',
       sessionPolicy: 'Encrypted locally with Windows DPAPI; local 127.0.0.1 or HTTPS-only execution bridges allowed.',
-      apiCost: 'No extra Insiderview fee; standard broker spreads/commissions apply.',
+      apiCost: 'No extra TradingIceberg fee; standard broker spreads/commissions apply.',
       riskNotice:
         'Leveraged Forex & CFD trading involves significant risk of loss. Verify bridge endpoint authenticity before arming live chart orders.',
     },

@@ -1132,14 +1132,14 @@ export async function dispatchEmailCloudAlert(
     return { channel: 'email', ok: false, detail: 'invalid_email' };
   }
   const fromEmail =
-    (env.ALERT_FROM_EMAIL || env.OTP_FROM_EMAIL || 'Insiderview Alerts <onboarding@resend.dev>').trim();
+    (env.ALERT_FROM_EMAIL || env.OTP_FROM_EMAIL || 'TradingIceberg Alerts <onboarding@resend.dev>').trim();
 
   const escapeHtml = (s: string) =>
     s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
   const html = `
     <div style="font-family:Inter,Arial,sans-serif;max-width:520px;margin:0 auto;padding:20px;background:#0f172a;color:#f8fafc;border-radius:12px;">
-      <div style="font-size:12px;font-weight:700;color:#38bdf8;text-transform:uppercase;letter-spacing:0.06em;">Insiderview 24/7 Cloud Alert</div>
+      <div style="font-size:12px;font-weight:700;color:#38bdf8;text-transform:uppercase;letter-spacing:0.06em;">TradingIceberg 24/7 Cloud Alert</div>
       <h2 style="margin:8px 0 12px;font-size:20px;color:#ffffff;">${escapeHtml(meta.symbol)} @ ${escapeHtml(String(meta.triggerPrice))}</h2>
       <p style="margin:0 0 14px;font-size:14px;color:#cbd5e1;line-height:1.5;">${escapeHtml(summaryText)}</p>
       <div style="background:#1e293b;border-radius:8px;padding:12px;font-size:12px;color:#94a3b8;">
@@ -1201,7 +1201,7 @@ export async function dispatchWebhookCloudAlert(
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'User-Agent': 'Insiderview-Cloud-Alerts/1.0',
+          'User-Agent': 'TradingIceberg-Cloud-Alerts/1.0',
         },
         redirect: 'error',
         body: JSON.stringify(payload),
@@ -1238,7 +1238,7 @@ export async function sendTestCloudAlertChannel(
       env,
       userId,
       {
-        title: 'Insiderview 24/7 Cloud Alert Test',
+        title: 'TradingIceberg 24/7 Cloud Alert Test',
         body: 'Real-time cloud alert engine is active across Desktop, Web & Mobile.',
         kind: 'test_push',
       },
@@ -1262,7 +1262,7 @@ export async function sendTestCloudAlertChannel(
         await dispatchTelegramCloudAlert(
           botToken,
           cfg.telegramChatId,
-          '✅ Insiderview 24/7 Cloud Alert Engine test succeeded! You will receive instant alerts even when Desktop & Mobile are closed.',
+          '✅ TradingIceberg 24/7 Cloud Alert Engine test succeeded! You will receive instant alerts even when Desktop & Mobile are closed.',
           fetchFn,
         ),
       );
@@ -1278,7 +1278,7 @@ export async function sendTestCloudAlertChannel(
         await dispatchEmailCloudAlert(
           env,
           targetEmail,
-          'Insiderview 24/7 Cloud Alert Test',
+          'TradingIceberg 24/7 Cloud Alert Test',
           'Your 24/7 Cloud Alert Engine email channel is active and ready.',
           { symbol: 'TEST', triggerPrice: 100, targetPrice: 100, condition: 'test', quoteSource: 'insiderview_cloud' },
           fetchFn,
@@ -1296,7 +1296,7 @@ export async function sendTestCloudAlertChannel(
           cfg.webhookUrl,
           {
             event: 'insiderview.alert.test',
-            message: 'Insiderview 24/7 Cloud Alert Engine webhook test succeeded.',
+            message: 'TradingIceberg 24/7 Cloud Alert Engine webhook test succeeded.',
             timestampMs: Date.now(),
           },
           fetchFn,
@@ -1744,7 +1744,7 @@ export async function evaluateUserCloudAlerts(
         dispatchTelegramCloudAlert(
           telegramBotToken,
           channelsCfg.telegramChatId,
-          `🔔 Insiderview 24/7 Cloud Alert\n${summaryLine}\nFeed: ${quoteSource}`,
+          `🔔 TradingIceberg 24/7 Cloud Alert\n${summaryLine}\nFeed: ${quoteSource}`,
           fetchFn,
         ),
       );
@@ -1755,7 +1755,7 @@ export async function evaluateUserCloudAlerts(
         dispatchEmailCloudAlert(
           env,
           emailRecipient,
-          `Insiderview Alert: ${al.symbol} @ ${triggerPrice}`,
+          `TradingIceberg Alert: ${al.symbol} @ ${triggerPrice}`,
           summaryLine,
           {
             symbol: al.symbol,

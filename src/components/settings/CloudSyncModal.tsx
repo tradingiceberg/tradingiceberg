@@ -1099,7 +1099,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({ open, onClose, o
                 height="84"
                 shapeRendering="crispEdges"
                 role="img"
-                aria-label="QR code for Insiderview Mobile & Web Companion"
+                aria-label="QR code for TradingIceberg Mobile & Web Companion"
               >
                 <rect width={qrSvg.viewBoxSize} height={qrSvg.viewBoxSize} fill="#FFFFFF" />
                 <path d={qrSvg.pathD} fill="#0F172A" />

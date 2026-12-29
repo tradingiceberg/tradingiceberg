@@ -459,7 +459,7 @@ export async function setupMt5CloudBridge(
       status,
       message: opts?.rotateToken
         ? 'MT5 Cloud Bridge token rotated. Update InpBridgeToken in MetaTrader 5 EA.'
-        : 'MT5 Cloud Relay enabled. Install Insiderview_MT5_Bridge.mq5 in MetaTrader 5.',
+        : 'MT5 Cloud Relay enabled. Install TradingIceberg_MT5_Bridge.mq5 in MetaTrader 5.',
     },
   };
 }
@@ -967,7 +967,7 @@ export async function dispatchMt5CloudCommand(
         ok: false,
         code: 'MT5_EA_OFFLINE',
         error:
-          'MetaTrader 5 Expert Advisor is offline. Keep MT5 open with Insiderview_MT5_Bridge.mq5 attached.',
+          'MetaTrader 5 Expert Advisor is offline. Keep MT5 open with TradingIceberg_MT5_Bridge.mq5 attached.',
       },
     };
   }

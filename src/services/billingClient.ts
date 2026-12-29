@@ -98,7 +98,7 @@ export const DEFAULT_CLIENT_BILLING_PLANS: readonly BillingPlanSku[] = [
   {
     code: 'LITE_MONTHLY',
     tier: 'LITE',
-    name: 'Insiderview Lite (Monthly)',
+    name: 'TradingIceberg Lite (Monthly)',
     description:
       '3 charts/tab, 5 indicators/chart, Volume Profile, Market Profile, Orderflow Zones, Indian Market Footprint, 20 alerts, 100 AI scans, 10k historic bars, 25 watchlist & Bar Replay.',
     interval: 'monthly',
@@ -109,8 +109,8 @@ export const DEFAULT_CLIENT_BILLING_PLANS: readonly BillingPlanSku[] = [
   {
     code: 'LITE_YEARLY',
     tier: 'LITE',
-    name: 'Insiderview Lite (Yearly)',
-    description: '12 months of Insiderview Lite at ₹349/mo billed yearly (₹4,188/yr) across 2 devices.',
+    name: 'TradingIceberg Lite (Yearly)',
+    description: '12 months of TradingIceberg Lite at ₹349/mo billed yearly (₹4,188/yr) across 2 devices.',
     interval: 'yearly',
     durationDays: 365,
     amountInrPaise: 418_800, // ₹349/mo * 12 = ₹4,188/year
@@ -120,7 +120,7 @@ export const DEFAULT_CLIENT_BILLING_PLANS: readonly BillingPlanSku[] = [
   {
     code: 'PRO_MONTHLY',
     tier: 'PRO',
-    name: 'Insiderview Pro (Monthly)',
+    name: 'TradingIceberg Pro (Monthly)',
     description:
       '6 charts/tab, 10 indicators/chart, All-Market Footprint, Volume Candles, Renko, Big Trade Bubbles, Bid & Ask DOM/Heatmap, Imbalance, Absorption, Delta Profile, ATR, Option Chain Pro, Seconds/Tick, Python Studio, 50 alerts, 200 AI scans & Priority Support.',
     interval: 'monthly',
@@ -131,8 +131,8 @@ export const DEFAULT_CLIENT_BILLING_PLANS: readonly BillingPlanSku[] = [
   {
     code: 'PRO_YEARLY',
     tier: 'PRO',
-    name: 'Insiderview Pro (Yearly)',
-    description: '12 months of Insiderview Pro at ₹849/mo billed yearly (₹10,188/yr) across 3 devices.',
+    name: 'TradingIceberg Pro (Yearly)',
+    description: '12 months of TradingIceberg Pro at ₹849/mo billed yearly (₹10,188/yr) across 3 devices.',
     interval: 'yearly',
     durationDays: 365,
     amountInrPaise: 1_018_800, // ₹849/mo * 12 = ₹10,188/year
@@ -407,7 +407,7 @@ async function authedBillingFetch(
       status: 0,
       json: {
         ok: false,
-        error: 'Network error contacting Insiderview billing server. Check your internet connection and retry.',
+        error: 'Network error contacting TradingIceberg billing server. Check your internet connection and retry.',
       },
     };
   }
@@ -486,7 +486,7 @@ export async function createBillingCheckoutSession(
   if (!isTrustedClientCheckoutUrl(checkoutUrl)) {
     return {
       ok: false,
-      error: 'Received an unexpected checkout URL from server. Please update Insiderview and retry.',
+      error: 'Received an unexpected checkout URL from server. Please update TradingIceberg and retry.',
     };
   }
   return {

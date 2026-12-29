@@ -322,7 +322,7 @@ export function selectGithubReleaseCandidate(
 
   const candidate: UpdateCandidate = {
     version: normalizedVer || null,
-    fileName: exeAsset?.name || `Insiderview-Desktop-${normalizedVer || 'release'}`,
+    fileName: exeAsset?.name || `TradingIceberg-Desktop-${normalizedVer || 'release'}`,
     filePath: '',
     fileSizeBytes: typeof exeAsset?.size === 'number' ? exeAsset.size : 0,
     sha512Expected: null,

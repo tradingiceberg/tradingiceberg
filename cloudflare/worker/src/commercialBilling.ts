@@ -96,7 +96,7 @@ const DEFAULT_BILLING_PLANS: readonly BillingPlanSku[] = [
   {
     code: 'LITE_MONTHLY',
     tier: 'LITE',
-    name: 'Insiderview Lite (Monthly)',
+    name: 'TradingIceberg Lite (Monthly)',
     description:
       '3 charts/tab, 5 indicators/chart, Volume Profile, Market Profile, Orderflow Zones, Indian Market Footprint, 20 alerts, 100 AI scans, 10k historic bars, 25 watchlist & Bar Replay (30 days).',
     interval: 'monthly',
@@ -107,8 +107,8 @@ const DEFAULT_BILLING_PLANS: readonly BillingPlanSku[] = [
   {
     code: 'LITE_YEARLY',
     tier: 'LITE',
-    name: 'Insiderview Lite (Yearly)',
-    description: '12 months of Insiderview Lite at ₹349/mo billed yearly (₹4,188/yr) across 2 devices.',
+    name: 'TradingIceberg Lite (Yearly)',
+    description: '12 months of TradingIceberg Lite at ₹349/mo billed yearly (₹4,188/yr) across 2 devices.',
     interval: 'yearly',
     durationDays: 365,
     amountInrPaise: 418_800, // ₹349/mo * 12 = ₹4,188/year
@@ -118,7 +118,7 @@ const DEFAULT_BILLING_PLANS: readonly BillingPlanSku[] = [
   {
     code: 'PRO_MONTHLY',
     tier: 'PRO',
-    name: 'Insiderview Pro (Monthly)',
+    name: 'TradingIceberg Pro (Monthly)',
     description:
       '6 charts/tab, 10 indicators/chart, All-Market Footprint, Volume Candles, Renko, Big Trade Bubbles, Bid & Ask DOM/Heatmap, Imbalance, Heavy Absorption, Delta Profile, ATR, Option Chain Pro, Seconds/Tick, Python Studio, 50 alerts, 200 AI scans, 20k bars, 50 watchlist & Priority Support (30 days).',
     interval: 'monthly',
@@ -129,8 +129,8 @@ const DEFAULT_BILLING_PLANS: readonly BillingPlanSku[] = [
   {
     code: 'PRO_YEARLY',
     tier: 'PRO',
-    name: 'Insiderview Pro (Yearly)',
-    description: '12 months of Insiderview Pro at ₹849/mo billed yearly (₹10,188/yr) across 3 devices.',
+    name: 'TradingIceberg Pro (Yearly)',
+    description: '12 months of TradingIceberg Pro at ₹849/mo billed yearly (₹10,188/yr) across 3 devices.',
     interval: 'yearly',
     durationDays: 365,
     amountInrPaise: 1_018_800, // ₹849/mo * 12 = ₹10,188/year
@@ -144,7 +144,7 @@ const LEGACY_BILLING_PLANS: readonly BillingPlanSku[] = [
   {
     code: 'INST_MONTHLY',
     tier: 'INSTITUTIONAL',
-    name: 'Insiderview Institutional (Monthly)',
+    name: 'TradingIceberg Institutional (Monthly)',
     description: 'Legacy Institutional plan (30 days).',
     interval: 'monthly',
     durationDays: 30,
@@ -154,7 +154,7 @@ const LEGACY_BILLING_PLANS: readonly BillingPlanSku[] = [
   {
     code: 'INST_YEARLY',
     tier: 'INSTITUTIONAL',
-    name: 'Insiderview Institutional (Annual)',
+    name: 'TradingIceberg Institutional (Annual)',
     description: 'Legacy Institutional annual plan (365 days).',
     interval: 'yearly',
     durationDays: 365,
@@ -164,7 +164,7 @@ const LEGACY_BILLING_PLANS: readonly BillingPlanSku[] = [
   {
     code: 'LIFETIME',
     tier: 'LIFETIME',
-    name: 'Insiderview Founder Lifetime',
+    name: 'TradingIceberg Founder Lifetime',
     description: 'Legacy Perpetual Lifetime license.',
     interval: 'lifetime',
     durationDays: null,
@@ -572,7 +572,7 @@ function scheduleReceiptEmail(
 ): void {
   const apiKey = (env.RESEND_API_KEY || '').trim();
   if (!apiKey || !order.user_email || order.user_email === '[deleted]') return;
-  const from = (env.OTP_FROM_EMAIL || 'Insiderview Billing <onboarding@resend.dev>').trim();
+  const from = (env.OTP_FROM_EMAIL || 'TradingIceberg Billing <onboarding@resend.dev>').trim();
   const formattedAmt =
     order.currency === 'INR'
       ? `₹${(order.amount_minor / 100).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`
@@ -585,7 +585,7 @@ function scheduleReceiptEmail(
     } catch {
       // fallback below
     }
-    return `Insiderview ${order.tier} (${durationLabel})`;
+    return `TradingIceberg ${order.tier} (${durationLabel})`;
   })();
   const sendPromise = fetchFn('https://api.resend.com/emails', {
     method: 'POST',
@@ -597,10 +597,10 @@ function scheduleReceiptEmail(
     body: JSON.stringify({
       from,
       to: [order.user_email],
-      subject: `Insiderview Payment Receipt · ${order.invoice_number} (${order.tier})`,
+      subject: `TradingIceberg Payment Receipt · ${order.invoice_number} (${order.tier})`,
       html: `<div style="font-family:Inter,Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;background:#0b1220;color:#f8fafc;border-radius:12px;">
         <h2 style="margin:0 0 8px;color:#38bdf8;">Payment Confirmed</h2>
-        <p style="color:#cbd5e1;font-size:14px;">Your email-bound Insiderview plan is now active across Desktop, Web, and Android Mobile.</p>
+        <p style="color:#cbd5e1;font-size:14px;">Your email-bound TradingIceberg plan is now active across Desktop, Web, and Android Mobile.</p>
         <table style="width:100%;border-collapse:collapse;margin:16px 0;font-size:13px;">
           <tr><td style="padding:6px 0;color:#94a3b8;">Account Email</td><td style="text-align:right;font-weight:700;">${escapeHtml(order.user_email)}</td></tr>
           <tr><td style="padding:6px 0;color:#94a3b8;">Invoice</td><td style="text-align:right;font-weight:700;">${escapeHtml(order.invoice_number)}</td></tr>
@@ -798,7 +798,7 @@ export async function createBillingCheckout(
           reference_id: orderId,
           description: `${sku.name} (${invoiceNumber})`,
           customer: {
-            name: (params.displayName || params.email.split('@')[0] || 'Insiderview Trader').slice(0, 64),
+            name: (params.displayName || params.email.split('@')[0] || 'TradingIceberg Trader').slice(0, 64),
             email: params.email,
           },
           notify: { sms: false, email: true },
@@ -1817,17 +1817,17 @@ export function renderBillingReturnHtml(params: {
   webAppOrigin: string;
 }): string {
   const parsedProv = parseBillingProvider(params.provider);
-  const safeProvider = parsedProv === 'razorpay' ? 'RAZORPAY' : parsedProv === 'stripe' ? 'STRIPE' : 'INSIDERVIEW BILLING';
+  const safeProvider = parsedProv === 'razorpay' ? 'RAZORPAY' : parsedProv === 'stripe' ? 'STRIPE' : 'TRADINGICEBERG BILLING';
   const safeOrderId = isValidBillingOrderId(params.orderId) ? escapeHtml(params.orderId.trim()) : '';
   const cleanWebOrigin = String(params.webAppOrigin || '').trim().replace(/\/+$/, '');
   const safeWebUrl = escapeHtml(
     cleanWebOrigin.startsWith('https://') ? cleanWebOrigin : 'https://insiderview-web.pages.dev',
   );
-  const title = params.canceled ? 'Checkout Canceled — Insiderview' : 'Payment Submitted — Insiderview';
+  const title = params.canceled ? 'Checkout Canceled — TradingIceberg' : 'Payment Submitted — TradingIceberg';
   const heading = params.canceled ? 'Checkout Canceled' : 'Payment Received — Activating License';
   const message = params.canceled
-    ? 'No charge was captured. You can return to Insiderview and retry anytime.'
-    : 'Your payment is being verified securely. Switch back to Insiderview Desktop, Web, or Mobile — your upgraded plan activates automatically within seconds.';
+    ? 'No charge was captured. You can return to TradingIceberg and retry anytime.'
+    : 'Your payment is being verified securely. Switch back to TradingIceberg Desktop, Web, or Mobile — your upgraded plan activates automatically within seconds.';
   const accent = params.canceled ? '#f59e0b' : '#10b981';
 
   return `<!doctype html>
@@ -1852,7 +1852,7 @@ export function renderBillingReturnHtml(params: {
     <h1>${heading}</h1>
     <p>${message}</p>
     ${safeOrderId ? `<div class="meta">Order Ref: ${safeOrderId}</div>` : ''}
-    <a class="btn" href="${safeWebUrl}">Return to Insiderview</a>
+    <a class="btn" href="${safeWebUrl}">Return to TradingIceberg</a>
   </div>
 </body>
 </html>`;

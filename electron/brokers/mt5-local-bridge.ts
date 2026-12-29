@@ -392,7 +392,7 @@ export class Mt5LocalBridgeServer {
     if (!this.isEaOnline()) {
       return Promise.reject(
         new Error(
-          'MetaTrader 5 EA is offline. Attach Insiderview_MT5_Bridge.mq5 to any chart in MT5 and enable WebRequest.',
+          'MetaTrader 5 EA is offline. Attach TradingIceberg_MT5_Bridge.mq5 to any chart in MT5 and enable WebRequest.',
         ),
       );
     }
@@ -889,7 +889,7 @@ export class Mt5LocalBridgeServer {
         if (!this.account) {
           this.writeJson(res, 503, {
             ok: false,
-            error: 'Waiting for first heartbeat from MT5 EA (Insiderview_MT5_Bridge.mq5).',
+            error: 'Waiting for first heartbeat from MT5 EA (TradingIceberg_MT5_Bridge.mq5).',
           });
           return;
         }
@@ -1218,7 +1218,7 @@ export function detectMt5TerminalFolders(): Mt5TerminalFolderInfo[] {
       // Fallback to terminalDir
     }
 
-    const installedEaPath = path.join(expertsDir, 'Insiderview_MT5_Bridge.mq5');
+    const installedEaPath = path.join(expertsDir, 'TradingIceberg_MT5_Bridge.mq5');
     results.push({
       terminalHash: entry.name,
       originPath,

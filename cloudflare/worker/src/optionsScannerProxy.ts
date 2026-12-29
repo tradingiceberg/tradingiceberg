@@ -1694,7 +1694,7 @@ async function fetchNseOptionChainInternal(
   return createUnavailableOptionChain(
     underlying,
     'NSE',
-    `NSE India's firewall restricted live option chain access from cloud servers for ${underlying}. Switch to Deribit / CoinDCX for 24/7 live Web Crypto Option Chains, or use Insiderview Desktop (local IP / FYERS OAuth) for NSE Option Chains.`,
+    `NSE India's firewall restricted live option chain access from cloud servers for ${underlying}. Switch to Deribit / CoinDCX for 24/7 live Web Crypto Option Chains, or use TradingIceberg Desktop (local IP / FYERS OAuth) for NSE Option Chains.`,
     liveSpot,
     liveChgPct,
   );
@@ -2564,7 +2564,7 @@ export async function fetchEdgeFiiDii(
     dataProvenance: hasAny ? 'EXCHANGE_REAL' : 'UNAVAILABLE',
     statusReason: hasAny
       ? null
-      : 'NSE FII/DII archive endpoints are currently restricted from cloud edge IPs. Use Insiderview Desktop for direct local NSE archive access.',
+      : 'NSE FII/DII archive endpoints are currently restricted from cloud edge IPs. Use TradingIceberg Desktop for direct local NSE archive access.',
     updatedAtMs: Date.now(),
   };
 }
@@ -2759,7 +2759,7 @@ export async function fetchEdgeFoBuildup(
       summary: { totalCount: 0, longBuildupCount: 0, shortCoveringCount: 0, shortBuildupCount: 0, longUnwindingCount: 0 },
       items: [],
       dataProvenance: 'UNAVAILABLE',
-      statusReason: 'NSE live F&O OI Spurts API is firewall-restricted on cloud edge IPs. Use Insiderview Desktop for direct local NSE F&O Buildup.',
+      statusReason: 'NSE live F&O OI Spurts API is firewall-restricted on cloud edge IPs. Use TradingIceberg Desktop for direct local NSE F&O Buildup.',
       updatedAtMs: Date.now(),
     };
   }
@@ -3144,7 +3144,7 @@ export async function fetchEdgeEvents(
     dataProvenance: parsed.length > 0 ? 'EXCHANGE_REAL' : 'UNAVAILABLE',
     statusReason:
       parsed.length === 0
-        ? 'NSE Corporate Events API is currently restricted from cloud edge IPs. Use Insiderview Desktop for direct local NSE feed.'
+        ? 'NSE Corporate Events API is currently restricted from cloud edge IPs. Use TradingIceberg Desktop for direct local NSE feed.'
         : null,
     updatedAtMs: Date.now(),
   };

@@ -15,7 +15,7 @@ const CHROMIUM_BROWSER_EXES = new Set([
 ]);
 
 const OAUTH_WINDOW_TTL_MS = 10 * 60 * 1000;
-const OAUTH_SUCCESS_EXACT_TITLE = 'Signed in to Insiderview — Insiderview';
+const OAUTH_SUCCESS_EXACT_TITLE = 'Signed in to TradingIceberg — TradingIceberg';
 
 export interface ResolvedChromiumBrowser {
   exePath: string;
@@ -303,7 +303,7 @@ for ($i = 0; $i -lt 45; $i++) {
   foreach ($h in $newList) {
     $title = ([InsiderviewOAuthWin32]::GetTitle([IntPtr]$h) -replace '[\\u200B-\\u200D\\uFEFF]', '').Trim()
     if ($title -match '(?i)more pages?') { continue }
-    if ($title -match '(?i)(google|sign in|insiderview|accounts\\.google|workers\\.dev|oauth)') {
+    if ($title -match '(?i)(google|sign in|tradingiceberg|insiderview|accounts\\.google|workers\\.dev|oauth)') {
       [Console]::Out.WriteLine('HWND:' + $h)
       [Console]::Out.Flush()
       exit 0

@@ -436,7 +436,7 @@ interface CandidateBlueprint {
   code: string;
 }
 
-const QUANT_DSL_SYSTEM_GUIDE = `Write ONLY valid Insiderview Python-DSL strategy code inside a \`\`\`python code block.
+const QUANT_DSL_SYSTEM_GUIDE = `Write ONLY valid TradingIceberg Python-DSL strategy code inside a \`\`\`python code block.
 Allowed variables: open, high, low, close, volume, delta, time.
 Allowed TA functions:
 - ta.sma(close, period), ta.ema(close, period), ta.rsi(close, period), ta.roc(close, period)
@@ -651,7 +651,7 @@ export function deterministicRepairPythonDsl(rawCode: string): {
     .replace(/\bta\.atr\(\s*(\d+)\s*\)/g, 'ta.atr(high, low, close, $1)');
   if (taNormalized !== code) {
     code = taNormalized;
-    appliedFixes.push('Mapped TA function aliases & argument signatures to Insiderview DSL');
+    appliedFixes.push('Mapped TA function aliases & argument signatures to TradingIceberg DSL');
   }
 
   const noSemi = code.replace(/;\s*$/gm, '');
@@ -763,7 +763,7 @@ export async function executeWithAutoRepair(params: {
 
       const safeCodeForPrompt = sanitizeForQuantLlm(currentCode, 12_000);
       const repairPrompt =
-        `Fix this Insiderview Python-DSL trading strategy script.\n\n` +
+        `Fix this TradingIceberg Python-DSL trading strategy script.\n\n` +
         `PROBLEM:\n${problem}\n\n` +
         `BROKEN CODE:\n\`\`\`python\n${safeCodeForPrompt}\n\`\`\`\n\n` +
         `${QUANT_DSL_SYSTEM_GUIDE}\n` +
@@ -2201,7 +2201,7 @@ export async function runQuantAgentSession(
     try {
       const safeGoalPrompt = sanitizeForQuantLlm(goal.rawPrompt, 1000);
       const seedPrompt =
-        `Design a high-probability Insiderview Python-DSL backtest strategy for ${options.symbol} (${options.timeframe}).\n` +
+        `Design a high-probability TradingIceberg Python-DSL backtest strategy for ${options.symbol} (${options.timeframe}).\n` +
         `Market Regime: ${regime.trendBias}, Net Change ${regime.netChangePct}%, Avg Bar ATR ${regime.avgAtrPct}%, Bars: ${candles.length}.\n` +
         `Trader Goal: ${safeGoalPrompt}\n` +
         `Direction: ${goal.direction}.\n` +

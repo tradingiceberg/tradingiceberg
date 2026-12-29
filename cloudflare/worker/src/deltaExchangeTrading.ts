@@ -142,7 +142,7 @@ async function deltaSignedRequest<T = Record<string, unknown>>(
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
-        'User-Agent': 'Insiderview/1.0',
+        'User-Agent': 'TradingIceberg/1.0',
         'api-key': creds.apiKey,
         timestamp: timestampSec,
         signature,

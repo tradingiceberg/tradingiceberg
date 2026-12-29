@@ -20,7 +20,7 @@ export async function captureCompositeChartCanvas(
   const {
     controller,
     containerEl,
-    symbol = 'INSIDERVIEW',
+    symbol = 'TRADINGICEBERG',
     timeframe = '',
     provider = '',
     includeWatermark = true,
@@ -172,7 +172,7 @@ export async function captureCompositeChartCanvas(
     ctx.fillStyle = '#FFFFFF';
     ctx.font = `600 ${Math.round(12 * scale)}px "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif`;
     ctx.textBaseline = 'middle';
-    ctx.fillText('INSIDERVIEW', padX + 24 * scale, padY + 16 * scale);
+    ctx.fillText('TRADINGICEBERG', padX + 24 * scale, padY + 16 * scale);
 
     // Instrument, Timeframe & Timestamp details
     const metaParts = [symbol];
@@ -365,7 +365,7 @@ export async function captureActiveChartDataUrl(params: {
   const composite = await captureCompositeChartCanvas({
     controller,
     containerEl,
-    symbol: params.symbol || 'INSIDERVIEW',
+    symbol: params.symbol || 'TRADINGICEBERG',
     timeframe: params.timeframe || '',
     provider: params.provider || '',
     includeWatermark: params.includeWatermark ?? false,

@@ -174,7 +174,7 @@ const DEFAULT_WELCOME_MESSAGE: ChatMessage = {
   role: 'assistant',
   modeUsed: 'normal',
   text:
-    'Hello! I am **Insiderview Assistant**. How can I help you today?\n\n' +
+    'Hello! I am **TradingIceberg Assistant**. How can I help you today?\n\n' +
     'Aap mujhse **Big Trade Bubbles**, **COT Report**, **Economic Calendar**, **HTF Candles & Period Separators**, **Periodic Volume Profile**, **Templates**, **Price-Axis `+` & Sub-Bar Replay**, live chart structure, Trading Journal review, ya Python strategy code ke baare mein Hinglish ya English mein pooch sakte hain — **100% Free (No API Key needed)**, ya **Gemini API** mode me chart vision analysis karein.',
   followUps: [...WELCOME_FOLLOW_UPS],
 };
@@ -2346,7 +2346,7 @@ export const AiAssistantModal: React.FC<{
       showToast(
         mode === 'api' && hasApiKey
           ? 'Listening... Click Stop to send voice directly to Gemini.'
-          : 'Listening... Click Stop to talk to Insiderview AI.',
+          : 'Listening... Click Stop to talk to TradingIceberg AI.',
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Microphone permission denied.';
@@ -2447,7 +2447,7 @@ export const AiAssistantModal: React.FC<{
           data-testid="ai-assistant-resizer"
           role="separator"
           aria-orientation="vertical"
-          aria-label="Resize Insiderview AI panel"
+          aria-label="Resize TradingIceberg AI panel"
           onMouseDown={(e) => {
             e.preventDefault();
             resizeDragRef.current = { startX: e.clientX, startW: aiAssistantPanelWidth };
@@ -2527,7 +2527,7 @@ export const AiAssistantModal: React.FC<{
               whiteSpace: 'nowrap',
             }}
           >
-            {activeTab === 'quant' ? 'Backtest Loop' : 'Insiderview AI'}
+            {activeTab === 'quant' ? 'Backtest Loop' : 'TradingIceberg AI'}
           </span>
         </div>
 
@@ -2562,7 +2562,7 @@ export const AiAssistantModal: React.FC<{
             data-testid="ai-open-user-manual-btn"
             onClick={() => setUserManualModalOpen(true)}
             title="User Manual"
-            aria-label="Open Insiderview User Manual"
+            aria-label="Open TradingIceberg User Manual"
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -2583,7 +2583,7 @@ export const AiAssistantModal: React.FC<{
             type="button"
             data-testid="ai-assistant-close-btn"
             onClick={handleClose}
-            aria-label="Close Insiderview AI"
+            aria-label="Close TradingIceberg AI"
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -3529,7 +3529,7 @@ export const AiAssistantModal: React.FC<{
                             Iterate and backtest <strong style={{ color: palette.text }}>{msg.quantLoopCta.symbol} {msg.quantLoopCta.timeframe}</strong> strategy versions toward <strong style={{ color: '#38BDF8' }}>{msg.quantLoopCta.targetSummary}</strong>.
                           </div>
                           <div style={{ fontSize: 10.5, color: '#10B981', fontWeight: 600, marginTop: 3 }}>
-                            Runs locally on Insiderview Quant 2.0 · Configure your plan &amp; Unseen OOS split.
+                            Runs locally on TradingIceberg Quant 2.0 · Configure your plan &amp; Unseen OOS split.
                           </div>
                         </div>
                       </div>
@@ -4426,7 +4426,7 @@ export const AiAssistantModal: React.FC<{
     <div
       data-testid="ai-assistant-modal"
       role="dialog"
-      aria-label="Insiderview AI"
+      aria-label="TradingIceberg AI"
       style={{
         position: 'fixed',
         inset: 0,

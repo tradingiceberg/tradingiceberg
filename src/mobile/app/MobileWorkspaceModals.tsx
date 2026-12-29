@@ -383,10 +383,10 @@ export const MobileWorkspaceModals: React.FC<{ ctx: MobileAppViewContext }> = ({
                 <Cloud size={16} color={P.infoIcon} />
                 <div>
                   <div style={{ fontSize: 13.5, fontWeight: 700, color: P.textStrong }}>
-                    Insiderview Cloud Sync
+                    TradingIceberg Cloud Sync
                   </div>
                   <div style={{ fontSize: 10.5, color: P.muted }}>
-                    Sync Drawings, Indicators &amp; Alerts with Insiderview Desktop
+                    Sync Drawings, Indicators &amp; Alerts with TradingIceberg Desktop
                   </div>
                 </div>
               </div>

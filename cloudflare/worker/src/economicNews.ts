@@ -441,13 +441,13 @@ export async function fetchEdgeEconomicNews(
       fetchJsonSafe(
         fetchFn,
         'https://nfs.faireconomy.media/ff_calendar_thisweek.json',
-        { Accept: 'application/json', 'User-Agent': 'InsiderviewEdge/0.2' },
+        { Accept: 'application/json', 'User-Agent': 'TradingIcebergEdge/0.2' },
         5000,
       ),
       fetchJsonSafe(
         fetchFn,
         'https://nfs.faireconomy.media/ff_calendar_nextweek.json',
-        { Accept: 'application/json', 'User-Agent': 'InsiderviewEdge/0.2' },
+        { Accept: 'application/json', 'User-Agent': 'TradingIcebergEdge/0.2' },
         5000,
       ),
     ]);

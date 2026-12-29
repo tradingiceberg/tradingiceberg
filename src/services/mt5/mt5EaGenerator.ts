@@ -43,7 +43,7 @@ export interface Mt5EaGeneratorOptions {
 }
 
 export const MT5_EA_VERSION = '1.1.0';
-export const MT5_EA_FILENAME = 'Insiderview_MT5_Bridge.mq5';
+export const MT5_EA_FILENAME = 'TradingIceberg_MT5_Bridge.mq5';
 export const MT5_DEFAULT_LOCAL_PORT = 41939;
 export const MT5_DEFAULT_LOCAL_URL = `http://127.0.0.1:${MT5_DEFAULT_LOCAL_PORT}`;
 export const MT5_DEFAULT_SYMBOLS = 'XAUUSD,EURUSD,GBPUSD,USDJPY,USOIL,US30,NAS100';
@@ -112,10 +112,10 @@ export function generateMt5BridgeEaSource(options: Mt5EaGeneratorOptions = {}): 
 //|                          Copyright 2026, Insiderview Terminal    |
 //|                                   https://app.insiderview.in     |
 //+------------------------------------------------------------------+
-#property copyright "Insiderview Terminal"
-#property link      "https://app.insiderview.in"
+#property copyright "TradingIceberg Terminal"
+#property link      "https://tradingiceberg.com"
 #property version   "${MT5_EA_VERSION}"
-#property description "Zero-DLL MetaTrader 5 Bridge EA for Insiderview Desktop, Web & Mobile."
+#property description "Zero-DLL MetaTrader 5 Bridge EA for TradingIceberg Desktop, Web & Mobile."
 #property description "Streams UTC-aligned quotes, OHLC candles, account equity, positions, and executes orders."
 #property strict
 
@@ -123,11 +123,11 @@ export function generateMt5BridgeEaSource(options: Mt5EaGeneratorOptions = {}): 
 
 //--- Input parameters (pre-configured by Insiderview; editable in MT5 EA Properties)
 input string InpBridgeUrl       = "${cleanUrl}"; // Bridge URL (Local 127.0.0.1 or Cloud Relay)
-input string InpBridgeToken     = "${cleanToken}"; // Insiderview Bridge Token (Bearer)
+input string InpBridgeToken     = "${cleanToken}"; // TradingIceberg Bridge Token (Bearer)
 input bool   InpAllowLiveOrders = ${allowOrdersLiteral}; // Allow Live Order Execution (false = Data Feed Only)
 input double InpMaxLotSize      = ${maxLot.toFixed(2)}; // Safety Cap: Maximum Lots Per Order
 input int    InpDeviationPoints = ${deviation}; // Max Slippage Deviation (points)
-input ulong  InpMagicNumber     = ${magic}; // Insiderview Order Magic Number
+input ulong  InpMagicNumber     = ${magic}; // TradingIceberg Order Magic Number
 input int    InpPollIntervalMs  = ${pollMs}; // Heartbeat & Command Poll Interval (ms)
 input string InpSymbolSuffix    = "${cleanSuffix}"; // Optional Broker Suffix (e.g. m, c, .pro)
 input string InpWatchSymbols    = "${cleanSymbols}"; // Default Symbols to Stream
@@ -1058,7 +1058,7 @@ void ExecuteBridgeCommand(const string &cmdJson)
       double normSl   = NormalizePriceForSymbol(brokerSym, sl);
       double normTp   = NormalizePriceForSymbol(brokerSym, tp);
       double normPx   = NormalizePriceForSymbol(brokerSym, price);
-      string comment  = StringLen(clientId) > 0 ? ("IV:" + StringSubstr(clientId, 0, 24)) : "Insiderview";
+      string comment  = StringLen(clientId) > 0 ? ("TI:" + StringSubstr(clientId, 0, 24)) : "TradingIceberg";
 
       g_trade.SetExpertMagicNumber(InpMagicNumber);
       g_trade.SetDeviationInPoints(InpDeviationPoints);
@@ -1216,7 +1216,7 @@ void RenderChartHud()
    if(!InpShowChartHud) return;
    string modeLabel = InpAllowLiveOrders ? "DATA + LIVE TRADING" : "DATA FEED ONLY";
    string stateLabel = g_isConnected ? "ONLINE" : "OFFLINE";
-   string text = "=== INSIDERVIEW MT5 BRIDGE EA v${MT5_EA_VERSION} ===\\n"
+   string text = "=== TRADINGICEBERG MT5 BRIDGE EA v${MT5_EA_VERSION} ===\\n"
                + "Status:   " + stateLabel + " (" + g_lastStatusMsg + ")\\n"
                + "Bridge:   " + g_bridgeBase + "\\n"
                + "Mode:     " + modeLabel + " | MaxLot: " + DoubleToString(InpMaxLotSize, 2) + "\\n"
@@ -1281,7 +1281,7 @@ int OnInit()
 
    int intervalMs = MathMax(250, MathMin(10000, InpPollIntervalMs));
    EventSetMillisecondTimer(intervalMs);
-   Print("Insiderview MT5 Bridge EA v${MT5_EA_VERSION} started -> ", g_bridgeBase);
+   Print("TradingIceberg MT5 Bridge EA v${MT5_EA_VERSION} started -> ", g_bridgeBase);
    SyncWithBridge();
    return(INIT_SUCCEEDED);
 }
@@ -1290,7 +1290,7 @@ void OnDeinit(const int reason)
 {
    EventKillTimer();
    if(InpShowChartHud) Comment("");
-   Print("Insiderview MT5 Bridge EA stopped (reason=", reason, ")");
+   Print("TradingIceberg MT5 Bridge EA stopped (reason=", reason, ")");
 }
 
 void OnTimer()

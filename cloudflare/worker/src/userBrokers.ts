@@ -556,7 +556,14 @@ function isAllowedBrokerRedirectUri(candidate: string, workerOrigin: string): bo
     if (parsed.protocol === 'http:' && (host === '127.0.0.1' || host === 'localhost')) return true;
     if (
       parsed.protocol === 'https:' &&
-      (host === 'insiderview-web.pages.dev' ||
+      (host === 'tradingiceberg.com' ||
+        host === 'www.tradingiceberg.com' ||
+        host === 'app.tradingiceberg.com' ||
+        host === 'tradingiceberg.in' ||
+        host === 'app.tradingiceberg.in' ||
+        host === 'tradingiceberg-web.pages.dev' ||
+        host === 'tradingiceberg.pages.dev' ||
+        host === 'insiderview-web.pages.dev' ||
         host === 'insiderview.pages.dev' ||
         host === 'app.insiderview.in' ||
         host === 'insiderview.in')
@@ -583,7 +590,7 @@ export function buildBrokerDirectLoginUrl(
   if (candidateRedirect && !isAllowedBrokerRedirectUri(candidateRedirect, cleanOrigin)) {
     return {
       ok: false,
-      error: 'Invalid redirectUri: must target the Insiderview callback origin or local 127.0.0.1 loopback.',
+      error: 'Invalid redirectUri: must target the TradingIceberg callback origin or local 127.0.0.1 loopback.',
     };
   }
   const redirectUri = candidateRedirect || defaultRedirect;
@@ -658,7 +665,7 @@ export function renderBrokerOAuthCallbackHtml(
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>${brokerName} Login Complete — Insiderview</title>
+  <title>${brokerName} Login Complete — TradingIceberg</title>
   <style>
     body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:#0B0F19; color:#F8FAFC; display:grid; place-items:center; min-height:100vh; padding:20px; }
     .box { max-width:420px; width:100%; background:#111827; border:1px solid #334155; border-radius:14px; padding:20px; text-align:center; }
@@ -670,9 +677,9 @@ export function renderBrokerOAuthCallbackHtml(
   <div class="box">
     <h2 style="margin:0 0 8px;">${brokerName} Authorized</h2>
     <p style="font-size:13px;color:#94A3B8;margin:0 0 10px;">
-      ${safeCode ? 'Copy this authorization code and paste it in Insiderview Mobile -> Connect Broker:' : 'Authorization complete. Return to Insiderview Mobile to finish connecting.'}
+      ${safeCode ? 'Copy this authorization code and paste it in TradingIceberg Mobile -> Connect Broker:' : 'Authorization complete. Return to TradingIceberg Mobile to finish connecting.'}
     </p>
-    ${safeCode ? `<div id="codeVal" class="code">${safeCode}</div><button onclick="navigator.clipboard.writeText(document.getElementById('codeVal').textContent);this.textContent='Copied! Return to Insiderview App';">Copy Authorization Code</button>` : ''}
+    ${safeCode ? `<div id="codeVal" class="code">${safeCode}</div><button onclick="navigator.clipboard.writeText(document.getElementById('codeVal').textContent);this.textContent='Copied! Return to TradingIceberg App';">Copy Authorization Code</button>` : ''}
   </div>
 </body>
 </html>`;
@@ -1173,8 +1180,8 @@ export async function connectUserBroker(
         osname: 'Windows',
         osversion: '10',
         devicemodel: 'Desktop',
-        manufacturer: 'Insiderview',
-        productname: 'Insiderview',
+        manufacturer: 'TradingIceberg',
+        productname: 'TradingIceberg',
         productversion: '1.0',
         browsername: 'Chrome',
         browserversion: '120',

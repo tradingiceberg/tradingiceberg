@@ -93,7 +93,7 @@ describe('TopToolbar — Icon-Only Chart Type & Timeframe Overflow Slider', () =
 
     // Top-left TitleBar displays clean Insiderview branding without user profile menu
     const titleBarBrand = screen.getByTestId('titlebar-brand');
-    expect(titleBarBrand).toHaveTextContent('Insiderview');
+    expect(titleBarBrand).toHaveTextContent('TradingIceberg');
     expect(screen.queryByTestId('toolbar-settings-button')).not.toBeInTheDocument();
     expect(screen.queryByTestId('toolbar-camera-button')).not.toBeInTheDocument();
 
@@ -102,7 +102,7 @@ describe('TopToolbar — Icon-Only Chart Type & Timeframe Overflow Slider', () =
     const userBadge = screen.getByTestId('titlebar-user-badge');
     expect(toolbar.contains(userBadge)).toBe(true);
     expect(titleBarBrand.contains(userBadge)).toBe(false);
-    expect(userBadge).not.toHaveTextContent('Insiderview');
+    expect(userBadge).not.toHaveTextContent('TradingIceberg');
 
     // Dropdown opens right-aligned and reveals Chart Settings + Chart Snapshot submenu
     fireEvent.click(userBadge);

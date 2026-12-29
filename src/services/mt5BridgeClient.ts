@@ -750,7 +750,7 @@ export async function closeMt5CloudPosition(
  */
 export function triggerMt5EaBrowserDownload(
   eaSource: string,
-  filename = 'Insiderview_MT5_Bridge.mq5',
+  filename = 'TradingIceberg_MT5_Bridge.mq5',
 ): boolean {
   if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof Blob === 'undefined') {
     return false;

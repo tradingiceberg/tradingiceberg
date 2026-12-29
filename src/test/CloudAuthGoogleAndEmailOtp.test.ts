@@ -298,7 +298,7 @@ describe('Cloud Auth — 6-Digit Email OTP & Direct Google OAuth 2.0 (PKCE)', ()
     );
     expect(cbRes.status).toBe(200);
     const cbHtml = await cbRes.text();
-    expect(cbHtml).toContain('Signed in to Insiderview');
+    expect(cbHtml).toContain('Signed in to TradingIceberg');
     expect(cbHtml).toContain('https://insiderview-web.pages.dev');
 
     // 4. Poll after callback -> completed with linked existingUserId!
@@ -411,7 +411,7 @@ describe('Cloud Auth — 6-Digit Email OTP & Direct Google OAuth 2.0 (PKCE)', ()
       mockFetch,
     );
     expect(reqRes.status).toBe(200);
-    expect(capturedSubject).toContain('Reset your Insiderview password');
+    expect(capturedSubject).toContain('Reset your TradingIceberg password');
     expect(resetCode).toMatch(/^\d{6}$/);
 
     // 3. Reset password on Cloudflare D1
@@ -587,7 +587,7 @@ describe('Cloud Auth — 6-Digit Email OTP & Direct Google OAuth 2.0 (PKCE)', ()
     );
     expect(cbRes.status).toBe(200);
     const cbHtml = await cbRes.text();
-    expect(cbHtml).toContain('Signed in to Insiderview');
+    expect(cbHtml).toContain('Signed in to TradingIceberg');
     expect(cbHtml).toContain('window.close()');
     expect(cbHtml).toContain('id="iv-close-btn"');
 

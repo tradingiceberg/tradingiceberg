@@ -332,14 +332,14 @@ export function normalizeLicenseKeyInput(raw: string): string {
 }
 
 export function isValidLicenseKeyFormat(normalizedKey: string): boolean {
-  return /^INSV-(?:LITE|PRO|INST|LIFE)-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/.test(
+  return /^(?:TIBG|INSV)-(?:LITE|PRO|INST|LIFE)-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/.test(
     normalizedKey,
   );
 }
 
 export function maskLicenseKey(normalizedKey: string): string {
   const parts = normalizedKey.split('-');
-  if (parts.length !== 5) return 'INSV-****';
+  if (parts.length !== 5) return 'TIBG-****';
   return `${parts[0]}-${parts[1]}-${parts[2]}-****-${parts[4]}`;
 }
 
@@ -351,7 +351,7 @@ export function generateCryptographicLicenseKey(tier: Exclude<LicenseTier, 'FREE
   for (let i = 0; i < bytes.length; i += 1) {
     chars += KEY_ALPHABET[bytes[i] % KEY_ALPHABET.length];
   }
-  return `INSV-${tierCode}-${chars.slice(0, 4)}-${chars.slice(4, 8)}-${chars.slice(8, 12)}`;
+  return `TIBG-${tierCode}-${chars.slice(0, 4)}-${chars.slice(4, 8)}-${chars.slice(8, 12)}`;
 }
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -938,7 +938,7 @@ export async function handleLicenseHeartbeat(
           ? 'Android Mobile'
           : platform === 'ios'
             ? 'iOS Mobile'
-            : 'Insiderview Client';
+            : 'TradingIceberg Client';
   const deviceLabel = sanitizeLabel(params.deviceLabel, defaultLabel);
   const appVersion = String(params.appVersion || '').trim().slice(0, 32);
 
@@ -1223,7 +1223,7 @@ export async function redeemLicenseKeyForUser(
       body: {
         ok: false,
         code: 'INVALID_KEY_FORMAT',
-        error: 'Invalid license key format. Expected INSV-LITE-XXXX-XXXX-XXXX or INSV-PRO-XXXX-XXXX-XXXX.',
+        error: 'Invalid license key format. Expected TIBG-LITE-XXXX-XXXX-XXXX or TIBG-PRO-XXXX-XXXX-XXXX.',
       },
     };
   }

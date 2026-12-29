@@ -182,16 +182,16 @@ export function formatBrowserTabTitle(params: {
   precision?: number | null;
 }): string {
   const ws = String(params.activeWorkspace ?? 'chart').trim().toLowerCase();
-  if (ws === 'options') return 'Option Chain · Insiderview';
-  if (ws === 'scanner') return 'Market Scanner · Insiderview';
-  if (ws === 'journal') return 'Trading Journal · Insiderview';
-  if (ws === 'calendar') return 'Economic Calendar · Insiderview';
-  if (ws === 'cot') return 'COT Report · Insiderview';
+  if (ws === 'options') return 'Option Chain · TradingIceberg';
+  if (ws === 'scanner') return 'Market Scanner · TradingIceberg';
+  if (ws === 'journal') return 'Trading Journal · TradingIceberg';
+  if (ws === 'calendar') return 'Economic Calendar · TradingIceberg';
+  if (ws === 'cot') return 'COT Report · TradingIceberg';
 
   const sym = String(params.symbol ?? '').trim().toUpperCase();
   const price = params.price;
   if (!sym || typeof price !== 'number' || !Number.isFinite(price) || price <= 0) {
-    return sym ? `${sym} · Insiderview` : 'Insiderview - Institutional Charting';
+    return sym ? `${sym} · TradingIceberg` : 'TradingIceberg - See Beyond Price';
   }
 
   const decimals =
@@ -212,7 +212,7 @@ export function formatBrowserTabTitle(params: {
   if (typeof pct === 'number' && Number.isFinite(pct)) {
     const arrow = pct >= 0 ? '▲' : '▼';
     const sign = pct > 0 ? '+' : '';
-    return `${sym} ${formattedPrice} ${arrow} ${sign}${pct.toFixed(2)}% · Insiderview`;
+    return `${sym} ${formattedPrice} ${arrow} ${sign}${pct.toFixed(2)}% · TradingIceberg`;
   }
-  return `${sym} ${formattedPrice} · Insiderview`;
+  return `${sym} ${formattedPrice} · TradingIceberg`;
 }

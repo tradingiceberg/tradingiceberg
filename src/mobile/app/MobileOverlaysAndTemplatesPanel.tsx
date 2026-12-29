@@ -967,7 +967,7 @@ export const MobileTemplatesPanel: React.FC<MobileTemplatesPanelProps> = ({
             lineHeight: 1.5,
           }}
         >
-          No saved templates yet. Save your active indicators &amp; overlays above — templates automatically sync with Insiderview Desktop.
+          No saved templates yet. Save your active indicators &amp; overlays above — templates automatically sync with TradingIceberg Desktop.
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>

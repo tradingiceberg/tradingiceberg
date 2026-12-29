@@ -65,7 +65,7 @@ describe('Wave 1 P0 Release & Security Hardening Audit', () => {
       path.resolve(process.cwd(), 'android/app/src/androidTest/java/com/getcapacitor/myapp/ExampleInstrumentedTest.java'),
       'utf-8',
     );
-    expect(instTest).toContain('"com.insiderview.mobile"');
+    expect(instTest).toContain('"com.tradingiceberg.mobile"');
     expect(instTest).not.toContain('"com.getcapacitor.app"');
 
     const jvmSecurityTest = fs.readFileSync(
@@ -99,7 +99,7 @@ describe('Wave 1 P0 Release & Security Hardening Audit', () => {
     expect(java).toContain('.putBoolean(MainActivity.PREF_COLD_START_PRIVACY, enabled)');
     expect(java).toContain('.putBoolean(MainActivity.PREF_RECENTS_PRIVACY, recentsBlocked)');
     // Honest API 26-28 private fallback reporting
-    expect(java).toContain('usedPrivateFallback ? "App Pictures/Insiderview" : "Pictures/Insiderview"');
+    expect(java).toContain('usedPrivateFallback ? "App Pictures/TradingIceberg" : "Pictures/TradingIceberg"');
   });
 
   it('enforces strict Electron production CSP, blocks <webview>, tracks authorized pop-outs, and gates Prod DevTools', async () => {

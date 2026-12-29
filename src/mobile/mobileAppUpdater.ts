@@ -308,7 +308,7 @@ function buildResultFromAtomXml(
   entries.sort((a, b) => compareAppSemver(b.version, a.version));
   const top = entries[0];
   const isNewer = compareAppSemver(top.version, currentVersion) > 0;
-  const apkFileName = `Insiderview-Mobile-${top.version}.apk`;
+  const apkFileName = `TradingIceberg-Mobile-${top.version}.apk`;
   return {
     status: isNewer ? 'update-available' : 'up-to-date',
     currentVersion,

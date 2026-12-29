@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Activity, Keyboard, Minus, Plus, Square, X } from 'lucide-react';
+import { Keyboard, Minus, Plus, Square, X } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import type { ChartTabItem } from '../../types/market';
 import { WINDOW_LINK_GROUPS, type WindowLinkGroup } from '../../utils/multiWindowLinkBus';
@@ -563,11 +563,20 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showTabs }) => {
       <div
         className="titlebar-brand"
         data-testid="titlebar-brand"
-        title="Insiderview Desktop Trading Terminal"
+        title="TradingIceberg Desktop Trading Terminal"
       >
         <div className="header-brand-block" data-testid="header-branding" style={{ padding: 0, gap: '6px' }}>
-          <Activity size={16} color="#2962FF" strokeWidth={2.4} className="titlebar-logo-icon" />
-          <span className="header-brand-name" style={{ fontSize: '13px', fontWeight: 600 }}>Insiderview</span>
+          <img
+            src="./brand-emblem.png"
+            alt="TradingIceberg"
+            width={18}
+            height={18}
+            className="titlebar-logo-icon"
+            style={{ width: 18, height: 18, borderRadius: 4, objectFit: 'cover', flexShrink: 0 }}
+          />
+          <span className="header-brand-name" style={{ fontSize: '13px', fontWeight: 700, letterSpacing: '-0.02em' }}>
+            Trading<span style={{ color: '#38BDF8' }}>Iceberg</span>
+          </span>
         </div>
         <span className="titlebar-conn-dot" data-state={connectionState} title={`Backend: ${connectionState}`} />
       </div>

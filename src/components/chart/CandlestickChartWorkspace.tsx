@@ -6,7 +6,6 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { Activity } from 'lucide-react';
 import {
   CandlestickChartController,
   resolveEffectiveThemeCandleColors,
@@ -6687,10 +6686,16 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
                 bottom: `${logoBottomPx}px`,
               }}
             >
-              <div className="chart-insiderview-logo-icon">
-                <Activity size={12} strokeWidth={2.5} />
+              <div className="chart-insiderview-logo-icon" style={{ background: 'transparent', padding: 0, overflow: 'hidden' }}>
+                <img
+                  src="./brand-emblem.png"
+                  alt=""
+                  width={16}
+                  height={16}
+                  style={{ width: 16, height: 16, borderRadius: 4, objectFit: 'cover', display: 'block' }}
+                />
               </div>
-              <span className="chart-insiderview-logo-text">Insiderview</span>
+              <span className="chart-insiderview-logo-text">TradingIceberg</span>
             </div>
           );
         })()}

@@ -1215,7 +1215,7 @@ export const QuantReportModal: React.FC<{
           >
             <strong style={{ color: text }}>Hypothetical Performance &amp; Non-SEBI Disclaimer:</strong> Backtested equity curves,
             Expected Value, and Monte Carlo Prop Firm payout probabilities are simulated mathematical models for educational analysis only.
-            Insiderview is not a SEBI-registered investment advisor or broker; past or simulated results do not guarantee future returns.
+            TradingIceberg is not a SEBI-registered investment advisor or broker; past or simulated results do not guarantee future returns.
           </div>
         </div>
       </div>

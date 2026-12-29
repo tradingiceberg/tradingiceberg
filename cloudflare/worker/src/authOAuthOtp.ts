@@ -423,16 +423,16 @@ async function sendOtpViaResend(
   fetchFn: AuthFetchLike,
 ): Promise<void> {
   const isReset = params.purpose === 'reset';
-  const heading = isReset ? 'Reset Your Insiderview Password' : 'Insiderview Verification Code';
+  const heading = isReset ? 'Reset Your TradingIceberg Password' : 'TradingIceberg Verification Code';
   const subtitle = isReset
-    ? 'Use this 6-digit security code to verify your email and set a new Insiderview password.'
+    ? 'Use this 6-digit security code to verify your email and set a new TradingIceberg password.'
     : 'Use this 6-digit code to sign in and sync your charts, drawings &amp; alerts.';
   const subject = isReset
-    ? `${params.code} — Reset your Insiderview password`
-    : `${params.code} is your Insiderview sign-in code`;
+    ? `${params.code} — Reset your TradingIceberg password`
+    : `${params.code} is your TradingIceberg sign-in code`;
   const plain = isReset
-    ? `Your Insiderview 6-digit password reset code is: ${params.code}\n\nThis code expires in ${params.ttlMinutes} minutes. If you did not request a password reset, you can safely ignore this email.`
-    : `Your Insiderview 6-digit verification code is: ${params.code}\n\nThis code expires in ${params.ttlMinutes} minutes. Never share it with anyone.`;
+    ? `Your TradingIceberg 6-digit password reset code is: ${params.code}\n\nThis code expires in ${params.ttlMinutes} minutes. If you did not request a password reset, you can safely ignore this email.`
+    : `Your TradingIceberg 6-digit verification code is: ${params.code}\n\nThis code expires in ${params.ttlMinutes} minutes. Never share it with anyone.`;
 
   const html = `
     <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#0B0F19;color:#E2E8F0;padding:28px;border-radius:12px;max-width:480px;margin:0 auto;border:1px solid #1E293B;">
@@ -566,7 +566,7 @@ export async function handleEmailOtpRequest(
 
   if (resendKey) {
     try {
-      const fromEmail = (env.OTP_FROM_EMAIL || 'Insiderview <onboarding@resend.dev>').trim();
+      const fromEmail = (env.OTP_FROM_EMAIL || 'TradingIceberg <onboarding@resend.dev>').trim();
       await sendOtpViaResend(
         {
           apiKey: resendKey,
@@ -1132,10 +1132,10 @@ function renderOAuthCallbackHtml(opts: {
   expiresInSec?: number;
   user?: { id: string; email: string; displayName: string; avatarUrl?: string | null };
 }): Response {
-  const mobileDeepLink = `com.insiderview.mobile://oauth-done?ok=${opts.ok ? '1' : '0'}`;
+  const mobileDeepLink = `com.tradingiceberg.mobile://oauth-done?ok=${opts.ok ? '1' : '0'}`;
   const desktopFallbackMsg =
     opts.clientType === 'desktop' && opts.ok
-      ? `${opts.message.replace(/Closing this window and returning to Insiderview Desktop\.?\.?\.?$/i, '').trim()} You can close this tab and return to Insiderview Desktop.`.trim()
+      ? `${opts.message.replace(/Closing this window and returning to TradingIceberg Desktop\.?\.?\.?$/i, '').trim()} You can close this tab and return to TradingIceberg Desktop.`.trim()
       : opts.message;
   const safePayloadScript =
     opts.clientType === 'web' && opts.returnOrigin
@@ -1186,7 +1186,7 @@ function renderOAuthCallbackHtml(opts: {
                   setTimeout(function(){
                     if (!window.closed) {
                       btn.textContent = 'Close Tab / Alt+F4';
-                      if (p) p.textContent = 'Your browser blocked automatic closing. Click the X at the top-right (or press Alt+F4 / Ctrl+W) and return to Insiderview Desktop.';
+                      if (p) p.textContent = 'Your browser blocked automatic closing. Click the X at the top-right (or press Alt+F4 / Ctrl+W) and return to TradingIceberg Desktop.';
                     }
                   }, 120);
                 });
@@ -1200,7 +1200,7 @@ function renderOAuthCallbackHtml(opts: {
   const icon = opts.ok ? '✓' : '!';
   const mobileReturnBtn =
     opts.clientType === 'mobile'
-      ? `<a href="${escapeHtml(mobileDeepLink)}" style="display:inline-block;margin-top:18px;padding:10px 18px;border-radius:10px;background:#2962FF;color:#fff;font-size:13px;font-weight:600;text-decoration:none;">Return to Insiderview App</a>`
+      ? `<a href="${escapeHtml(mobileDeepLink)}" style="display:inline-block;margin-top:18px;padding:10px 18px;border-radius:10px;background:#2962FF;color:#fff;font-size:13px;font-weight:600;text-decoration:none;">Return to TradingIceberg App</a>`
       : opts.clientType === 'desktop'
         ? `<button id="iv-close-btn" type="button" onclick="try{window.open('','_self');}catch(e){}try{window.close();}catch(e){}" style="display:${opts.ok ? 'none' : 'inline-block'};margin-top:18px;padding:10px 18px;border:0;border-radius:10px;background:#2962FF;color:#fff;font-size:13px;font-weight:600;cursor:pointer;">Close Window</button>`
         : '';
@@ -1209,7 +1209,7 @@ function renderOAuthCallbackHtml(opts: {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${escapeHtml(opts.title)} — Insiderview</title>
+  <title>${escapeHtml(opts.title)} — TradingIceberg</title>
   <style>
     body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:radial-gradient(ellipse 68% 42% at 50% 40%,rgba(41,98,255,0.09) 0%,#05060A 56%,#040508 100%);color:#B6C0D2;font-family:-apple-system,BlinkMacSystemFont,'Trebuchet MS',Roboto,Ubuntu,sans-serif;padding:24px;box-sizing:border-box;}
     .card{max-width:420px;width:100%;background:#0B0D14;border:1px solid rgba(255,255,255,0.08);border-radius:14px;padding:28px;text-align:center;box-shadow:0 24px 60px rgba(0,0,0,.72);}
@@ -1262,7 +1262,7 @@ export async function handleGoogleOAuthCallback(
     return renderOAuthCallbackHtml({
       ok: false,
       title: 'Invalid Sign-In Request',
-      message: 'Missing OAuth state parameter. Please start Google Sign-In again from Insiderview.',
+      message: 'Missing OAuth state parameter. Please start Google Sign-In again from TradingIceberg.',
       clientType: 'desktop',
       returnOrigin: null,
     });
@@ -1283,7 +1283,7 @@ export async function handleGoogleOAuthCallback(
       return renderOAuthCallbackHtml({
         ok: false,
         title: 'Sign-In Session Expired',
-        message: 'This Google sign-in link was already used. Please try again from Insiderview.',
+        message: 'This Google sign-in link was already used. Please try again from TradingIceberg.',
         clientType: stateless.ct,
         returnOrigin: stateless.ro,
       });
@@ -1302,7 +1302,7 @@ export async function handleGoogleOAuthCallback(
       return renderOAuthCallbackHtml({
         ok: false,
         title: 'Sign-In Session Expired',
-        message: 'This Google sign-in session was already completed. Please return to Insiderview.',
+        message: 'This Google sign-in session was already completed. Please return to TradingIceberg.',
         clientType: stateless.ct,
         returnOrigin: stateless.ro,
       });
@@ -1339,7 +1339,7 @@ export async function handleGoogleOAuthCallback(
     return renderOAuthCallbackHtml({
       ok: false,
       title: 'Sign-In Session Expired',
-      message: 'This Google sign-in link has expired or was already used. Please try again from Insiderview.',
+      message: 'This Google sign-in link has expired or was already used. Please try again from TradingIceberg.',
       clientType: session?.client_type || 'desktop',
       returnOrigin: session?.return_origin || null,
     });
@@ -1550,13 +1550,13 @@ export async function handleGoogleOAuthCallback(
 
     return renderOAuthCallbackHtml({
       ok: true,
-      title: 'Signed in to Insiderview',
+      title: 'Signed in to TradingIceberg',
       message:
         session.client_type === 'desktop'
-          ? `Verified as ${userRow.email}. Closing this window and returning to Insiderview Desktop...`
+          ? `Verified as ${userRow.email}. Closing this window and returning to TradingIceberg Desktop...`
           : session.client_type === 'mobile'
-            ? `Verified as ${userRow.email}. Returning to Insiderview Mobile...`
-            : `Verified as ${userRow.email}. Returning to Insiderview Web...`,
+            ? `Verified as ${userRow.email}. Returning to TradingIceberg Mobile...`
+            : `Verified as ${userRow.email}. Returning to TradingIceberg Web...`,
       clientType: session.client_type,
       returnOrigin: session.return_origin,
       token: jwt,

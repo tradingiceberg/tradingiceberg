@@ -602,7 +602,7 @@ export const CreateAlertDialog: React.FC = () => {
                   <div>
                     <div style={{ fontWeight: 600 }}>Desktop OS notification</div>
                     <div style={{ fontSize: 11, color: 'var(--text-secondary, #787b86)' }}>
-                      Triggers a native Windows/OS banner even if Insiderview is minimized.
+                      Triggers a native Windows/OS banner even if TradingIceberg is minimized.
                     </div>
                   </div>
                 </label>
@@ -691,7 +691,7 @@ export const CreateAlertDialog: React.FC = () => {
                             const res = await sendTelegramAlertMessage(
                               telegramAlertConfig.botToken,
                               telegramAlertConfig.chatId,
-                              `✅ Insiderview Desktop Telegram alert test succeeded for ${createAlertTarget.symbol}!`,
+                              `✅ TradingIceberg Desktop Telegram alert test succeeded for ${createAlertTarget.symbol}!`,
                             );
                             setTelegramTestStatus(res.ok ? 'Sent ✓' : res.error || 'Failed');
                           }}

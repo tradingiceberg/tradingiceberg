@@ -259,7 +259,7 @@ describe('AiAssistantModal — Dual-Mode Gemini AI Assistant', () => {
 
     // Website-style greetings, thanks & typo-tolerant matching ("benchmrk")
     const rHello = await backendClient.sendAiChat({ message: 'hello', mode: 'normal' });
-    expect(rHello.reply).toContain('Insiderview Assistant');
+    expect(rHello.reply).toContain('TradingIceberg Assistant');
     expect(rHello.reply).toContain('How can I help you');
     expect(rHello.followUps && rHello.followUps.length).toBeGreaterThan(2);
 

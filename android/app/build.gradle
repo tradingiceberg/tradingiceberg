@@ -49,7 +49,7 @@ android {
     namespace = "com.insiderview.mobile"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "com.insiderview.mobile"
+        applicationId "com.tradingiceberg.mobile"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 69

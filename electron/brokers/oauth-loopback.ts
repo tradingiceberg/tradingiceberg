@@ -23,7 +23,7 @@ function renderHtmlResult(title: string, detail: string, ok: boolean): string {
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>${title} — Insiderview</title>
+  <title>${title} — TradingIceberg</title>
   <style>
     body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #0B0E14; color: #E2E8F0; display: grid; place-items: center; min-height: 100vh; }
     .card { max-width: 440px; padding: 28px; border-radius: 14px; background: #121826; border: 1px solid ${accent}; text-align: center; box-shadow: 0 20px 60px rgba(0,0,0,0.45); }
@@ -48,7 +48,7 @@ function renderHtmlResult(title: string, detail: string, ok: boolean): string {
 export function parseBrokerDeepLink(rawUrl: string): OAuthCallbackPayload | null {
   try {
     const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'insiderview:') return null;
+    if (parsed.protocol !== 'tradingiceberg:' && parsed.protocol !== 'insiderview:') return null;
     const hostOrPath = `${parsed.hostname}${parsed.pathname}`.toLowerCase();
     if (!hostOrPath.includes('broker-auth')) return null;
 
@@ -200,7 +200,7 @@ export async function runBrowserOAuthFlow(params: {
         res.end(
           renderHtmlResult(
             `${params.broker} Login Cancelled`,
-            `Broker returned: ${safeErr}. You can close this tab and return to Insiderview Desktop.`,
+            `Broker returned: ${safeErr}. You can close this tab and return to TradingIceberg Desktop.`,
             false,
           ),
         );
@@ -214,7 +214,7 @@ export async function runBrowserOAuthFlow(params: {
         res.end(
           renderHtmlResult(
             `${params.broker} Security Check Failed`,
-            'OAuth state mismatch detected. Please close this tab and retry login from Insiderview Desktop.',
+            'OAuth state mismatch detected. Please close this tab and retry login from TradingIceberg Desktop.',
             false,
           ),
         );
@@ -227,7 +227,7 @@ export async function runBrowserOAuthFlow(params: {
         res.end(
           renderHtmlResult(
             `${params.broker} Auth Code Missing`,
-            'No auth_code or access_token was received in callback URL. Please retry login from Insiderview Desktop.',
+            'No auth_code or access_token was received in callback URL. Please retry login from TradingIceberg Desktop.',
             false,
           ),
         );
@@ -238,7 +238,7 @@ export async function runBrowserOAuthFlow(params: {
       res.end(
         renderHtmlResult(
           `${params.broker} Connected`,
-          'Authentication captured securely by Insiderview Desktop Trading Vault. You can close this browser tab now.',
+          'Authentication captured securely by TradingIceberg Desktop Trading Vault. You can close this browser tab now.',
           true,
         ),
       );

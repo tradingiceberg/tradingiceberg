@@ -1516,7 +1516,7 @@ export const LiquidityRadarCanvasOverlay = forwardRef<
       const hiStr = wideMeta.maxPrice.toLocaleString('en-US', { maximumFractionDigits: 2 });
       return `Wide-Range Liquidity Radar (${wideMeta.venueCount} ${wideMeta.venueCount === 1 ? 'venue' : 'venues'}: ${wideMeta.venues.join(' · ')}) · Range ${loStr} – ${hiStr}${liqLine}`;
     }
-    return `${hudSummary.statusReason || 'Insiderview Liquidity Radar — Spoof-Aware DOM & Whale Rails'}${liqLine}`;
+    return `${hudSummary.statusReason || 'TradingIceberg Liquidity Radar — Spoof-Aware DOM & Whale Rails'}${liqLine}`;
   }, [hudSummary.statusReason, liqStats.count, liqStats.longUsd, liqStats.shortUsd, showLiquidations, useMultiVenueWide, wideMeta]);
 
   if (!settings.enabled) return null;

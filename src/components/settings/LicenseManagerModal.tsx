@@ -344,7 +344,7 @@ export const LicenseManagerModal: React.FC = () => {
       setFeedback({
         ok: false,
         kind: 'error',
-        text: 'Sign in to Cloud Sync first so your paid license binds directly to your Insiderview account.',
+        text: 'Sign in to Cloud Sync first so your paid license binds directly to your TradingIceberg account.',
       });
       return;
     }
@@ -448,7 +448,7 @@ export const LicenseManagerModal: React.FC = () => {
     if (!isValidLicenseKeyClientFormat(cleaned)) {
       setFeedback({
         ok: false,
-        text: 'Enter a valid license key in format INSV-LITE-XXXX-XXXX-XXXX or INSV-PRO-XXXX-XXXX-XXXX.',
+        text: 'Enter a valid license key in format TIBG-LITE-XXXX-XXXX-XXXX or TIBG-PRO-XXXX-XXXX-XXXX.',
       });
       return;
     }
@@ -664,7 +664,7 @@ export const LicenseManagerModal: React.FC = () => {
             </div>
             <div>
               <div style={{ fontSize: 14, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span id="license-modal-title">Insiderview License &amp; Plan</span>
+                <span id="license-modal-title">TradingIceberg License &amp; Plan</span>
                 <span
                   data-testid="license-active-tier-pill"
                   style={{
@@ -1108,7 +1108,7 @@ export const LicenseManagerModal: React.FC = () => {
                       Redeem License Key
                     </div>
                     <div style={{ fontSize: 11.5, color: textSecondary, marginTop: 4 }}>
-                      Have an activation key from Insiderview or an authorized reseller? Paste it below to unlock immediately across Desktop, Web &amp; Mobile.
+                      Have an activation key from TradingIceberg or an authorized reseller? Paste it below to unlock immediately across Desktop, Web &amp; Mobile.
                     </div>
                   </div>
                   <div style={{ display: 'flex', gap: 8 }}>
@@ -1118,7 +1118,7 @@ export const LicenseManagerModal: React.FC = () => {
                       data-testid="license-key-input"
                       value={keyInput}
                       onChange={(e) => setKeyInput(formatLicenseKeyDraft(e.target.value))}
-                      placeholder="INSV-LITE / INSV-PRO-XXXX-XXXX-XXXX"
+                      placeholder="TIBG-LITE / TIBG-PRO-XXXX-XXXX-XXXX"
                       spellCheck={false}
                       autoComplete="off"
                       style={{
@@ -1833,7 +1833,7 @@ export const LicenseManagerModal: React.FC = () => {
                 }}
               >
                 <span>
-                  Insiderview is analytical software only (not SEBI advice). Covered by our 7-day commercial refund policy.
+                  TradingIceberg is analytical software only (not SEBI advice). Covered by our 7-day commercial refund policy.
                 </span>
                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
                   {(

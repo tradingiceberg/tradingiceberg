@@ -83,7 +83,7 @@ export const MANUAL_SECTIONS: ReadonlyArray<ManualSection> = [
     badge: 'START HERE',
     icon: Compass,
     overview:
-      'Insiderview is a multi-market charting, orderflow, options, macro (COT & Economic Calendar), and journaling terminal built for Crypto (Binance & CoinDCX), NSE India Equities/F&O (FYERS), and Forex/Metals/Oil (Swissquote · Dukascopy). Paper Trading and Trading Journal sit on the bottom bar to maximize chart space.',
+      'TradingIceberg is a multi-market charting, orderflow, options, macro (COT & Economic Calendar), and journaling terminal built for Crypto (Binance & CoinDCX), NSE India Equities/F&O (FYERS), and Forex/Metals/Oil (Swissquote · Dukascopy). Paper Trading and Trading Journal sit on the bottom bar to maximize chart space.',
     howToUse: [
       {
         title: '1. Multi-Tab & Workspace Navigation',
@@ -346,7 +346,7 @@ export const MANUAL_SECTIONS: ReadonlyArray<ManualSection> = [
       {
         title: '2. Read Automatic Institutional Pair Bias',
         detail:
-          'For Forex pairs (e.g., EURUSD, GBPJPY, USDJPY), Insiderview automatically pairs both underlying CFTC futures contracts and computes the combined institutional bias.',
+          'For Forex pairs (e.g., EURUSD, GBPJPY, USDJPY), TradingIceberg automatically pairs both underlying CFTC futures contracts and computes the combined institutional bias.',
       },
       {
         title: '3. Add the On-Chart COT Sub-Pane Overlay',
@@ -456,7 +456,7 @@ export const MANUAL_SECTIONS: ReadonlyArray<ManualSection> = [
       {
         title: '3. Use Dual-Mode Gemini AI Assistant',
         detail:
-          'Click the Right Dock Sparkles icon (or Account Menu → Gemini AI Assistant). Free Normal Mode answers all Insiderview feature questions, evaluates live chart bias/plans, reviews your Journal, plots 3 key levels directly on your chart ("Mark key levels on this chart"), and generates Python code. Add a Google Gemini API key in Settings for visual chart screenshot analysis.',
+          'Click the Right Dock Sparkles icon (or Account Menu → Gemini AI Assistant). Free Normal Mode answers all TradingIceberg feature questions, evaluates live chart bias/plans, reviews your Journal, plots 3 key levels directly on your chart ("Mark key levels on this chart"), and generates Python code. Add a Google Gemini API key in Settings for visual chart screenshot analysis.',
       },
     ],
     keyFeatures: [
@@ -481,12 +481,12 @@ export const MANUAL_SECTIONS: ReadonlyArray<ManualSection> = [
       {
         title: '1. Save Mobile Charts Directly to Device Gallery',
         detail:
-          'On Mobile / Android APK, tap the Share Chart icon to open the HiDPI Chart Preview sheet. Tap Save to Gallery to store the PNG straight into Pictures/Insiderview (Android Scoped MediaStore, zero extra permissions) or tap Share Chart to send via WhatsApp/Telegram.',
+          'On Mobile / Android APK, tap the Share Chart icon to open the HiDPI Chart Preview sheet. Tap Save to Gallery to store the PNG straight into Pictures/TradingIceberg (Android Scoped MediaStore, zero extra permissions) or tap Share Chart to send via WhatsApp/Telegram.',
       },
       {
         title: '2. Automatic Two-Way Cloud Sync',
         detail:
-          'Sign in with the same Insiderview Cloud account across Desktop, Web, and Mobile. Drawings, Indicators, Alerts, Watchlists, Dual Paper Accounts (USD/INR), Indicator Templates, Chart Overlays + Big Trade Bubbles, and Favorite/Custom Timeframes sync automatically in the background.',
+          'Sign in with the same TradingIceberg Cloud account across Desktop, Web, and Mobile. Drawings, Indicators, Alerts, Watchlists, Dual Paper Accounts (USD/INR), Indicator Templates, Chart Overlays + Big Trade Bubbles, and Favorite/Custom Timeframes sync automatically in the background.',
       },
       {
         title: '3. Monitor Live FPS & Export Diagnostics',
@@ -495,7 +495,7 @@ export const MANUAL_SECTIONS: ReadonlyArray<ManualSection> = [
       },
     ],
     keyFeatures: [
-      { name: 'Mobile Save to Gallery + HiDPI Preview', summary: 'Saves crisp chart snapshots directly to Pictures/Insiderview on Android or downloads PNG on Web.', tag: 'NEW' },
+      { name: 'Mobile Save to Gallery + HiDPI Preview', summary: 'Saves crisp chart snapshots directly to Pictures/TradingIceberg on Android or downloads PNG on Web.', tag: 'NEW' },
       { name: 'Full Mobile Overlay Parity', summary: 'Mobile app supports Big Trade Bubbles, HTF Candles, Period Separators, Economic News, Templates & Custom Timeframes.', tag: 'NEW' },
       { name: 'Cross-System Timeframe & Overlay Sync', summary: 'Adding/removing favorite or custom timeframes, templates, and overlays syncs cleanly across all signed-in devices.', tag: 'NEW' },
       { name: 'Live FPS & Sanitized Diagnostics', summary: 'Real-time render telemetry, database compaction, and redacted JSON diagnostic export.' },
@@ -662,7 +662,7 @@ export const UserManualModal: React.FC = () => {
                   id="user-manual-modal-title"
                   style={{ margin: 0, fontSize: 15, fontWeight: 700, color: textPrimary }}
                 >
-                  Insiderview User Manual
+                  TradingIceberg User Manual
                 </h2>
                 <span
                   style={{

@@ -97,7 +97,7 @@ async function fetchJsonSafe(fetchFn: FetchLike, url: string, timeoutMs: number)
       signal: ctrl.signal,
       headers: {
         Accept: 'application/json',
-        'User-Agent': 'InsiderviewEdge/0.2',
+        'User-Agent': 'TradingIcebergEdge/0.2',
       },
     });
     if (!res.ok) return null;

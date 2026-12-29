@@ -75,7 +75,7 @@ const DRAWING_COLOR_SWATCHES = [
 const CANDLE_PRESETS = [
   {
     id: 'tv',
-    label: 'Insiderview Classic',
+    label: 'TradingIceberg Classic',
     bull: '#089981',
     bear: '#F23645',
   },

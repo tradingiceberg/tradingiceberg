@@ -767,7 +767,7 @@ export async function runLiveStrategyBuilderPipeline(params: {
   // Kick off network synthesis IMMEDIATELY in parallel with Phase 1 thinking animation (-360ms latency!)
   const geminiPromise = shouldUseGeminiLlm
     ? params.callLlm!(
-        `Write a clean Insiderview Python-DSL backtest strategy for: "${params.prompt.slice(0, 500)}".\n` +
+        `Write a clean TradingIceberg Python-DSL backtest strategy for: "${params.prompt.slice(0, 500)}".\n` +
           `Available series: open, high, low, close, volume, delta.\n` +
           `Available TA: ta.sma, ta.ema, ta.rsi, ta.vwap, ta.atr, ta.macd, ta.bollinger, ta.supertrend, ta.rolling_vp(high, low, close, volume, 28, 20, 0.70), ta.highest, ta.lowest, ta.crossover, ta.crossunder, ta.shift.\n` +
           `Plot key overlay lines with plot(name, series, color="#...") and execute backtest(long_entry=..., long_exit=..., short_entry=..., short_exit=..., stop_loss_pct=..., take_profit_pct=...).\n` +

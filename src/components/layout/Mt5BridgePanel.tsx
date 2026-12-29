@@ -315,7 +315,7 @@ export const Mt5BridgePanel: React.FC<Mt5BridgePanelProps> = ({
         invalidateMt5ChartFeedCache();
         setFeedback({
           ok: true,
-          text: `Local MT5 Bridge live on ${res.baseUrl}. Install Insiderview_MT5_Bridge.mq5 in MetaTrader 5.`,
+          text: `Local MT5 Bridge live on ${res.baseUrl}. Install TradingIceberg_MT5_Bridge.mq5 in MetaTrader 5.`,
         });
         onStatusChange?.(true, Boolean(res.eaOnline));
       } else {
@@ -346,7 +346,7 @@ export const Mt5BridgePanel: React.FC<Mt5BridgePanelProps> = ({
     try {
       const { baseUrl, token } = await resolveWorker();
       if (!token) {
-        setFeedback({ ok: false, text: 'Sign in to your Insiderview Cloud account first to enable MT5 Cloud Relay.' });
+        setFeedback({ ok: false, text: 'Sign in to your TradingIceberg Cloud account first to enable MT5 Cloud Relay.' });
         return;
       }
       const safePurpose: BrokerConnectionPurpose = allowLiveExecution ? connectionPurpose : 'data';
@@ -748,7 +748,7 @@ export const Mt5BridgePanel: React.FC<Mt5BridgePanelProps> = ({
               {activeEaOnline
                 ? `MT5 EA ONLINE · #${account?.login || (transport === 'local' ? localStatus?.account?.login : cloudStatus?.account?.login) || 'Connected'}`
                 : activeBridgeReady
-                  ? 'Bridge Ready · Waiting for Insiderview_MT5_Bridge.mq5 heartbeat'
+                  ? 'Bridge Ready · Waiting for TradingIceberg_MT5_Bridge.mq5 heartbeat'
                   : transport === 'local'
                     ? 'Built-In Local MT5 Bridge Stopped'
                     : 'MT5 Cloud Relay Not Enabled Yet'}

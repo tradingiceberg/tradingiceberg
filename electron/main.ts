@@ -44,7 +44,7 @@ if (!gotTheLock) {
   app.quit();
 } else {
   const dispatchBrokerDeepLink = (rawUrl?: string) => {
-    if (!rawUrl || !rawUrl.toLowerCase().startsWith('insiderview://')) return;
+    if (!rawUrl || (!rawUrl.toLowerCase().startsWith('tradingiceberg://') && !rawUrl.toLowerCase().startsWith('insiderview://'))) return;
     void getTradingBrokerManager()
       .handleDeepLink(rawUrl)
       .then((result) => {
@@ -59,9 +59,9 @@ if (!gotTheLock) {
 
   try {
     if (process.defaultApp && process.argv.length >= 2) {
-      app.setAsDefaultProtocolClient('insiderview', process.execPath, [path.resolve(process.argv[1])]);
+      app.setAsDefaultProtocolClient('tradingiceberg', process.execPath, [path.resolve(process.argv[1])]);
     } else {
-      app.setAsDefaultProtocolClient('insiderview');
+      app.setAsDefaultProtocolClient('tradingiceberg');
     }
   } catch {
     // Non-fatal in headless or sandboxed test runs
@@ -73,7 +73,10 @@ if (!gotTheLock) {
   });
 
   app.on('second-instance', (_event, commandLine) => {
-    const deepLinkArg = commandLine.find((arg) => arg.toLowerCase().startsWith('insiderview://'));
+    const deepLinkArg = commandLine.find((arg) => {
+      const lower = arg.toLowerCase();
+      return lower.startsWith('tradingiceberg://') || lower.startsWith('insiderview://');
+    });
     if (deepLinkArg) {
       dispatchBrokerDeepLink(deepLinkArg);
     }
@@ -105,7 +108,7 @@ if (!gotTheLock) {
   });
 
   app.whenReady().then(async () => {
-    logDesktopEvent('electron_startup', 'Insiderview Desktop Electron main process starting', 'INFO', {
+    logDesktopEvent('electron_startup', 'TradingIceberg Desktop Electron main process starting', 'INFO', {
       version: app.getVersion(),
       platform: process.platform,
       arch: process.arch,
@@ -148,7 +151,7 @@ if (!gotTheLock) {
 
     const resolveDesktopIconPath = (): string | undefined => {
       const candidates = [
-        process.resourcesPath ? path.join(process.resourcesPath, 'insiderview-icon.ico') : '',
+        process.resourcesPath ? path.join(process.resourcesPath, 'tradingiceberg-icon.ico') : '',
         process.resourcesPath ? path.join(process.resourcesPath, 'icon.ico') : '',
         path.join(projectRoot, 'build', 'icon.ico'),
         path.resolve(process.cwd(), 'build', 'icon.ico'),
@@ -172,7 +175,7 @@ if (!gotTheLock) {
       minHeight: 680,
       frame: false,
       backgroundColor: '#040508',
-      title: 'Insiderview Desktop',
+      title: 'TradingIceberg Desktop',
       ...(appIconPath ? { icon: appIconPath } : {}),
       show: true,
       webPreferences: {
@@ -383,9 +386,9 @@ if (!gotTheLock) {
           logDesktopEvent('frontend_bundle_missing', `dist/index.html not found at ${indexHtml}`, 'ERROR');
           void dialog.showMessageBox(mainWindow, {
             type: 'error',
-            title: 'Insiderview Desktop — Bundle Missing',
+            title: 'TradingIceberg Desktop — Bundle Missing',
             message: 'The application UI bundle (dist/index.html) is missing.',
-            detail: 'Please reinstall Insiderview Desktop or rebuild the frontend bundle.',
+            detail: 'Please reinstall TradingIceberg Desktop or rebuild the frontend bundle.',
             buttons: ['Quit App'],
           }).finally(() => {
             isQuitting = true;
@@ -457,8 +460,8 @@ if (!gotTheLock) {
           void dialog
             .showMessageBox(mainWindow, {
               type: 'error',
-              title: 'Insiderview Desktop — Load Interrupted',
-              message: 'The Insiderview workspace could not load cleanly.',
+              title: 'TradingIceberg Desktop — Load Interrupted',
+              message: 'The TradingIceberg workspace could not load cleanly.',
               detail: `${errorDescription} (code ${errorCode}).\n\nClick Retry to reload the terminal cleanly.`,
               buttons: ['Retry', 'Quit App'],
               defaultId: 0,
@@ -510,7 +513,7 @@ if (!gotTheLock) {
           void dialog
             .showMessageBox(mainWindow, {
               type: 'error',
-              title: 'Insiderview Desktop — Safe Mode Recovery',
+              title: 'TradingIceberg Desktop — Safe Mode Recovery',
               message: 'The chart workspace froze or ran out of memory repeatedly.',
               detail: `Crash reason: ${details.reason} (code ${details.exitCode}).\n\nStarting in Safe Mode resets the active chart back to Candlestick (1h) without deleting your account, watchlists, or saved drawings.`,
               buttons: ['Restart in Safe Mode (Recommended)', 'Quit App'],
@@ -594,7 +597,10 @@ if (!gotTheLock) {
       mainWindow.focus();
     }
 
-    const coldStartDeepLink = process.argv.find((arg) => arg.toLowerCase().startsWith('insiderview://'));
+    const coldStartDeepLink = process.argv.find((arg) => {
+      const lower = arg.toLowerCase();
+      return lower.startsWith('tradingiceberg://') || lower.startsWith('insiderview://');
+    });
     if (coldStartDeepLink) {
       dispatchBrokerDeepLink(coldStartDeepLink);
     }

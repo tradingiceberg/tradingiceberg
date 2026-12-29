@@ -583,7 +583,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
       if (!bridge) {
         setStatusMsg({
           ok: false,
-          text: 'Browser OAuth loopback runs inside the Insiderview Desktop app.',
+          text: 'Browser OAuth loopback runs inside the TradingIceberg Desktop app.',
         });
         return;
       }
@@ -773,7 +773,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
     const cs = sharedCloudSyncClient.getState();
     const token = cs.token || (await sharedCloudSyncClient.ensureFreshAccessToken());
     if (!token) {
-      setStatusMsg({ ok: false, text: 'Sign in to Insiderview Cloud Sync first to launch direct broker login.' });
+      setStatusMsg({ ok: false, text: 'Sign in to TradingIceberg Cloud Sync first to launch direct broker login.' });
       return;
     }
     setOauthBusy(true);
@@ -806,7 +806,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
     const cs = sharedCloudSyncClient.getState();
     const token = cs.token || (await sharedCloudSyncClient.ensureFreshAccessToken());
     if (!token) {
-      setStatusMsg({ ok: false, text: 'Sign in to Insiderview Cloud Sync first to store encrypted broker keys.' });
+      setStatusMsg({ ok: false, text: 'Sign in to TradingIceberg Cloud Sync first to store encrypted broker keys.' });
       return;
     }
     setBusy(true);
@@ -1012,7 +1012,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
     const cs = sharedCloudSyncClient.getState();
     const token = cs.token || (await sharedCloudSyncClient.ensureFreshAccessToken());
     if (!token) {
-      setStatusMsg({ ok: false, text: 'Sign in to Insiderview Cloud Sync first to store encrypted Delta API keys.' });
+      setStatusMsg({ ok: false, text: 'Sign in to TradingIceberg Cloud Sync first to store encrypted Delta API keys.' });
       return;
     }
     setBusy(true);
@@ -1189,7 +1189,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
     const cs = sharedCloudSyncClient.getState();
     const token = cs.token || (await sharedCloudSyncClient.ensureFreshAccessToken());
     if (!token) {
-      setStatusMsg({ ok: false, text: 'Sign in to Insiderview Cloud Sync first to authorize cTrader ID.' });
+      setStatusMsg({ ok: false, text: 'Sign in to TradingIceberg Cloud Sync first to authorize cTrader ID.' });
       return;
     }
     setOauthBusy(true);
@@ -1219,7 +1219,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
     const cs = sharedCloudSyncClient.getState();
     const token = cs.token || (await sharedCloudSyncClient.ensureFreshAccessToken());
     if (!token) {
-      setStatusMsg({ ok: false, text: 'Sign in to Insiderview Cloud Sync first to store encrypted cTrader tokens.' });
+      setStatusMsg({ ok: false, text: 'Sign in to TradingIceberg Cloud Sync first to store encrypted cTrader tokens.' });
       return;
     }
     setBusy(true);
@@ -4120,7 +4120,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
                                 ? isDesktopRuntime
                                   ? 'Verified live for Spot & USD-M Futures candles, L2 Depth, Footprint & Heatmap.'
                                   : 'Verified live for Spot & USD-M Futures candles & watchlist quotes (L2 Depth/Footprint on Desktop).'
-                                : 'Encrypted in vault (Cloudflare edge region geo-restricted by Binance; Insiderview Desktop streams directly from your PC IP).'
+                                : 'Encrypted in vault (Cloudflare edge region geo-restricted by Binance; TradingIceberg Desktop streams directly from your PC IP).'
                             : 'Keep Spot Trading, Futures & Withdrawals OFF in Binance API Management.'}
                         </div>
                       </div>
@@ -4424,7 +4424,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
                       <span>{broker.name} ({broker.apiLabel}) — Coming Soon</span>
                     </div>
                     <div style={{ fontSize: 12, color: palette.subText, lineHeight: 1.5 }}>
-                      {broker.subtitle}. Insiderview does not collect credentials for upcoming integrations until live API verification is ready.
+                      {broker.subtitle}. TradingIceberg does not collect credentials for upcoming integrations until live API verification is ready.
                     </div>
                   </div>
 
@@ -4605,7 +4605,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
                     <HelpCircle size={13} style={{ flexShrink: 0, marginTop: 1 }} />
                     <span>
                       Verify your broker API portal status, check daily 06:00 IST token expiry (Indian brokers), or reach{' '}
-                      <strong>support@insiderview.app</strong>.
+                      <strong>support@tradingiceberg.com</strong>.
                     </span>
                   </div>
                 )}

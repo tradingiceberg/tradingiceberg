@@ -212,7 +212,7 @@ export const ChartEmptyStateAndNav: React.FC<ChartEmptyStateAndNavProps> = ({
               {isLoadingCandles
                 ? `Hydrating local DuckDB & Parquet storage for ${selectedSymbol} (${activeTimeframe})…`
                 : !simActive && !isAuthorized
-                  ? `Insiderview streams market data strictly from your own connected broker (MT5 EA, cTrader Open API, Indian Brokers, or Crypto Exchange API Key). Open Broker Hub to connect a data feed for ${selectedSymbol || 'this chart'}.`
+                  ? `TradingIceberg streams market data strictly from your own connected broker (MT5 EA, cTrader Open API, Indian Brokers, or Crypto Exchange API Key). Open Broker Hub to connect a data feed for ${selectedSymbol || 'this chart'}.`
                   : isSecondsTimeframe(activeTimeframe)
                     ? `Connected live broker stream for ${selectedSymbol} builds ${activeTimeframe} candles in real time as trades execute.`
                     : `No cached OHLCV candles yet for ${selectedSymbol} (${activeTimeframe}). Candles stream directly from your connected broker — zero unauthorized public feeds are used.`}

@@ -9,14 +9,14 @@ import type { CapacitorConfig } from '@capacitor/cli';
  *   3. cd android && .\gradlew.bat assembleDebug
  */
 const capacitorConfig: CapacitorConfig = {
-  appId: 'com.insiderview.mobile',
-  appName: 'Insiderview',
+  appId: 'com.tradingiceberg.mobile',
+  appName: 'TradingIceberg',
   webDir: 'dist-mobile',
   server: {
     androidScheme: 'https',
   },
   android: {
-    backgroundColor: '#0B0F19',
+    backgroundColor: '#010717',
     resolveServiceWorkerRequests: false,
     webContentsDebuggingEnabled: false,
   },
@@ -27,7 +27,7 @@ const capacitorConfig: CapacitorConfig = {
     },
     StatusBar: {
       overlaysWebView: true,
-      backgroundColor: '#0B0F19',
+      backgroundColor: '#010717',
       style: 'DARK',
     },
   },

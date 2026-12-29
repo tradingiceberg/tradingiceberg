@@ -367,7 +367,7 @@ export async function fetchTrustedGithubAssetResponse(
         redirect: 'manual',
         headers: {
           Accept: accept,
-          'User-Agent': 'Insiderview-Cloud-Worker/1.0',
+          'User-Agent': 'TradingIceberg-Cloud-Worker/1.0',
         },
       },
       timeoutMs,
@@ -405,7 +405,7 @@ async function probeHeadAsset(
         method: 'HEAD',
         redirect: 'follow',
         headers: {
-          'User-Agent': 'Insiderview-Cloud-Worker/1.0',
+          'User-Agent': 'TradingIceberg-Cloud-Worker/1.0',
         },
       },
       5_000,
@@ -433,7 +433,7 @@ async function resolveFromGithubAtom(
     {
       headers: {
         Accept: 'application/atom+xml, application/xml, text/xml',
-        'User-Agent': 'Insiderview-Cloud-Worker/1.0',
+        'User-Agent': 'TradingIceberg-Cloud-Worker/1.0',
       },
     },
     6_000,
@@ -783,7 +783,7 @@ export async function resolveLatestReleasePayload(
   try {
     const ghHeaders: Record<string, string> = {
       Accept: 'application/vnd.github+json',
-      'User-Agent': 'Insiderview-Cloud-Worker/1.0',
+      'User-Agent': 'TradingIceberg-Cloud-Worker/1.0',
       'X-GitHub-Api-Version': '2022-11-28',
     };
     const token = (env.GITHUB_TOKEN || '').trim();

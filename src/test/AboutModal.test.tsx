@@ -69,7 +69,7 @@ describe('AboutModal (VS Code-style About Insiderview Dialog)', () => {
       expect(detailsText).toContain('Chromium: 134.0.6998.88');
       expect(detailsText).toContain('Node.js: 22.13.0');
       expect(detailsText).toContain('V8: 13.4.114-electron.0');
-      expect(detailsText).toContain('@insiderview/chart-engine: 0.2.0-beta.4');
+      expect(detailsText).toContain('@tradingiceberg/chart-engine: 0.2.0-beta.4');
       expect(detailsText).toContain('@duckdb/node-api: 2.0.1-r.1');
       expect(detailsText).toContain('OS: Windows_NT x64 10.0.26300');
 

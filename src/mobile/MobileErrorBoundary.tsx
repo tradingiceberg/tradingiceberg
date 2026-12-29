@@ -116,7 +116,7 @@ export class MobileErrorBoundary extends React.Component<
           }}
         >
           <div style={{ fontSize: 16, fontWeight: 800, color: '#F8FAFC' }}>
-            {isSection ? `${this.props.sectionName} Interrupted` : 'Insiderview Terminal Interrupted'}
+            {isSection ? `${this.props.sectionName} Interrupted` : 'TradingIceberg Terminal Interrupted'}
           </div>
           <div style={{ fontSize: 12.5, color: '#94A3B8', lineHeight: 1.5 }}>
             {isSection

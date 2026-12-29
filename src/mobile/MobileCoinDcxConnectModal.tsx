@@ -242,7 +242,7 @@ export const MobileCoinDcxConnectModal: React.FC<{
       return;
     }
     if (!hasSession) {
-      setFeedback({ ok: false, text: 'Sign in to Insiderview Cloud first to encrypt and save your CoinDCX API keys.' });
+      setFeedback({ ok: false, text: 'Sign in to TradingIceberg Cloud first to encrypt and save your CoinDCX API keys.' });
       return;
     }
     if (apiKey.trim().length < 8 || apiSecret.trim().length < 8) {

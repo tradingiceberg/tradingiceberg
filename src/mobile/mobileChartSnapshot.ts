@@ -157,7 +157,7 @@ export function buildChartShareFileName(symbol: string, timeframe: string, nowMs
   const safeTf = String(timeframe || '15m').replace(/[^A-Za-z0-9]/g, '');
   const d = new Date(nowMs);
   const stamp = `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}_${pad2(d.getHours())}${pad2(d.getMinutes())}`;
-  return `Insiderview_${safeSym}_${safeTf}_${stamp}.png`;
+  return `TradingIceberg_${safeSym}_${safeTf}_${stamp}.png`;
 }
 
 function drawRoundedRect(
@@ -2101,7 +2101,7 @@ export async function captureMobileChartWithLevelsSnapshot(
   ctx.textAlign = 'right';
   ctx.font = '800 11px "Inter", "Segoe UI", system-ui, sans-serif';
   ctx.fillStyle = palette.accent;
-  ctx.fillText('INSIDERVIEW', totalW - 12, 16);
+  ctx.fillText('TRADINGICEBERG', totalW - 12, 16);
 
   ctx.font = '600 9.5px "Inter", "Segoe UI", system-ui, sans-serif';
   ctx.fillStyle = palette.muted;
@@ -2493,7 +2493,7 @@ export async function captureMobileChartWithLevelsSnapshot(
 
   // 6. Subtle Bottom-Left Insiderview Watermark Pill
   ctx.save();
-  const wmText = 'Insiderview · Chart Snapshot';
+  const wmText = 'TradingIceberg · Chart Snapshot';
   ctx.font = '700 10px "Inter", "Segoe UI", system-ui, sans-serif';
   const wmW = Math.ceil(ctx.measureText(wmText).width) + 14;
   const wmX = plotLeft + 10;
@@ -2514,7 +2514,7 @@ export async function captureMobileChartWithLevelsSnapshot(
   const fileName = buildChartShareFileName(activeSymbol.symbol, String(timeframe), nowMs);
   const pxCaption = displayPx !== null ? ` @ ${displayPx.toFixed(precision)}` : '';
   const title = `${activeSymbol.symbol} (${timeframe}) Chart`;
-  const caption = `${activeSymbol.symbol} (${timeframe})${pxCaption} · Shared from Insiderview`;
+  const caption = `${activeSymbol.symbol} (${timeframe})${pxCaption} · Shared from TradingIceberg`;
 
   return {
     dataUrl,

@@ -483,7 +483,7 @@ async function openCloudflareSocketWsTransport(target: {
     'Connection: Upgrade',
     `Sec-WebSocket-Key: ${wsKey}`,
     'Sec-WebSocket-Version: 13',
-    'User-Agent: Insiderview/1.0',
+    'User-Agent: TradingIceberg/1.0',
     '',
     '',
   ].join('\r\n');
@@ -881,6 +881,13 @@ export function renderCTraderOAuthCallbackHtml(
 
   // Build explicit non-wildcard postMessage target origin list across Web, Custom Domain & Dev
   const originSet = new Set<string>([
+    'https://tradingiceberg.com',
+    'https://www.tradingiceberg.com',
+    'https://app.tradingiceberg.com',
+    'https://tradingiceberg.in',
+    'https://app.tradingiceberg.in',
+    'https://tradingiceberg-web.pages.dev',
+    'https://tradingiceberg.pages.dev',
     'https://insiderview-web.pages.dev',
     'https://insiderview.pages.dev',
     'https://app.insiderview.in',
@@ -913,7 +920,7 @@ export function renderCTraderOAuthCallbackHtml(
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>cTrader ID Authorization — Insiderview</title>
+  <title>cTrader ID Authorization — TradingIceberg</title>
   <style>
     body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:#0B0F19; color:#F8FAFC; display:grid; place-items:center; min-height:100vh; padding:20px; }
     .box { max-width:440px; width:100%; background:#111827; border:1px solid #334155; border-radius:14px; padding:22px; text-align:center; }
@@ -929,11 +936,11 @@ export function renderCTraderOAuthCallbackHtml(
     <h2 style="margin:0 0 8px;">${safeError ? 'Authorization Cancelled' : 'cTrader ID Authorized'}</h2>
     ${
       safeError
-        ? `<div class="err">${safeError}</div><p style="font-size:12.5px;color:#94A3B8;margin:0;">You can close this window and retry in Insiderview.</p>`
+        ? `<div class="err">${safeError}</div><p style="font-size:12.5px;color:#94A3B8;margin:0;">You can close this window and retry in TradingIceberg.</p>`
         : safeCode
-          ? `<p style="font-size:13px;color:#94A3B8;margin:0 0 10px;">Copy this authorization code and paste it into Insiderview -> Connect cTrader (or return to the app if auto-filled):</p>
+          ? `<p style="font-size:13px;color:#94A3B8;margin:0 0 10px;">Copy this authorization code and paste it into TradingIceberg -> Connect cTrader (or return to the app if auto-filled):</p>
              <div id="codeVal" class="code">${safeCode}</div>
-             <button id="copyBtn" onclick="navigator.clipboard.writeText(document.getElementById('codeVal').textContent);this.textContent='Copied! Return to Insiderview';">Copy Authorization Code</button>
+             <button id="copyBtn" onclick="navigator.clipboard.writeText(document.getElementById('codeVal').textContent);this.textContent='Copied! Return to TradingIceberg';">Copy Authorization Code</button>
              <script>
                try {
                  if (window.opener && !window.opener.closed) {
@@ -944,7 +951,7 @@ export function renderCTraderOAuthCallbackHtml(
                  }
                } catch (e) {}
              </script>`
-          : `<p style="font-size:13px;color:#94A3B8;margin:0;">Authorization complete. Return to Insiderview to finish connecting.</p>`
+          : `<p style="font-size:13px;color:#94A3B8;margin:0;">Authorization complete. Return to TradingIceberg to finish connecting.</p>`
     }
   </div>
 </body>
@@ -974,7 +981,7 @@ export async function exchangeCTraderOAuthCode(
   try {
     const resp = await fetchFn(tokenUrl.toString(), {
       method: 'GET',
-      headers: { Accept: 'application/json', 'User-Agent': 'Insiderview/1.0' },
+      headers: { Accept: 'application/json', 'User-Agent': 'TradingIceberg/1.0' },
       signal,
     });
     const json = (await resp.json().catch(() => ({}))) as {
@@ -1031,7 +1038,7 @@ export async function refreshCTraderOAuthToken(
   try {
     const resp = await fetchFn(tokenUrl.toString(), {
       method: 'GET',
-      headers: { Accept: 'application/json', 'User-Agent': 'Insiderview/1.0' },
+      headers: { Accept: 'application/json', 'User-Agent': 'TradingIceberg/1.0' },
       signal,
     });
     const json = (await resp.json().catch(() => ({}))) as {
@@ -2612,8 +2619,8 @@ export async function placeCTraderOrder(
         orderType: input.orderType,
         tradeSide: input.side === 'SELL' ? 'SELL' : 'BUY',
         volume: vol.volumeCents,
-        label: String(input.label || 'Insiderview').slice(0, 64),
-        comment: String(input.comment || 'Placed via Insiderview').slice(0, 100),
+        label: String(input.label || 'TradingIceberg').slice(0, 64),
+        comment: String(input.comment || 'Placed via TradingIceberg').slice(0, 100),
       };
       if (input.orderType === 'LIMIT' && Number(input.limitPrice) > 0) {
         orderPayload.limitPrice = Number(input.limitPrice);

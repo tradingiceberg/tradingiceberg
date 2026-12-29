@@ -28,7 +28,7 @@ const mobileChartFallback = (
       fontWeight: 600,
     }}
   >
-    Loading Insiderview Mobile...
+    Loading TradingIceberg Mobile...
   </div>
 );
 

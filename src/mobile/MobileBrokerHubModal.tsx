@@ -531,7 +531,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
       }
       const { baseUrl, token } = await resolveFreshWorkerContext();
       if (!token) {
-        setDeltaFeedback({ ok: false, text: 'Sign in to Insiderview Cloud Sync first to store Delta API keys.' });
+        setDeltaFeedback({ ok: false, text: 'Sign in to TradingIceberg Cloud Sync first to store Delta API keys.' });
         return;
       }
       const levNum = Math.min(100, Math.max(1, Math.round(Number(deltaLeverage) || 5)));
@@ -1841,7 +1841,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
             >
               {binanceStatus?.connected && !binanceStatus.verified ? (
                 <>
-                  <strong>Saved (Unverified — Geo-Restricted Edge):</strong> Key encrypted in Cloud Vault; Cloudflare edge region was geo-restricted by Binance. Insiderview Desktop streams directly from your PC IP.
+                  <strong>Saved (Unverified — Geo-Restricted Edge):</strong> Key encrypted in Cloud Vault; Cloudflare edge region was geo-restricted by Binance. TradingIceberg Desktop streams directly from your PC IP.
                 </>
               ) : (
                 <>
@@ -2423,9 +2423,9 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                   </div>
                   <div style={{ fontSize: 11.5, color: P.muted }}>
                     {(previewBroker.id === 'coindcx' || previewBroker.id === 'delta') && !allowCoinDcxRealTrading
-                      ? 'Real-money crypto execution is disabled on Google Play builds. Practice risk-free in Paper Trading or use Insiderview Desktop / Direct APK.'
+                      ? 'Real-money crypto execution is disabled on Google Play builds. Practice risk-free in Paper Trading or use TradingIceberg Desktop / Direct APK.'
                       : previewBroker.id === 'mt5'
-                        ? 'MetaTrader 5 (Exness Bridge) live trading is currently live on Insiderview Desktop. Mobile bridge support is on the roadmap.'
+                        ? 'MetaTrader 5 (Exness Bridge) live trading is currently live on TradingIceberg Desktop. Mobile bridge support is on the roadmap.'
                         : previewBroker.permissionNote}
                   </div>
                 </div>

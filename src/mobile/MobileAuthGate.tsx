@@ -103,15 +103,15 @@ const MOBILE_AUTH_STYLES = `
 const MOBILE_TERMS_SECTIONS: ReadonlyArray<{ title: string; body: string }> = [
   {
     title: '1. Commercial Analytical Software & Refund Policy',
-    body: `Insiderview Web & Mobile (v${APP_VERSION}) provides independent technical charting, orderflow analysis, and workflow tools. Optional commercial upgrades via Razorpay (INR) or Stripe (USD) are protected by our 7-day refund policy and concurrent device seat terms.`,
+    body: `TradingIceberg Web & Mobile (v${APP_VERSION}) provides independent technical charting, orderflow analysis, and workflow tools. Optional commercial upgrades via Razorpay (INR) or Stripe (USD) are protected by our 7-day refund policy and concurrent device seat terms.`,
   },
   {
     title: '2. Strict BYO Market Data & No SEBI Investment Advice',
-    body: 'Insiderview is NOT a SEBI-registered investment advisor or broker. Live data streams strictly from personal BYO broker accounts you authorize (Indian brokers, MT5 EA, cTrader Open API, CoinDCX, Delta Exchange, or Binance Read-Only API Key). Without a broker, Simulation Mode uses 100% synthetic local data.',
+    body: 'TradingIceberg is NOT a SEBI-registered investment advisor or broker. Live data streams strictly from personal BYO broker accounts you authorize (Indian brokers, MT5 EA, cTrader Open API, CoinDCX, Delta Exchange, or Binance Read-Only API Key). Without a broker, Simulation Mode uses 100% synthetic local data.',
   },
   {
     title: '3. Account Security & Cloud Synchronization',
-    body: 'Your drawings, indicators, alerts, and watchlists synchronize securely across Insiderview Desktop, Web, and Mobile through Cloudflare Edge + D1 using HTTPS transport and PBKDF2 / JWT authentication. Keep your password and OTP codes confidential.',
+    body: 'Your drawings, indicators, alerts, and watchlists synchronize securely across TradingIceberg Desktop, Web, and Mobile through Cloudflare Edge + D1 using HTTPS transport and PBKDF2 / JWT authentication. Keep your password and OTP codes confidential.',
   },
   {
     title: '4. Data Privacy & Encrypted BYO Broker Vault',
@@ -493,14 +493,21 @@ export const MobileAuthGate: React.FC<MobileAuthGateProps> = ({ onAuthenticated 
               strokeLinejoin="round"
               pathLength={100}
             />
+            <defs>
+              <clipPath id="ivMobEmblemClip">
+                <rect x="12" y="12" width="96" height="96" rx="24" />
+              </clipPath>
+            </defs>
             <g className="iv-mob-solid-emblem">
-              <rect x="12" y="12" width="96" height="96" rx="24" fill="#FFFFFF" />
-              <path
-                d="M24 63h15l10-28 17 48 11-30 8 10h12"
-                stroke="#05060A"
-                strokeWidth="8.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
+              <rect x="12" y="12" width="96" height="96" rx="24" fill="#010717" />
+              <image
+                href="./brand-emblem.png"
+                x="12"
+                y="12"
+                width="96"
+                height="96"
+                preserveAspectRatio="xMidYMid slice"
+                clipPath="url(#ivMobEmblemClip)"
               />
             </g>
           </svg>
@@ -510,12 +517,12 @@ export const MobileAuthGate: React.FC<MobileAuthGateProps> = ({ onAuthenticated 
           <span
             style={{
               fontSize: 18,
-              fontWeight: 700,
+              fontWeight: 800,
               color: '#FFFFFF',
               letterSpacing: '-0.03em',
             }}
           >
-            Insiderview
+            Trading<span style={{ color: '#38BDF8' }}>Iceberg</span>
           </span>
           <span
             style={{
@@ -548,7 +555,7 @@ export const MobileAuthGate: React.FC<MobileAuthGateProps> = ({ onAuthenticated 
           <div style={{ fontSize: 12.5, color: '#8A909F', marginTop: 4 }}>
             {tab === 'login'
               ? 'Continue with Google or use your email address'
-              : 'Set up your encrypted Insiderview workspace'}
+              : 'Set up your encrypted TradingIceberg workspace'}
           </div>
         </div>
       </div>

@@ -969,7 +969,7 @@ describe('Deep Audit Regression Lockdowns', () => {
         changePercent: -0.04,
         precision: 2,
       }),
-    ).toBe('BTCUSD 49,753.63 ▼ -0.04% · Insiderview');
+    ).toBe('BTCUSD 49,753.63 ▼ -0.04% · TradingIceberg');
     expect(
       formatBrowserTabTitle({
         activeWorkspace: 'chart',
@@ -978,12 +978,12 @@ describe('Deep Audit Regression Lockdowns', () => {
         changePercent: 0.12,
         precision: 5,
       }),
-    ).toBe('EURUSD 1.08425 ▲ +0.12% · Insiderview');
+    ).toBe('EURUSD 1.08425 ▲ +0.12% · TradingIceberg');
     expect(formatBrowserTabTitle({ activeWorkspace: 'options', symbol: 'BTCUSD', price: 49753 })).toBe(
-      'Option Chain · Insiderview',
+      'Option Chain · TradingIceberg',
     );
     expect(formatBrowserTabTitle({ activeWorkspace: 'scanner', symbol: 'BTCUSD', price: 49753 })).toBe(
-      'Market Scanner · Insiderview',
+      'Market Scanner · TradingIceberg',
     );
   });
 

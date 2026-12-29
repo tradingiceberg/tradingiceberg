@@ -1024,7 +1024,7 @@ export async function handleFyersCentralOAuthCallback(
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>${safeTitle} — Insiderview</title>
+<title>${safeTitle} — TradingIceberg</title>
 <style>
   body { margin:0; min-height:100vh; display:grid; place-items:center; background:#0B101B; color:#E5E7EB; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
   .card { max-width:420px; width:calc(100% - 32px); background:#111827; border:1px solid #1F2937; border-radius:16px; padding:26px; text-align:center; box-shadow:0 20px 50px rgba(0,0,0,0.5); }
@@ -1060,10 +1060,10 @@ export async function handleFyersCentralOAuthCallback(
   const state = url.searchParams.get('state') || '';
   const authCode = url.searchParams.get('auth_code') || '';
   if (!(await verifyAndConsumeOAuthState(state, env))) {
-    return renderHtml(false, 'FYERS Session Expired', 'OAuth state expired or invalid. Please click Authorize FYERS again from Insiderview.');
+    return renderHtml(false, 'FYERS Session Expired', 'OAuth state expired or invalid. Please click Authorize FYERS again from TradingIceberg.');
   }
   if (!authCode) {
-    return renderHtml(false, 'FYERS Authorization Cancelled', 'No auth_code returned by FYERS. Please retry from Insiderview.');
+    return renderHtml(false, 'FYERS Authorization Cancelled', 'No auth_code returned by FYERS. Please retry from TradingIceberg.');
   }
 
   const exchanged = await exchangeFyersAuthCodeForCentralHub(env, authCode, fetchFn);

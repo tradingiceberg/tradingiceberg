@@ -277,7 +277,7 @@ export const MobileLicenseModal: React.FC<MobileLicenseModalProps> = ({
     e.preventDefault();
     const cleaned = keyInput.trim().toUpperCase();
     if (!isValidLicenseKeyClientFormat(cleaned)) {
-      setFeedback({ ok: false, kind: 'error', text: 'Enter valid key format: INSV-LITE-XXXX-XXXX-XXXX or INSV-PRO-XXXX-XXXX-XXXX' });
+      setFeedback({ ok: false, kind: 'error', text: 'Enter valid key format: TIBG-LITE-XXXX-XXXX-XXXX or TIBG-PRO-XXXX-XXXX-XXXX' });
       return;
     }
     setBusyAction('redeem');
@@ -404,7 +404,7 @@ export const MobileLicenseModal: React.FC<MobileLicenseModalProps> = ({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Insiderview License & Plan"
+        aria-label="TradingIceberg License & Plan"
         style={{
           background: bg,
           color: text,
@@ -747,7 +747,7 @@ export const MobileLicenseModal: React.FC<MobileLicenseModalProps> = ({
               data-testid="mobile-license-key-input"
               value={keyInput}
               onChange={(e) => setKeyInput(formatLicenseKeyDraft(e.target.value))}
-              placeholder="INSV-LITE / INSV-PRO-XXXX-XXXX-XXXX"
+              placeholder="TIBG-LITE / TIBG-PRO-XXXX-XXXX-XXXX"
               spellCheck={false}
               autoComplete="off"
               autoCapitalize="characters"

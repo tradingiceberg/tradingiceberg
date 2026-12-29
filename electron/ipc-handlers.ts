@@ -142,6 +142,13 @@ function sanitizeTimeframeParam(raw: unknown, fallback = '1h'): string {
 }
 
 const TRUSTED_CLOUD_HOSTS = new Set<string>([
+  'tradingiceberg.com',
+  'www.tradingiceberg.com',
+  'app.tradingiceberg.com',
+  'tradingiceberg.in',
+  'app.tradingiceberg.in',
+  'tradingiceberg-web.pages.dev',
+  'tradingiceberg.pages.dev',
   'app.insiderview.in',
   'insiderview.in',
   'insiderview-web.pages.dev',
@@ -165,6 +172,10 @@ function isTrustedCloudHostname(hostname: string, parsedOrigin: string): boolean
     return true;
   }
   return (
+    lower.endsWith('.tradingiceberg.com') ||
+    lower.endsWith('.tradingiceberg.in') ||
+    lower.endsWith('.tradingiceberg-web.pages.dev') ||
+    lower.endsWith('.tradingiceberg.pages.dev') ||
     lower.endsWith('.insiderview.in') ||
     lower.endsWith('.insiderview-web.pages.dev') ||
     lower.endsWith('.insiderview.pages.dev')
@@ -217,7 +228,7 @@ function validateTrustedCloudUrl(
 
   if (!isTrustedHttps && !isDevLoopback) {
     throw new IpcSecurityError(
-      `Blocked untrusted ${options.label} '${parsed.origin}': only pinned HTTPS InsiderView/Worker origins are allowed.`,
+      `Blocked untrusted ${options.label} '${parsed.origin}': only pinned HTTPS TradingIceberg/Worker origins are allowed.`,
     );
   }
   return parsed.origin;
@@ -403,7 +414,7 @@ export function registerIpcHandlers(
 
     const versions = process.versions as Record<string, string | undefined>;
     return {
-      appName: 'Insiderview Desktop',
+      appName: 'TradingIceberg Desktop',
       version: pkgVersion,
       setupType: app.isPackaged ? 'user setup' : 'dev setup',
       commit: commit || 'release-build',
@@ -2052,10 +2063,10 @@ export function registerIpcHandlers(
         ? Math.max(minH, Math.min(2160, Math.round(params.height)))
         : defaultH;
     const titlePrefix =
-      panelMode === 'dom' ? 'Smart DOM' : panelMode === 'tape' ? 'Smart Tape' : 'Insiderview';
+      panelMode === 'dom' ? 'Smart DOM' : panelMode === 'tape' ? 'Smart Tape' : 'TradingIceberg';
 
     const popoutIconPath = [
-      process.resourcesPath ? path.join(process.resourcesPath, 'insiderview-icon.ico') : '',
+      process.resourcesPath ? path.join(process.resourcesPath, 'tradingiceberg-icon.ico') : '',
       process.resourcesPath ? path.join(process.resourcesPath, 'icon.ico') : '',
       path.resolve(__dirname, '..', 'build', 'icon.ico'),
       path.resolve(process.cwd(), 'build', 'icon.ico'),
@@ -2181,7 +2192,7 @@ export function registerIpcHandlers(
   const updater = new OfflineUpdaterService({
     userDataPath: typeof app.getPath === 'function' ? app.getPath('userData') : process.cwd(),
     currentVersion: typeof app.getVersion === 'function' ? app.getVersion() : '0.1.0',
-    appName: typeof app.getName === 'function' ? app.getName() : 'Insiderview Desktop',
+    appName: typeof app.getName === 'function' ? app.getName() : 'TradingIceberg Desktop',
     isPackaged: Boolean((app as { isPackaged?: boolean }).isPackaged),
     enforceOfficialRepo: Boolean((app as { isPackaged?: boolean }).isPackaged),
   });
@@ -2294,7 +2305,7 @@ export function registerIpcHandlers(
       return updater.getState();
     }
     const result = await dialog.showOpenDialog(win, {
-      title: 'Select Insiderview Desktop Setup (.exe)',
+      title: 'Select TradingIceberg Desktop Setup (.exe)',
       buttonLabel: 'Verify Installer',
       properties: ['openFile'],
       filters: [{ name: 'Windows Installer (.exe)', extensions: ['exe'] }],
@@ -3057,14 +3068,14 @@ export function registerIpcHandlers(
     'mt5-bridge:install-ea',
     async (_event, params: { eaSource: string; terminalHash?: string; saveDialog?: boolean }) => {
       const eaSource = typeof params?.eaSource === 'string' ? params.eaSource : '';
-      if (!eaSource || eaSource.length > 250_000 || !eaSource.includes('Insiderview_MT5_Bridge.mq5')) {
-        return { ok: false, error: 'Invalid Insiderview MT5 EA source content.' };
+      if (!eaSource || eaSource.length > 250_000 || (!eaSource.includes('TradingIceberg_MT5_Bridge.mq5') && !eaSource.includes('Insiderview_MT5_Bridge.mq5'))) {
+        return { ok: false, error: 'Invalid TradingIceberg MT5 EA source content.' };
       }
 
       if (params?.saveDialog) {
         const res = await dialog.showSaveDialog(mainWindow, {
-          title: 'Save Insiderview MT5 Bridge Expert Advisor',
-          defaultPath: path.join(os.homedir(), 'Downloads', 'Insiderview_MT5_Bridge.mq5'),
+          title: 'Save TradingIceberg MT5 Bridge Expert Advisor',
+          defaultPath: path.join(os.homedir(), 'Downloads', 'TradingIceberg_MT5_Bridge.mq5'),
           filters: [{ name: 'MQL5 Expert Advisor', extensions: ['mq5'] }],
         });
         if (res.canceled || !res.filePath) {

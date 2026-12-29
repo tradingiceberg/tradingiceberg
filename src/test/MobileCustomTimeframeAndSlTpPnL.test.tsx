@@ -972,7 +972,7 @@ describe('Mobile Custom Timeframes & Running Trade SL/TP Projected P&L', () => {
       });
 
       expect(snap.dataUrl.startsWith('data:image/png;base64,')).toBe(true);
-      expect(snap.fileName).toContain('Insiderview_BTCUSDT_15m_');
+      expect(snap.fileName).toContain('TradingIceberg_BTCUSDT_15m_');
       expect(snap.drawingsRenderedCount).toBe(2);
       // 2 drawings + 3 position lines (entry, SL, TP) + 1 pending order + 1 active alert = 7 levels
       expect(snap.levelsRenderedCount).toBe(7);

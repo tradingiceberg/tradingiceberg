@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Activity,
   Bell,
   Check,
   ChevronLeft,
@@ -848,8 +847,14 @@ export const MobileChartTopAndDrawingHud: React.FC<{
                 color: P.muted,
               }}
             >
-              <Activity size={13} color={P.accent} />
-              <span>Insiderview</span>
+              <img
+                src="./brand-emblem.png"
+                alt=""
+                width={15}
+                height={15}
+                style={{ width: 15, height: 15, borderRadius: 4, objectFit: 'cover' }}
+              />
+              <span>TradingIceberg</span>
             </div>
 
             {simActive && !hideTopBanner && (
@@ -998,7 +1003,7 @@ export const MobileChartTopAndDrawingHud: React.FC<{
                         color: P.muted,
                       }}
                     >
-                      Insiderview streams live prices strictly from your own connected broker (MT5 EA, cTrader Open API, Indian Brokers, or Crypto API Keys).
+                      TradingIceberg streams live prices strictly from your own connected broker (MT5 EA, cTrader Open API, Indian Brokers, or Crypto API Keys).
                     </div>
                     <div style={{ display: 'flex', gap: 8, marginTop: 2 }}>
                       <button

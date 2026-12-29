@@ -1067,7 +1067,7 @@ export class CommercialLicenseManager {
         opts,
       );
       if (!result) {
-        return { ok: false, message: 'Sign in to your Insiderview Cloud account before redeeming a license key.' };
+        return { ok: false, message: 'Sign in to your TradingIceberg Cloud account before redeeming a license key.' };
       }
       const { res, userId } = result;
       const json = (await res.json().catch(() => null)) as Record<string, unknown> | null;

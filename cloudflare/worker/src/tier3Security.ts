@@ -1092,11 +1092,11 @@ export const evaluatePreTradeRiskCaps = reservePreTradeRiskQuota;
 function deriveReadableDeviceLabel(request: Request, deviceId?: string | null): string {
   const plat = stripControlChars(request.headers.get('X-Client-Platform') || '', 40).toLowerCase();
   const ua = stripControlChars(request.headers.get('User-Agent') || '', 160);
-  if (plat === 'android-play') return 'Insiderview Android (Play)';
-  if (plat === 'android-direct') return 'Insiderview Android App';
+  if (plat === 'android-play') return 'TradingIceberg Android (Play)';
+  if (plat === 'android-direct') return 'TradingIceberg Android App';
   if (/android/i.test(ua)) return 'Android Device';
   if (/iphone|ipad|ios/i.test(ua)) return 'iOS Device';
-  if (/electron/i.test(ua)) return 'Insiderview Desktop';
+  if (/electron/i.test(ua)) return 'TradingIceberg Desktop';
   if (/windows/i.test(ua)) return 'Windows Browser';
   if (/macintosh|mac os/i.test(ua)) return 'macOS Browser';
   if (/linux/i.test(ua)) return 'Linux Browser';
@@ -1119,37 +1119,37 @@ async function sendNewDeviceLoginAlertEmail(
   if (!apiKey || !params.toEmail) return false;
   const fromEmail =
     String(env.SECURITY_ALERT_FROM_EMAIL || env.OTP_FROM_EMAIL || '').trim() ||
-    'Insiderview Security <onboarding@resend.dev>';
+    'TradingIceberg Security <onboarding@resend.dev>';
 
   const safeDisplayName = stripControlChars(params.displayName || 'Trader', 80) || 'Trader';
   const safeDeviceLabel = stripControlChars(params.deviceLabel || 'Unknown Device', 80) || 'Unknown Device';
   const safeLoginMethod = stripControlChars(params.loginMethod, 32);
 
-  const subject = 'Insiderview Security Alert — New Device Sign-In Detected';
+  const subject = 'TradingIceberg Security Alert — New Device Sign-In Detected';
   const text = [
     `Hi ${safeDisplayName},`,
     '',
-    'A new sign-in to your Insiderview account was detected:',
+    'A new sign-in to your TradingIceberg account was detected:',
     `  Device: ${safeDeviceLabel}`,
     `  Method: ${safeLoginMethod}`,
     `  Time (UTC): ${params.timestampIso}`,
     '',
     'If this was you, no action is needed.',
-    'If you do NOT recognize this sign-in, open Insiderview -> Menu -> Sign Out All Devices immediately and reset your password.',
+    'If you do NOT recognize this sign-in, open TradingIceberg -> Menu -> Sign Out All Devices immediately and reset your password.',
   ].join('\n');
 
   const html = `
     <div style="font-family:Inter,Segoe UI,Arial,sans-serif;max-width:500px;margin:0 auto;padding:24px;background:#0B0F19;color:#E2E8F0;border-radius:14px;border:1px solid #334155;">
-      <div style="font-size:12px;font-weight:800;letter-spacing:0.08em;color:#F59E0B;text-transform:uppercase;margin-bottom:8px;">INSIDERVIEW SECURITY ALERT</div>
+      <div style="font-size:12px;font-weight:800;letter-spacing:0.08em;color:#F59E0B;text-transform:uppercase;margin-bottom:8px;">TRADINGICEBERG SECURITY ALERT</div>
       <div style="font-size:18px;font-weight:800;color:#FFFFFF;margin-bottom:8px;">New Device Sign-In Detected</div>
-      <div style="font-size:13px;color:#94A3B8;margin-bottom:16px;">Hi ${escapeHtml(safeDisplayName)}, your Insiderview account was just accessed from an unrecognized device:</div>
+      <div style="font-size:13px;color:#94A3B8;margin-bottom:16px;">Hi ${escapeHtml(safeDisplayName)}, your TradingIceberg account was just accessed from an unrecognized device:</div>
       <div style="background:#111827;border:1px solid #334155;border-radius:10px;padding:14px;font-size:13px;line-height:1.65;">
         <div><strong style="color:#94A3B8;">Device:</strong> <span style="color:#F8FAFC;">${escapeHtml(safeDeviceLabel)}</span></div>
         <div><strong style="color:#94A3B8;">Method:</strong> <span style="color:#F8FAFC;">${escapeHtml(safeLoginMethod)}</span></div>
         <div><strong style="color:#94A3B8;">Time (UTC):</strong> <span style="color:#F8FAFC;">${escapeHtml(params.timestampIso)}</span></div>
       </div>
       <div style="font-size:12px;color:#FCA5A5;margin-top:16px;line-height:1.5;">
-        Not you? Open Insiderview &rarr; <strong>Menu &rarr; Sign Out All Devices</strong> immediately, reset your password, and rotate any connected exchange API keys.
+        Not you? Open TradingIceberg &rarr; <strong>Menu &rarr; Sign Out All Devices</strong> immediately, reset your password, and rotate any connected exchange API keys.
       </div>
     </div>
   `.trim();

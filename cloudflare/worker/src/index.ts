@@ -5466,7 +5466,7 @@ export async function handleWorkerRequest(
       return jsonResponse(
         {
           ok: false,
-          error: coderRes.error || 'Could not synthesize valid Insiderview Python-DSL strategy code.',
+          error: coderRes.error || 'Could not synthesize valid TradingIceberg Python-DSL strategy code.',
           quota: budget.quota,
         },
         422,
@@ -6136,7 +6136,7 @@ export async function handleWorkerRequest(
         {
           userId: claims.sub,
           email: claims.email,
-          displayName: claims.email.split('@')[0] || 'Insiderview Trader',
+          displayName: claims.email.split('@')[0] || 'TradingIceberg Trader',
           isAdmin: isCentralHubAdmin(env, claims),
           provider: body?.provider,
           planCode: body?.planCode,

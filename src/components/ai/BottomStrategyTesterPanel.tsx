@@ -142,7 +142,7 @@ export const BottomStrategyTesterPanel: React.FC = () => {
         }}
       >
         <span>
-          No strategy backtest active. Ask Insiderview AI to build a strategy (e.g. &ldquo;create volume profile strategy&rdquo;).
+          No strategy backtest active. Ask TradingIceberg AI to build a strategy (e.g. &ldquo;create volume profile strategy&rdquo;).
         </span>
         <button
           type="button"

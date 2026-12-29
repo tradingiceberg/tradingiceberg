@@ -23,6 +23,13 @@ export const DEFAULT_CLOUD_WORKER_ORIGIN =
   'https://insiderview-cloud-sync.insiderview-app.workers.dev';
 
 const ALLOWED_APP_WEB_ORIGINS = new Set<string>([
+  'https://tradingiceberg.com',
+  'https://www.tradingiceberg.com',
+  'https://app.tradingiceberg.com',
+  'https://tradingiceberg.in',
+  'https://app.tradingiceberg.in',
+  'https://tradingiceberg-web.pages.dev',
+  'https://tradingiceberg.pages.dev',
   'https://app.insiderview.in',
   'https://insiderview.in',
   'https://insiderview-web.pages.dev',
@@ -61,6 +68,13 @@ function isPinnedWorkerUrl(rawUrl: string, pinnedOrigins: ReadonlySet<string>): 
 
 const ALLOWED_EXTERNAL_POPUP_HOSTS = new Set<string>([
   'gemini.google.com',
+  'tradingiceberg.com',
+  'www.tradingiceberg.com',
+  'app.tradingiceberg.com',
+  'tradingiceberg.in',
+  'app.tradingiceberg.in',
+  'tradingiceberg-web.pages.dev',
+  'tradingiceberg.pages.dev',
   'insiderview-web.pages.dev',
   'insiderview.pages.dev',
   'app.insiderview.in',

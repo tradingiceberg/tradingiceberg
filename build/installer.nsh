@@ -1,17 +1,17 @@
-; Insiderview Desktop NSIS Custom Install Hooks
+; TradingIceberg Desktop NSIS Custom Install Hooks
 ; 1. Pre-install upgrade guard: removes legacy @capacitor Android build artifacts
 ;    from older installations (<= 0.2.0-beta.16) BEFORE electron-builder's
 ;    uninstallOldVersion invokes the old uninstaller. Without this cleanup,
 ;    older uninstallers fail inside un.atomicRMDir due to Windows MAX_PATH
 ;    (260 char) overflow when moving deep @capacitor paths into
 ;    $PLUGINSDIR\old-install, causing NSIS to show the misleading
-;    "Insiderview Desktop cannot be closed" retry dialog.
-;    Also ensures any lingering Insiderview Desktop.exe process exits cleanly
+;    "TradingIceberg Desktop cannot be closed" retry dialog.
+;    Also ensures any lingering TradingIceberg Desktop.exe process exits cleanly
 ;    in assisted per-machine upgrades (where UAC inner instances skip CHECK_APP_RUNNING).
 ; 2. Post-install shortcut & icon cache refresh: ensures Desktop & Start Menu
-;    shortcuts immediately display the updated Insiderview icon even when
+;    shortcuts immediately display the updated TradingIceberg icon even when
 ;    upgrading in-place over an older installation where Windows IconCache
-;    had cached an older icon under "Insiderview Desktop.exe,0".
+;    had cached an older icon under "TradingIceberg Desktop.exe,0".
 
 !ifndef BUILD_UNINSTALLER
   !macro removeLegacyCapacitorDir TARGET_DIR
@@ -40,7 +40,7 @@
         !endif
       !endif
 
-      ; Ensure any lingering Insiderview Desktop.exe instance closes cleanly
+      ; Ensure any lingering TradingIceberg Desktop.exe instance closes cleanly
       ; before old-uninstaller.exe attempts atomic directory replacement.
       ; Never use /T with taskkill so detached installer instances stay intact.
       nsExec::Exec '"$SYSDIR\cmd.exe" /C tasklist /FI "IMAGENAME eq ${APP_EXECUTABLE_FILENAME}" /FO CSV /NH | "$SYSDIR\findstr.exe" /B /I /C:"\"${APP_EXECUTABLE_FILENAME}\""'
@@ -87,20 +87,20 @@
 
 !macro customInstall
   SetOutPath "$INSTDIR"
-  ${if} ${FileExists} "$INSTDIR\resources\insiderview-icon.ico"
+  ${if} ${FileExists} "$INSTDIR\resources\tradingiceberg-icon.ico"
     ${if} ${FileExists} "$newDesktopLink"
       Delete "$newDesktopLink"
-      CreateShortCut "$newDesktopLink" "$appExe" "" "$INSTDIR\resources\insiderview-icon.ico" 0 "" "" "${APP_DESCRIPTION}"
+      CreateShortCut "$newDesktopLink" "$appExe" "" "$INSTDIR\resources\tradingiceberg-icon.ico" 0 "" "" "${APP_DESCRIPTION}"
       ClearErrors
       WinShell::SetLnkAUMI "$newDesktopLink" "${APP_ID}"
     ${endIf}
     ${if} ${FileExists} "$newStartMenuLink"
       Delete "$newStartMenuLink"
-      CreateShortCut "$newStartMenuLink" "$appExe" "" "$INSTDIR\resources\insiderview-icon.ico" 0 "" "" "${APP_DESCRIPTION}"
+      CreateShortCut "$newStartMenuLink" "$appExe" "" "$INSTDIR\resources\tradingiceberg-icon.ico" 0 "" "" "${APP_DESCRIPTION}"
       ClearErrors
       WinShell::SetLnkAUMI "$newStartMenuLink" "${APP_ID}"
     ${endIf}
-    WriteRegStr SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" "DisplayIcon" "$INSTDIR\resources\insiderview-icon.ico"
+    WriteRegStr SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" "DisplayIcon" "$INSTDIR\resources\tradingiceberg-icon.ico"
   ${endIf}
 
   ; Flush Windows Shell Icon Cache immediately so Desktop, Start Menu & Taskbar update without reboot

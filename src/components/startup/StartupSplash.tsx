@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Activity, AlertTriangle, Minus, RefreshCw, Square, X } from 'lucide-react';
+import { AlertTriangle, Minus, RefreshCw, Square, X } from 'lucide-react';
 import { backendClient } from '../../services/backend-client';
 import { useAppStore } from '../../store/useAppStore';
 import type { AuthSessionResponse } from '../../types/market';
@@ -24,7 +24,7 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({
   autoAdvance = true,
 }) => {
   const [progress, setProgress] = useState(0);
-  const [statusMessage, setStatusMessage] = useState('Initializing Insiderview...');
+  const [statusMessage, setStatusMessage] = useState('Initializing TradingIceberg...');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isFadingOut, setIsFadingOut] = useState(false);
 
@@ -63,7 +63,7 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({
       // -------------------------------------------------------------
       // Stage 1: Electron & Preload Bridge Verification (0–15%)
       // -------------------------------------------------------------
-      safeUpdate(5, 'Initializing Insiderview...');
+      safeUpdate(5, 'Initializing TradingIceberg...');
       const bridge = window.insiderview;
 
       if (!bridge) {
@@ -304,16 +304,22 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({
       className={`startup-splash-shell ${isFadingOut ? 'splash-fade-out' : ''}`}
       data-testid="startup-splash-screen"
       role="region"
-      aria-label="Insiderview Startup Terminal"
+      aria-label="TradingIceberg Startup Terminal"
     >
       {/* Top Header with App Drag Region and Window Controls (Minimize, Fullscreen, Close) */}
       <header className="splash-topbar" data-testid="splash-topbar">
         <div className="splash-topbar-brand">
-          <Activity size={14} color="#38bdf8" />
+          <img
+            src="./brand-emblem.png"
+            alt=""
+            width={16}
+            height={16}
+            style={{ width: 16, height: 16, borderRadius: 4, objectFit: 'cover' }}
+          />
           <span className="splash-topbar-title">
             {typeof window !== 'undefined' && window.insiderview?.__isWebRuntime
-              ? 'INSIDERVIEW WEB'
-              : 'INSIDERVIEW DESKTOP'}
+              ? 'TRADINGICEBERG WEB'
+              : 'TRADINGICEBERG DESKTOP'}
           </span>
         </div>
         <div className="splash-topbar-drag-spacer" />
@@ -355,15 +361,21 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({
 
       <div className="splash-stage">
         <div className="splash-brand-container">
-          <div className="splash-logo-mark" data-testid="splash-logo-mark">
-            <Activity size={34} color="#5B9CF6" strokeWidth={2.2} />
+          <div className="splash-logo-mark" data-testid="splash-logo-mark" style={{ padding: 0, overflow: 'hidden', background: '#010717' }}>
+            <img
+              src="./brand-emblem.png"
+              alt="TradingIceberg"
+              width={56}
+              height={56}
+              style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+            />
           </div>
           <div>
             <h1 className="splash-title" data-testid="splash-title">
-              INSIDERVIEW
+              TRADING<span style={{ color: '#38BDF8' }}>ICEBERG</span>
             </h1>
             <p className="splash-tagline" data-testid="splash-tagline">
-              See the Flow. Understand the Market.
+              SEE BEYOND PRICE
             </p>
           </div>
         </div>

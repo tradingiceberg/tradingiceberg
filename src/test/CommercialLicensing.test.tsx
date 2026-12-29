@@ -525,7 +525,7 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
     expect(genLite.status).toBe(201);
     const liteKeys = genLite.json.keys as Array<{ id: string; key: string; keyPrefix: string }>;
     expect(liteKeys).toHaveLength(2);
-    expect(liteKeys[0].key).toMatch(/^INSV-LITE-/);
+    expect(liteKeys[0].key).toMatch(/^TIBG-LITE-/);
     expect(isValidLicenseKeyFormat(liteKeys[0].key)).toBe(true);
 
     // Trader redeems LITE key -> 2 devices, Indian Footprint + Volume/Market Profile + HVN Zones ON, Pro tools OFF
@@ -573,7 +573,7 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
     });
     expect(genLife.status).toBe(201);
     const lifeKey = (genLife.json.keys as Array<{ id: string; key: string }>)[0];
-    expect(lifeKey.key).toMatch(/^INSV-LIFE-/);
+    expect(lifeKey.key).toMatch(/^TIBG-LIFE-/);
 
     // 4. Trader upgrades LITE -> PRO Key #1 -> immediately active PRO (3 devices, 6 charts, 10 ind, All-Market Footprint, Liquidity Radar, Renko, ATR ON)
     const redeem1 = await callApi('/api/license/redeem', 'POST', traderToken, { key: proKeys[0].key }, 'dev-desk-1');
@@ -857,13 +857,15 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
     const mgr = new CommercialLicenseManager();
     mgr.setEnforcementModeForTests('enforced');
 
-    // 1. Key formatting helper auto-hyphenates contiguous pastes & normalizes underscores (LITE & PRO)
+    // 1. Key formatting helper auto-hyphenates contiguous pastes & normalizes underscores (TIBG & legacy INSV)
+    expect(formatLicenseKeyDraft('tibglite7k9m2xpq8n4v')).toBe('TIBG-LITE-7K9M-2XPQ-8N4V');
+    expect(formatLicenseKeyDraft('tibgpro7k9m2xpq8n4v')).toBe('TIBG-PRO-7K9M-2XPQ-8N4V');
+    expect(formatLicenseKeyDraft('  tibg_pro_7k9m_2xpq_8n4v  ')).toBe('TIBG-PRO-7K9M-2XPQ-8N4V');
     expect(formatLicenseKeyDraft('insvlite7k9m2xpq8n4v')).toBe('INSV-LITE-7K9M-2XPQ-8N4V');
-    expect(formatLicenseKeyDraft('insvpro7k9m2xpq8n4v')).toBe('INSV-PRO-7K9M-2XPQ-8N4V');
-    expect(formatLicenseKeyDraft('  insv_pro_7k9m_2xpq_8n4v  ')).toBe('INSV-PRO-7K9M-2XPQ-8N4V');
+    expect(isValidLicenseKeyClientFormat('TIBG-LITE-7K9M-2XPQ-8N4V')).toBe(true);
+    expect(isValidLicenseKeyClientFormat('TIBG-PRO-7K9M-2XPQ-8N4V')).toBe(true);
     expect(isValidLicenseKeyClientFormat('INSV-LITE-7K9M-2XPQ-8N4V')).toBe(true);
-    expect(isValidLicenseKeyClientFormat('INSV-PRO-7K9M-2XPQ-8N4V')).toBe(true);
-    expect(isValidLicenseKeyClientFormat('INSV-PRO-0000-1111-OOOO')).toBe(false);
+    expect(isValidLicenseKeyClientFormat('TIBG-PRO-0000-1111-OOOO')).toBe(false);
 
     // 2. FREE tier blocks Lite/Pro tools & caps indicators at 2, alerts at 3, watchlist at 10, bars at 3k
     expect(mgr.checkFeatureAccess('footprint').allowed).toBe(false);

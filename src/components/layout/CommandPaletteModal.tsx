@@ -237,7 +237,7 @@ export const CommandPaletteModal: React.FC = () => {
       {
         id: 'about-insiderview',
         group: 'Command',
-        label: 'About Insiderview',
+        label: 'About TradingIceberg',
         hint: 'Version & System Info',
         keywords: 'about us version commit electron chromium node v8 os build info',
         icon: <Info size={14} color="#38BDF8" />,

@@ -996,7 +996,7 @@ export const MobileApp: React.FC = () => {
           if (lastNotified !== ver && isNativeCapacitorApp()) {
             localStorage.setItem(notifiedKey, ver);
             void showMobileAlertNotification({
-              title: `Insiderview Update v${ver} Ready`,
+              title: `TradingIceberg Update v${ver} Ready`,
               body: 'Tap to download & install directly inside the app.',
               notificationId: 90215,
             }).catch(() => {});
@@ -1222,7 +1222,7 @@ export const MobileApp: React.FC = () => {
     setBiometricUnlockError(null);
     try {
       const res = await authenticateNativeBiometric({
-        title: 'Unlock Insiderview',
+        title: 'Unlock TradingIceberg',
         subtitle: 'Verify with Fingerprint, Face, or Device PIN',
         allowDeviceCredential: true,
       });
@@ -2684,7 +2684,7 @@ export const MobileApp: React.FC = () => {
       triggerMobileHaptic('success', hapticsEnabled);
       showToast(toasts[0], 6_000);
       void showMobileAlertNotification({
-        title: 'Insiderview Price Alert',
+        title: 'TradingIceberg Price Alert',
         body: toasts[0],
       });
     }
@@ -6386,7 +6386,7 @@ export const MobileApp: React.FC = () => {
         triggerMobileHaptic('success', hapticsEnabled);
         const lvlNote = formatShareSummarySuffix(chartShareSheet);
         if (res.method === 'android_gallery') {
-          showToast(`Saved to Gallery (${res.album || 'Pictures/Insiderview'})${lvlNote}.`, 3_000);
+          showToast(`Saved to Gallery (${res.album || 'Pictures/TradingIceberg'})${lvlNote}.`, 3_000);
         } else {
           showToast(`Chart saved to device${lvlNote}.`, 2_800);
         }
@@ -7078,7 +7078,7 @@ export const MobileApp: React.FC = () => {
           <Fingerprint size={34} color={P.accentText} />
         </div>
         <div>
-          <div style={{ fontSize: 18, fontWeight: 800, color: P.textStrong }}>Insiderview Locked</div>
+          <div style={{ fontSize: 18, fontWeight: 800, color: P.textStrong }}>TradingIceberg Locked</div>
           <div style={{ fontSize: 12.5, color: P.muted, marginTop: 4 }}>
             Verify with Fingerprint, Face, or Device PIN to resume trading.
           </div>
@@ -7377,7 +7377,7 @@ export const MobileApp: React.FC = () => {
               triggerMobileHaptic('success', hapticsEnabled);
               void Promise.all([
                 showMobileAlertNotification({
-                  title: `Insiderview Test Alert · ${activeSymbol.symbol}`,
+                  title: `TradingIceberg Test Alert · ${activeSymbol.symbol}`,
                   body: `Alert channel active on ${activeSymbol.symbol} (${timeframe}) · Sound: ${getAlertSoundLabel(alertSoundType)}.`,
                   symbol: activeSymbol.symbol,
                 }),
@@ -8026,7 +8026,7 @@ export const MobileApp: React.FC = () => {
                   NEW UPDATE AVAILABLE
                 </div>
                 <div style={{ fontSize: 16, fontWeight: 800, color: P.textStrong }}>
-                  Insiderview v{mobileAppUpdate.latestVersion}
+                  TradingIceberg v{mobileAppUpdate.latestVersion}
                 </div>
                 <div style={{ fontSize: 11.5, color: P.muted, marginTop: 2 }}>
                   Current: v{mobileAppUpdate.currentVersion}

@@ -112,7 +112,7 @@ async function fetchJsonSafe<T>(
       method: 'GET',
       headers: {
         Accept: 'application/json',
-        'User-Agent': 'Insiderview-Institutional/1.0',
+        'User-Agent': 'TradingIceberg-Institutional/1.0',
       },
       signal: controller?.signal,
     });

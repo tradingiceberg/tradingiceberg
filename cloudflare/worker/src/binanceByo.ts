@@ -247,7 +247,7 @@ export async function verifyBinanceReadOnlyApiKey(
       verified: false,
       geoRestrictedEdge: true,
       message:
-        'Binance Read-Only API key encrypted in your Cloud Vault (unverified: this Cloudflare edge region is geo-restricted by Binance; Insiderview Desktop streams directly from your PC IP).',
+        'Binance Read-Only API key encrypted in your Cloud Vault (unverified: this Cloudflare edge region is geo-restricted by Binance; TradingIceberg Desktop streams directly from your PC IP).',
     };
   }
 
@@ -701,7 +701,7 @@ export async function fetchPersonalBinanceCandlesDetailed(
       ok: false,
       reason: 'GEO_RESTRICTED',
       error:
-        'Binance geo-restricted this Cloudflare edge region (HTTP 451). Use Insiderview Desktop (streams directly from your PC IP) or connect CoinDCX / Delta Exchange.',
+        'Binance geo-restricted this Cloudflare edge region (HTTP 451). Use TradingIceberg Desktop (streams directly from your PC IP) or connect CoinDCX / Delta Exchange.',
     };
   }
 
@@ -871,7 +871,7 @@ export async function fetchPersonalBinanceQuoteDetailed(
       ok: false,
       reason: 'GEO_RESTRICTED',
       error:
-        'Binance geo-restricted this Cloudflare edge region (HTTP 451). Use Insiderview Desktop or connect CoinDCX / Delta Exchange.',
+        'Binance geo-restricted this Cloudflare edge region (HTTP 451). Use TradingIceberg Desktop or connect CoinDCX / Delta Exchange.',
     };
   }
 

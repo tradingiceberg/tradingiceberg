@@ -394,7 +394,7 @@ describe('Step 2 — Binance Personal Read-Only API Key & Commercial Legal Compl
     expect(refundHtml).toContain('7 calendar days');
     expect(refundHtml).toContain('Razorpay');
     expect(refundHtml).toContain('Stripe');
-    expect(refundHtml).toContain('billing@insiderview.app');
+    expect(refundHtml).toContain('billing@tradingiceberg.com');
     expect(refundHtml).toContain('5–7 business days');
   });
 

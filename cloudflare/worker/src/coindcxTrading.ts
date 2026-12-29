@@ -180,7 +180,7 @@ async function fetchPublicJsonWithTimeout<T>(
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
     const res = await fetchFn(url, {
-      headers: { Accept: 'application/json', 'User-Agent': 'Insiderview/1.0' },
+      headers: { Accept: 'application/json', 'User-Agent': 'TradingIceberg/1.0' },
       signal: controller?.signal,
     });
     if (!res.ok) {
@@ -763,7 +763,7 @@ async function callCoinDcxPrivateGetWithBody<T>(
           Accept: 'application/json',
           'X-AUTH-APIKEY': creds.apiKey,
           'X-AUTH-SIGNATURE': signature,
-          'User-Agent': 'Insiderview/1.0',
+          'User-Agent': 'TradingIceberg/1.0',
         },
         body: jsonBody,
         signal: controller?.signal,
@@ -819,7 +819,7 @@ async function callCoinDcxPrivateGetWithBody<T>(
     const reqText =
       `GET ${endpointPath} HTTP/1.1\r\n` +
       `Host: api.coindcx.com\r\n` +
-      `User-Agent: Insiderview/1.0\r\n` +
+      `User-Agent: TradingIceberg/1.0\r\n` +
       `Accept: application/json\r\n` +
       `Accept-Encoding: identity\r\n` +
       `Content-Type: application/json\r\n` +
@@ -949,7 +949,7 @@ async function callCoinDcxPrivate<T>(
           Accept: 'application/json',
           'X-AUTH-APIKEY': creds.apiKey,
           'X-AUTH-SIGNATURE': signature,
-          'User-Agent': 'Insiderview/1.0',
+          'User-Agent': 'TradingIceberg/1.0',
         },
         body: jsonBody,
         signal: controller?.signal,

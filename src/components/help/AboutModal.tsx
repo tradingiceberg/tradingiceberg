@@ -28,7 +28,7 @@ function buildBrowserFallbackAboutInfo(appVersion: string): AppAboutInfo {
       : 'Web Browser';
 
   return {
-    appName: 'Insiderview Desktop',
+    appName: 'TradingIceberg Desktop',
     version: appVersion || APP_VERSION,
     setupType: electronMatch ? 'user setup' : 'web workspace',
     commit: 'local-workspace',
@@ -58,7 +58,7 @@ export function buildAboutPlainText(info: AppAboutInfo): string {
     `Chromium: ${info.chromium}`,
     `Node.js: ${info.node}`,
     `V8: ${info.v8}`,
-    `@insiderview/chart-engine: ${info.chartEngine}`,
+    `@tradingiceberg/chart-engine: ${info.chartEngine}`,
     `@duckdb/node-api: ${info.duckdb}`,
     `OS: ${info.os}`,
   );
@@ -240,27 +240,22 @@ export const AboutModal: React.FC = () => {
         {/* VS Code-style Icon + Heading + Indented Version Metadata */}
         <div style={{ padding: '20px 24px 22px 20px' }}>
           <div style={{ display: 'flex', alignItems: 'flex-start', gap: 14 }}>
-            {/* Classic Blue Info Circle Icon */}
-            <div
-              aria-hidden="true"
+            {/* TradingIceberg Emblem */}
+            <img
+              src="./brand-emblem.png"
+              alt="TradingIceberg"
+              width={40}
+              height={40}
               style={{
-                width: 36,
-                height: 36,
-                borderRadius: '50%',
-                background: 'linear-gradient(180deg, #1E96FC 0%, #0066CC 100%)',
-                boxShadow: 'inset 0 1px 1px rgba(255,255,255,0.35), 0 2px 6px rgba(0, 102, 204, 0.35)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
+                width: 40,
+                height: 40,
+                borderRadius: 10,
+                objectFit: 'cover',
                 flexShrink: 0,
                 marginTop: 1,
+                boxShadow: '0 4px 12px rgba(2, 132, 199, 0.35)',
               }}
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
-                <circle cx="12" cy="7.25" r="1.65" fill="#FFFFFF" />
-                <rect x="10.7" y="10.7" width="2.6" height="8.2" rx="1.2" fill="#FFFFFF" />
-              </svg>
-            </div>
+            />
 
             <div style={{ minWidth: 0, flex: 1 }}>
               <h2

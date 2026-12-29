@@ -386,7 +386,7 @@ export async function sendTestPushToUser(
     env,
     userId,
     {
-      title: 'Insiderview Background Push Active',
+      title: 'TradingIceberg Background Push Active',
       body: 'Real-time Firebase Cloud Messaging alerts are connected for this device.',
       kind: 'test_push',
     },

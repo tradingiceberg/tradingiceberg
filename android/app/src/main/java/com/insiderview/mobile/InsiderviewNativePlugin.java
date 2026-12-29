@@ -91,7 +91,7 @@ public class InsiderviewNativePlugin extends Plugin {
 
     private static final String ALERT_CHANNEL_ID = "insiderview_price_alerts";
     private static final String ALERT_CHANNEL_NAME = "Price & Indicator Alerts";
-    private static final String ALERT_CHANNEL_DESC = "Real-time Insiderview price, trendline, and indicator alert notifications.";
+    private static final String ALERT_CHANNEL_DESC = "Real-time TradingIceberg price, trendline, and indicator alert notifications.";
     private static final String UPDATE_CACHE_SUBDIR = "updates";
     private static final String SHARED_CHARTS_CACHE_SUBDIR = "shared_charts";
     private static final int MAX_SHARED_CHART_BYTES = 12 * 1024 * 1024; // 12 MB safety cap for PNG snapshot
@@ -244,7 +244,7 @@ public class InsiderviewNativePlugin extends Plugin {
         return NotificationManagerCompat.from(context).areNotificationsEnabled();
     }
 
-    private static final String EXPECTED_PACKAGE_NAME = "com.insiderview.mobile";
+    private static final String EXPECTED_PACKAGE_NAME = "com.tradingiceberg.mobile";
     private static final String[] ROOT_BINARY_PATHS = new String[] {
         "/system/bin/su",
         "/system/xbin/su",
@@ -490,7 +490,7 @@ public class InsiderviewNativePlugin extends Plugin {
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(6000);
                 conn.setReadTimeout(6000);
-                conn.setRequestProperty("User-Agent", "Insiderview-Mobile-Updater");
+                conn.setRequestProperty("User-Agent", "TradingIceberg-Mobile-Updater");
                 int code = conn.getResponseCode();
                 if (
                     code == HttpURLConnection.HTTP_MOVED_PERM ||
@@ -868,7 +868,7 @@ public class InsiderviewNativePlugin extends Plugin {
         Activity activity = getActivity();
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
             if (onComplete != null) onComplete.run();
-            String msg = "App is in background — reopen Insiderview to launch the update installer.";
+            String msg = "App is in background — reopen TradingIceberg to launch the update installer.";
             emitUpdateProgress("error", 0, 0, 0, msg);
             JSObject ret = new JSObject();
             ret.put("ok", false);
@@ -880,7 +880,7 @@ public class InsiderviewNativePlugin extends Plugin {
         activity.runOnUiThread(() -> {
             try {
                 if (activity.isFinishing() || activity.isDestroyed()) {
-                    String msg = "App is closing — reopen Insiderview to install update.";
+                    String msg = "App is closing — reopen TradingIceberg to install update.";
                     emitUpdateProgress("error", 0, 0, 0, msg);
                     JSObject ret = new JSObject();
                     ret.put("ok", false);
@@ -1143,7 +1143,7 @@ public class InsiderviewNativePlugin extends Plugin {
                             conn.setInstanceFollowRedirects(false);
                             conn.setConnectTimeout(15000);
                             conn.setReadTimeout(30000);
-                            conn.setRequestProperty("User-Agent", "Insiderview-Mobile-Updater");
+                            conn.setRequestProperty("User-Agent", "TradingIceberg-Mobile-Updater");
                             int code = conn.getResponseCode();
                             if (
                                 code == HttpURLConnection.HTTP_MOVED_PERM ||
@@ -1384,7 +1384,7 @@ public class InsiderviewNativePlugin extends Plugin {
             call.resolve(ret);
             return;
         }
-        String title = call.getString("title", "Insiderview Alert");
+        String title = call.getString("title", "TradingIceberg Alert");
         String body = call.getString("body", "Price alert triggered.");
         String symbol = call.getString("symbol", "");
         Integer rawId = call.getInt("notificationId");
@@ -2484,7 +2484,7 @@ public class InsiderviewNativePlugin extends Plugin {
                     values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
                     values.put(
                         MediaStore.Images.Media.RELATIVE_PATH,
-                        Environment.DIRECTORY_PICTURES + File.separator + "Insiderview"
+                        Environment.DIRECTORY_PICTURES + File.separator + "TradingIceberg"
                     );
                     values.put(MediaStore.Images.Media.IS_PENDING, 1);
 
@@ -2521,7 +2521,7 @@ public class InsiderviewNativePlugin extends Plugin {
                     ok.put("ok", true);
                     ok.put("method", "android_gallery");
                     ok.put("fileName", safeFileName);
-                    ok.put("album", "Pictures/Insiderview");
+                    ok.put("album", "Pictures/TradingIceberg");
                     call.resolve(ok);
                     return;
                 }
@@ -2529,7 +2529,7 @@ public class InsiderviewNativePlugin extends Plugin {
                 // Android 9 (API 28) and below fallback
                 boolean usedPrivateFallback = false;
                 File picturesRoot = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES);
-                File albumDir = new File(picturesRoot, "Insiderview");
+                File albumDir = new File(picturesRoot, "TradingIceberg");
                 if (!albumDir.exists() && !albumDir.mkdirs()) {
                     usedPrivateFallback = true;
                     File appPics = ctx.getExternalFilesDir(Environment.DIRECTORY_PICTURES);
@@ -2540,11 +2540,11 @@ public class InsiderviewNativePlugin extends Plugin {
                         call.resolve(err);
                         return;
                     }
-                    albumDir = new File(appPics, "Insiderview");
+                    albumDir = new File(appPics, "TradingIceberg");
                     if (!albumDir.exists() && !albumDir.mkdirs()) {
                         JSObject err = new JSObject();
                         err.put("ok", false);
-                        err.put("error", "Could not create Insiderview gallery folder.");
+                        err.put("error", "Could not create TradingIceberg gallery folder.");
                         call.resolve(err);
                         return;
                     }
@@ -2569,7 +2569,7 @@ public class InsiderviewNativePlugin extends Plugin {
                 ok.put("ok", true);
                 ok.put("method", usedPrivateFallback ? "android_app_pictures" : "android_gallery");
                 ok.put("fileName", safeFileName);
-                ok.put("album", usedPrivateFallback ? "App Pictures/Insiderview" : "Pictures/Insiderview");
+                ok.put("album", usedPrivateFallback ? "App Pictures/TradingIceberg" : "Pictures/TradingIceberg");
                 ok.put("privateFallback", usedPrivateFallback);
                 call.resolve(ok);
             } catch (Throwable t) {

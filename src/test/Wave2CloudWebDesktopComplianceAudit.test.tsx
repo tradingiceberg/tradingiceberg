@@ -116,7 +116,7 @@ describe('Wave 2 — Cloud Worker, Web Terminal, Logout Isolation, Desktop Flows
     expect(privRes.headers.get('Content-Security-Policy')).toContain("frame-ancestors 'none'");
     const privHtml = await privRes.text();
     expect(privHtml).toContain('DPDP');
-    expect(privHtml).toContain('grievance@insiderview.app');
+    expect(privHtml).toContain('grievance@tradingiceberg.com');
     expect(privHtml).toContain('/api/auth/account/export');
 
     const termsRes = await handleWorkerRequest(new Request('https://api.insiderview.dev/terms'), env);

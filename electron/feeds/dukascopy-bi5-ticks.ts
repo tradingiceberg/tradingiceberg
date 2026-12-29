@@ -564,7 +564,7 @@ export class DukascopyBi5TickClient {
         const res = await this.fetchFn(url, {
           method: 'GET',
           headers: {
-            'User-Agent': 'Insiderview-Desktop/0.2',
+            'User-Agent': 'TradingIceberg-Desktop/0.2',
           },
           signal: controller.signal,
         });

@@ -251,8 +251,8 @@ export const LegalComplianceModal: React.FC<LegalComplianceModalProps> = ({
                 style={{ margin: 0, fontSize: 15.5, fontWeight: 800, color: text }}
               >
                 {mode === 'gate'
-                  ? 'Welcome to Insiderview — Risk Disclaimer & Legal Terms'
-                  : 'Insiderview Legal, Risk & Billing Policies'}
+                  ? 'Welcome to TradingIceberg — Risk Disclaimer & Legal Terms'
+                  : 'TradingIceberg Legal, Risk & Billing Policies'}
               </h2>
               <div style={{ fontSize: 11.5, color: textMuted, marginTop: 2 }}>
                 Policy Version {CURRENT_LEGAL_VERSION} · Strict BYO-Broker &amp; Non-Advisory Software
@@ -467,7 +467,7 @@ export const LegalComplianceModal: React.FC<LegalComplianceModalProps> = ({
                   style={{ marginTop: 3, width: 15, height: 15, accentColor: '#2962FF', cursor: 'pointer' }}
                 />
                 <span>
-                  I understand that Insiderview is analytical charting software only (<strong>not SEBI-registered investment advice</strong>), operates in <strong>BYO-Broker / Simulation Mode</strong>, and I agree to the <strong>Terms of Service, Privacy Policy &amp; 7-Day Refund Policy</strong>.
+                  I understand that TradingIceberg is analytical charting software only (<strong>not SEBI-registered investment advice</strong>), operates in <strong>BYO-Broker / Simulation Mode</strong>, and I agree to the <strong>Terms of Service, Privacy Policy &amp; 7-Day Refund Policy</strong>.
                 </span>
               </label>
 
@@ -489,7 +489,7 @@ export const LegalComplianceModal: React.FC<LegalComplianceModalProps> = ({
                     opacity: acknowledged ? 1 : 0.48,
                   }}
                 >
-                  Accept &amp; Continue to Insiderview
+                  Accept &amp; Continue to TradingIceberg
                 </button>
               </div>
             </>

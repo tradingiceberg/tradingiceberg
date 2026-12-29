@@ -8,7 +8,7 @@
 
 export const CLIENT_SECURITY_REFUSAL_REPLY =
   '### Security Policy Notice\n\n' +
-  'Security policy ke tahat main **Insiderview ke database, user ID/passwords, credentials, source code, backend architecture, ya security internals** ke baare mein koi jaankari nahi de sakta.\n\n' +
+  'Security policy ke tahat main **TradingIceberg ke database, user ID/passwords, credentials, source code, backend architecture, ya security internals** ke baare mein koi jaankari nahi de sakta.\n\n' +
   '• Main sirf live **Market Tape (`OHLC`, `Order Bubbles`, `Bid/Ask`, `Heatmap`, `Orderflow`, `Time & Sales`)**, Quant strategies, aur public charting features ke liye banaya gaya hoon.\n' +
   '• Kripya active chart, orderflow, ya trading feature ke baare mein poochein.';
 

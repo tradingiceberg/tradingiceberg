@@ -365,7 +365,7 @@ const OFFLINE_TOPICS: readonly KnowledgeTopic[] = [
       '**Cross-System Cloud Sync, Timeframe Sync & Mobile App Parity:**\n' +
       '• **Automatic Two-Way Cloud Sync (Desktop ↔ Web ↔ Mobile):** Drawings, Indicators, Alerts, Watchlists, Dual Paper Accounts (`USD` + `INR`), Indicator Templates, Chart Overlays + Big Trade Bubbles, aur **Favorite & Custom Timeframes** sab devices par automatically sync hote hain.\n' +
       '• **Clean Favorite & Custom Timeframes:** Dropdown se kisi bhi built-in ya custom timeframe ka star hatane par woh turant top bar se hide ho jata hai aur sabhi connected systems par sync ho jata hai.\n' +
-      '• **Mobile Chart Share → Save to Gallery:** Mobile chart share button par ab HiDPI preview sheet khulti hai jahan se aap 1-tap **`Save to Gallery`** (`Pictures/Insiderview` Android MediaStore par bina extra permission ke, ya Web PNG download) ya **`Share Chart`** kar sakte hain.\n' +
+      '• **Mobile Chart Share → Save to Gallery:** Mobile chart share button par ab HiDPI preview sheet khulti hai jahan se aap 1-tap **`Save to Gallery`** (`Pictures/TradingIceberg` Android MediaStore par bina extra permission ke, ya Web PNG download) ya **`Share Chart`** kar sakte hain.\n' +
       '• **TradingView Chart Polish:** Last-candle anchored zoom, TradingView-exact axis tick density, aur automatic **Forex NY Rollover fake BID-spread spike filter** (`CADCHF`, FX pairs par clean chart clarity).',
     followUps: [
       'Indicator Templates kaise save karein?',
@@ -738,8 +738,8 @@ export function answerOfflineInsiderviewQuestion(
       suggestedCode: null,
       suggestedMode: 'indicator',
       reply:
-        'Hello! I am **Insiderview Assistant**. How can I help you today?\n\n' +
-        'Aap mujhse Insiderview Desktop ke kisi bhi feature, button, indicator, chart type, alert ya trading tool ke baare mein pooch sakte hain — 100% Free!',
+        'Hello! I am **TradingIceberg Assistant**. How can I help you today?\n\n' +
+        'Aap mujhse TradingIceberg Desktop ke kisi bhi feature, button, indicator, chart type, alert ya trading tool ke baare mein pooch sakte hain — 100% Free!',
       followUps: [...WELCOME_FOLLOW_UPS],
     };
   }
@@ -751,7 +751,7 @@ export function answerOfflineInsiderviewQuestion(
       suggestedCode: null,
       suggestedMode: 'indicator',
       reply:
-        "You're welcome! Agar Insiderview Desktop ke kisi aur feature, indicator ya setting ke baare mein poochhna ho, to bas yahan message kar dein.",
+        "You're welcome! Agar TradingIceberg Desktop ke kisi aur feature, indicator ya setting ke baare mein poochhna ho, to bas yahan message kar dein.",
       followUps: ['Show all features', 'How to set Trendline & Telegram Alerts?', 'How to use R:R Position Sizer?'],
     };
   }
@@ -763,7 +763,7 @@ export function answerOfflineInsiderviewQuestion(
       suggestedCode: null,
       suggestedMode: 'indicator',
       reply:
-        'Hello! I am **Insiderview Assistant** — aapke **Insiderview Desktop** software ka built-in free AI guide.\n\n' +
+        'Hello! I am **TradingIceberg Assistant** — aapke **TradingIceberg Desktop** software ka built-in free AI guide.\n\n' +
         'Main aapko **Big Trade Bubbles**, **COT Report**, **Forex Factory Economic Calendar**, **HTF Candles**, **Period Separators**, **Advanced Periodic Volume Profile**, **Indicator Templates**, **Price-Axis `+` & Sub-Bar Replay**, **Footprint/VWAP/MTF**, **Position Sizer**, **Telegram Alerts**, **Cloud Sync & Mobile Save-to-Gallery**, aur **Python Strategy code** mein instant help karta hoon — bina kisi API key ke!',
       followUps: [...WELCOME_FOLLOW_UPS],
     };
@@ -1023,8 +1023,8 @@ export function answerOfflineInsiderviewQuestion(
       suggestedCode: null,
       suggestedMode: 'indicator',
       reply:
-        `### Insiderview Free Built-In Software Guide (${sym} · ${tf})\n\n` +
-        'Aap mujhse Insiderview ke kisi bhi tool ke baare mein Hinglish ya English mein pooch sakte hain — **100% Free**:\n\n' +
+        `### TradingIceberg Free Built-In Software Guide (${sym} · ${tf})\n\n` +
+        'Aap mujhse TradingIceberg ke kisi bhi tool ke baare mein Hinglish ya English mein pooch sakte hain — **100% Free**:\n\n' +
         '• **Live Market Tape AI (15/day Free)** — Live OHLC, Order Bubbles, Bid/Ask, Heatmap, Orderflow & Time & Sales analysis\n' +
         '• **1-Prompt Strategy Builder & Backtest Loop** — Type any strategy to auto-plot + backtest with Equity Curve, Unseen OOS %, Prop Firms & 2,000-run Monte Carlo\n' +
         '• **Big Trade Bubbles** — `Auto` / `Scalp` / `Day` / `Swing` modes, Buy/Sell Delta split, Trapped ring & Institutional Rays\n' +

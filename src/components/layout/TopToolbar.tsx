@@ -940,7 +940,7 @@ export const TopToolbar: React.FC = () => {
                       lineHeight: 1.5,
                     }}
                   >
-                    Insiderview operates in strict Bring-Your-Own-Broker mode. Connect your personal
+                    TradingIceberg operates in strict Bring-Your-Own-Broker mode. Connect your personal
                     broker (FYERS, Dhan, Zerodha, Upstox, MT5, cTrader, CoinDCX, or Binance) to
                     load its symbols and live market feed — or preview synthetic instruments in
                     Simulation Mode.

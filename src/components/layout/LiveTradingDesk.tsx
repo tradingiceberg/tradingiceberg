@@ -1296,7 +1296,7 @@ export const LiveTradingDesk: React.FC<LiveTradingDeskProps> = ({
                 data-testid="live-desk-risk-disclaimer"
                 style={{ fontSize: 9.5, color: colors.textMuted, lineHeight: 1.35 }}
               >
-                Real-money execution via your connected broker API. Insiderview is not a SEBI-registered advisor or broker.
+                Real-money execution via your connected broker API. TradingIceberg is not a SEBI-registered advisor or broker.
               </div>
             </div>
           </form>

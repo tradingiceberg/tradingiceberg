@@ -471,7 +471,7 @@ export async function dispatchAlertNotifications(
   telegramConfig: TelegramAlertConfig,
   extraDetail?: string,
 ): Promise<{ desktopSent: boolean; telegramOk?: boolean; telegramError?: string }> {
-  const title = `Insiderview Alert · ${alert.symbol}`;
+  const title = `TradingIceberg Alert · ${alert.symbol}`;
   const body =
     alert.message ||
     `${alert.displayName} triggered @ ${currentPrice}${extraDetail ? ` (${extraDetail})` : ''}`;

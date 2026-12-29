@@ -618,8 +618,8 @@ export function formatLicenseKeyDraft(raw: string): string {
   if (clean.includes('-')) {
     return clean.slice(0, 26);
   }
-  // Auto-hyphenate pasted contiguous strings like INSVLITE7K9M2XPQ8N4V or INSVPRO7K9M2XPQ8N4V
-  const match = clean.match(/^(INSV)(LITE|PRO|INST|LIFE)([A-Z0-9]{0,12})$/);
+  // Auto-hyphenate pasted contiguous strings like TIBGLITE7K9M2XPQ8N4V or TIBGPRO7K9M2XPQ8N4V (also supports legacy INSV)
+  const match = clean.match(/^(TIBG|INSV)(LITE|PRO|INST|LIFE)([A-Z0-9]{0,12})$/);
   if (!match) return clean.slice(0, 26);
   const rest = match[3];
   const groups = [match[1], match[2]];
@@ -635,7 +635,7 @@ export function isValidLicenseKeyClientFormat(raw: string): boolean {
     .toUpperCase()
     .replace(/\s+/g, '')
     .replace(/_/g, '-');
-  return /^INSV-(?:LITE|PRO|INST|LIFE)-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/.test(
+  return /^(?:TIBG|INSV)-(?:LITE|PRO|INST|LIFE)-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/.test(
     normalized,
   );
 }

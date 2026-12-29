@@ -2825,7 +2825,7 @@ export const MobileMenuScreen: React.FC<{
                   whiteSpace: 'nowrap',
                 }}
               >
-                {cloudState.user?.displayName || 'Insiderview Trader'}
+                {cloudState.user?.displayName || 'TradingIceberg Trader'}
               </strong>
               <span
                 style={{
@@ -3839,7 +3839,7 @@ export const MobileMenuScreen: React.FC<{
             </button>
           )}
           <div style={{ padding: '9px 12px', fontSize: 10, color: P.muted, lineHeight: 1.4 }}>
-            Paper trading is simulated for analytical &amp; educational use only. Insiderview is not a SEBI-registered advisor or broker.
+            Paper trading is simulated for analytical &amp; educational use only. TradingIceberg is not a SEBI-registered advisor or broker.
           </div>
         </div>
       </div>
@@ -4544,7 +4544,7 @@ export const MobileMenuScreen: React.FC<{
               </button>
             </div>
             <p style={{ margin: 0, fontSize: 11.5, color: P.muted, lineHeight: 1.45 }}>
-              This permanently erases your Insiderview account, synced drawings, indicators, alerts, paper-trading records, push tokens, and encrypted broker connections. This action cannot be undone.
+              This permanently erases your TradingIceberg account, synced drawings, indicators, alerts, paper-trading records, push tokens, and encrypted broker connections. This action cannot be undone.
             </p>
             <label style={{ fontSize: 11, fontWeight: 700, color: P.textStrong }}>
               Type <code>DELETE</code> to confirm:

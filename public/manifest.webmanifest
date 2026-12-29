@@ -1,19 +1,31 @@
 {
-  "name": "Insiderview — Pro Charts & Cloud Sync",
-  "short_name": "Insiderview",
-  "description": "Institutional multi-asset charting, drawing tools, indicators, volume profile & cloud-synced workspace for Web & Mobile.",
+  "name": "TradingIceberg — See Beyond Price",
+  "short_name": "TradingIceberg",
+  "description": "Institutional multi-asset charting, orderflow, Footprint, DOM heatmap, drawing tools & cloud-synced workspace for Desktop, Web & Mobile.",
   "start_url": "./",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#0B0F19",
-  "theme_color": "#0B0F19",
+  "background_color": "#010717",
+  "theme_color": "#010717",
   "categories": ["finance", "productivity"],
   "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
     {
       "src": "./icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "purpose": "any"
     }
   ]
 }

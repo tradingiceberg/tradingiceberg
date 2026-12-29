@@ -305,7 +305,7 @@ describe('MetaTrader 5 (MT5) Zero-DLL EA + Local HTTP Bridge + Cloud Relay', () 
     // Strictly zero DLL imports
     expect(src).not.toMatch(/#import\s+["'][^"']+\.dll["']/i);
 
-    const repoMq5Path = path.resolve(process.cwd(), 'mt5', 'Insiderview_MT5_Bridge.mq5');
+    const repoMq5Path = path.resolve(process.cwd(), 'mt5', 'TradingIceberg_MT5_Bridge.mq5');
     expect(fs.existsSync(repoMq5Path)).toBe(true);
     const repoMq5 = fs.readFileSync(repoMq5Path, 'utf8');
     expect(repoMq5).toContain('#include <Trade\\Trade.mqh>');

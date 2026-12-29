@@ -57,7 +57,7 @@ export const AppUpdateModal: React.FC = () => {
       if (!updaterApi) {
         setState({
           currentVersion: fallbackVersionRef.current,
-          appName: 'Insiderview Desktop',
+          appName: 'TradingIceberg Desktop',
           platform: 'web',
           isPackaged: false,
           configuredFolder: null,
@@ -254,7 +254,7 @@ export const AppUpdateModal: React.FC = () => {
               letterSpacing: '0.01em',
             }}
           >
-            {state?.appName || 'Insiderview Desktop'}
+            {state?.appName || 'TradingIceberg Desktop'}
           </span>
           <button
             type="button"

@@ -1,6 +1,6 @@
-appId: com.insiderview.desktop
-productName: Insiderview Desktop
-copyright: "Copyright © 2026 Insiderview Technologies"
+appId: com.tradingiceberg.desktop
+productName: TradingIceberg Desktop
+copyright: "Copyright © 2026 TradingIceberg Technologies"
 electronLanguages:
   - en-US
 electronFuses:
@@ -35,7 +35,7 @@ extraResources:
   - from: build/icon.ico
     to: icon.ico
   - from: build/icon.ico
-    to: insiderview-icon.ico
+    to: tradingiceberg-icon.ico
 win:
   icon: build/icon.ico
   target:
@@ -51,7 +51,7 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: always
   createStartMenuShortcut: true
-  shortcutName: Insiderview Desktop
+  shortcutName: TradingIceberg Desktop
 publish:
   - provider: github
     owner: ibsvishal16

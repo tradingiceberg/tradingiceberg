@@ -3759,8 +3759,8 @@ export const RightMarketDock: React.FC = () => {
             type="button"
             data-testid="right-dock-tab-ai-assistant"
             className={`right-rail-btn ${isAiAssistantOpen ? 'active' : ''}`}
-            title={isAiAssistantOpen ? 'Close Insiderview AI' : 'Insiderview AI Assistant'}
-            aria-label="Insiderview AI"
+            title={isAiAssistantOpen ? 'Close TradingIceberg AI' : 'TradingIceberg AI Assistant'}
+            aria-label="TradingIceberg AI"
             aria-pressed={isAiAssistantOpen}
             onClick={(e) => {
               e.stopPropagation();

@@ -152,7 +152,7 @@ describe('Phase 2.1 Candlestick Chart Engine & Workspace', () => {
       'Connect Your Broker to Stream Live Data',
     );
     expect(screen.getByTestId('empty-state-description')).toHaveTextContent(
-      'Insiderview streams market data strictly from your own connected broker',
+      'TradingIceberg streams market data strictly from your own connected broker',
     );
     expect(screen.getByTestId('ohlc-no-data-label')).toHaveTextContent(
       'O — · H — · L — · C —',
@@ -559,7 +559,7 @@ describe('Phase 2.1 Candlestick Chart Engine & Workspace', () => {
     // 1. Verify Insiderview brand watermark logo is rendered on the chart
     const logoEl = screen.getByTestId('chart-insiderview-logo');
     expect(logoEl).toBeInTheDocument();
-    expect(logoEl.textContent).toContain('Insiderview');
+    expect(logoEl.textContent).toContain('TradingIceberg');
 
     // 2. Verify no TradingView attribution link or element exists in the chart DOM
     expect(document.querySelector('#tv-attr-logo')).toBeNull();

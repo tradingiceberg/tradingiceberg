@@ -138,16 +138,16 @@ describe('Desktop Google OAuth IPC, Auto-Close Helper & Insiderview Icon', () =>
     // Multi-tab Edge window MUST never be matched as safe to close
     expect(
       mod.isSafeTrackedPopupTitleForClose(
-        'Signed in to Insiderview — Insiderview and 4 more pages - Personal - Microsoft\u200B Edge',
+        'Signed in to TradingIceberg — TradingIceberg and 4 more pages - Personal - Microsoft\u200B Edge',
       ),
     ).toBe(false);
-    expect(mod.isSafeTrackedPopupTitleForClose('Signed in to Insiderview — Insiderview')).toBe(true);
+    expect(mod.isSafeTrackedPopupTitleForClose('Signed in to TradingIceberg — TradingIceberg')).toBe(true);
     expect(
-      mod.isExactOAuthSuccessPopupTitle('Signed in to Insiderview\u200B — Insiderview'),
+      mod.isExactOAuthSuccessPopupTitle('Signed in to TradingIceberg\u200B — TradingIceberg'),
     ).toBe(true);
     expect(
       mod.isExactOAuthSuccessPopupTitle(
-        'Signed in to Insiderview — Insiderview - Personal - Microsoft Edge',
+        'Signed in to TradingIceberg — TradingIceberg - Personal - Microsoft Edge',
       ),
     ).toBe(false);
   });
@@ -180,7 +180,7 @@ describe('Desktop Google OAuth IPC, Auto-Close Helper & Insiderview Icon', () =>
     const nshPath = path.resolve(process.cwd(), 'build', 'installer.nsh');
     expect(fs.existsSync(nshPath)).toBe(true);
     const nshText = fs.readFileSync(nshPath, 'utf-8');
-    expect(nshText).toContain('insiderview-icon.ico');
+    expect(nshText).toContain('tradingiceberg-icon.ico');
     expect(nshText).toContain('ie4uinit.exe');
     expect(nshText).toContain('SHChangeNotify');
   });

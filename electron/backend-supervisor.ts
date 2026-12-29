@@ -547,7 +547,7 @@ export class BackendSupervisor {
     this.setState('CONNECTED', null);
     logDesktopEvent(
       'storage_engine_started',
-      'Started Insiderview Desktop with 3-tier local storage + HTTP REST MarketFeedManager',
+      'Started TradingIceberg Desktop with 3-tier local storage + HTTP REST MarketFeedManager',
       'INFO',
       { storageDir: this.storage.baseDir, instrumentCount: sqStats.instrumentCount },
     );

@@ -167,8 +167,8 @@ describe('BUG-AUTH-SPLASH-001 — Persistent Login & Animated Startup Splash', (
 
     // Initially mounts splash with brand logo
     expect(screen.getByTestId('startup-splash-screen')).toBeInTheDocument();
-    expect(screen.getByTestId('splash-title')).toHaveTextContent('INSIDERVIEW');
-    expect(screen.getByTestId('splash-tagline')).toHaveTextContent('See the Flow. Understand the Market.');
+    expect(screen.getByTestId('splash-title')).toHaveTextContent('TRADINGICEBERG');
+    expect(screen.getByTestId('splash-tagline')).toHaveTextContent('SEE BEYOND PRICE');
 
     // Once session check resolves unauthenticated, cleanly mounts AuthScreen
     expect(await screen.findByTestId('auth-screen')).toBeInTheDocument();
@@ -244,8 +244,8 @@ describe('BUG-AUTH-SPLASH-001 — Persistent Login & Animated Startup Splash', (
     // Splash screen is immediately visible
     expect(screen.getByTestId('startup-splash-screen')).toBeInTheDocument();
     expect(screen.getByTestId('splash-logo-mark')).toBeInTheDocument();
-    expect(screen.getByTestId('splash-title')).toHaveTextContent('INSIDERVIEW');
-    expect(screen.getByTestId('splash-tagline')).toHaveTextContent('See the Flow. Understand the Market.');
+    expect(screen.getByTestId('splash-title')).toHaveTextContent('TRADINGICEBERG');
+    expect(screen.getByTestId('splash-tagline')).toHaveTextContent('SEE BEYOND PRICE');
 
     // Login screen is NEVER displayed
     expect(screen.queryByTestId('auth-screen')).not.toBeInTheDocument();
