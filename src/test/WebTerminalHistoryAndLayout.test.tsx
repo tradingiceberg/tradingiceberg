@@ -310,7 +310,7 @@ describe('Web Terminal Historical Pagination, IndexedDB Cache & Responsive Deskt
 
     // Fullscreen Symbol Search box opens searchable catalog cleanly
     fireEvent.click(screen.getByTestId('mobile-fullscreen-symbol-btn'));
-    expect(screen.getByPlaceholderText(/Search .*scripts/i)).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/Search .*(scripts|symbols)/i)).toBeInTheDocument();
     fireEvent.click(screen.getByLabelText('Close Symbol Search'));
 
     fireEvent.click(screen.getByTestId('mobile-exit-fullscreen-btn'));

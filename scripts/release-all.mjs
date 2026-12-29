@@ -295,9 +295,9 @@ function main() {
       console.log('\n[DRY-RUN] Pipeline plan:');
       console.log(`  1. Typecheck & Tests (${opts.skipTests ? 'skipped' : 'enabled'})`);
       console.log('  2. Build Web (dist/) + Electron (dist-electron/)');
-      console.log(`  3. Build Signed Android APK (${opts.skipAndroid ? 'skipped' : `release/Insiderview-Mobile-${effectiveVersion}.apk`})`);
-      console.log(`  4. Build Windows NSIS Installer (${opts.skipWindows ? 'skipped' : `release/Insiderview Desktop Setup ${effectiveVersion}.exe`})`);
-      console.log(`  5. Deploy Cloudflare Worker + Pages Web (${opts.skipCloud ? 'skipped' : 'when CLOUDFLARE_API_TOKEN is set'})`);
+      console.log(`  3. Build Signed Android APK (${opts.skipAndroid ? 'skipped' : `release/TradingIceberg-Mobile-${effectiveVersion}.apk`})`);
+      console.log(`  4. Build Windows NSIS Installer (${opts.skipWindows ? 'skipped' : `release/TradingIceberg Desktop Setup ${effectiveVersion}.exe`})`);
+      console.log(`  5. Deploy Cloudflare Worker + Web Static Assets (${opts.skipCloud ? 'skipped' : 'when CLOUDFLARE_API_TOKEN is set'})`);
       console.log(`  6. Git commit + tag v${effectiveVersion} + push (${opts.push ? 'enabled -> triggers GitHub Actions' : 'disabled, pass --push to trigger CI'})`);
     }
     return;
@@ -329,7 +329,7 @@ function main() {
     runStep('Build Signed Android Direct APK', npmCmd, ['run', 'mobile:release']);
     const builtApk = path.join(ROOT, 'android', 'app', 'build', 'outputs', 'apk', 'direct', 'release', 'app-direct-release.apk');
     if (fs.existsSync(builtApk)) {
-      const destApk = path.join(RELEASE_DIR, `Insiderview-Mobile-${effectiveVersion}.apk`);
+      const destApk = path.join(RELEASE_DIR, `TradingIceberg-Mobile-${effectiveVersion}.apk`);
       fs.copyFileSync(builtApk, destApk);
       checksumTargets.push(destApk);
       console.log(`Copied signed APK -> ${destApk}`);
@@ -337,7 +337,7 @@ function main() {
     runStep('Build Signed Google Play App Bundle (.aab)', npmCmd, ['run', 'mobile:aab']);
     const builtAab = path.join(ROOT, 'android', 'app', 'build', 'outputs', 'bundle', 'playRelease', 'app-play-release.aab');
     if (fs.existsSync(builtAab)) {
-      const destAab = path.join(RELEASE_DIR, `Insiderview-Mobile-${effectiveVersion}-play.aab`);
+      const destAab = path.join(RELEASE_DIR, `TradingIceberg-Mobile-${effectiveVersion}-play.aab`);
       fs.copyFileSync(builtAab, destAab);
       checksumTargets.push(destAab);
       console.log(`Copied signed Play AAB -> ${destAab}`);
@@ -389,22 +389,20 @@ function main() {
     console.log(`\nGenerated checksums -> ${sumPath}`);
   }
 
-  // 6. Optional local Cloudflare Worker + Pages deploy
+  // 6. Optional local Cloudflare Worker + Web Static Assets deploy
   if (!opts.skipCloud && process.env.CLOUDFLARE_API_TOKEN) {
     runStep(
-      'Deploy Cloudflare Worker (insiderview-cloud-sync)',
+      'Deploy Cloudflare Worker (tradingiceberg-cloud-sync)',
       npxCmd,
       ['wrangler', 'deploy', '--keep-vars'],
       path.join(ROOT, 'cloudflare', 'worker'),
     );
-    runStep('Deploy Web to Cloudflare Pages (insiderview-web)', npxCmd, [
+    runStep('Deploy Web to Cloudflare Workers Static Assets (tradingiceberg-web)', npxCmd, [
       'wrangler',
-      'pages',
       'deploy',
-      'dist',
-      '--project-name=insiderview-web',
-      '--branch=main',
-    ]);
+      '--config',
+      '../web/wrangler.jsonc',
+    ], path.join(ROOT, 'cloudflare', 'worker'));
   } else if (!opts.skipCloud) {
     console.log(
       '\n[INFO] CLOUDFLARE_API_TOKEN not set locally — skipping direct Cloudflare deploy (GitHub Actions deploys automatically on --push).',

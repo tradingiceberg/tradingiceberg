@@ -158,7 +158,7 @@ describe('Tier 2 Anti-Tamper & Banking-Grade Mobile Security (Audited)', () => {
         name: 'Insiderview v0.2.0-beta.40',
         body: 'Tier 2 Audited Hardening',
         published_at: '2026-12-17T10:00:00Z',
-        html_url: 'https://github.com/ibsvishal16/insiderview/releases/tag/v0.2.0-beta.40',
+        html_url: 'https://github.com/tradingiceberg/tradingiceberg/releases/tag/v0.2.0-beta.40',
         draft: false,
         prerelease: true,
         assets: [
@@ -167,25 +167,25 @@ describe('Tier 2 Anti-Tamper & Banking-Grade Mobile Security (Audited)', () => {
             name: 'Insiderview.Desktop.Setup.0.2.0-beta.40.exe.sha256',
             size: 64,
             browser_download_url:
-              'https://github.com/ibsvishal16/insiderview/releases/download/v0.2.0-beta.40/Insiderview.Desktop.Setup.0.2.0-beta.40.exe.sha256',
+              'https://github.com/tradingiceberg/tradingiceberg/releases/download/v0.2.0-beta.40/Insiderview.Desktop.Setup.0.2.0-beta.40.exe.sha256',
           },
           {
             name: 'Insiderview-Mobile-0.2.0-beta.40-debug.apk',
             size: 14_000_000,
             browser_download_url:
-              'https://github.com/ibsvishal16/insiderview/releases/download/v0.2.0-beta.40/Insiderview-Mobile-0.2.0-beta.40-debug.apk',
+              'https://github.com/tradingiceberg/tradingiceberg/releases/download/v0.2.0-beta.40/Insiderview-Mobile-0.2.0-beta.40-debug.apk',
           },
           {
             name: 'Insiderview-Mobile-0.2.0-beta.40.apk',
             size: 12_400_000,
             browser_download_url:
-              'https://github.com/ibsvishal16/insiderview/releases/download/v0.2.0-beta.40/Insiderview-Mobile-0.2.0-beta.40.apk',
+              'https://github.com/tradingiceberg/tradingiceberg/releases/download/v0.2.0-beta.40/Insiderview-Mobile-0.2.0-beta.40.apk',
           },
           {
             name: 'SHA256SUMS.txt',
             size: 210,
             browser_download_url:
-              'https://github.com/ibsvishal16/insiderview/releases/download/v0.2.0-beta.40/SHA256SUMS.txt',
+              'https://github.com/tradingiceberg/tradingiceberg/releases/download/v0.2.0-beta.40/SHA256SUMS.txt',
           },
         ],
       },
@@ -376,6 +376,7 @@ describe('Tier 2 Anti-Tamper & Banking-Grade Mobile Security (Audited)', () => {
       'utf-8',
     );
     expect(xml).toContain('cleartextTrafficPermitted="false"');
+    expect(xml).toContain('tradingiceberg-cloud-sync.tradingiceberg.workers.dev');
     expect(xml).toContain('insiderview-cloud-sync.insiderview-app.workers.dev');
     expect(xml).not.toContain('<certificates src="user"');
 
@@ -430,12 +431,12 @@ describe('Tier 2 Anti-Tamper & Banking-Grade Mobile Security (Audited)', () => {
           currentVersion: '0.2.0-beta.41',
           latestVersion: '0.2.0-beta.42',
           tagName: 'v0.2.0-beta.42',
-          apkDownloadUrl: 'https://github.com/ibsvishal16/insiderview/releases/download/v0.2.0-beta.42/Insiderview-Mobile-0.2.0-beta.42.apk',
+          apkDownloadUrl: 'https://github.com/tradingiceberg/tradingiceberg/releases/download/v0.2.0-beta.42/Insiderview-Mobile-0.2.0-beta.42.apk',
           apkFileName: 'Insiderview-Mobile-0.2.0-beta.42.apk',
           apkSizeBytes: 1_680_000,
           apkSha256: null,
           apkSha256Url:
-            'https://github.com/ibsvishal16/insiderview/releases/download/v0.2.0-beta.42/SHA256SUMS.txt?sig=a%2Fb',
+            'https://github.com/tradingiceberg/tradingiceberg/releases/download/v0.2.0-beta.42/SHA256SUMS.txt?sig=a%2Fb',
           releaseUrl: null,
           releaseNotes: null,
           publishedAt: null,
@@ -462,25 +463,25 @@ describe('Tier 2 Anti-Tamper & Banking-Grade Mobile Security (Audited)', () => {
             name: 'Insiderview-Mobile-0.2.0-beta.42.apk',
             size: 1_680_000,
             browser_download_url:
-              'https://github.com/ibsvishal16/insiderview/releases/download/v0.2.0-beta.42/Insiderview-Mobile-0.2.0-beta.42.apk',
+              'https://github.com/tradingiceberg/tradingiceberg/releases/download/v0.2.0-beta.42/Insiderview-Mobile-0.2.0-beta.42.apk',
           },
           {
             name: 'SHA256SUMS.txt',
             size: 210,
             browser_download_url:
-              'https://github.com/ibsvishal16/insiderview/releases/download/v0.2.0-beta.42/SHA256SUMS.txt',
+              'https://github.com/tradingiceberg/tradingiceberg/releases/download/v0.2.0-beta.42/SHA256SUMS.txt',
           },
         ],
       },
     ];
     const mockFetch = async (input: string) => {
-      if (input === 'https://github.com/ibsvishal16/insiderview/releases/download/v0.2.0-beta.42/SHA256SUMS.txt') {
+      if (input === 'https://github.com/tradingiceberg/tradingiceberg/releases/download/v0.2.0-beta.42/SHA256SUMS.txt') {
         return new Response(null, { status: 302, headers: { Location: signedCdnShaRedirect } });
       }
       if (input === signedCdnShaRedirect) {
         return new Response(`${VALID_APK_SHA}  Insiderview-Mobile-0.2.0-beta.42.apk\n`, { status: 200 });
       }
-      if (input === 'https://github.com/ibsvishal16/insiderview/releases/download/v0.2.0-beta.42/Insiderview-Mobile-0.2.0-beta.42.apk') {
+      if (input === 'https://github.com/tradingiceberg/tradingiceberg/releases/download/v0.2.0-beta.42/Insiderview-Mobile-0.2.0-beta.42.apk') {
         return new Response(null, { status: 302, headers: { Location: signedCdnApkRedirect } });
       }
       if (input === signedCdnApkRedirect) {

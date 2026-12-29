@@ -1,7 +1,9 @@
 import { render, screen, act, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { backendClient } from '../services/backend-client';
+import { setDesktopBrokerAuthSnapshot } from '../services/byoFeedPolicy';
+import { setSimulationModeActive } from '../services/simulationFeedEngine';
 import { useAppStore, DEFAULT_CHART_SETTINGS } from '../store/useAppStore';
 import type { CanonicalCandle, Instrument } from '../types/market';
 
@@ -92,6 +94,8 @@ describe('Phase 3.2 — Live WebSocket Streaming & Real-Time Chart Integration',
   > = [];
 
   beforeEach(() => {
+    setSimulationModeActive(false);
+    setDesktopBrokerAuthSnapshot({ binance: true });
     streamEventListeners = [];
     backendClient.invalidateCache();
     useAppStore.setState({
@@ -332,5 +336,10 @@ describe('Phase 3.2 — Live WebSocket Streaming & Real-Time Chart Integration',
         'Binance · RECONNECTING',
       );
     });
+  });
+
+  afterEach(() => {
+    setDesktopBrokerAuthSnapshot({ binance: false });
+    setSimulationModeActive(false);
   });
 });

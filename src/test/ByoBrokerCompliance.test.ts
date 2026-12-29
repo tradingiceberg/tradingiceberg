@@ -115,6 +115,7 @@ describe('Strict BYO-Broker + User-Entered API Key Commercial Compliance (Option
       JWT_SECRET: jwtSecret,
       JWT_ISSUER: 'insiderview-cloud',
       ALLOWED_ORIGINS: '*',
+      ADMIN_USER_EMAILS: 'alice@byo.test,bob@byo.test',
     };
 
     const userAJwt = await signJwt(

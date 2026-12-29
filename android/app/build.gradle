@@ -52,8 +52,8 @@ android {
         applicationId "com.tradingiceberg.mobile"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 69
-        versionName "0.2.0-beta.63"
+        versionCode 70
+        versionName "0.2.0-beta.64"
         resourceConfigurations += ["en"]
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
@@ -134,8 +134,10 @@ apply from: 'capacitor.build.gradle'
 
 try {
     def servicesJSON = file('google-services.json')
-    if (servicesJSON.text) {
+    if (servicesJSON.exists() && servicesJSON.text && servicesJSON.text.contains('"com.tradingiceberg.mobile"')) {
         apply plugin: 'com.google.gms.google-services'
+    } else if (servicesJSON.exists()) {
+        logger.warn("google-services.json does not match applicationId 'com.tradingiceberg.mobile'; skipping google-services plugin.")
     }
 } catch(Exception e) {
     logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")

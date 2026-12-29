@@ -188,7 +188,10 @@ function createAlertEngineMockDb() {
           return null;
         },
         async all<T>() {
-          if (q.includes('SELECT DISTINCT user_id FROM sync_entities')) {
+          if (
+            q.includes('SELECT DISTINCT user_id FROM sync_entities') ||
+            q.includes('SELECT DISTINCT s.user_id')
+          ) {
             const seen = new Set<string>();
             const rows: Array<{ user_id: string }> = [];
             for (const r of syncEntities.values()) {

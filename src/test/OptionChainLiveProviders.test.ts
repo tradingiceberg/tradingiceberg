@@ -109,7 +109,7 @@ describe('OptionChainService — NSE/FYERS, Deribit, CoinDCX & Math Accuracy', (
           data: {
             callOi: 1000,
             putOi: 1200,
-            expiryData: [{ date: '29-12-2026', expiry: 1798531200, expiry_flag: 'M' }],
+            expiryData: [{ date: '15-01-2027', expiry: Math.floor(Date.now() / 1000) + 14 * 86_400, expiry_flag: 'M' }],
             optionsChain: [
               { symbol: 'NSE:NIFTY50-INDEX', option_type: '', strike_price: -1, ltp: 25500, ltpchp: 0.45 },
               { symbol: 'NSE:NIFTY26DEC25500CE', option_type: 'CE', strike_price: 25500, ltp: 280, bid: 279.5, ask: 280.5, oi: 600, oich: 50, volume: 2000 },

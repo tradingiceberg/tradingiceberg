@@ -581,7 +581,7 @@ describe('Wave 3 Audit: Quant Math, Engine Hardening, UI Hygiene & Docs', () => 
       render(<AboutModal />);
       const details = screen.getByTestId('about-modal-details');
       expect(details).toHaveTextContent(`Version: ${APP_VERSION}`);
-      expect(details).toHaveTextContent(`@insiderview/chart-engine: ${APP_VERSION}`);
+      expect(details).toHaveTextContent(`@tradingiceberg/chart-engine: ${APP_VERSION}`);
       expect(details).not.toHaveTextContent(/0\.2\.0-beta\.4\b/);
     });
 

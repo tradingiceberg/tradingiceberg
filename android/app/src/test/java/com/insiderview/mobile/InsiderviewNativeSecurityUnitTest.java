@@ -41,6 +41,18 @@ public class InsiderviewNativeSecurityUnitTest {
 
     @Test
     public void updateUriAllowlistBlocksUntrustedHop0AndAllowsSignedCdnRedirect() {
+        URI validNewHop0 = InsiderviewNativePlugin.parseTrustedUpdateUri(
+            "https://github.com/tradingiceberg/tradingiceberg/releases/download/v0.2.0-beta.64/TradingIceberg-Mobile-0.2.0-beta.64.apk",
+            false
+        );
+        assertNotNull(validNewHop0);
+
+        URI validWorkerHop0 = InsiderviewNativePlugin.parseTrustedUpdateUri(
+            "https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev/api/app/android-apk?tag=v0.2.0-beta.64&file=TradingIceberg-Mobile-0.2.0-beta.64.apk",
+            false
+        );
+        assertNotNull(validWorkerHop0);
+
         URI validHop0 = InsiderviewNativePlugin.parseTrustedUpdateUri(
             "https://github.com/ibsvishal16/insiderview/releases/download/v0.2.0-beta.59/Insiderview-Mobile-0.2.0-beta.59.apk",
             false

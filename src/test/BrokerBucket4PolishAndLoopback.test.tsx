@@ -329,6 +329,7 @@ describe('Bucket 4 — OAuth Loopback, D1 Broker Requests, Mobile CoinDCX Vela T
     expect(getLegalUrls('https://api.insiderview.dev/')).toEqual({
       privacyUrl: 'https://api.insiderview.dev/privacy',
       termsUrl: 'https://api.insiderview.dev/terms',
+      refundUrl: 'https://api.insiderview.dev/refund',
       deleteAccountUrl: 'https://api.insiderview.dev/account-delete',
     });
 
