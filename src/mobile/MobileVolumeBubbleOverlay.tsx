@@ -1,7 +1,11 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { CandlestickChartController } from '../chart-engine/CandlestickChartController';
 import { InstitutionalVolumeBubbleOverlay } from '../components/chart/InstitutionalVolumeBubbleOverlay';
-import { fetchCloudFootprintArchive } from '../services/cloudTickArchiveClient';
+import {
+  fetchCloudFootprintArchive,
+  isCloudArchiveAllowedInstrument,
+} from '../services/cloudTickArchiveClient';
+import { isSimulationModeActive } from '../services/simulationFeedEngine';
 import type {
   AppThemeId,
   AssetCategory,
@@ -164,7 +168,16 @@ export const MobileVolumeBubbleOverlay: React.FC<MobileVolumeBubbleOverlayProps>
         return;
       }
       setFootprintVersion((v) => v + 1);
-      if (!isEnabled || isForex || !activeSymbol.id || !hasSeriesCandles) return;
+      if (
+        !isEnabled ||
+        isForex ||
+        !activeSymbol.id ||
+        !hasSeriesCandles ||
+        isSimulationModeActive() ||
+        !isCloudArchiveAllowedInstrument(activeSymbol.id, activeSymbol.provider)
+      ) {
+        return;
+      }
 
       const ac = new AbortController();
       const latestMs = seriesCandles[seriesCandles.length - 1]?.openTimeMs ?? Date.now();

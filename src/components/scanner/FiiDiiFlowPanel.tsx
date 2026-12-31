@@ -150,7 +150,7 @@ function formatSeriesValue(val: number | null, unit: 'CONTRACTS' | 'PERCENT' | '
   return formatContracts(val, true);
 }
 
-export const FiiDiiFlowPanel: React.FC = () => {
+export const FiiDiiFlowPanel: React.FC = React.memo(() => {
   const appTheme = useAppStore((s) => s.appTheme);
   const { days, chartMode } = useAppStore((s) => s.scannerPreferences.fiiDii);
   const updateScannerPreferences = useAppStore((s) => s.updateScannerPreferences);
@@ -266,6 +266,10 @@ export const FiiDiiFlowPanel: React.FC = () => {
       const span = maxVal - minVal;
       minVal -= span * 0.1;
       maxVal += span * 0.1;
+    }
+    if (activeModeMeta.unit === 'PERCENT') {
+      minVal = Math.max(0, minVal);
+      maxVal = Math.min(100, maxVal);
     }
 
     const toX = (idx: number) => {
@@ -447,7 +451,7 @@ export const FiiDiiFlowPanel: React.FC = () => {
             gap: 14,
           }}
         >
-        {(fetchError || data?.statusReason) && (
+        {(fetchError || data?.statusReason || (data as { message?: string } | null)?.message) && (
           <div
             data-testid="fii-dii-status-banner"
             style={{
@@ -460,7 +464,7 @@ export const FiiDiiFlowPanel: React.FC = () => {
               fontWeight: 500,
             }}
           >
-            {fetchError || data?.statusReason}
+            {fetchError || data?.statusReason || (data as { message?: string } | null)?.message}
           </div>
         )}
 
@@ -1173,4 +1177,4 @@ export const FiiDiiFlowPanel: React.FC = () => {
       </div>
     </div>
   );
-};
+});

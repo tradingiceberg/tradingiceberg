@@ -264,6 +264,9 @@ export const FRVPSettingsModal: React.FC = () => {
     >
       <div
         ref={cardRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Volume Profile Settings"
         className="frvp-modal-card"
         style={{
           position: pos ? 'fixed' : 'relative',

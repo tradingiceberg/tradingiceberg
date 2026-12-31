@@ -32,6 +32,18 @@ export const MarketProfileSettingsModal: React.FC = () => {
     }
   }, [isOpen, globalSettings]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeSettingsModal();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, closeSettingsModal]);
+
   if (!isOpen) return null;
 
   const handleSave = () => {

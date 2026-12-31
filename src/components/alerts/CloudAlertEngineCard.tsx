@@ -320,8 +320,31 @@ export const CloudAlertEngineCard: React.FC<{
           }}
         >
           {!signedIn ? (
-            <div style={{ color: P.muted, lineHeight: 1.45 }}>
-              Sign in to <strong>TradingIceberg Cloud Sync</strong> to run Price, Trendline &amp; Indicator alerts 24/7 on Cloudflare Edge — even when your laptop &amp; phone are closed.
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, color: P.muted, lineHeight: 1.45 }}>
+              <div>
+                Sign in to <strong>TradingIceberg Cloud Sync</strong> to run Price, Trendline &amp; Indicator alerts 24/7 on Cloudflare Edge — even when your laptop &amp; phone are closed.
+              </div>
+              {typeof window !== 'undefined' && Boolean(window.insiderview?.__isWebRuntime) && (
+                <a
+                  href={sharedCloudSyncClient.getWebSsoLoginUrl()}
+                  data-testid="cloud-alert-web-signin-cta"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                    padding: '6px 10px',
+                    borderRadius: 6,
+                    backgroundColor: P.accent,
+                    color: '#FFFFFF',
+                    fontSize: 11,
+                    fontWeight: 700,
+                    textDecoration: 'none',
+                  }}
+                >
+                  Sign In on TradingIceberg
+                </a>
+              )}
             </div>
           ) : (
             <form onSubmit={(e) => void handleSave(e)} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>

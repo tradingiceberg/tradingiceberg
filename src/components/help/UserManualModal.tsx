@@ -428,7 +428,7 @@ export const MANUAL_SECTIONS: ReadonlyArray<ManualSection> = [
       { name: 'Dual USD & INR Paper Wallets', summary: 'Separate simulated USD (Crypto/Forex) and INR (NSE Stocks/Options) balances synced via Cloud Sync.' },
       { name: 'Dedicated Full-Tab Trading Journal', summary: 'Opens in a spacious top tab with Win Rate, Profit Factor, Avg R-Multiple, Setup & Emotion breakdowns.', tag: 'NEW' },
       { name: 'Bottom-Dock Equity & Account Switcher', summary: 'Maximizes chart area while keeping Equity and Switch Account inside the Paper Trading panel.', tag: 'NEW' },
-      { name: 'Dedicated Options & 11-Tool Scanner', summary: 'Live NSE & Crypto Option Chains with Payoff Builder plus Smart Strike Picker, OI/GEX Walls & FII/DII.' },
+      { name: 'Dedicated Options & 7-Tool Institutional Scanner', summary: 'Live NSE & Crypto Option Chains with Payoff Builder plus Orderflow & OB Funnel, Insider Pulse, OI/GEX Walls, F&O Buildup, Sector Rotation, Delivery % + Vol & FII/DII.' },
     ],
     proTip:
       'Ask the AI Assistant "Review my Trading Journal" anytime to automatically pinpoint your highest-expectancy setup and costliest trading emotion.',

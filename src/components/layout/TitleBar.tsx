@@ -285,6 +285,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showTabs }) => {
     };
   }, [closeChartTab]);
 
+  const isWebRuntime =
+    typeof window !== 'undefined' &&
+    (!window.insiderview || Boolean(window.insiderview.__isWebRuntime));
   const shouldShowTabs =
     showTabs !== undefined ? showTabs : authState !== 'UNAUTHENTICATED';
 
@@ -558,14 +561,20 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showTabs }) => {
     triggerTearOff(tab);
   };
 
+  // On Web Guest mode (no tabs, no native window controls), omit the empty TitleBar strip
+  // since the compact TradingIceberg emblem lives cleanly inside TopToolbar.
+  if (isWebRuntime && !shouldShowTabs) {
+    return null;
+  }
+
   return (
     <header className="titlebar" data-testid="app-titlebar">
-      <div
-        className="titlebar-brand"
-        data-testid="titlebar-brand"
-        title="TradingIceberg Desktop Trading Terminal"
-      >
-        <div className="header-brand-block" data-testid="header-branding" style={{ padding: 0, gap: '6px' }}>
+      {!shouldShowTabs && !isWebRuntime && (
+        <div
+          className="titlebar-brand"
+          data-testid="titlebar-brand"
+          title="TradingIceberg Desktop Trading Terminal"
+        >
           <img
             src="./brand-emblem.png"
             alt="TradingIceberg"
@@ -574,12 +583,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({ showTabs }) => {
             className="titlebar-logo-icon"
             style={{ width: 18, height: 18, borderRadius: 4, objectFit: 'cover', flexShrink: 0 }}
           />
-          <span className="header-brand-name" style={{ fontSize: '13px', fontWeight: 700, letterSpacing: '-0.02em' }}>
-            Trading<span style={{ color: isLight ? '#0284C7' : '#38BDF8' }}>Iceberg</span>
-          </span>
+          <span className="titlebar-conn-dot" data-state={connectionState} title={`Backend: ${connectionState}`} />
         </div>
-        <span className="titlebar-conn-dot" data-state={connectionState} title={`Backend: ${connectionState}`} />
-      </div>
+      )}
 
       {shouldShowTabs ? (
         <div

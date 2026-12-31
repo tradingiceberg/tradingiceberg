@@ -387,7 +387,7 @@ export const SectorRotationPanel: React.FC<SectorRotationPanelProps> = React.mem
             gap: 14,
           }}
         >
-        {(fetchError || data?.statusReason) && (
+        {(fetchError || data?.statusReason || (data as { message?: string } | null)?.message) && (
           <div
             data-testid="sr-status-banner"
             style={{
@@ -399,7 +399,7 @@ export const SectorRotationPanel: React.FC<SectorRotationPanelProps> = React.mem
               fontSize: 11.5,
             }}
           >
-            {fetchError || data?.statusReason}
+            {fetchError || data?.statusReason || (data as { message?: string } | null)?.message}
           </div>
         )}
 

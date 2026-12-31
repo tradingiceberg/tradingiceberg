@@ -563,6 +563,7 @@ export interface AppState {
     symbol?: string;
     instrumentId?: string;
     currency?: string;
+    productType?: 'INTRADAY' | 'CNC' | 'MARGIN' | 'BO' | 'CO';
     marketType?: 'SPOT' | 'FUTURES';
     leverage?: number;
     marginCurrency?: 'INR' | 'USDT';

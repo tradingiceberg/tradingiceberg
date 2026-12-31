@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  Bell,
   Cloud,
   History,
   Maximize2,
@@ -43,6 +44,9 @@ export const MobileTopHeaderBar: React.FC<{ ctx: MobileAppViewContext }> = ({ ct
     chartTypeDropdownOpen,
     setChartTypeDropdownOpen,
     setIndicatorsDropdownOpen,
+    activeSheet,
+    setActiveSheet,
+    activeAlertsForSymbol,
     cloudState,
     controllerRef,
     livePriceSpanRef,
@@ -124,7 +128,8 @@ export const MobileTopHeaderBar: React.FC<{ ctx: MobileAppViewContext }> = ({ ct
           </div>
         )}
 
-        {/* Symbol Picker Button (Enlarged spacious search bar on Mobile since Chart Type moved to Bottom Strip!) */}
+        {/* Symbol Picker Button (Desktop Web Top Bar only — moved to Bottom-Left Chart Tools Strip on Mobile!) */}
+        {isDesktopWeb && (
         <button
           type="button"
           data-testid="mobile-symbol-btn"
@@ -133,42 +138,35 @@ export const MobileTopHeaderBar: React.FC<{ ctx: MobileAppViewContext }> = ({ ct
           style={{
             display: 'inline-flex',
             alignItems: 'center',
-            justifyContent: isDesktopWeb ? 'center' : 'flex-start',
-            gap: isDesktopWeb ? 6 : 8,
-            padding: isDesktopWeb ? '5px 10px' : '7px 12px',
-            minHeight: isDesktopWeb ? undefined : 36,
-            borderRadius: isDesktopWeb ? 7 : 10,
+            justifyContent: 'center',
+            gap: 6,
+            padding: '5px 10px',
+            borderRadius: 7,
             border: `1px solid ${P.borderStrong}`,
             backgroundColor: P.surfaceAlt,
             color: P.textStrong,
-            fontSize: isDesktopWeb ? 12.5 : 13.5,
+            fontSize: 12.5,
             fontWeight: 800,
             cursor: 'pointer',
-            flex: isDesktopWeb ? undefined : '1 1 auto',
-            minWidth: isDesktopWeb ? undefined : 132,
-            maxWidth: isDesktopWeb ? undefined : 240,
-            flexShrink: isDesktopWeb ? 0 : 1,
+            flexShrink: 0,
             overflow: 'hidden',
           }}
         >
-          <Search size={isDesktopWeb ? 13 : 15} color={P.infoIcon} style={{ flexShrink: 0 }} />
+          <Search size={13} color={P.infoIcon} style={{ flexShrink: 0 }} />
           <span
             style={{
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
-              flex: isDesktopWeb ? undefined : 1,
-              textAlign: 'left',
             }}
           >
             {activeSymbol.symbol}
           </span>
-          {isDesktopWeb && (
-            <span style={{ fontSize: 10, color: P.muted, fontWeight: 600 }}>
-              {activeSymbol.category}
-            </span>
-          )}
+          <span style={{ fontSize: 10, color: P.muted, fontWeight: 600 }}>
+            {activeSymbol.category}
+          </span>
         </button>
+        )}
 
         {/* Timeframe Compact Dropdown (Desktop Web Top Bar — shifted to Bottom Bar on Mobile!) */}
         {isDesktopWeb && (
@@ -466,20 +464,31 @@ export const MobileTopHeaderBar: React.FC<{ ctx: MobileAppViewContext }> = ({ ct
           </div>
         )}
 
-        {/* Right Side: Live Price + Market Closed Badge + Cloud Sync Badge + Right Dock Toggle */}
-        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 7, flexShrink: 0 }}>
+        {/* Right Side: Live Price (shifted left on Mobile!) + Alerts/Share/Fullscreen circular orbs */}
+        <div
+          style={{
+            marginLeft: isDesktopWeb ? 'auto' : 0,
+            flex: isDesktopWeb ? undefined : 1,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: isDesktopWeb ? 'flex-end' : 'space-between',
+            gap: 7,
+            flexShrink: 0,
+            minWidth: 0,
+          }}
+        >
           {displayPrice !== null && (() => {
             const showLivePriceColor = isOnline && isMarketOpen;
             const headerPriceColor = !showLivePriceColor ? P.muted : isBullBar ? P.green : P.red;
             return (
-              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                 <span
                   ref={liveTickDotRef}
                   data-testid="mobile-header-price-dot"
                   aria-hidden="true"
                   style={{
-                    width: 6,
-                    height: 6,
+                    width: 7,
+                    height: 7,
                     borderRadius: 999,
                     backgroundColor: !showLivePriceColor ? '#64748B' : isBullBar ? P.green : P.red,
                     boxShadow: !showLivePriceColor
@@ -495,8 +504,8 @@ export const MobileTopHeaderBar: React.FC<{ ctx: MobileAppViewContext }> = ({ ct
                   ref={livePriceSpanRef}
                   data-testid="mobile-header-price"
                   style={{
-                    fontSize: 13,
-                    fontWeight: 700,
+                    fontSize: isDesktopWeb ? 13 : 14.5,
+                    fontWeight: 800,
                     color: headerPriceColor,
                     textShadow: 'none',
                     fontVariantNumeric: 'tabular-nums',
@@ -522,13 +531,25 @@ export const MobileTopHeaderBar: React.FC<{ ctx: MobileAppViewContext }> = ({ ct
                     CLOSED
                   </span>
                 )}
-                {isDesktopWeb && barDeltaPct !== null && (
+                {barDeltaPct !== null && (
                   <span
                     style={{
-                      fontSize: 11,
-                      fontWeight: 600,
+                      fontSize: isDesktopWeb ? 11 : 10.5,
+                      fontWeight: 700,
                       color: headerPriceColor,
+                      padding: isDesktopWeb ? undefined : '2px 6px',
+                      borderRadius: isDesktopWeb ? undefined : 999,
+                      backgroundColor: isDesktopWeb
+                        ? undefined
+                        : !showLivePriceColor
+                          ? isLight
+                            ? '#E2E8F0'
+                            : 'rgba(100, 116, 139, 0.2)'
+                          : isBullBar
+                            ? 'rgba(16, 185, 129, 0.14)'
+                            : 'rgba(239, 68, 68, 0.14)',
                       fontVariantNumeric: 'tabular-nums',
+                      whiteSpace: 'nowrap',
                     }}
                   >
                     {barDeltaPct >= 0 ? '+' : ''}
@@ -538,6 +559,54 @@ export const MobileTopHeaderBar: React.FC<{ ctx: MobileAppViewContext }> = ({ ct
               </div>
             );
           })()}
+
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0, marginLeft: 'auto' }}>
+          {!isDesktopWeb && mobilePrimaryTab === 'chart' && (
+            <button
+              type="button"
+              data-testid="mobile-nav-alerts"
+              title="Price Alerts"
+              aria-label="Price Alerts"
+              onClick={() => {
+                triggerMobileHaptic('light', hapticsEnabled);
+                setIndicatorsDropdownOpen(false);
+                setTimeframeDropdownOpen(false);
+                setChartTypeDropdownOpen(false);
+                setActiveSheet((prev) => (prev === 'alerts' ? 'none' : 'alerts'));
+              }}
+              style={{
+                position: 'relative',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: 34,
+                height: 34,
+                borderRadius: 999,
+                border: `1px solid ${activeSheet === 'alerts' ? P.accent : P.borderStrong}`,
+                backgroundColor: activeSheet === 'alerts' ? P.accentSoft : P.surfaceAlt,
+                color: activeSheet === 'alerts' ? P.accentText : activeAlertsForSymbol.length > 0 ? '#F59E0B' : P.text,
+                cursor: 'pointer',
+                flexShrink: 0,
+              }}
+            >
+              <Bell size={14} />
+              {activeAlertsForSymbol.length > 0 && (
+                <span
+                  aria-hidden="true"
+                  style={{
+                    position: 'absolute',
+                    top: 6,
+                    right: 6,
+                    width: 6,
+                    height: 6,
+                    borderRadius: 999,
+                    backgroundColor: '#F59E0B',
+                    boxShadow: '0 0 6px rgba(245, 158, 11, 0.8)',
+                  }}
+                />
+              )}
+            </button>
+          )}
 
           {isDesktopWeb && (
             <button
@@ -585,7 +654,7 @@ export const MobileTopHeaderBar: React.FC<{ ctx: MobileAppViewContext }> = ({ ct
                 justifyContent: 'center',
                 width: 34,
                 height: 34,
-                borderRadius: 9,
+                borderRadius: 999,
                 border: `1px solid ${P.borderStrong}`,
                 backgroundColor: P.surfaceAlt,
                 color: P.infoIcon,
@@ -611,7 +680,7 @@ export const MobileTopHeaderBar: React.FC<{ ctx: MobileAppViewContext }> = ({ ct
                 justifyContent: 'center',
                 width: 34,
                 height: 34,
-                borderRadius: 9,
+                borderRadius: 999,
                 border: `1px solid ${P.borderStrong}`,
                 backgroundColor: P.surfaceAlt,
                 color: P.text,
@@ -645,6 +714,7 @@ export const MobileTopHeaderBar: React.FC<{ ctx: MobileAppViewContext }> = ({ ct
               <PanelRight size={14} />
             </button>
           )}
+          </div>
         </div>
       </header>
       )}

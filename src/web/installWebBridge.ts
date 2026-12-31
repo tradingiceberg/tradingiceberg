@@ -13,11 +13,7 @@
  */
 
 import type { EconomicNewsEvent } from '../chart-engine/economic-news';
-import {
-  buildCftcSocrataQueryPaths,
-  mergeCftcRawDatasets,
-  type CotReportFeedResponse,
-} from '../chart-engine/cot-report';
+import type { CotReportFeedResponse } from '../chart-engine/cot-report';
 import {
   DEFAULT_CLOUD_SYNC_URL,
   sharedCloudSyncClient,
@@ -2378,6 +2374,9 @@ export function createWebBridge(): InsiderviewBridge {
           (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost');
 
         if (isLocalDev) {
+          const { buildCftcSocrataQueryPaths, mergeCftcRawDatasets } = await import(
+            '../chart-engine/cot-report'
+          );
           const { legacyPath, disaggPath, tffPath } = buildCftcSocrataQueryPaths(1150);
           const [legacyRaw, disaggRaw, tffRaw] = await Promise.all([
             fetchJsonWithTimeout<unknown>(`/__cftc_proxy${legacyPath}`, 9000),
@@ -2497,6 +2496,22 @@ export function createWebBridge(): InsiderviewBridge {
 
     auth: {
       getSession: async () => {
+        // On first-party *.tradingiceberg.com Web origins, reconcile with the shared HttpOnly SSO cookie first
+        // so sign-in or sign-out on tradingiceberg.com seamlessly syncs into app.tradingiceberg.com!
+        if (sharedCloudSyncClient.isFirstPartySsoHost()) {
+          const sso = await sharedCloudSyncClient.hydrateFromSsoCookie();
+          if (sso.status === 'authenticated') {
+            const hydrated = sharedCloudSyncClient.getState();
+            if (hydrated.user && hydrated.token) {
+              return buildAuthSessionResponse(hydrated.user, hydrated.token, 'CLOUD_SSO');
+            }
+          } else if (sso.status === 'unauthenticated') {
+            // Authoritative server confirmation that the .tradingiceberg.com SSO cookie was cleared
+            sharedCloudSyncClient.logout({ skipRemoteRevoke: true });
+            return { ok: true, authenticated: false, hasRegisteredUsers: true };
+          }
+        }
+
         const cs = sharedCloudSyncClient.getState();
         if ((!cs.token && !cs.refreshToken) || !cs.user) {
           return { ok: true, authenticated: false, hasRegisteredUsers: true };
@@ -2570,7 +2585,15 @@ export function createWebBridge(): InsiderviewBridge {
         } catch {
           // Ignore storage cleanup error
         }
-        sharedCloudSyncClient.logout();
+        const prevCs = sharedCloudSyncClient.getState();
+        const ssoOrigin = sharedCloudSyncClient.getSsoApiOrigin();
+        sharedCloudSyncClient.logout({ skipRemoteRevoke: true });
+        await sharedCloudSyncClient.revokeRemoteSession({
+          serverUrl: ssoOrigin,
+          token: prevCs.token,
+          refreshToken: prevCs.refreshToken ?? null,
+          deviceId: prevCs.deviceId,
+        });
         return { status: 'LOGGED_OUT', revoked: true };
       },
 

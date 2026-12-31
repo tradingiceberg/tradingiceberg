@@ -14,16 +14,22 @@ initMobileTelemetry({
 
 if (typeof window !== 'undefined') {
   window.addEventListener('vite:preloadError', (event) => {
-    event.preventDefault();
+    const payload = (event as Event & { payload?: unknown }).payload;
+    const msg = payload instanceof Error ? payload.message : String(payload ?? '');
+    if (!/Unable to preload CSS|Failed to fetch dynamically imported module|ChunkLoadError|Loading chunk/i.test(msg)) {
+      return;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     try {
-      const key = 'iv_mobile_chunk_reload_ts';
+      const key = 'insiderview:chunk-reload-ts';
       const last = Number(sessionStorage.getItem(key) || '0');
-      if (Date.now() - last > 15_000) {
+      if (!last || Date.now() - last > 15_000) {
         sessionStorage.setItem(key, String(Date.now()));
+        event.preventDefault();
         window.location.reload();
       }
     } catch {
-      window.location.reload();
+      // Refuse automatic reload when sessionStorage is blocked to prevent infinite reload loops
     }
   });
 }
@@ -36,7 +42,7 @@ if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
       .catch(() => {});
   } else if (import.meta.env.PROD) {
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
+      navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch(() => {});
     });
   }
 }

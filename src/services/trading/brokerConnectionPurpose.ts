@@ -9,6 +9,7 @@
  */
 
 import type { UnifiedBrokerId } from './brokerCatalog';
+import { isLiveBrokerExecutionEnabled } from '../../config/featureFlags';
 
 export type BrokerConnectionPurpose = 'data' | 'trading' | 'both';
 
@@ -68,6 +69,9 @@ export function getSavedBrokerPurpose(
   brokerId: UnifiedBrokerId | string,
   fallback: BrokerConnectionPurpose = 'both',
 ): BrokerConnectionPurpose {
+  if (!isLiveBrokerExecutionEnabled()) {
+    return 'data';
+  }
   const map = readMap();
   return map[brokerId] ?? fallback;
 }
@@ -135,7 +139,7 @@ export function clearAllSavedBrokerPurposes(): void {
 }
 
 export function brokerPurposeAllowsTrading(purpose: BrokerConnectionPurpose): boolean {
-  return purpose === 'trading' || purpose === 'both';
+  return isLiveBrokerExecutionEnabled() && (purpose === 'trading' || purpose === 'both');
 }
 
 export function brokerPurposeAllowsData(purpose: BrokerConnectionPurpose): boolean {

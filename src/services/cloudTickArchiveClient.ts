@@ -11,7 +11,46 @@
  */
 
 import { DEFAULT_CLOUD_SYNC_URL, sharedCloudSyncClient } from './cloudSyncClient';
+import { isSimulationModeActive } from './simulationFeedEngine';
 import type { FootprintCandle, ProductType, Timeframe } from '../types/market';
+
+/**
+ * Strict Public Global Crypto Allowlist matching the Worker (`tickArchive.ts`).
+ * All Indian exchange/broker symbols (NSE, BSE, MCX, FYERS, Zerodha, Dhan, Upstox,
+ * Angel One, Groww, Motilal, Samco, 5paisa, Sahi), Forex/MT5/Exness/cTrader, and
+ * SIM:* synthetic feeds are strictly local-only and never sent to cloud archive routes.
+ */
+const ALLOWED_CLOUD_ARCHIVE_VENUES = new Set<string>([
+  'BINANCE',
+  'BINANCE_SPOT',
+  'BINANCE_FUTURES',
+  'COINBASE',
+  'BYBIT',
+  'OKX',
+  'DELTA',
+]);
+
+const ARCHIVE_INSTRUMENT_PATTERN = /^[A-Z0-9_]{3,20}:(?:(?:SPOT|FUTURES|PERP):)?[A-Z0-9._/-]{3,24}$/;
+
+export function isCloudArchiveAllowedInstrument(rawInstrumentId: string, rawProvider?: string): boolean {
+  const normInst = String(rawInstrumentId || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9:._/-]/g, '')
+    .slice(0, 80);
+  if (!normInst || !ARCHIVE_INSTRUMENT_PATTERN.test(normInst)) return false;
+  const venue = normInst.split(':')[0] || '';
+  if (!ALLOWED_CLOUD_ARCHIVE_VENUES.has(venue)) return false;
+  if (rawProvider !== undefined && String(rawProvider).trim()) {
+    const normProv = String(rawProvider)
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9:._/-]/g, '')
+      .slice(0, 80);
+    if (normProv && !ALLOWED_CLOUD_ARCHIVE_VENUES.has(normProv)) return false;
+  }
+  return true;
+}
 
 export interface CloudWhaleArchiveEvent {
   eventId: string;
@@ -58,12 +97,49 @@ export interface CloudFootprintArchiveBar {
 type FetchFn = typeof fetch;
 
 const CLOUD_ARCHIVE_FETCH_TIMEOUT_MS = 3_500;
+const CLOUD_ARCHIVE_POST_TIMEOUT_MS = 6_000;
 const CLOUD_ARCHIVE_CACHE_TTL_MS = 20_000;
+const CLOUD_ARCHIVE_FORBIDDEN_BACKOFF_MS = 5 * 60_000;
+const MAX_LAST_PUSH_KEYS = 256;
 const whaleFetchCache = new Map<string, { atMs: number; events: CloudWhaleArchiveEvent[] }>();
 const footprintFetchCache = new Map<
   string,
   { atMs: number; result: { tickSize: number; candles: FootprintCandle[] } }
 >();
+const forbiddenBackoffUntilByKey = new Map<string, number>();
+const lastPushByKey = new Map<string, number>();
+const MIRROR_COOLDOWN_MS = 45_000;
+
+export function clearCloudArchiveClientCache(): void {
+  whaleFetchCache.clear();
+  footprintFetchCache.clear();
+  forbiddenBackoffUntilByKey.clear();
+  lastPushByKey.clear();
+}
+
+let lastTrackedArchiveUserId: string | null = sharedCloudSyncClient.getState().user?.id ?? null;
+sharedCloudSyncClient.subscribe((state) => {
+  const nextUserId = state.user?.id ?? null;
+  if ((!state.token && !state.user) || nextUserId !== lastTrackedArchiveUserId) {
+    lastTrackedArchiveUserId = nextUserId;
+    clearCloudArchiveClientCache();
+  }
+});
+
+function resolveCacheUserScope(explicitToken?: string | null): string {
+  if (explicitToken !== undefined) return 'explicit';
+  return sharedCloudSyncClient.getState().user?.id || 'anon';
+}
+
+function invalidateInstrumentArchiveCache(kind: 'whale' | 'footprint', instrumentId: string): void {
+  const needle = `|${instrumentId.trim().toUpperCase()}|`;
+  const map = kind === 'whale' ? whaleFetchCache : footprintFetchCache;
+  for (const key of map.keys()) {
+    if (key.includes(needle)) {
+      map.delete(key);
+    }
+  }
+}
 
 function createTimeoutAbortSignal(
   parentSignal?: AbortSignal,
@@ -125,8 +201,11 @@ export async function fetchCloudWhaleArchive(params: {
   if (isTestRuntime() && !params.allowInTest && !params.fetchFn) {
     return [];
   }
+  if (isSimulationModeActive() && !params.fetchFn) {
+    return [];
+  }
   const instrumentId = params.instrumentId.trim().toUpperCase();
-  if (!instrumentId) return [];
+  if (!instrumentId || !isCloudArchiveAllowedInstrument(instrumentId)) return [];
   const fn: FetchFn | undefined =
     params.fetchFn ?? (typeof fetch === 'function' ? fetch.bind(globalThis) : undefined);
   if (!fn) return [];
@@ -148,8 +227,16 @@ export async function fetchCloudWhaleArchive(params: {
     qs.set('limit', String(Math.min(400, Math.floor(params.limit))));
   }
 
-  const useCache = !params.fetchFn && !params.signal;
-  const cacheKey = `${resolveCloudArchiveBaseUrl(params.serverUrl)}|${instrumentId}|${params.side ?? 'ALL'}|${params.minNotionalValue ?? 0}|${Math.floor((params.startTimeMs ?? 0) / 60_000)}|${Math.floor((params.endTimeMs ?? 0) / 60_000)}|${params.limit ?? 200}`;
+  const useCache = !params.fetchFn;
+  const userScope = resolveCacheUserScope(params.token);
+  const backoffKey = `${userScope}|whales|${instrumentId}`;
+  if (useCache) {
+    const blockedUntil = forbiddenBackoffUntilByKey.get(backoffKey) ?? 0;
+    if (blockedUntil > Date.now()) {
+      return [];
+    }
+  }
+  const cacheKey = `${userScope}|${resolveCloudArchiveBaseUrl(params.serverUrl)}|${instrumentId}|${params.side ?? 'ALL'}|${params.minNotionalValue ?? 0}|${Math.floor((params.startTimeMs ?? 0) / 60_000)}|${Math.floor((params.endTimeMs ?? 0) / 60_000)}|${params.limit ?? 200}`;
   if (useCache) {
     const cached = whaleFetchCache.get(cacheKey);
     if (cached && Date.now() - cached.atMs < CLOUD_ARCHIVE_CACHE_TTL_MS) {
@@ -170,6 +257,11 @@ export async function fetchCloudWhaleArchive(params: {
       headers: { Authorization: `Bearer ${token}` },
       signal,
     });
+    if (res.status === 403 && useCache) {
+      if (forbiddenBackoffUntilByKey.size > 128) forbiddenBackoffUntilByKey.clear();
+      forbiddenBackoffUntilByKey.set(backoffKey, Date.now() + CLOUD_ARCHIVE_FORBIDDEN_BACKOFF_MS);
+      return [];
+    }
     if (!res.ok) return [];
     const data = (await res.json()) as { ok?: boolean; events?: CloudWhaleArchiveEvent[] };
     const events = Array.isArray(data?.events) ? data.events : [];
@@ -198,6 +290,14 @@ export async function pushCloudWhaleArchive(
   if (isTestRuntime() && !options?.allowInTest && !options?.fetchFn) {
     return { ok: false, accepted: 0 };
   }
+  if (isSimulationModeActive() && !options?.fetchFn) {
+    return { ok: false, accepted: 0 };
+  }
+  const allowedEvents = events
+    .filter((ev) => isCloudArchiveAllowedInstrument(ev.instrumentId, ev.provider))
+    .slice(0, 100);
+  if (allowedEvents.length === 0) return { ok: false, accepted: 0 };
+
   const token =
     options?.token !== undefined
       ? options.token
@@ -207,6 +307,14 @@ export async function pushCloudWhaleArchive(
     options?.fetchFn ?? (typeof fetch === 'function' ? fetch.bind(globalThis) : undefined);
   if (!fn) return { ok: false, accepted: 0 };
 
+  const useCache = !options?.fetchFn;
+  const userScope = resolveCacheUserScope(options?.token);
+  const backoffKey = `${userScope}|whales|${allowedEvents[0].instrumentId.trim().toUpperCase()}`;
+  if (useCache && (forbiddenBackoffUntilByKey.get(backoffKey) ?? 0) > Date.now()) {
+    return { ok: false, accepted: 0 };
+  }
+
+  const { signal, cleanup } = createTimeoutAbortSignal(undefined, CLOUD_ARCHIVE_POST_TIMEOUT_MS);
   try {
     const res = await fn(`${resolveCloudArchiveBaseUrl(options?.serverUrl)}/api/archive/whales`, {
       method: 'POST',
@@ -214,13 +322,26 @@ export async function pushCloudWhaleArchive(
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify({ events: events.slice(0, 100) }),
+      body: JSON.stringify({ events: allowedEvents }),
+      signal,
     });
+    if (res.status === 403 && useCache) {
+      if (forbiddenBackoffUntilByKey.size > 128) forbiddenBackoffUntilByKey.clear();
+      forbiddenBackoffUntilByKey.set(backoffKey, Date.now() + CLOUD_ARCHIVE_FORBIDDEN_BACKOFF_MS);
+      return { ok: false, accepted: 0 };
+    }
     if (!res.ok) return { ok: false, accepted: 0 };
     const data = (await res.json()) as { ok?: boolean; accepted?: number };
-    return { ok: Boolean(data?.ok), accepted: Number(data?.accepted || 0) };
+    const accepted = Number(data?.accepted || 0);
+    if (data?.ok && accepted > 0) {
+      const touched = new Set(allowedEvents.map((e) => e.instrumentId));
+      touched.forEach((inst) => invalidateInstrumentArchiveCache('whale', inst));
+    }
+    return { ok: Boolean(data?.ok), accepted };
   } catch {
     return { ok: false, accepted: 0 };
+  } finally {
+    cleanup();
   }
 }
 
@@ -239,8 +360,13 @@ export async function fetchCloudFootprintArchive(params: {
   if (isTestRuntime() && !params.allowInTest && !params.fetchFn) {
     return { tickSize: 0.01, candles: [] };
   }
+  if (isSimulationModeActive() && !params.fetchFn) {
+    return { tickSize: 0.01, candles: [] };
+  }
   const instrumentId = params.instrumentId.trim().toUpperCase();
-  if (!instrumentId) return { tickSize: 0.01, candles: [] };
+  if (!instrumentId || !isCloudArchiveAllowedInstrument(instrumentId)) {
+    return { tickSize: 0.01, candles: [] };
+  }
   const fn: FetchFn | undefined =
     params.fetchFn ?? (typeof fetch === 'function' ? fetch.bind(globalThis) : undefined);
   if (!fn) return { tickSize: 0.01, candles: [] };
@@ -259,8 +385,16 @@ export async function fetchCloudFootprintArchive(params: {
     qs.set('limit', String(Math.min(500, Math.floor(params.limit))));
   }
 
-  const useCache = !params.fetchFn && !params.signal;
-  const cacheKey = `${resolveCloudArchiveBaseUrl(params.serverUrl)}|${instrumentId}|${params.timeframe || '1m'}|${Math.floor((params.startTimeMs ?? 0) / 60_000)}|${Math.floor((params.endTimeMs ?? 0) / 60_000)}|${params.limit ?? 260}`;
+  const useCache = !params.fetchFn;
+  const userScope = resolveCacheUserScope(params.token);
+  const backoffKey = `${userScope}|footprint|${instrumentId}`;
+  if (useCache) {
+    const blockedUntil = forbiddenBackoffUntilByKey.get(backoffKey) ?? 0;
+    if (blockedUntil > Date.now()) {
+      return { tickSize: 0.01, candles: [] };
+    }
+  }
+  const cacheKey = `${userScope}|${resolveCloudArchiveBaseUrl(params.serverUrl)}|${instrumentId}|${params.timeframe || '1m'}|${Math.floor((params.startTimeMs ?? 0) / 60_000)}|${Math.floor((params.endTimeMs ?? 0) / 60_000)}|${params.limit ?? 260}`;
   if (useCache) {
     const cached = footprintFetchCache.get(cacheKey);
     if (cached && Date.now() - cached.atMs < CLOUD_ARCHIVE_CACHE_TTL_MS) {
@@ -281,6 +415,11 @@ export async function fetchCloudFootprintArchive(params: {
       headers: { Authorization: `Bearer ${token}` },
       signal,
     });
+    if (res.status === 403 && useCache) {
+      if (forbiddenBackoffUntilByKey.size > 128) forbiddenBackoffUntilByKey.clear();
+      forbiddenBackoffUntilByKey.set(backoffKey, Date.now() + CLOUD_ARCHIVE_FORBIDDEN_BACKOFF_MS);
+      return { tickSize: 0.01, candles: [] };
+    }
     if (!res.ok) return { tickSize: 0.01, candles: [] };
     const data = (await res.json()) as {
       ok?: boolean;
@@ -353,17 +492,17 @@ export async function pushCloudFootprintArchive(
   if (isTestRuntime() && !options?.allowInTest && !options?.fetchFn) {
     return { ok: false, accepted: 0 };
   }
-  const token =
-    options?.token !== undefined
-      ? options.token
-      : await sharedCloudSyncClient.ensureFreshAccessToken();
-  if (!token) return { ok: false, accepted: 0 };
-  const fn: FetchFn | undefined =
-    options?.fetchFn ?? (typeof fetch === 'function' ? fetch.bind(globalThis) : undefined);
-  if (!fn) return { ok: false, accepted: 0 };
-
+  if (isSimulationModeActive() && !options?.fetchFn) {
+    return { ok: false, accepted: 0 };
+  }
   const compact: CloudFootprintArchiveBar[] = bars
-    .filter((b) => !b.isEstimated && Array.isArray(b.levels) && b.levels.length > 0)
+    .filter(
+      (b) =>
+        !b.isEstimated &&
+        Array.isArray(b.levels) &&
+        b.levels.length > 0 &&
+        isCloudArchiveAllowedInstrument(b.instrumentId, b.provider),
+    )
     .slice(-60)
     .map((b) => ({
       instrumentId: b.instrumentId,
@@ -395,6 +534,23 @@ export async function pushCloudFootprintArchive(
 
   if (compact.length === 0) return { ok: true, accepted: 0 };
 
+  const token =
+    options?.token !== undefined
+      ? options.token
+      : await sharedCloudSyncClient.ensureFreshAccessToken();
+  if (!token) return { ok: false, accepted: 0 };
+  const fn: FetchFn | undefined =
+    options?.fetchFn ?? (typeof fetch === 'function' ? fetch.bind(globalThis) : undefined);
+  if (!fn) return { ok: false, accepted: 0 };
+
+  const useCache = !options?.fetchFn;
+  const userScope = resolveCacheUserScope(options?.token);
+  const backoffKey = `${userScope}|footprint|${compact[0].instrumentId.trim().toUpperCase()}`;
+  if (useCache && (forbiddenBackoffUntilByKey.get(backoffKey) ?? 0) > Date.now()) {
+    return { ok: false, accepted: 0 };
+  }
+
+  const { signal, cleanup } = createTimeoutAbortSignal(undefined, CLOUD_ARCHIVE_POST_TIMEOUT_MS);
   try {
     const res = await fn(`${resolveCloudArchiveBaseUrl(options?.serverUrl)}/api/archive/footprint`, {
       method: 'POST',
@@ -403,40 +559,60 @@ export async function pushCloudFootprintArchive(
         Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({ bars: compact }),
+      signal,
     });
+    if (res.status === 403 && useCache) {
+      if (forbiddenBackoffUntilByKey.size > 128) forbiddenBackoffUntilByKey.clear();
+      forbiddenBackoffUntilByKey.set(backoffKey, Date.now() + CLOUD_ARCHIVE_FORBIDDEN_BACKOFF_MS);
+      return { ok: false, accepted: 0 };
+    }
     if (!res.ok) return { ok: false, accepted: 0 };
     const data = (await res.json()) as { ok?: boolean; accepted?: number };
-    return { ok: Boolean(data?.ok), accepted: Number(data?.accepted || 0) };
+    const accepted = Number(data?.accepted || 0);
+    if (data?.ok && accepted > 0) {
+      const touched = new Set(compact.map((b) => b.instrumentId));
+      touched.forEach((inst) => invalidateInstrumentArchiveCache('footprint', inst));
+    }
+    return { ok: Boolean(data?.ok), accepted };
   } catch {
     return { ok: false, accepted: 0 };
+  } finally {
+    cleanup();
   }
 }
 
 // Lightweight rate-limited fire-and-forget mirroring so local Desktop tick-exact captures keep
-// the shared 30-day cloud archive warm without ever blocking chart renders or flooding D1.
-const lastPushByKey = new Map<string, number>();
-const MIRROR_COOLDOWN_MS = 45_000;
-
+// the per-user 30-day crypto cloud archive warm without ever blocking chart renders or flooding D1.
 export function mirrorWhalesToCloudArchive(events: readonly CloudWhaleArchiveEvent[]): void {
-  if (isTestRuntime() || events.length === 0) return;
+  if (isTestRuntime() || isSimulationModeActive() || events.length === 0) return;
   const syncState = sharedCloudSyncClient.getState();
   if (!syncState.token && !syncState.refreshToken) return;
-  const key = `wh:${events[0].instrumentId}`;
+  const allowed = events.filter((ev) => isCloudArchiveAllowedInstrument(ev.instrumentId, ev.provider));
+  if (allowed.length === 0) return;
+  const key = `wh:${allowed[0].instrumentId}`;
   const now = Date.now();
   if (now - (lastPushByKey.get(key) ?? 0) < MIRROR_COOLDOWN_MS) return;
+  if (lastPushByKey.size >= MAX_LAST_PUSH_KEYS) lastPushByKey.clear();
   lastPushByKey.set(key, now);
-  void pushCloudWhaleArchive(events.slice(0, 60)).catch(() => undefined);
+  void pushCloudWhaleArchive(allowed.slice(0, 60)).catch(() => undefined);
 }
 
 export function mirrorFootprintToCloudArchive(bars: readonly FootprintCandle[]): void {
-  if (isTestRuntime() || bars.length === 0) return;
+  if (isTestRuntime() || isSimulationModeActive() || bars.length === 0) return;
   const syncState = sharedCloudSyncClient.getState();
   if (!syncState.token && !syncState.refreshToken) return;
-  const exact = bars.filter((b) => !b.isEstimated && b.levels.length > 0 && b.provenance !== 'CLOUD_TICK_ARCHIVE_30D');
+  const exact = bars.filter(
+    (b) =>
+      !b.isEstimated &&
+      b.levels.length > 0 &&
+      b.provenance !== 'CLOUD_TICK_ARCHIVE_30D' &&
+      isCloudArchiveAllowedInstrument(b.instrumentId, b.provider),
+  );
   if (exact.length === 0) return;
   const key = `fp:${exact[0].instrumentId}:${exact[0].timeframe}`;
   const now = Date.now();
   if (now - (lastPushByKey.get(key) ?? 0) < MIRROR_COOLDOWN_MS) return;
+  if (lastPushByKey.size >= MAX_LAST_PUSH_KEYS) lastPushByKey.clear();
   lastPushByKey.set(key, now);
   void pushCloudFootprintArchive(exact.slice(-40)).catch(() => undefined);
 }

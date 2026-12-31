@@ -1851,6 +1851,70 @@ export class CloudSyncClient {
     this.applyAuthenticatedCloudUser(token, user, refreshToken);
   }
 
+  public isFirstPartySsoHost(): boolean {
+    if (typeof window === 'undefined' || !window.location) return false;
+    const host = (window.location.hostname || '').toLowerCase();
+    return host === 'tradingiceberg.com' || host.endsWith('.tradingiceberg.com');
+  }
+
+  public getSsoApiOrigin(): string {
+    if (this.isFirstPartySsoHost()) {
+      return 'https://api.tradingiceberg.com';
+    }
+    return this.state.serverUrl;
+  }
+
+  public getWebSsoLoginUrl(nextUrl?: string): string {
+    const target =
+      nextUrl ||
+      (typeof window !== 'undefined' && window.location?.href
+        ? window.location.href
+        : 'https://app.tradingiceberg.com/');
+    return `https://tradingiceberg.com/login?next=${encodeURIComponent(target)}`;
+  }
+
+  /**
+   * Hydrates or verifies a first-party `.tradingiceberg.com` HttpOnly SSO cookie session
+   * (`GET https://api.tradingiceberg.com/api/auth/sso/session` with `credentials: 'include'`).
+   */
+  public async hydrateFromSsoCookie(opts?: {
+    timeoutMs?: number;
+    force?: boolean;
+  }): Promise<{ status: 'authenticated' | 'unauthenticated' | 'skipped' | 'error' }> {
+    if (!opts?.force && !this.isFirstPartySsoHost()) {
+      return { status: 'skipped' };
+    }
+    const apiOrigin = this.getSsoApiOrigin();
+    if (!apiOrigin) return { status: 'skipped' };
+    try {
+      const res = await this.fetchWithTimeout(
+        `${apiOrigin}/api/auth/sso/session`,
+        {
+          method: 'GET',
+          credentials: 'include',
+          headers: { Accept: 'application/json' },
+        },
+        opts?.timeoutMs ?? 2_500,
+      );
+      const { data } = await parseJsonResponseSafe<{
+        ok?: boolean;
+        authenticated?: boolean;
+        token?: string;
+        user?: CloudSyncUser;
+      }>(res);
+      if (res.ok && data?.ok && data.authenticated && data.token && data.user) {
+        this.applyAuthenticatedCloudUser(data.token, data.user);
+        return { status: 'authenticated' };
+      }
+      if (res.ok && data?.ok && data.authenticated === false) {
+        return { status: 'unauthenticated' };
+      }
+      return { status: 'error' };
+    } catch {
+      return { status: 'error' };
+    }
+  }
+
   public async getAuthProviders(): Promise<{
     google: { enabled: boolean; clientId: string | null; callbackUrl: string };
     emailOtp: {
@@ -2117,7 +2181,18 @@ export class CloudSyncClient {
    */
   public async refreshSession(): Promise<string | null> {
     const refreshToken = this.state.refreshToken;
-    if (!refreshToken) return null;
+    if (!refreshToken) {
+      if (this.isFirstPartySsoHost()) {
+        const sso = await this.hydrateFromSsoCookie();
+        if (sso.status === 'authenticated') {
+          return this.state.token;
+        }
+        if (sso.status === 'unauthenticated' && this.state.token) {
+          this.logout({ preserveTombstones: true, skipRemoteRevoke: true });
+        }
+      }
+      return null;
+    }
     if (this.inFlightRefreshPromise) return this.inFlightRefreshPromise;
 
     let taskRef: Promise<string | null> | null = null;
@@ -2253,10 +2328,10 @@ export class CloudSyncClient {
     this.nativeVaultHydrated = true;
     this.emit(true, { allowVaultDelete: true });
 
-    // Best-effort instant server-side jti & refresh token revocation (also works when 1h JWT expired via refreshToken!)
-    if (!options?.skipRemoteRevoke && (prevToken || prevRefresh) && serverUrl) {
+    // Best-effort instant server-side jti & refresh token revocation (also clears shared .tradingiceberg.com SSO cookie!)
+    if (!options?.skipRemoteRevoke && (prevToken || prevRefresh || this.isFirstPartySsoHost()) && serverUrl) {
       void this.revokeRemoteSession({
-        serverUrl,
+        serverUrl: this.isFirstPartySsoHost() ? this.getSsoApiOrigin() : serverUrl,
         token: prevToken,
         refreshToken: prevRefresh,
         deviceId,
@@ -2270,7 +2345,8 @@ export class CloudSyncClient {
     refreshToken: string | null;
     deviceId: string;
   }): Promise<void> {
-    if ((!params.token && !params.refreshToken) || !params.serverUrl) return;
+    const isSsoHost = this.isFirstPartySsoHost();
+    if ((!params.token && !params.refreshToken && !isSsoHost) || !params.serverUrl) return;
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'X-Device-Id': params.deviceId,
@@ -2283,6 +2359,7 @@ export class CloudSyncClient {
         `${params.serverUrl}/api/auth/logout`,
         {
           method: 'POST',
+          ...(isSsoHost ? { credentials: 'include' as RequestCredentials } : {}),
           headers,
           body: JSON.stringify({ refreshToken: params.refreshToken }),
         },
@@ -2299,10 +2376,11 @@ export class CloudSyncClient {
    */
   public async logoutAllDevices(): Promise<{ ok: boolean; error?: string }> {
     let token = await this.ensureFreshAccessToken();
-    const serverUrl = this.state.serverUrl;
+    const isSsoHost = this.isFirstPartySsoHost();
+    const serverUrl = isSsoHost ? this.getSsoApiOrigin() : this.state.serverUrl;
     const deviceId = this.state.deviceId;
     if (!token) {
-      this.logout({ skipRemoteRevoke: true });
+      this.logout({ skipRemoteRevoke: !isSsoHost });
       return {
         ok: false,
         error: 'Could not verify session with server (offline or expired). Sign in again and retry Sign Out All Devices to revoke remote sessions.',
@@ -2311,6 +2389,7 @@ export class CloudSyncClient {
     const postLogoutAll = (bearer: string) =>
       this.fetchFn(`${serverUrl}/api/auth/logout-all`, {
         method: 'POST',
+        ...(isSsoHost ? { credentials: 'include' as RequestCredentials } : {}),
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${bearer}`,

@@ -45,37 +45,17 @@ void main() {
 }
 `;
 
+import {
+  gpuTelemetryState as telemetryState,
+  getGpuRendererTelemetry,
+  type GpuRendererTelemetry,
+} from '../utils/gpuTelemetry';
+
+export { getGpuRendererTelemetry, type GpuRendererTelemetry };
+
 const FLOATS_PER_RECT = 8; // x, y, w, h, r, g, b, a
 const INITIAL_CAPACITY = 8_192;
 const MAX_CAPACITY = 131_072;
-
-export interface GpuRendererTelemetry {
-  available: boolean;
-  backend: 'WEBGL2' | 'CANVAS2D_FALLBACK';
-  rendererName: string;
-  activeContexts: number;
-  framesRendered: number;
-  lastFrameRects: number;
-  lastFrameDrawCalls: number;
-  lastFrameMs: number;
-  contextLossCount: number;
-}
-
-const telemetryState: GpuRendererTelemetry = {
-  available: false,
-  backend: 'CANVAS2D_FALLBACK',
-  rendererName: 'Canvas2D',
-  activeContexts: 0,
-  framesRendered: 0,
-  lastFrameRects: 0,
-  lastFrameDrawCalls: 0,
-  lastFrameMs: 0,
-  contextLossCount: 0,
-};
-
-export function getGpuRendererTelemetry(): GpuRendererTelemetry {
-  return { ...telemetryState };
-}
 
 type RgbaTuple = readonly [number, number, number, number];
 const colorCache = new Map<string, RgbaTuple>();

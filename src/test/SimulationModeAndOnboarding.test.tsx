@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { setLiveBrokerExecutionOverrideForTests } from '../config/featureFlags';
 import { render, screen, fireEvent, act, cleanup } from '@testing-library/react';
 import {
   SIMULATION_MODE_BANNER_TEXT,
@@ -55,6 +56,7 @@ import type { MobileAppViewContext } from '../mobile/app/mobileAppViewTypes';
 
 describe('Phase 2: Dual-CTA Blank Chart Onboarding & Zero-Network Simulation Mode', () => {
   beforeEach(() => {
+    setLiveBrokerExecutionOverrideForTests(true);
     resetSimulationFeedEngineForTests();
     setDesktopBrokerAuthSnapshot({
       fyers: false,
@@ -73,6 +75,7 @@ describe('Phase 2: Dual-CTA Blank Chart Onboarding & Zero-Network Simulation Mod
   });
 
   afterEach(() => {
+    setLiveBrokerExecutionOverrideForTests(null);
     cleanup();
     resetSimulationFeedEngineForTests();
     vi.restoreAllMocks();
@@ -855,7 +858,7 @@ describe('Phase 2: Dual-CTA Blank Chart Onboarding & Zero-Network Simulation Mod
     }
   });
 
-  it('Renders persistent non-overlapping SimulationStatusBanner, TopToolbar Brokers chip, and Bottom Dock Brokers tab with live connected status', () => {
+  it('Renders single deduplicated SimulationStatusBanner CTA (zero TopToolbar Trade/Broker duplicates) and persistent Bottom Dock Brokers tab with live connected status', () => {
     setDesktopBrokerAuthSnapshot({
       fyers: false,
       coindcx: false,
@@ -903,35 +906,44 @@ describe('Phase 2: Dual-CTA Blank Chart Onboarding & Zero-Network Simulation Mod
     const banners = screen.getAllByTestId('simulation-mode-banner');
     expect(banners).toHaveLength(1);
     expect(banners[0]).toHaveTextContent(SIMULATION_MODE_BANNER_TEXT);
+    // "Connect Broker" appears ONLY ONCE inside the banner (merged into the clickable CTA pill)
+    const connectBrokerMatches = (banners[0].textContent || '').match(/Connect Broker/gi) || [];
+    expect(connectBrokerMatches).toHaveLength(1);
+    expect(screen.getByTestId('sim-banner-connect-broker')).toHaveTextContent('Connect Broker for Live Data');
 
-    // TopToolbar shows persistent Connect Broker button & Bottom Dock shows persistent Brokers tab alongside Paper Trading
-    expect(screen.getByTestId('toolbar-brokers-btn')).toHaveTextContent('Connect Broker');
+    // TopToolbar does NOT duplicate Trade or Connect Broker buttons
+    expect(screen.queryByTestId('toolbar-trade-cta')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('toolbar-brokers-btn')).not.toBeInTheDocument();
+
+    // Bottom Dock keeps persistent Paper Trading & Brokers tabs, suppressing duplicate "Connect" sub-badge while Simulation banner is visible
     expect(screen.getByTestId('bottom-panel-toggle-pill')).toHaveTextContent('Paper Trading');
     expect(screen.getByTestId('bottom-panel-brokers-pill')).toHaveTextContent('Brokers');
-    expect(screen.getByTestId('bottom-panel-brokers-badge')).toHaveTextContent('Connect');
+    expect(screen.queryByTestId('bottom-panel-brokers-badge')).not.toBeInTheDocument();
 
     // Clicking persistent Bottom Dock Brokers tab opens Broker Hub even while Paper Trading is active
     fireEvent.click(screen.getByTestId('bottom-panel-brokers-pill'));
     expect(useAppStore.getState().isPaperBottomPanelOpen).toBe(true);
     expect(useAppStore.getState().bottomTradingMode).toBe('connect');
 
-    // Connecting 1 then 2 personal brokers updates BOTH top toolbar & bottom dock badges reactively
+    // Connecting 1 then 2 personal brokers updates Bottom Dock Brokers badge reactively
     act(() => {
       setDesktopBrokerAuthSnapshot({ fyers: true });
     });
-    expect(screen.getByTestId('toolbar-brokers-btn')).toHaveTextContent('FYERS');
     expect(screen.getByTestId('bottom-panel-brokers-badge')).toHaveTextContent('FYERS');
 
     act(() => {
       setDesktopBrokerAuthSnapshot({ coindcx: true });
     });
-    expect(screen.getByTestId('toolbar-brokers-btn')).toHaveTextContent('2 Brokers');
     expect(screen.getByTestId('bottom-panel-brokers-badge')).toHaveTextContent('2 Live');
 
-    // Clicking Exit on SimulationStatusBanner turns off simulation cleanly
+    // Disconnecting all brokers & exiting Simulation Mode removes top banner and reveals single Bottom Dock "Connect" badge
+    act(() => {
+      setDesktopBrokerAuthSnapshot({ fyers: false, coindcx: false });
+    });
     fireEvent.click(screen.getByTestId('sim-banner-exit'));
     expect(isSimulationModeActive()).toBe(false);
     expect(screen.queryByTestId('simulation-mode-banner')).not.toBeInTheDocument();
+    expect(screen.getByTestId('bottom-panel-brokers-badge')).toHaveTextContent('Connect');
   });
 
   it('Persists Cloud broker connections across restarts via user-scoped cache, refreshes expired JWTs, retries once on 401, and wipes on clear()', async () => {

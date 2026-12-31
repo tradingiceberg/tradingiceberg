@@ -17,8 +17,54 @@ export const MAX_WHALES_PER_DAY = 150;
 export const MAX_WHALE_PUSH_BATCH = 100;
 export const MAX_FOOTPRINT_PUSH_BATCH = 60;
 export const MAX_LEVELS_PER_FP_BAR = 24;
-export const MAX_FP_BARS_PER_DAY = 480;
-export const MAX_ARCHIVE_ROWS_PER_TABLE = 2_400;
+export const MAX_FP_BARS_PER_DAY = 360;
+export const MAX_ARCHIVE_ROWS_PER_USER_TABLE = 180;
+export const MAX_ARCHIVE_ROWS_PER_TABLE = 24_000;
+const MAX_PACKED_ROW_BYTES = 256 * 1024;
+const D1_IN_CHUNK_SIZE = 90;
+
+/**
+ * Strict Public Global Crypto Allowlist for Cloud Tick Archive.
+ * All Indian exchange / broker feeds (NSE, BSE, MCX, FYERS, Zerodha, Dhan, Upstox,
+ * Angel One, Groww, Motilal, Samco, 5paisa, Sahi), Forex/CFD (MT5, Exness, cTrader),
+ * and SIM:* synthetic feeds are strictly excluded from central cloud storage and must
+ * remain local-only on the user's device.
+ */
+export const ALLOWED_CLOUD_ARCHIVE_VENUES = new Set<string>([
+  'BINANCE',
+  'BINANCE_SPOT',
+  'BINANCE_FUTURES',
+  'COINBASE',
+  'BYBIT',
+  'OKX',
+  'DELTA',
+]);
+
+const ALLOWED_ARCHIVE_TIMEFRAMES = new Set<string>([
+  '1m',
+  '3m',
+  '5m',
+  '15m',
+  '30m',
+  '1h',
+  '2h',
+  '4h',
+  '1D',
+]);
+
+const ARCHIVE_INSTRUMENT_PATTERN = /^[A-Z0-9_]{3,20}:(?:(?:SPOT|FUTURES|PERP):)?[A-Z0-9._/-]{3,24}$/;
+
+export function isCloudArchiveAllowedInstrument(rawInstrumentId: string, rawProvider?: string): boolean {
+  const normInst = normalizeArchiveInstrumentId(rawInstrumentId);
+  if (!normInst || !ARCHIVE_INSTRUMENT_PATTERN.test(normInst)) return false;
+  const venue = normInst.split(':')[0] || '';
+  if (!ALLOWED_CLOUD_ARCHIVE_VENUES.has(venue)) return false;
+  if (rawProvider !== undefined && String(rawProvider).trim()) {
+    const normProv = normalizeArchiveInstrumentId(String(rawProvider));
+    if (normProv && !ALLOWED_CLOUD_ARCHIVE_VENUES.has(normProv)) return false;
+  }
+  return true;
+}
 
 export interface CloudWhaleArchiveEvent {
   eventId: string;
@@ -155,7 +201,11 @@ export function normalizeArchiveTimeframe(raw: string): string {
     .trim()
     .replace(/[^A-Za-z0-9]/g, '')
     .slice(0, 12);
-  return clean || '1m';
+  if (ALLOWED_ARCHIVE_TIMEFRAMES.has(clean)) return clean;
+  const lower = clean.toLowerCase();
+  if (lower === '1d') return '1D';
+  if (ALLOWED_ARCHIVE_TIMEFRAMES.has(lower)) return lower;
+  return '';
 }
 
 export function toUtcDayBucket(tsMs: number): string {
@@ -167,9 +217,11 @@ export function toUtcDayBucket(tsMs: number): string {
 }
 
 function roundSafe(val: number, decimals = 8): number {
-  if (!Number.isFinite(val)) return 0;
+  if (!Number.isFinite(val) || Math.abs(val) > 1e15) return 0;
   const p = Math.pow(10, decimals);
-  return Math.round(val * p) / p;
+  const scaled = val * p;
+  if (!Number.isFinite(scaled)) return 0;
+  return Math.round(scaled) / p;
 }
 
 function sanitizeWhaleEvent(
@@ -181,14 +233,20 @@ function sanitizeWhaleEvent(
   const obj = raw as Record<string, unknown>;
   const instrumentId = normalizeArchiveInstrumentId(String(obj.instrumentId || ''));
   const symbol = normalizeArchiveInstrumentId(String(obj.symbol || instrumentId.split(':').pop() || ''));
-  const provider = normalizeArchiveInstrumentId(String(obj.provider || instrumentId.split(':')[0] || 'UNKNOWN'));
+  const provider = normalizeArchiveInstrumentId(String(obj.provider || instrumentId.split(':')[0] || ''));
+  if (!isCloudArchiveAllowedInstrument(instrumentId, provider)) return null;
   const timestampMs = Math.floor(Number(obj.timestampMs));
   const price = Number(obj.price);
   const qty = Number(obj.qty);
   const rawNotional = Number(obj.notionalValue);
-  const notionalValue = Number.isFinite(rawNotional) && rawNotional > 0 ? rawNotional : price * qty;
+  const computedNotional = price * qty;
+  const notionalValue =
+    Number.isFinite(rawNotional) && rawNotional > 0 && rawNotional <= 1e13
+      ? Math.min(rawNotional, computedNotional * 100)
+      : computedNotional;
   const sideRaw = String(obj.side || '').toUpperCase();
-  const side: 'BUY' | 'SELL' = sideRaw === 'SELL' ? 'SELL' : 'BUY';
+  if (sideRaw !== 'BUY' && sideRaw !== 'SELL') return null;
+  const side: 'BUY' | 'SELL' = sideRaw;
 
   if (
     !instrumentId ||
@@ -198,10 +256,13 @@ function sanitizeWhaleEvent(
     timestampMs > maxFutureMs ||
     !Number.isFinite(price) ||
     price <= 0 ||
+    price > 1e9 ||
     !Number.isFinite(qty) ||
     qty <= 0 ||
+    qty > 1e12 ||
     !Number.isFinite(notionalValue) ||
-    notionalValue <= 0
+    notionalValue <= 0 ||
+    notionalValue > 1e13
   ) {
     return null;
   }
@@ -298,17 +359,76 @@ function parsePackedWhales(
   }
 }
 
-function scopeArchiveInstrumentId(instrumentId: string, userId?: string): string {
+function scopeArchiveInstrumentId(instrumentId: string, userId: string): string | null {
   const cleanUser = typeof userId === 'string' ? userId.trim().slice(0, 64) : '';
-  return cleanUser ? `user::${cleanUser}::${instrumentId}` : instrumentId;
+  if (!cleanUser || !instrumentId) return null;
+  return `user::${cleanUser}::${instrumentId}`;
+}
+
+function escapeSqlLikePattern(val: string): string {
+  return val.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
+}
+
+async function fetchExistingRowsByKeys<T extends { archive_key: string }>(
+  db: D1DatabaseLike,
+  table: 'cloud_whale_archive' | 'cloud_footprint_archive',
+  columns: string,
+  keys: readonly string[],
+): Promise<Map<string, T>> {
+  const map = new Map<string, T>();
+  for (let i = 0; i < keys.length; i += D1_IN_CHUNK_SIZE) {
+    const chunk = keys.slice(i, i + D1_IN_CHUNK_SIZE);
+    if (chunk.length === 0) continue;
+    const placeholders = chunk.map(() => '?').join(', ');
+    const res = await db
+      .prepare(`SELECT ${columns} FROM ${table} WHERE archive_key IN (${placeholders})`)
+      .bind(...chunk)
+      .all<T>();
+    const rows = Array.isArray(res.results) ? res.results : [];
+    for (let r = 0; r < rows.length; r += 1) {
+      map.set(rows[r].archive_key, rows[r]);
+    }
+  }
+  return map;
+}
+
+async function enforcePerUserRowQuota(
+  db: D1DatabaseLike,
+  table: 'cloud_whale_archive' | 'cloud_footprint_archive',
+  userId: string,
+): Promise<void> {
+  const prefix = `user::${escapeSqlLikePattern(userId.trim().slice(0, 64))}::%`;
+  const row = await db
+    .prepare(`SELECT COUNT(*) AS cnt FROM ${table} WHERE instrument_id LIKE ? ESCAPE '\\'`)
+    .bind(prefix)
+    .first<{ cnt: number }>();
+  const cnt = Number(row?.cnt ?? 0);
+  if (cnt <= MAX_ARCHIVE_ROWS_PER_USER_TABLE) return;
+  const overflow = cnt - MAX_ARCHIVE_ROWS_PER_USER_TABLE;
+  await db
+    .prepare(
+      `DELETE FROM ${table}
+       WHERE archive_key IN (
+         SELECT archive_key FROM ${table}
+         WHERE instrument_id LIKE ? ESCAPE '\\'
+         ORDER BY updated_at_ms ASC
+         LIMIT ?
+       )`,
+    )
+    .bind(prefix, overflow)
+    .run();
 }
 
 export async function upsertCloudWhaleArchive(
   db: D1DatabaseLike,
   rawEvents: readonly unknown[],
   nowMs = Date.now(),
-  userId?: string,
+  userId = '',
 ): Promise<{ accepted: number; updatedBuckets: number; retentionDays: number }> {
+  const cleanUserId = typeof userId === 'string' ? userId.trim().slice(0, 64) : '';
+  if (!cleanUserId) {
+    return { accepted: 0, updatedBuckets: 0, retentionDays: TICK_ARCHIVE_RETENTION_DAYS };
+  }
   const cutoffMs = nowMs - TICK_ARCHIVE_RETENTION_MS;
   const maxFutureMs = nowMs + 5 * 60_000;
   const grouped = new Map<
@@ -329,9 +449,10 @@ export async function upsertCloudWhaleArchive(
   for (let i = 0; i < capped.length; i += 1) {
     const clean = sanitizeWhaleEvent(capped[i], cutoffMs, maxFutureMs);
     if (!clean) continue;
+    const scopedInstrumentId = scopeArchiveInstrumentId(clean.instrumentId, cleanUserId);
+    if (!scopedInstrumentId) continue;
     accepted += 1;
     const dayBucket = toUtcDayBucket(clean.timestampMs);
-    const scopedInstrumentId = scopeArchiveInstrumentId(clean.instrumentId, userId);
     const archiveKey = `${scopedInstrumentId}::${dayBucket}`;
     let bucket = grouped.get(archiveKey);
     if (!bucket) {
@@ -353,28 +474,28 @@ export async function upsertCloudWhaleArchive(
     return { accepted: 0, updatedBuckets: 0, retentionDays: TICK_ARCHIVE_RETENTION_DAYS };
   }
 
+  // Batched pre-merge read (1 query instead of up to 100 sequential N+1 SELECTs)
+  let existingByKey: Map<string, { archive_key: string; events_json: string }>;
+  try {
+    existingByKey = await fetchExistingRowsByKeys<{ archive_key: string; events_json: string }>(
+      db,
+      'cloud_whale_archive',
+      'archive_key, events_json',
+      Array.from(grouped.keys()),
+    );
+  } catch (err) {
+    if (isMissingTableError(err)) {
+      return { accepted: 0, updatedBuckets: 0, retentionDays: TICK_ARCHIVE_RETENTION_DAYS };
+    }
+    throw err;
+  }
+
   const statements: D1PreparedStatementLike[] = [];
   for (const bucket of grouped.values()) {
-    let existingEvents: CloudWhaleArchiveEvent[] = [];
-    try {
-      const existing = await db
-        .prepare('SELECT events_json FROM cloud_whale_archive WHERE archive_key = ?')
-        .bind(bucket.archiveKey)
-        .first<{ events_json: string }>();
-      if (existing?.events_json) {
-        existingEvents = parsePackedWhales(
-          existing.events_json,
-          bucket.instrumentId,
-          bucket.symbol,
-          bucket.provider,
-        );
-      }
-    } catch (err) {
-      if (isMissingTableError(err)) {
-        return { accepted: 0, updatedBuckets: 0, retentionDays: TICK_ARCHIVE_RETENTION_DAYS };
-      }
-      throw err;
-    }
+    const existing = existingByKey.get(bucket.archiveKey);
+    const existingEvents = existing?.events_json
+      ? parsePackedWhales(existing.events_json, bucket.instrumentId, bucket.symbol, bucket.provider)
+      : [];
 
     const dedup = new Map<string, CloudWhaleArchiveEvent>();
     for (const ev of existingEvents) {
@@ -402,6 +523,7 @@ export async function upsertCloudWhaleArchive(
 
     const expiresAtMs = newestTs + TICK_ARCHIVE_RETENTION_MS;
     const packedJson = JSON.stringify(retained.map(packWhale));
+    if (packedJson.length > MAX_PACKED_ROW_BYTES) continue;
 
     statements.push(
       db
@@ -439,6 +561,7 @@ export async function upsertCloudWhaleArchive(
   if (statements.length > 0) {
     try {
       await db.batch(statements);
+      await enforcePerUserRowQuota(db, 'cloud_whale_archive', cleanUserId).catch(() => {});
     } catch (err) {
       if (isMissingTableError(err)) {
         return { accepted: 0, updatedBuckets: 0, retentionDays: TICK_ARCHIVE_RETENTION_DAYS };
@@ -457,7 +580,7 @@ export async function upsertCloudWhaleArchive(
 export async function queryCloudWhaleArchive(
   db: D1DatabaseLike,
   params: {
-    userId?: string;
+    userId: string;
     instrumentId: string;
     startTimeMs?: number;
     endTimeMs?: number;
@@ -474,8 +597,11 @@ export async function queryCloudWhaleArchive(
   events: CloudWhaleArchiveEvent[];
 }> {
   const instrumentId = normalizeArchiveInstrumentId(params.instrumentId);
-  const scopedInstrumentId = scopeArchiveInstrumentId(instrumentId, params.userId);
   const cutoffMs = nowMs - TICK_ARCHIVE_RETENTION_MS;
+  const scopedInstrumentId = scopeArchiveInstrumentId(instrumentId, params.userId);
+  if (!instrumentId || !scopedInstrumentId || !isCloudArchiveAllowedInstrument(instrumentId)) {
+    return { instrumentId, retentionDays: TICK_ARCHIVE_RETENTION_DAYS, cutoffMs, count: 0, events: [] };
+  }
   const effectiveStartMs =
     typeof params.startTimeMs === 'number' && Number.isFinite(params.startTimeMs)
       ? Math.max(cutoffMs, Math.floor(params.startTimeMs))
@@ -484,6 +610,9 @@ export async function queryCloudWhaleArchive(
     typeof params.endTimeMs === 'number' && Number.isFinite(params.endTimeMs) && params.endTimeMs > 0
       ? Math.floor(params.endTimeMs)
       : Number.POSITIVE_INFINITY;
+  if (effectiveStartMs > effectiveEndMs) {
+    return { instrumentId, retentionDays: TICK_ARCHIVE_RETENTION_DAYS, cutoffMs, count: 0, events: [] };
+  }
   const minNotional =
     typeof params.minNotionalValue === 'number' && Number.isFinite(params.minNotionalValue) && params.minNotionalValue > 0
       ? params.minNotionalValue
@@ -491,22 +620,17 @@ export async function queryCloudWhaleArchive(
   const sideFilter = params.side === 'BUY' || params.side === 'SELL' ? params.side : undefined;
   const limit = Math.max(1, Math.min(400, Math.floor(params.limit ?? 200)));
 
-  if (!instrumentId) {
-    return { instrumentId: '', retentionDays: TICK_ARCHIVE_RETENTION_DAYS, cutoffMs, count: 0, events: [] };
-  }
-
-  let rows: CloudWhaleArchiveRow[] = [];
+  let rows: Pick<CloudWhaleArchiveRow, 'symbol' | 'provider' | 'events_json'>[] = [];
   try {
     const res = await db
       .prepare(
-        `SELECT archive_key, instrument_id, symbol, provider, day_bucket,
-                events_json, event_count, oldest_ts_ms, newest_ts_ms, updated_at_ms, expires_at_ms
+        `SELECT symbol, provider, events_json
          FROM cloud_whale_archive
          WHERE instrument_id = ?
            AND expires_at_ms > ?
            AND newest_ts_ms >= ?
            AND oldest_ts_ms <= ?
-         ORDER BY day_bucket DESC
+         ORDER BY newest_ts_ms DESC
          LIMIT 32`,
       )
       .bind(
@@ -515,7 +639,7 @@ export async function queryCloudWhaleArchive(
         effectiveStartMs,
         Number.isFinite(effectiveEndMs) ? effectiveEndMs : nowMs + 86_400_000,
       )
-      .all<CloudWhaleArchiveRow>();
+      .all<Pick<CloudWhaleArchiveRow, 'symbol' | 'provider' | 'events_json'>>();
     rows = Array.isArray(res.results) ? res.results : [];
   } catch (err) {
     if (isMissingTableError(err)) {
@@ -559,18 +683,21 @@ function sanitizeFootprintBar(
 ): CloudFootprintArchiveBar | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
+  if (obj.isEstimated === true) return null;
   const instrumentId = normalizeArchiveInstrumentId(String(obj.instrumentId || ''));
   const symbol = normalizeArchiveInstrumentId(String(obj.symbol || instrumentId.split(':').pop() || ''));
-  const provider = normalizeArchiveInstrumentId(String(obj.provider || instrumentId.split(':')[0] || 'UNKNOWN'));
+  const provider = normalizeArchiveInstrumentId(String(obj.provider || instrumentId.split(':')[0] || ''));
+  if (!isCloudArchiveAllowedInstrument(instrumentId, provider)) return null;
   const timeframe = normalizeArchiveTimeframe(String(obj.timeframe || '1m'));
   const candleOpenMs = Math.floor(Number(obj.candleOpenMs));
   const tickSizeRaw = Number(obj.tickSize);
-  const tickSize = Number.isFinite(tickSizeRaw) && tickSizeRaw > 0 ? tickSizeRaw : 0.01;
+  const tickSize = Number.isFinite(tickSizeRaw) && tickSizeRaw > 0 && tickSizeRaw <= 1e7 ? tickSizeRaw : 0.01;
   const rawLevels = Array.isArray(obj.levels) ? obj.levels : [];
 
   if (
     !instrumentId ||
     !symbol ||
+    !timeframe ||
     !Number.isFinite(candleOpenMs) ||
     candleOpenMs < cutoffMs ||
     candleOpenMs > maxFutureMs ||
@@ -579,28 +706,49 @@ function sanitizeFootprintBar(
     return null;
   }
 
-  const levels: CloudFootprintArchiveLevel[] = [];
+  const levelMap = new Map<number, CloudFootprintArchiveLevel>();
   const maxRawLevels = Math.min(rawLevels.length, 250);
   for (let i = 0; i < maxRawLevels; i += 1) {
     const lv = rawLevels[i] as Record<string, unknown> | null;
     if (!lv || typeof lv !== 'object') continue;
-    const priceLevel = Number(lv.priceLevel);
+    const priceLevelRaw = Number(lv.priceLevel);
     const bidVolume = Math.max(0, Number(lv.bidVolume) || 0);
     const askVolume = Math.max(0, Number(lv.askVolume) || 0);
     const unclassifiedVolume = Math.max(0, Number(lv.unclassifiedVolume) || 0);
     const totalVolume = bidVolume + askVolume + unclassifiedVolume;
-    const tradeCount = Math.max(0, Math.floor(Number(lv.tradeCount) || 0));
-    if (!Number.isFinite(priceLevel) || priceLevel <= 0 || totalVolume <= 0) continue;
-    levels.push({
-      priceLevel: roundSafe(priceLevel, 8),
-      bidVolume: roundSafe(bidVolume, 6),
-      askVolume: roundSafe(askVolume, 6),
-      unclassifiedVolume: roundSafe(unclassifiedVolume, 6),
-      delta: roundSafe(askVolume - bidVolume, 6),
-      totalVolume: roundSafe(totalVolume, 6),
-      tradeCount,
-    });
+    const tradeCount = Math.max(0, Math.min(1_000_000, Math.floor(Number(lv.tradeCount) || 0)));
+    if (
+      !Number.isFinite(priceLevelRaw) ||
+      priceLevelRaw <= 0 ||
+      priceLevelRaw > 1e9 ||
+      !Number.isFinite(totalVolume) ||
+      totalVolume <= 0 ||
+      totalVolume > 1e12
+    ) {
+      continue;
+    }
+    const priceLevel = roundSafe(priceLevelRaw, 8);
+    const existing = levelMap.get(priceLevel);
+    if (existing) {
+      existing.bidVolume = roundSafe(existing.bidVolume + bidVolume, 6);
+      existing.askVolume = roundSafe(existing.askVolume + askVolume, 6);
+      existing.unclassifiedVolume = roundSafe(existing.unclassifiedVolume + unclassifiedVolume, 6);
+      existing.delta = roundSafe(existing.askVolume - existing.bidVolume, 6);
+      existing.totalVolume = roundSafe(existing.bidVolume + existing.askVolume + existing.unclassifiedVolume, 6);
+      existing.tradeCount = Math.min(1_000_000, existing.tradeCount + tradeCount);
+    } else {
+      levelMap.set(priceLevel, {
+        priceLevel,
+        bidVolume: roundSafe(bidVolume, 6),
+        askVolume: roundSafe(askVolume, 6),
+        unclassifiedVolume: roundSafe(unclassifiedVolume, 6),
+        delta: roundSafe(askVolume - bidVolume, 6),
+        totalVolume: roundSafe(totalVolume, 6),
+        tradeCount,
+      });
+    }
   }
+  const levels = Array.from(levelMap.values());
 
   if (levels.length === 0) return null;
 
@@ -759,8 +907,12 @@ export async function upsertCloudFootprintArchive(
   db: D1DatabaseLike,
   rawBars: readonly unknown[],
   nowMs = Date.now(),
-  userId?: string,
+  userId = '',
 ): Promise<{ accepted: number; updatedBuckets: number; retentionDays: number }> {
+  const cleanUserId = typeof userId === 'string' ? userId.trim().slice(0, 64) : '';
+  if (!cleanUserId) {
+    return { accepted: 0, updatedBuckets: 0, retentionDays: TICK_ARCHIVE_RETENTION_DAYS };
+  }
   const cutoffMs = nowMs - TICK_ARCHIVE_RETENTION_MS;
   const maxFutureMs = nowMs + 5 * 60_000;
   const grouped = new Map<
@@ -783,9 +935,10 @@ export async function upsertCloudFootprintArchive(
   for (let i = 0; i < capped.length; i += 1) {
     const clean = sanitizeFootprintBar(capped[i], cutoffMs, maxFutureMs);
     if (!clean) continue;
+    const scopedInstrumentId = scopeArchiveInstrumentId(clean.instrumentId, cleanUserId);
+    if (!scopedInstrumentId) continue;
     accepted += 1;
     const dayBucket = toUtcDayBucket(clean.candleOpenMs);
-    const scopedInstrumentId = scopeArchiveInstrumentId(clean.instrumentId, userId);
     const archiveKey = `${scopedInstrumentId}::${clean.timeframe}::${dayBucket}`;
     let bucket = grouped.get(archiveKey);
     if (!bucket) {
@@ -810,30 +963,35 @@ export async function upsertCloudFootprintArchive(
     return { accepted: 0, updatedBuckets: 0, retentionDays: TICK_ARCHIVE_RETENTION_DAYS };
   }
 
+  // Batched pre-merge read (1 query instead of up to 60 sequential N+1 SELECTs)
+  let existingByKey: Map<string, { archive_key: string; tick_size: number; bars_json: string }>;
+  try {
+    existingByKey = await fetchExistingRowsByKeys<{ archive_key: string; tick_size: number; bars_json: string }>(
+      db,
+      'cloud_footprint_archive',
+      'archive_key, tick_size, bars_json',
+      Array.from(grouped.keys()),
+    );
+  } catch (err) {
+    if (isMissingTableError(err)) {
+      return { accepted: 0, updatedBuckets: 0, retentionDays: TICK_ARCHIVE_RETENTION_DAYS };
+    }
+    throw err;
+  }
+
   const statements: D1PreparedStatementLike[] = [];
   for (const bucket of grouped.values()) {
-    let existingBars: CloudFootprintArchiveBar[] = [];
-    try {
-      const existing = await db
-        .prepare('SELECT tick_size, bars_json FROM cloud_footprint_archive WHERE archive_key = ?')
-        .bind(bucket.archiveKey)
-        .first<{ tick_size: number; bars_json: string }>();
-      if (existing?.bars_json) {
-        existingBars = parsePackedFpBars(
+    const existing = existingByKey.get(bucket.archiveKey);
+    const existingBars = existing?.bars_json
+      ? parsePackedFpBars(
           existing.bars_json,
           bucket.instrumentId,
           bucket.symbol,
           bucket.provider,
           bucket.timeframe,
           existing.tick_size || bucket.tickSize,
-        );
-      }
-    } catch (err) {
-      if (isMissingTableError(err)) {
-        return { accepted: 0, updatedBuckets: 0, retentionDays: TICK_ARCHIVE_RETENTION_DAYS };
-      }
-      throw err;
-    }
+        )
+      : [];
 
     const byOpenMs = new Map<number, CloudFootprintArchiveBar>();
     for (const bar of existingBars) {
@@ -848,16 +1006,21 @@ export async function upsertCloudFootprintArchive(
     }
 
     const sortedAsc = Array.from(byOpenMs.values()).sort((a, b) => a.candleOpenMs - b.candleOpenMs);
-    const retained =
+    let retained =
       sortedAsc.length > MAX_FP_BARS_PER_DAY
         ? sortedAsc.slice(sortedAsc.length - MAX_FP_BARS_PER_DAY)
         : sortedAsc;
     if (retained.length === 0) continue;
 
+    let packedJson = JSON.stringify(retained.map(packFpBar));
+    while (packedJson.length > MAX_PACKED_ROW_BYTES && retained.length > 1) {
+      retained = retained.slice(Math.ceil(retained.length * 0.25));
+      packedJson = JSON.stringify(retained.map(packFpBar));
+    }
+
     const oldestBarMs = retained[0].candleOpenMs;
     const newestBarMs = retained[retained.length - 1].candleOpenMs;
     const expiresAtMs = newestBarMs + TICK_ARCHIVE_RETENTION_MS;
-    const packedJson = JSON.stringify(retained.map(packFpBar));
 
     statements.push(
       db
@@ -898,6 +1061,7 @@ export async function upsertCloudFootprintArchive(
   if (statements.length > 0) {
     try {
       await db.batch(statements);
+      await enforcePerUserRowQuota(db, 'cloud_footprint_archive', cleanUserId).catch(() => {});
     } catch (err) {
       if (isMissingTableError(err)) {
         return { accepted: 0, updatedBuckets: 0, retentionDays: TICK_ARCHIVE_RETENTION_DAYS };
@@ -916,7 +1080,7 @@ export async function upsertCloudFootprintArchive(
 export async function queryCloudFootprintArchive(
   db: D1DatabaseLike,
   params: {
-    userId?: string;
+    userId: string;
     instrumentId: string;
     timeframe: string;
     startTimeMs?: number;
@@ -934,22 +1098,12 @@ export async function queryCloudFootprintArchive(
   candles: CloudFootprintArchiveBar[];
 }> {
   const instrumentId = normalizeArchiveInstrumentId(params.instrumentId);
-  const scopedInstrumentId = scopeArchiveInstrumentId(instrumentId, params.userId);
   const timeframe = normalizeArchiveTimeframe(params.timeframe);
   const cutoffMs = nowMs - TICK_ARCHIVE_RETENTION_MS;
-  const effectiveStartMs =
-    typeof params.startTimeMs === 'number' && Number.isFinite(params.startTimeMs)
-      ? Math.max(cutoffMs, Math.floor(params.startTimeMs))
-      : cutoffMs;
-  const effectiveEndMs =
-    typeof params.endTimeMs === 'number' && Number.isFinite(params.endTimeMs) && params.endTimeMs > 0
-      ? Math.floor(params.endTimeMs)
-      : Number.POSITIVE_INFINITY;
-  const limit = Math.max(1, Math.min(500, Math.floor(params.limit ?? 250)));
-
-  if (!instrumentId) {
+  const scopedInstrumentId = scopeArchiveInstrumentId(instrumentId, params.userId);
+  if (!instrumentId || !timeframe || !scopedInstrumentId || !isCloudArchiveAllowedInstrument(instrumentId)) {
     return {
-      instrumentId: '',
+      instrumentId,
       timeframe,
       retentionDays: TICK_ARCHIVE_RETENTION_DAYS,
       cutoffMs,
@@ -958,20 +1112,39 @@ export async function queryCloudFootprintArchive(
       candles: [],
     };
   }
+  const effectiveStartMs =
+    typeof params.startTimeMs === 'number' && Number.isFinite(params.startTimeMs)
+      ? Math.max(cutoffMs, Math.floor(params.startTimeMs))
+      : cutoffMs;
+  const effectiveEndMs =
+    typeof params.endTimeMs === 'number' && Number.isFinite(params.endTimeMs) && params.endTimeMs > 0
+      ? Math.floor(params.endTimeMs)
+      : Number.POSITIVE_INFINITY;
+  if (effectiveStartMs > effectiveEndMs) {
+    return {
+      instrumentId,
+      timeframe,
+      retentionDays: TICK_ARCHIVE_RETENTION_DAYS,
+      cutoffMs,
+      tickSize: 0.01,
+      count: 0,
+      candles: [],
+    };
+  }
+  const limit = Math.max(1, Math.min(500, Math.floor(params.limit ?? 250)));
 
-  let rows: CloudFootprintArchiveRow[] = [];
+  let rows: Pick<CloudFootprintArchiveRow, 'symbol' | 'provider' | 'timeframe' | 'tick_size' | 'bars_json'>[] = [];
   try {
     const res = await db
       .prepare(
-        `SELECT archive_key, instrument_id, symbol, provider, timeframe, day_bucket, tick_size,
-                bars_json, bar_count, oldest_bar_ms, newest_bar_ms, updated_at_ms, expires_at_ms
+        `SELECT symbol, provider, timeframe, tick_size, bars_json
          FROM cloud_footprint_archive
          WHERE instrument_id = ?
            AND timeframe = ?
            AND expires_at_ms > ?
            AND newest_bar_ms >= ?
            AND oldest_bar_ms <= ?
-         ORDER BY day_bucket DESC
+         ORDER BY newest_bar_ms DESC
          LIMIT 32`,
       )
       .bind(
@@ -981,7 +1154,7 @@ export async function queryCloudFootprintArchive(
         effectiveStartMs,
         Number.isFinite(effectiveEndMs) ? effectiveEndMs : nowMs + 86_400_000,
       )
-      .all<CloudFootprintArchiveRow>();
+      .all<Pick<CloudFootprintArchiveRow, 'symbol' | 'provider' | 'timeframe' | 'tick_size' | 'bars_json'>>();
     rows = Array.isArray(res.results) ? res.results : [];
   } catch (err) {
     if (isMissingTableError(err)) {
@@ -1048,9 +1221,10 @@ export async function pruneExpiredTickArchive(
   let evictedFootprintRows = 0;
 
   try {
+    // Pure index range scan on idx_cloud_whale_archive_expires (eliminates 6h full-table scan)
     const delWhales = await db
-      .prepare('DELETE FROM cloud_whale_archive WHERE expires_at_ms <= ? OR newest_ts_ms < ?')
-      .bind(nowMs, cutoffMs)
+      .prepare('DELETE FROM cloud_whale_archive WHERE expires_at_ms <= ?')
+      .bind(nowMs)
       .run();
     deletedWhaleRows = Number((delWhales.meta as Record<string, unknown> | undefined)?.changes ?? 0);
 
@@ -1065,7 +1239,7 @@ export async function pruneExpiredTickArchive(
           `DELETE FROM cloud_whale_archive
            WHERE archive_key IN (
              SELECT archive_key FROM cloud_whale_archive
-             ORDER BY updated_at_ms ASC
+             ORDER BY expires_at_ms ASC
              LIMIT ?
            )`,
         )
@@ -1079,8 +1253,8 @@ export async function pruneExpiredTickArchive(
 
   try {
     const delFp = await db
-      .prepare('DELETE FROM cloud_footprint_archive WHERE expires_at_ms <= ? OR newest_bar_ms < ?')
-      .bind(nowMs, cutoffMs)
+      .prepare('DELETE FROM cloud_footprint_archive WHERE expires_at_ms <= ?')
+      .bind(nowMs)
       .run();
     deletedFootprintRows = Number((delFp.meta as Record<string, unknown> | undefined)?.changes ?? 0);
 
@@ -1095,7 +1269,7 @@ export async function pruneExpiredTickArchive(
           `DELETE FROM cloud_footprint_archive
            WHERE archive_key IN (
              SELECT archive_key FROM cloud_footprint_archive
-             ORDER BY updated_at_ms ASC
+             ORDER BY expires_at_ms ASC
              LIMIT ?
            )`,
         )

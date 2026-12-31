@@ -23,7 +23,6 @@ import {
   subscribeByoAuthPolicy,
 } from '../../../services/byoFeedPolicy';
 import {
-  SIMULATION_MODE_BANNER_TEXT,
   isSimulationModeActive,
   subscribeSimulationMode,
 } from '../../../services/simulationFeedEngine';
@@ -129,9 +128,8 @@ export const ChartEmptyStateAndNav: React.FC<ChartEmptyStateAndNavProps> = ({
             }}
           >
             <FlaskConical size={13} color="#FDE68A" aria-hidden="true" style={{ flexShrink: 0 }} />
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {isCompactMultiPane ? 'Simulated Mode ON · Connect Broker' : SIMULATION_MODE_BANNER_TEXT}
-            </span>
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>Simulated Mode ON</span>
+            <span aria-hidden="true" style={{ opacity: 0.7 }}>{' · '}</span>
             <button
               type="button"
               data-testid="sim-banner-connect-broker"
@@ -140,7 +138,7 @@ export const ChartEmptyStateAndNav: React.FC<ChartEmptyStateAndNavProps> = ({
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 4,
-                padding: '2px 8px',
+                padding: '2px 9px',
                 borderRadius: 999,
                 border: '1px solid rgba(254, 243, 199, 0.55)',
                 background: 'rgba(15, 23, 42, 0.45)',
@@ -152,7 +150,7 @@ export const ChartEmptyStateAndNav: React.FC<ChartEmptyStateAndNavProps> = ({
               }}
             >
               <Plug size={11} aria-hidden="true" />
-              <span>Connect Broker</span>
+              <span>{isCompactMultiPane ? 'Connect Broker' : 'Connect Broker for Live Data'}</span>
             </button>
             <button
               type="button"

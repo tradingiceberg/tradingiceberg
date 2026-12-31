@@ -79,6 +79,48 @@ export interface SuperDomLadderView {
   avgEntryPrice: number | null;
   totalUnrealizedPnl: number;
   totalOpenOrdersCount: number;
+  totalBidDelta: number;
+  totalAskDelta: number;
+}
+
+export interface SuperDomBracketLevels {
+  stopLoss: number | null;
+  takeProfit: number | null;
+}
+
+/**
+ * Pure ATAS-style ATM Auto-Bracket (OCO) Stop-Loss & Take-Profit calculator in ladder ticks.
+ * BUY -> SL below entry, TP above entry. SELL -> SL above entry, TP below entry.
+ */
+export function computeSuperDomBracketLevels(params: {
+  side: SuperDomSide;
+  entryPrice: number;
+  slTicks: number;
+  tpTicks: number;
+  step: number;
+  precision?: number;
+}): SuperDomBracketLevels {
+  const { side, entryPrice, slTicks, tpTicks, step, precision = 2 } = params;
+  if (!Number.isFinite(entryPrice) || entryPrice <= 0 || !Number.isFinite(step) || step <= 0) {
+    return { stopLoss: null, takeProfit: null };
+  }
+  const decimals = Math.max(0, Math.min(8, precision));
+  const roundPrice = (v: number): number | null => {
+    if (!Number.isFinite(v) || v <= 0) return null;
+    return Number(v.toFixed(decimals));
+  };
+  const safeSl = Number.isFinite(slTicks) && slTicks > 0 ? slTicks : 0;
+  const safeTp = Number.isFinite(tpTicks) && tpTicks > 0 ? tpTicks : 0;
+  if (side === 'BUY') {
+    return {
+      stopLoss: safeSl > 0 ? roundPrice(entryPrice - safeSl * step) : null,
+      takeProfit: safeTp > 0 ? roundPrice(entryPrice + safeTp * step) : null,
+    };
+  }
+  return {
+    stopLoss: safeSl > 0 ? roundPrice(entryPrice + safeSl * step) : null,
+    takeProfit: safeTp > 0 ? roundPrice(entryPrice - safeTp * step) : null,
+  };
 }
 
 export interface SuperDomClickOrderIntent {
@@ -302,6 +344,8 @@ export function buildSuperDomLadder(params: {
       avgEntryPrice: null,
       totalUnrealizedPnl: 0,
       totalOpenOrdersCount: workingOrders.length,
+      totalBidDelta: 0,
+      totalAskDelta: 0,
     };
   }
 
@@ -492,6 +536,8 @@ export function buildSuperDomLadder(params: {
     lastTradePrice != null ? Math.round(lastTradePrice / safeStep) : null;
 
   let maxBookQty = 0;
+  let totalBidDelta = 0;
+  let totalAskDelta = 0;
   const rows: SuperDomRow[] = [];
 
   for (let idx = maxIdx; idx >= minIdx; idx--) {
@@ -502,6 +548,8 @@ export function buildSuperDomLadder(params: {
     const askQty = a?.qty ?? 0;
     const bidGhostPeakQty = b ? Math.max(bidQty, b.ghostPeakQty) : 0;
     const askGhostPeakQty = a ? Math.max(askQty, a.ghostPeakQty) : 0;
+    totalBidDelta += b?.deltaQty ?? 0;
+    totalAskDelta += a?.deltaQty ?? 0;
 
     if (bidQty > maxBookQty) maxBookQty = bidQty;
     if (askQty > maxBookQty) maxBookQty = askQty;
@@ -572,5 +620,7 @@ export function buildSuperDomLadder(params: {
     avgEntryPrice,
     totalUnrealizedPnl,
     totalOpenOrdersCount: workingOrders.length,
+    totalBidDelta,
+    totalAskDelta,
   };
 }

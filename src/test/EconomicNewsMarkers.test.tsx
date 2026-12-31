@@ -270,7 +270,7 @@ describe('High-Impact Economic News & Event Markers', () => {
     expect(screen.queryAllByTestId('economic-news-vline').length).toBe(0);
   });
 
-  it('toggles Economic News from RightMarketDock Chart Overlays and configures filters in modal', () => {
+  it('toggles Economic News from RightMarketDock Chart Overlays and configures filters in modal', async () => {
     render(<RightMarketDock />);
 
     fireEvent.click(screen.getByTestId('chart-layers-dropdown-btn'));
@@ -285,7 +285,7 @@ describe('High-Impact Economic News & Event Markers', () => {
     expect(toggleBtn.textContent).toContain('ON');
 
     fireEvent.click(screen.getByTestId('layer-economic-news-settings-btn'));
-    expect(screen.getByTestId('economic-news-settings-modal')).toBeDefined();
+    expect(await screen.findByTestId('economic-news-settings-modal')).toBeDefined();
     expect(screen.getByTestId('econ-upcoming-list')).toBeDefined();
 
     act(() => {

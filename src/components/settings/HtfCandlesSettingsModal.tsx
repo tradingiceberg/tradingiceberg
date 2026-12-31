@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { X, RotateCcw, CandlestickChart } from 'lucide-react';
 import { useDraggableModal } from '../../hooks/useDraggableModal';
 import {
@@ -27,6 +27,18 @@ export const HtfCandlesSettingsModal: React.FC<HtfCandlesSettingsModalProps> = (
   const appTheme = useAppStore((s) => s.appTheme);
   const isDark = appTheme !== 'light';
   const { cardRef, dragStyle, headerDragProps } = useDraggableModal(isOpen);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -113,6 +125,9 @@ export const HtfCandlesSettingsModal: React.FC<HtfCandlesSettingsModalProps> = (
     >
       <div
         ref={cardRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="HTF Candles Settings"
         data-testid="htf-candles-settings-card"
         onClick={(e) => e.stopPropagation()}
         style={{

@@ -1,11 +1,13 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  classifyInstrumentMarket,
   computePulseStats,
   formatPulseNotional,
   insiderPulseEngine,
   resolveCryptoWhaleThresholdUsd,
 } from '../services/insiderPulseEngine';
+import { setSimulationModeActive } from '../services/simulationFeedEngine';
 import { InsiderPulsePanel } from '../components/pulse/InsiderPulsePanel';
 import { RightMarketDock } from '../components/layout/RightMarketDock';
 import { ScannerWorkspace } from '../components/scanner/ScannerWorkspace';
@@ -186,7 +188,7 @@ describe('Insider Pulse — Real-Time Institutional Orderflow Engine & UI', () =
     expect(insiderPulseEngine.getSnapshot().events).toHaveLength(0);
   });
 
-  it('renders Insider Pulse inside RightMarketDock & ScannerWorkspace, supports filters, and opens charts on 1-click', () => {
+  it('renders Insider Pulse inside RightMarketDock & ScannerWorkspace, supports filters, and opens charts on 1-click', async () => {
     const t0 = 1_750_200_000_000;
     const ev1 = insiderPulseEngine.ingestCryptoAggTrade({
       symbol: 'BTCUSDT',
@@ -208,7 +210,7 @@ describe('Insider Pulse — Real-Time Institutional Orderflow Engine & UI', () =
     // 1. Open Pulse drawer from RightMarketDock rail
     const { unmount: unmountDock } = render(<RightMarketDock />);
     fireEvent.click(screen.getByTestId('right-dock-tab-pulse'));
-    expect(screen.getByTestId('insider-pulse-dock-panel')).toBeInTheDocument();
+    expect(await screen.findByTestId('insider-pulse-dock-panel')).toBeInTheDocument();
     expect(screen.getByTestId(`insider-pulse-row-${ev1!.id}`)).toBeInTheDocument();
     expect(screen.getByTestId(`insider-pulse-row-${ev2!.id}`)).toBeInTheDocument();
 
@@ -226,7 +228,7 @@ describe('Insider Pulse — Real-Time Institutional Orderflow Engine & UI', () =
     // 2. Render full Insider Pulse inside ScannerWorkspace & click row to open chart
     const { unmount: unmountScanner } = render(<ScannerWorkspace />);
     expect(screen.getByTestId('scanner-title-item-insider-pulse')).toBeInTheDocument();
-    expect(screen.getByTestId('insider-pulse-full-panel')).toBeInTheDocument();
+    expect(await screen.findByTestId('insider-pulse-full-panel')).toBeInTheDocument();
     expect(screen.getByTestId('insider-pulse-kpi-grid')).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId(`insider-pulse-open-chart-SOLUSDT`));
@@ -350,5 +352,36 @@ describe('Insider Pulse — Real-Time Institutional Orderflow Engine & UI', () =
     expect(fxStats.buyFlowUsd).toBe(0);
     expect(fxStats.sellFlowUsd).toBe(0);
     expect(fxStats.tickFlowCount).toBe(1);
+
+    // 5. Simulation Mode & SIM:* ticks are strictly blocked from emitting as FYERS_LIVE/FOREX_TICK_FLOW
+    insiderPulseEngine.clearEvents();
+    setSimulationModeActive(true);
+    const simBlocked = insiderPulseEngine.ingestQuoteSnapshot({
+      instrumentId: 'FYERS:INDEX:NIFTY50',
+      lastPrice: 25_000,
+      changePercent: 0,
+      volume: 100,
+      isPartial: false,
+      updatedAtMs: t0 + 40_000,
+    });
+    expect(simBlocked).toBeNull();
+    setSimulationModeActive(false);
+
+    const simPrefixBlocked = insiderPulseEngine.ingestQuoteSnapshot({
+      instrumentId: 'SIM:FOREX:EURUSD',
+      lastPrice: 1.09,
+      changePercent: 0.5,
+      volume: 50,
+      isPartial: false,
+      updatedAtMs: t0 + 41_000,
+    });
+    expect(simPrefixBlocked).toBeNull();
+
+    // 6. Extended market classification (NIFTY 50 space, INDIAVIX, ZERODHA, MT5, CTRADER)
+    expect(classifyInstrumentMarket('ZERODHA:STOCK:TCS', 'TCS', 'ZERODHA')).toBe('NSE');
+    expect(classifyInstrumentMarket('', 'NIFTY 50', '')).toBe('NSE');
+    expect(classifyInstrumentMarket('', 'INDIAVIX', '')).toBe('NSE');
+    expect(classifyInstrumentMarket('MT5:FOREX:XAUUSD', 'XAUUSD', 'MT5')).toBe('FOREX');
+    expect(classifyInstrumentMarket('CTRADER:EURUSD', 'EURUSD', 'CTRADER')).toBe('FOREX');
   });
 });

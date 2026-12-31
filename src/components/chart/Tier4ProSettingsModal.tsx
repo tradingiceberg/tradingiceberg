@@ -618,6 +618,9 @@ export const Tier4ProSettingsModal: React.FC<Tier4ProSettingsModalProps> = ({
     >
       <div
         ref={cardRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Tier 4 Overlay Settings"
         data-testid="tier4-pro-settings-modal"
         style={{
           position: 'relative',

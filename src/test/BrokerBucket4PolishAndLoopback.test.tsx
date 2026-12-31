@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import http from 'node:http';
+import { setLiveBrokerExecutionOverrideForTests } from '../config/featureFlags';
 
 const openExternalMock = vi.fn(async (_url: string) => {});
 vi.mock('electron', () => ({
@@ -392,6 +393,8 @@ describe('Bucket 4 — OAuth Loopback, D1 Broker Requests, Mobile CoinDCX Vela T
   });
 
   it('gates Mobile Delta Exchange behind allowCoinDcxRealTrading and connects + syncs broker requests when allowed', async () => {
+    setLiveBrokerExecutionOverrideForTests(true);
+    try {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
       if (url.includes('/api/delta/status')) {
@@ -514,5 +517,8 @@ describe('Bucket 4 — OAuth Loopback, D1 Broker Requests, Mobile CoinDCX Vela T
       'https://api.insiderview.dev/api/brokers/request',
       expect.objectContaining({ method: 'POST' }),
     );
+    } finally {
+      setLiveBrokerExecutionOverrideForTests(null);
+    }
   });
 });

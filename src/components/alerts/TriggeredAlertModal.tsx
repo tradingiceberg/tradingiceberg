@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import {
   Bell,
   ExternalLink,
@@ -17,7 +17,34 @@ export const TriggeredAlertModal: React.FC = () => {
   const navigateToAlertChart = useAppStore((s) => s.navigateToAlertChart);
   const setSelectedSymbol = useAppStore((s) => s.setSelectedSymbol);
 
-  if (alertsNotificationsVisible === false || (!activeTriggeredAlertToast && !activeUnifiedAlertToast)) {
+  const isAlertOpen =
+    alertsNotificationsVisible !== false &&
+    Boolean(activeTriggeredAlertToast || activeUnifiedAlertToast);
+
+  useEffect(() => {
+    if (!isAlertOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        alertAudioManager.stopAlarm();
+        if (activeUnifiedAlertToast) {
+          dismissUnifiedAlert(activeUnifiedAlertToast.id);
+        } else if (activeTriggeredAlertToast) {
+          dismissAlertToast();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    isAlertOpen,
+    activeUnifiedAlertToast,
+    activeTriggeredAlertToast,
+    dismissUnifiedAlert,
+    dismissAlertToast,
+  ]);
+
+  if (!isAlertOpen) {
     return null;
   }
 
@@ -65,6 +92,9 @@ export const TriggeredAlertModal: React.FC = () => {
       >
         <div
           className="triggered-alert-popup"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Triggered Alert Notification"
           data-testid="triggered-alert-popup"
           onClick={(e) => e.stopPropagation()}
           style={{
@@ -291,6 +321,9 @@ export const TriggeredAlertModal: React.FC = () => {
     >
       <div
         className="triggered-alert-popup"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Triggered Price Alert"
         data-testid="triggered-alert-popup"
         onClick={(e) => e.stopPropagation()}
         style={{

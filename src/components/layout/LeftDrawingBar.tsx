@@ -1451,11 +1451,11 @@ export const LeftDrawingBar: React.FC = () => {
       {/* Visible Favorites Toolbar Toggle + Collapse Drawing Bar button */}
       <div
         className="tool-btn-wrap"
-        style={{ marginTop: 'auto', paddingBottom: 2, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}
+        style={{ marginTop: 'auto', paddingBottom: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1, flexShrink: 0 }}
       >
         <button
           type="button"
-          className={`tool-icon-btn ${showFavoriteBar ? 'active' : ''}`}
+          className={`tool-icon-btn tool-fav-toggle-btn ${showFavoriteBar ? 'active' : ''}`}
           data-testid="drawing-toggle-favorites-bar"
           onClick={toggleShowFavoriteBar}
           aria-pressed={showFavoriteBar}
@@ -1464,22 +1464,20 @@ export const LeftDrawingBar: React.FC = () => {
         >
           <Star
             size={18}
-            strokeWidth={1.5}
+            strokeWidth={1.6}
             fill={showFavoriteBar ? '#F59E0B' : 'none'}
             color={showFavoriteBar ? '#F59E0B' : 'currentColor'}
-            style={{ width: 18, height: 18 }}
           />
         </button>
         <button
           type="button"
-          className="tool-icon-btn"
+          className="tool-icon-btn tool-collapse-btn"
           data-testid="left-toolbar-collapse-btn"
           onClick={toggleLeftBarCollapsed}
           title="Hide Drawing Toolbar (Alt+L)"
           aria-label="Hide Drawing Toolbar"
-          style={{ height: 24 }}
         >
-          <ChevronLeft size={16} strokeWidth={1.8} style={{ width: 16, height: 16 }} />
+          <ChevronLeft size={15} strokeWidth={1.8} />
         </button>
       </div>
     </aside>

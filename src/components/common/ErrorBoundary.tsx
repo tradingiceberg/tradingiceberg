@@ -21,11 +21,80 @@ export class ErrorBoundary extends Component<Props, State> {
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error('[ErrorBoundary] Uncaught application error:', error, errorInfo);
+    const msg = String(error?.message || '');
+    const isStaleDeployCrash =
+      /Cannot read properties of undefined \(reading 'default'\)|undefined is not an object \(evaluating '[^']*\.default'\)|Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|Failed to load module script|MIME type|Unable to preload CSS|ChunkLoadError|Loading chunk/i.test(
+        msg,
+      );
+    const isWeb =
+      typeof window !== 'undefined' &&
+      (!(window as unknown as { insiderview?: { __isWebRuntime?: boolean } }).insiderview ||
+        Boolean((window as unknown as { insiderview?: { __isWebRuntime?: boolean } }).insiderview?.__isWebRuntime));
+    const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+    if (isWeb && isOnline && isStaleDeployCrash) {
+      try {
+        const key = 'insiderview:chunk-reload-ts';
+        const last = Number(window.sessionStorage.getItem(key) || '0');
+        if (!last || Date.now() - last > 15_000) {
+          window.sessionStorage.setItem(key, String(Date.now()));
+          this.handleReload();
+        }
+      } catch {
+        // Refuse auto-reload if sessionStorage is blocked; keep manual Restore & Reload button visible
+      }
+    }
   }
 
   private handleReload = () => {
-    this.setState({ hasError: false, error: null });
-    window.location.reload();
+    let reloaded = false;
+    const doReload = () => {
+      if (reloaded) return;
+      reloaded = true;
+      window.location.reload();
+    };
+    const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+    if (!isOnline) {
+      // Never wipe PWA offline caches while offline — just reload from cache
+      doReload();
+      return;
+    }
+    try {
+      const tasks: Promise<unknown>[] = [];
+      if (typeof caches !== 'undefined' && typeof caches.keys === 'function') {
+        tasks.push(
+          caches
+            .keys()
+            .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+            .catch(() => undefined),
+        );
+      }
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        tasks.push(
+          navigator.serviceWorker
+            .getRegistrations()
+            .then((regs) =>
+              Promise.all(
+                regs.map((reg) => {
+                  if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+                  return reg.update().catch(() => undefined);
+                }),
+              ),
+            )
+            .catch(() => undefined),
+        );
+      }
+      if (tasks.length > 0) {
+        const timer = window.setTimeout(doReload, 1500);
+        Promise.all(tasks).finally(() => {
+          window.clearTimeout(timer);
+          doReload();
+        });
+        return;
+      }
+    } catch {
+      // Fallback to direct reload
+    }
+    doReload();
   };
 
   public render() {

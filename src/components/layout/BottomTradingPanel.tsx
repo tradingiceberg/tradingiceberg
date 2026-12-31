@@ -20,9 +20,16 @@ import { LiveTradingDesk } from './LiveTradingDesk';
 import { BrokerConnectPanel } from './BrokerConnectPanel';
 import { TradingBrokerLoginModal } from './TradingBrokerLoginModal';
 import { PanelErrorBoundary } from './PanelErrorBoundary';
-import { TradingJournalPanel } from '../journal/TradingJournalPanel';
+import {
+  LIVE_EXECUTION_COMING_SOON_BADGE,
+  isLiveBrokerExecutionEnabled,
+} from '../../config/featureFlags';
 import { lazyWithRetry } from '../../utils/lazyWithRetry';
 
+const TradingJournalPanel = lazyWithRetry(
+  () => import('../journal/TradingJournalPanel').then((m) => ({ default: m.TradingJournalPanel })),
+  { name: 'TradingJournalPanel' },
+);
 const BottomStrategyTesterPanel = lazyWithRetry(
   () => import('../ai/BottomStrategyTesterPanel').then((m) => ({ default: m.BottomStrategyTesterPanel })),
   { name: 'BottomStrategyTesterPanel' },
@@ -1029,17 +1036,23 @@ const BottomTradingPanelInner: React.FC<BottomTradingPanelProps> = ({
                         { id: 'EXNESS' as const, label: 'Exness Live', sub: 'Forex · Metals' },
                       ] as const
                     ).map((item) => {
-                      const isCurrent = connectedTradingAccount === item.id;
-                      const isSaved = Boolean(vaultBrokerSummaries[item.id]?.connected);
+                      const liveExecEnabled = isLiveBrokerExecutionEnabled();
+                      const isCurrent = liveExecEnabled && connectedTradingAccount === item.id;
+                      const isSaved = liveExecEnabled && Boolean(vaultBrokerSummaries[item.id]?.connected);
                       return (
                         <button
                           key={item.id}
                           type="button"
                           role="menuitem"
                           data-testid={`account-menu-broker-${item.id.toLowerCase()}`}
+                          title={
+                            !liveExecEnabled
+                              ? 'Live execution coming soon — Paper Trading & Live Data Feeds are active'
+                              : undefined
+                          }
                           onClick={() => {
                             setAccountMenuOpen(false);
-                            if (isCurrent || isSaved) {
+                            if (!liveExecEnabled || isCurrent || isSaved) {
                               connectTradingAccount(item.id);
                             } else {
                               openTradingBrokerLoginModal(item.id);
@@ -1065,6 +1078,7 @@ const BottomTradingPanelInner: React.FC<BottomTradingPanelProps> = ({
                             fontWeight: isCurrent ? 700 : 500,
                             cursor: 'pointer',
                             textAlign: 'left',
+                            opacity: liveExecEnabled ? 1 : 0.85,
                           }}
                         >
                           <span style={{ display: 'inline-flex', flexDirection: 'column', gap: '1px' }}>
@@ -1073,12 +1087,28 @@ const BottomTradingPanelInner: React.FC<BottomTradingPanelProps> = ({
                           </span>
                           <span
                             style={{
-                              fontSize: '10.5px',
-                              fontWeight: 600,
-                              color: isCurrent ? '#F59E0B' : isSaved ? '#10B981' : colors.textMuted,
+                              fontSize: liveExecEnabled ? '10.5px' : '9.5px',
+                              fontWeight: liveExecEnabled ? 600 : 800,
+                              padding: liveExecEnabled ? undefined : '2px 6px',
+                              borderRadius: liveExecEnabled ? undefined : '999px',
+                              background: liveExecEnabled ? undefined : 'rgba(245, 158, 11, 0.15)',
+                              border: liveExecEnabled ? undefined : '1px solid rgba(245, 158, 11, 0.4)',
+                              color: !liveExecEnabled
+                                ? '#F59E0B'
+                                : isCurrent
+                                  ? '#F59E0B'
+                                  : isSaved
+                                    ? '#10B981'
+                                    : colors.textMuted,
                             }}
                           >
-                            {isCurrent ? 'Active ✓' : isSaved ? 'Connected' : 'Connect'}
+                            {!liveExecEnabled
+                              ? LIVE_EXECUTION_COMING_SOON_BADGE
+                              : isCurrent
+                                ? 'Active ✓'
+                                : isSaved
+                                  ? 'Connected'
+                                  : 'Connect'}
                           </span>
                         </button>
                       );
@@ -1436,7 +1466,24 @@ const BottomTradingPanelInner: React.FC<BottomTradingPanelProps> = ({
         </PanelErrorBoundary>
       ) : bottomTradingMode === 'journal' ? (
         <PanelErrorBoundary panelName="Trading Journal" resetKey="journal">
-          <TradingJournalPanel embedded />
+          <Suspense
+            fallback={(
+              <div
+                role="status"
+                style={{
+                  flex: 1,
+                  display: 'grid',
+                  placeItems: 'center',
+                  fontSize: 12,
+                  color: colors.textSecondary,
+                }}
+              >
+                Loading Trading Journal…
+              </div>
+            )}
+          >
+            <TradingJournalPanel embedded />
+          </Suspense>
         </PanelErrorBoundary>
       ) : bottomTradingMode === 'strategy_tester' ? (
         <PanelErrorBoundary panelName="Strategy Tester" resetKey="strategy_tester">

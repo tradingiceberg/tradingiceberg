@@ -20,6 +20,7 @@ import { shouldShowFirstLaunchLegalGate } from './services/legalCompliance';
 import { isSimulationModeActive } from './services/simulationFeedEngine';
 import {
   autoStartSimulationIfNoBrokerConnected,
+  enterSimulationMode,
   exitSimulationMode,
   resetSimulationAutoStartState,
   wasSimulationStartedAutomatically,
@@ -110,17 +111,20 @@ export class GlobalErrorBoundary extends React.Component<
       typeof window !== 'undefined' &&
       (!window.insiderview || Boolean(window.insiderview.__isWebRuntime));
     if (isWeb) {
-      try {
-        const cs = typeof caches !== 'undefined' ? caches : null;
-        if (cs) {
-          void cs
-            .keys()
-            .then((keys) => Promise.all(keys.map((k) => cs.delete(k))))
-            .finally(() => window.location.reload());
-          return;
+      const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+      if (isOnline) {
+        try {
+          const cs = typeof caches !== 'undefined' ? caches : null;
+          if (cs) {
+            void cs
+              .keys()
+              .then((keys) => Promise.all(keys.map((k) => cs.delete(k))))
+              .finally(() => window.location.reload());
+            return;
+          }
+        } catch {
+          // Fallback to direct reload
         }
-      } catch {
-        // Fallback to direct reload
       }
       window.location.reload();
       return;
@@ -353,6 +357,7 @@ const AppContent: React.FC = () => {
   const authState = useAppStore((s) => s.authState);
   const currentUserId = useAppStore((s) => s.currentUser?.id ?? null);
   const appTheme = useAppStore((s) => s.appTheme);
+  const ambientGlow = useAppStore((s) => s.chartSettings.ambientGlow ?? true);
   const isZenMode = useAppStore((s) => s.isZenMode);
   const setZenMode = useAppStore((s) => s.setZenMode);
   const toggleZenMode = useAppStore((s) => s.toggleZenMode);
@@ -401,6 +406,7 @@ const AppContent: React.FC = () => {
 
   const hasCheckedInitialAuthRef = useRef(false);
   const hasLoadedLegacySettingsRef = useRef(false);
+  const prevAuthStateForSimRef = useRef(authState);
   const isPopoutWindow =
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('popout') === '1';
@@ -438,6 +444,7 @@ const AppContent: React.FC = () => {
   }, [authState]);
 
   const hasAuthBridge = Boolean(window.insiderview?.auth);
+  const isWebRuntime = typeof window !== 'undefined' && Boolean(window.insiderview?.__isWebRuntime);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -469,6 +476,55 @@ const AppContent: React.FC = () => {
     };
   }, [isPopoutWindow, hasAuthBridge, setAuthenticatedSession]);
 
+  // Cross-tab First-Party SSO Reconciler for app.tradingiceberg.com:
+  // Keeps login / logout / account switches on tradingiceberg.com in sync on focus/visibility.
+  useEffect(() => {
+    if (!isWebRuntime || isPopoutWindow || !sharedCloudSyncClient.isFirstPartySsoHost()) return;
+    const isTestEnv =
+      typeof process !== 'undefined' &&
+      (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test');
+    if (isTestEnv) return;
+
+    let lastCheckMs = 0;
+    let inFlight = false;
+    const reconcileSso = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (inFlight || now - lastCheckMs < 12_000) return;
+      inFlight = true;
+      lastCheckMs = now;
+      const wasAuthed = useAppStore.getState().authState === 'AUTHENTICATED';
+      void sharedCloudSyncClient
+        .hydrateFromSsoCookie({ timeoutMs: 2_500 })
+        .then(async (res) => {
+          if (res.status === 'authenticated') {
+            const currentStoreUserId = useAppStore.getState().currentUser?.id ?? null;
+            const cloudUserId = sharedCloudSyncClient.getState().user?.id ?? null;
+            if (!wasAuthed || (cloudUserId && cloudUserId !== currentStoreUserId)) {
+              const session = await window.insiderview?.auth?.getSession();
+              if (session?.authenticated && session.user) {
+                setAuthenticatedSession(session);
+              }
+            }
+          } else if (res.status === 'unauthenticated' && wasAuthed) {
+            sharedCloudSyncClient.logout({ skipRemoteRevoke: true });
+            clearAuthSessionAndResetWorkspace();
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+
+    window.addEventListener('focus', reconcileSso);
+    document.addEventListener('visibilitychange', reconcileSso);
+    return () => {
+      window.removeEventListener('focus', reconcileSso);
+      document.removeEventListener('visibilitychange', reconcileSso);
+    };
+  }, [isWebRuntime, isPopoutWindow, setAuthenticatedSession, clearAuthSessionAndResetWorkspace]);
+
   // Idle-prefetch core workspace JS chunks ONLY well after Login screen LCP settles (skip on Data-Saver/2G)
   useEffect(() => {
     if (authState !== 'UNAUTHENTICATED') return;
@@ -491,11 +547,11 @@ const AppContent: React.FC = () => {
       const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number })
         .requestIdleCallback;
       if (typeof ric === 'function') {
-        idleId = ric(runPrefetch, { timeout: 4000 });
+        idleId = ric(runPrefetch, { timeout: 2500 });
       } else {
         runPrefetch();
       }
-    }, 2800);
+    }, 1200);
     return () => {
       window.clearTimeout(timer);
       const cic = (window as unknown as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback;
@@ -585,8 +641,35 @@ const AppContent: React.FC = () => {
 
   // Hydrate Desktop Electron + Cloud personal broker connection state into BYO Feed Policy
   // and automatically launch Simulated Chart on startup when zero personal brokers are connected
+  // (or immediately at 0ms for TradingView-style Web Guest visitors on app.tradingiceberg.com!)
   useEffect(() => {
+    const isTestEnv =
+      typeof process !== 'undefined' &&
+      (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test');
+    const prevAuth = prevAuthStateForSimRef.current;
+    prevAuthStateForSimRef.current = authState;
+
     if (authState !== 'AUTHENTICATED') {
+      if (isWebRuntime && authState === 'UNAUTHENTICATED') {
+        setDesktopBrokerAuthSnapshot({
+          fyers: false,
+          coindcx: false,
+          binance: false,
+          mt5Local: false,
+          exnessGateway: false,
+        });
+        if (!isTestEnv) {
+          if (prevAuth === 'AUTHENTICATED') {
+            // Web Logout recovery: cleanly reset simulation state and jump straight to live SIM Guest chart
+            exitSimulationMode();
+            resetSimulationAutoStartState();
+            enterSimulationMode({ autoStarted: true });
+          } else {
+            autoStartSimulationIfNoBrokerConnected();
+          }
+        }
+        return;
+      }
       resetSimulationAutoStartState();
       setDesktopBrokerAuthSnapshot({
         fyers: false,
@@ -597,26 +680,30 @@ const AppContent: React.FC = () => {
       });
       return;
     }
-    const isTestEnv =
-      typeof process !== 'undefined' &&
-      (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test');
     let cancelled = false;
 
     // Synchronously restore user-scoped cached Cloud broker state before network refresh
     // so restarts with a connected broker never flash into Simulated Mode
-    if (!isTestEnv) {
-      sharedCloudBrokerSyncManager.hydrateFromLocalCache();
-    }
-
-    const cloudRefreshPromise = !isTestEnv
-      ? Promise.race([
-          sharedCloudBrokerSyncManager.refresh({ force: true }).catch(() => null),
-          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 900)),
-        ])
-      : Promise.resolve(null);
+    const cachedCloudBrokers = !isTestEnv
+      ? sharedCloudBrokerSyncManager.hydrateFromLocalCache()
+      : null;
 
     const bridge = typeof window !== 'undefined' ? window.insiderview : undefined;
     const isDesktopElectron = Boolean(bridge && !bridge.__isWebRuntime);
+
+    // On Web when local broker cache already confirms zero connected brokers, start Simulated Chart
+    // immediately (0ms delay) while refreshing cloud broker vault in background (auto-exits if a broker connects).
+    if (!isTestEnv && !isDesktopElectron && cachedCloudBrokers && !hasAnyConnectedDataBroker()) {
+      autoStartSimulationIfNoBrokerConnected();
+    }
+
+    const cloudRefreshCapMs = !isDesktopElectron && !cachedCloudBrokers ? 350 : 900;
+    const cloudRefreshPromise = !isTestEnv
+      ? Promise.race([
+          sharedCloudBrokerSyncManager.refresh({ force: true }).catch(() => null),
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), cloudRefreshCapMs)),
+        ])
+      : Promise.resolve(null);
 
     const syncDesktopAuth = async () => {
       if (!isDesktopElectron || !bridge) return;
@@ -1280,8 +1367,13 @@ const AppContent: React.FC = () => {
   }, []);
 
   // Live TradingView-style browser/window tab title (zero React re-renders; throttled 400ms on ticks)
+  // Update browser tab title dynamically (shows "Sign In · TradingIceberg" while on Desktop login gate)
   useEffect(() => {
     if (typeof document === 'undefined') return;
+    if (hasAuthBridge && !isPopoutWindow && !isWebRuntime && authState !== 'AUTHENTICATED') {
+      document.title = 'Sign In · TradingIceberg';
+      return;
+    }
     let lastTitle = '';
     let throttleTimer: ReturnType<typeof setTimeout> | null = null;
     let lastWriteMs = 0;
@@ -1362,7 +1454,7 @@ const AppContent: React.FC = () => {
       unsubTitle();
       if (throttleTimer) clearTimeout(throttleTimer);
     };
-  }, []);
+  }, [authState, hasAuthBridge, isPopoutWindow, isWebRuntime]);
 
   // Global mouse wheel support for HTML range sliders (<input type="range" />)
   useEffect(() => {
@@ -1450,12 +1542,14 @@ const AppContent: React.FC = () => {
     hasAuthBridge,
     isPopoutWindow,
     legalGateRequired,
+    isWebRuntime,
   });
   hotkeyGateRef.current = {
     splashFinished,
     hasAuthBridge,
     isPopoutWindow,
     legalGateRequired,
+    isWebRuntime,
   };
 
   // Multi-Monitor Cross-Window Symbol Link Bus Listener (registered unconditionally before early returns)
@@ -1496,9 +1590,12 @@ const AppContent: React.FC = () => {
       const st = useAppStore.getState();
 
       // Block all hotkeys on StartupSplash, AuthScreen, or First-Launch Legal Acceptance Gate
+      // (Web Guest users on app.tradingiceberg.com interact directly with the chart so hotkeys stay enabled)
       if (
         gate.legalGateRequired ||
-        (gate.hasAuthBridge && !gate.isPopoutWindow && (!gate.splashFinished || st.authState !== 'AUTHENTICATED'))
+        (gate.hasAuthBridge &&
+          !gate.isPopoutWindow &&
+          (!gate.splashFinished || (!gate.isWebRuntime && st.authState !== 'AUTHENTICATED')))
       ) {
         return;
       }
@@ -1713,7 +1810,7 @@ const AppContent: React.FC = () => {
         />
       );
     }
-    if (authState === 'UNAUTHENTICATED') {
+    if (authState === 'UNAUTHENTICATED' && !isWebRuntime) {
       return <AuthScreen initialMode={authInitialMode} />;
     }
   }
@@ -1744,6 +1841,7 @@ const AppContent: React.FC = () => {
         className={`app-shell ${isZenMode ? 'zen-mode' : ''}`}
         data-testid="insiderview-app-shell"
         data-theme={appTheme}
+        data-ambient-glow={ambientGlow ? 'subtle' : 'off'}
         data-runtime={
           typeof window !== 'undefined' && (!window.insiderview || Boolean(window.insiderview.__isWebRuntime))
             ? 'web'
@@ -1780,7 +1878,11 @@ const AppContent: React.FC = () => {
             <span>No internet connection — Live feed &amp; candle countdown paused</span>
           </div>
         )}
-        <LegacyImportBanner />
+        <PanelErrorBoundary panelName="Legacy Import Banner" variant="strip">
+          <Suspense fallback={null}>
+            <LegacyImportBanner />
+          </Suspense>
+        </PanelErrorBoundary>
         <PanelErrorBoundary panelName="Top Toolbar" variant="strip">
           <TopToolbar />
         </PanelErrorBoundary>
@@ -1956,7 +2058,11 @@ const AppContent: React.FC = () => {
           </div>
         ) : (
           <div className="workspace-body">
-            <LeftDrawingBar />
+            <PanelErrorBoundary panelName="Drawing Toolbar" variant="strip">
+              <Suspense fallback={null}>
+                <LeftDrawingBar />
+              </Suspense>
+            </PanelErrorBoundary>
             <div className="workspace-center-column" data-testid="workspace-center-column">
               <PanelErrorBoundary panelName="Chart Workspace" resetKey={activeTabId}>
                 <Suspense

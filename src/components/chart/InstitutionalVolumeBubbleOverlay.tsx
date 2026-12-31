@@ -51,6 +51,7 @@ export interface InstitutionalVolumeBubbleOverlayProps {
   appTheme: AppThemeId;
   timeframe: string;
   svgTick?: number;
+  isReplayActive?: boolean;
 }
 
 const CANVAS_UI_FONT_FAMILY =
@@ -140,6 +141,7 @@ export const InstitutionalVolumeBubbleOverlay = forwardRef<
     appTheme,
     timeframe,
     svgTick,
+    isReplayActive = false,
   },
   ref,
 ) {
@@ -281,8 +283,10 @@ export const InstitutionalVolumeBubbleOverlay = forwardRef<
     }
 
     const firstMs = candles[0]?.openTimeMs ?? 0;
-    const lastMs = candles[candles.length - 1]?.openTimeMs ?? 0;
-    const structKey = `${instrument?.id ?? ''}|${timeframe}|${candles.length}|${firstMs}|${lastMs}|${footprintVersion}|${engineSettingsKey}`;
+    const lastBar = candles[candles.length - 1];
+    const lastMs = lastBar?.openTimeMs ?? 0;
+    const lastCompleteFlag = lastBar?.isComplete === false ? 0 : 1;
+    const structKey = `${instrument?.id ?? ''}|${timeframe}|${candles.length}|${firstMs}|${lastMs}|${lastCompleteFlag}|${isReplayActive ? 1 : 0}|${footprintVersion}|${engineSettingsKey}`;
     const isStructuralOrSettingChange = structKey !== lastEngineStructKeyRef.current;
 
     const dispatchCompute = () => {
@@ -302,7 +306,7 @@ export const InstitutionalVolumeBubbleOverlay = forwardRef<
         : null;
       const isOrderflowTier = resolveBubbleDataTier(compactInst, candles, false) === 'REAL_ORDERFLOW';
       const fpLevels = isOrderflowTier
-        ? extractFootprintLevelsForWorker(candles, footprintCandlesMapRef?.current)
+        ? extractFootprintLevelsForWorker(candles, footprintCandlesMapRef?.current, isReplayActive)
         : undefined;
 
       const reqId = ++requestIdRef.current;
@@ -366,6 +370,7 @@ export const InstitutionalVolumeBubbleOverlay = forwardRef<
     footprintCandlesMapRef,
     footprintVersion,
     contextKeyLevels,
+    isReplayActive,
   ]);
 
   const drawOverlay = useCallback(

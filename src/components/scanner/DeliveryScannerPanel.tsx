@@ -373,7 +373,7 @@ export const DeliveryScannerPanel: React.FC<DeliveryScannerPanelProps> = React.m
             gap: 12,
           }}
         >
-        {(fetchError || data?.statusReason) && (
+        {(fetchError || data?.statusReason || (data as { message?: string } | null)?.message) && (
           <div
             style={{
               padding: '8px 12px',
@@ -384,7 +384,7 @@ export const DeliveryScannerPanel: React.FC<DeliveryScannerPanelProps> = React.m
               fontSize: 11.5,
             }}
           >
-            {fetchError || data?.statusReason}
+            {fetchError || data?.statusReason || (data as { message?: string } | null)?.message}
           </div>
         )}
 

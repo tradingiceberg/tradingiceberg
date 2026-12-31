@@ -10,10 +10,13 @@ import type { ChartTabItem, Instrument, PriceAlertItem, Timeframe } from '../../
 import {
   checkConditionTriggered,
   dispatchAlertNotifications,
-  evaluateIndicatorAlertCondition,
   interpolateChannelBoundsAtTime,
   interpolateTrendlinePriceAtTime,
-} from '../../utils/alertEngine';
+} from '../../utils/alertCore';
+
+type IndicatorAlertEvaluator = typeof import('../../utils/alertEngine').evaluateIndicatorAlertCondition;
+let cachedIndicatorAlertEvaluator: IndicatorAlertEvaluator | null = null;
+let indicatorAlertLoaderPromise: Promise<IndicatorAlertEvaluator> | null = null;
 import {
   getMultiChartSlotCount,
   isSpecialMultiChartTab,
@@ -1348,6 +1351,24 @@ export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet):
     }
     if (!hasMatchingIndicatorAlert) return;
 
+    const evalIndicatorFn = cachedIndicatorAlertEvaluator;
+    if (!evalIndicatorFn) {
+      if (!indicatorAlertLoaderPromise) {
+        indicatorAlertLoaderPromise = import('../../utils/alertEngine')
+          .then((mod) => {
+            cachedIndicatorAlertEvaluator = mod.evaluateIndicatorAlertCondition;
+            return mod.evaluateIndicatorAlertCondition;
+          })
+          .finally(() => {
+            indicatorAlertLoaderPromise = null;
+          });
+      }
+      void indicatorAlertLoaderPromise.then(() => {
+        get().evaluateIndicatorAlerts(instrumentId, candles);
+      });
+      return;
+    }
+
     const nowMs = Date.now();
     const lastCandle = candles[candles.length - 1];
     const barMs = lastCandle.openTimeMs;
@@ -1384,7 +1405,7 @@ export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet):
           alert.sourceKind === 'indicator_vwap' || candles.length <= 320
             ? candles
             : candles.slice(candles.length - Math.max(320, (alert.indicatorPeriod ?? 14) * 8));
-        const evaluation = evaluateIndicatorAlertCondition(alertForEval, evalSlice);
+        const evaluation = evalIndicatorFn(alertForEval, evalSlice);
         if (evaluation.currentValue === null) continue;
 
         alertEvalBaselineMap.set(alert.id, {
@@ -1729,6 +1750,12 @@ export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet):
     }),
   updateScannerPreferences: (partial) =>
     set((prev) => {
+      if (
+        partial.activeTool === 'insider-pulse' &&
+        !sharedLicenseManager.checkFeatureAccess('insiderPulse').allowed
+      ) {
+        return { isLicenseModalOpen: true, licenseModalFeatureHint: 'insiderPulse' };
+      }
       const next = sanitizeScannerPreferences(
         {
           activeTool: partial.activeTool ?? prev.scannerPreferences.activeTool,

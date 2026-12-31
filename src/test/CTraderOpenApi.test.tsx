@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setLiveBrokerExecutionOverrideForTests } from '../config/featureFlags';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { D1DatabaseLike, WorkerEnv } from '../../cloudflare/worker/src/types';
 import { handleWorkerRequest } from '../../cloudflare/worker/src/index';
@@ -376,6 +377,7 @@ function createScriptedCTraderTransportFactory() {
 
 describe('Spotware cTrader Open API v2 — Protocol, RFC 6455 TLS, Worker Vault & UI', () => {
   beforeEach(() => {
+    setLiveBrokerExecutionOverrideForTests(true);
     vi.restoreAllMocks();
     clearCTraderSymbolCache();
     try {
@@ -391,6 +393,10 @@ describe('Spotware cTrader Open API v2 — Protocol, RFC 6455 TLS, Worker Vault 
       tradingBrokerLoginModalBroker: null,
       appTheme: 'dark',
     });
+  });
+
+  afterEach(() => {
+    setLiveBrokerExecutionOverrideForTests(null);
   });
 
   it('decodes ProtoOATrendbar delta OHLC, Spot quotes, money values, volume cents, timeframes & auth codes accurately', () => {

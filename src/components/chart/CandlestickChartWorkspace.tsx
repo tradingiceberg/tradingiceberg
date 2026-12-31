@@ -944,12 +944,17 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       return state.replaySpeedMs;
     };
 
-    const scheduleStep = () => {
+    const scheduleStep = (overrideDelayMs?: number) => {
       if (cancelled) return;
       timerId = setTimeout(() => {
         if (cancelled) return;
         const state = useAppStore.getState();
         if (!state.isReplayActive || !state.isReplayPlaying) return;
+        // Pause Bar Replay progression while browser tab is hidden so unseen candles aren't burned or auto-exited
+        if (typeof document !== 'undefined' && document.hidden) {
+          scheduleStep(500);
+          return;
+        }
         const isIntraBar =
           state.replayGranularity === 'tick' || state.replayGranularity === 'subbar';
         const hasRemainingTicks =
@@ -964,7 +969,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
         }
         state.stepReplayForward();
         scheduleStep();
-      }, computeNextDelayMs());
+      }, overrideDelayMs ?? computeNextDelayMs());
     };
 
     scheduleStep();
@@ -3718,7 +3723,8 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       }
 
       const isChartInteractive =
-        st.authState !== 'UNAUTHENTICATED' &&
+        (st.authState !== 'UNAUTHENTICATED' ||
+          (typeof window !== 'undefined' && Boolean(window.insiderview?.__isWebRuntime))) &&
         st.activeWorkspace === 'chart' &&
         !hasBlockingChartModal;
 
@@ -6024,6 +6030,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
               appTheme={appTheme}
               timeframe={activeTimeframe}
               svgTick={svgTick}
+              isReplayActive={isReplayActive}
             />
           )}
         </React.Suspense>

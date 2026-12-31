@@ -7,7 +7,11 @@ import {
   type AtasOrderflowTrioResult,
 } from '../chart-engine/atas-orderflow-trio';
 import { isForexInstrument } from '../utils/orderflowTarget';
-import { fetchCloudFootprintArchive } from '../services/cloudTickArchiveClient';
+import {
+  fetchCloudFootprintArchive,
+  isCloudArchiveAllowedInstrument,
+} from '../services/cloudTickArchiveClient';
+import { isSimulationModeActive } from '../services/simulationFeedEngine';
 
 export interface MobileOrderflowOverlayProps {
   controller: CandlestickChartController | null;
@@ -301,15 +305,25 @@ export const MobileOrderflowOverlay: React.FC<MobileOrderflowOverlayProps> = mem
       }
     }, [initialCloudFootprint, fpOwnerKey, isForex]);
 
-    // Fetch 30-day Cloud Footprint Archive for Mobile Footprint / ATAS Trio
+    // Fetch 30-day Cloud Footprint Archive for Mobile Footprint / ATAS Trio (public global crypto venues only)
     const hasOverlayCandles = candles.length > 0;
     const earliestCandleMs = candles.length > 0 ? candles[0].openTimeMs : 0;
     useEffect(() => {
-      if (!anyOverlayActive || isForex || !instrumentId || initialCloudFootprint || !hasOverlayCandles) return;
+      if (
+        !anyOverlayActive ||
+        isForex ||
+        !instrumentId ||
+        initialCloudFootprint ||
+        !hasOverlayCandles ||
+        isSimulationModeActive() ||
+        !isCloudArchiveAllowedInstrument(instrumentId, provider)
+      ) {
+        return;
+      }
       const sample = candles[candles.length - 1];
       if (sample?.instrumentId && sample.instrumentId.toUpperCase() !== instrumentId.toUpperCase()) return;
       if (sample?.timeframe && sample.timeframe !== timeframe) return;
-      let cancelled = false;
+      const ac = new AbortController();
       const latestMs = candles.length > 0 ? candles[candles.length - 1].openTimeMs : Date.now();
       const earliestMs = earliestCandleMs > 0 ? earliestCandleMs : latestMs - 7 * 86_400_000;
       void fetchCloudFootprintArchive({
@@ -318,16 +332,21 @@ export const MobileOrderflowOverlay: React.FC<MobileOrderflowOverlayProps> = mem
         startTimeMs: earliestMs,
         endTimeMs: latestMs + 60_000,
         limit: 200,
-      }).then((res) => {
-        if (!cancelled) {
-          setCloudFpState({ owner: fpOwnerKey, candles: res.candles });
-        }
-      });
+        signal: ac.signal,
+      })
+        .then((res) => {
+          if (!ac.signal.aborted) {
+            setCloudFpState({ owner: fpOwnerKey, candles: res.candles });
+          }
+        })
+        .catch(() => {
+          // Safe fallback: mobile footprint renders from OHLCV / taker volume split
+        });
       return () => {
-        cancelled = true;
+        ac.abort();
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [anyOverlayActive, isForex, instrumentId, timeframe, fpOwnerKey, hasOverlayCandles, earliestCandleMs, initialCloudFootprint]);
+    }, [anyOverlayActive, isForex, instrumentId, provider, timeframe, fpOwnerKey, hasOverlayCandles, earliestCandleMs, initialCloudFootprint]);
 
     const activeCloudFpMap = useMemo(() => {
       const m = new Map<number, FootprintCandle>();

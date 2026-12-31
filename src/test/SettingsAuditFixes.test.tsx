@@ -1,9 +1,11 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   DEFAULT_CHART_SETTINGS,
+  sanitizeChartSettings,
   type CandlestickChartController,
 } from '../chart-engine';
+import { ChartSettingsModal } from '../components/chart/ChartSettingsModal';
 import { ChartAlertsOverlay } from '../components/chart/ChartAlertsOverlay';
 import { EconomicNewsOverlay } from '../components/chart/EconomicNewsOverlay';
 import { OhlcHeader } from '../components/chart/OhlcHeader';
@@ -287,5 +289,19 @@ describe('Chart Settings Deep Audit Fixes', () => {
 
     expect(screen.queryByTestId('economic-news-flag-btn')).toBeNull();
     expect(screen.queryByTestId('economic-news-event-label')).toBeNull();
+  });
+
+  it('persists Ambient Ice Glow setting and toggles cleanly from Chart Settings -> Canvas', () => {
+    expect(DEFAULT_CHART_SETTINGS.ambientGlow).toBe(true);
+    expect(sanitizeChartSettings({ ambientGlow: false }).ambientGlow).toBe(false);
+    expect(sanitizeChartSettings({ ambientGlow: true }).ambientGlow).toBe(true);
+
+    useAppStore.setState({ isSettingsModalOpen: true });
+    render(<ChartSettingsModal />);
+    fireEvent.click(screen.getByTestId('settings-nav-canvas'));
+    const toggle = screen.getByTestId('setting-canvas-ambient-glow') as HTMLInputElement;
+    expect(toggle.checked).toBe(true);
+    fireEvent.click(toggle);
+    expect(useAppStore.getState().chartSettings.ambientGlow).toBe(false);
   });
 });

@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { setLiveBrokerExecutionOverrideForTests } from '../config/featureFlags';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
@@ -12,6 +13,7 @@ import { useAppStore } from '../store/useAppStore';
 
 describe('Allrounder-Style Separate Bottom Panel, Live Trading Desk & Trading Journal', () => {
   beforeEach(() => {
+    setLiveBrokerExecutionOverrideForTests(true);
     try {
       window.localStorage?.clear?.();
     } catch {
@@ -63,6 +65,10 @@ describe('Allrounder-Style Separate Bottom Panel, Live Trading Desk & Trading Jo
       ],
       activeTabId: 'tab-chart-1',
     });
+  });
+
+  afterEach(() => {
+    setLiveBrokerExecutionOverrideForTests(null);
   });
 
   it('opens Trading Journal in a new upper TitleBar tab and keeps Paper/Broker bottom drawers above the fixed dock bar', () => {

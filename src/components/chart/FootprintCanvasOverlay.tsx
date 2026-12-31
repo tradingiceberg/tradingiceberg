@@ -445,12 +445,20 @@ export const FootprintCanvasOverlay = forwardRef<FootprintCanvasHandle, Footprin
     const [popoverPos, setPopoverPos] = useState<{ x: number; y: number } | null>(null);
     const [isDragging, setIsDragging] = useState(false);
     const dragStartRef = useRef<{ mouseX: number; mouseY: number; startX: number; startY: number } | null>(null);
+    const dragCleanupRef = useRef<(() => void) | null>(null);
     const hoveredCellsCacheRef = useRef<HoveredFootprintCellInfo[]>([]);
     const lastEffectiveTickStepRef = useRef<number>(0.01);
     const [hoveredCell, setHoveredCell] = useState<{ cell: HoveredFootprintCellInfo; x: number; y: number } | null>(null);
     const isPaperBuySellWidgetOpen = useAppStore((s) => s.isPaperBuySellWidgetOpen);
     const chartSettings = useAppStore((s) => s.chartSettings);
     const showBuySellButtons = chartSettings.tradingShowBuySellButtons ?? true;
+
+    useEffect(() => {
+      return () => {
+        dragCleanupRef.current?.();
+        dragCleanupRef.current = null;
+      };
+    }, []);
 
     // Movable settings box: handle mouse drag on popover header
     const handleHeaderMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -459,6 +467,7 @@ export const FootprintCanvasOverlay = forwardRef<FootprintCanvasHandle, Footprin
       if (target.closest('button') || target.closest('input') || target.closest('select')) return;
 
       e.preventDefault();
+      dragCleanupRef.current?.();
       const currentLeft = popoverPos?.x ?? ((plotBounds.left || 0) + 16);
       const currentTop = popoverPos?.y ?? 40;
 
@@ -485,15 +494,23 @@ export const FootprintCanvasOverlay = forwardRef<FootprintCanvasHandle, Footprin
         setPopoverPos({ x: newX, y: newY });
       };
 
-      const handleMouseUp = () => {
+      const cleanupDrag = () => {
         dragStartRef.current = null;
-        setIsDragging(false);
         window.removeEventListener('mousemove', handleMouseMove);
         window.removeEventListener('mouseup', handleMouseUp);
+        window.removeEventListener('blur', handleMouseUp);
+        dragCleanupRef.current = null;
       };
 
+      const handleMouseUp = () => {
+        cleanupDrag();
+        setIsDragging(false);
+      };
+
+      dragCleanupRef.current = cleanupDrag;
       window.addEventListener('mousemove', handleMouseMove);
       window.addEventListener('mouseup', handleMouseUp);
+      window.addEventListener('blur', handleMouseUp);
     };
 
     // Close Visual Controls / Info popover cleanly when clicking anywhere outside (including on the chart canvas)

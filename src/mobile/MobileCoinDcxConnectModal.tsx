@@ -4,6 +4,8 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
+  Eye,
+  EyeOff,
   KeyRound,
   ShieldAlert,
   ShieldCheck,
@@ -23,6 +25,11 @@ import {
   type SecurityTradingRiskCaps,
 } from '../services/coindcxLiveClient';
 import { getUnifiedBrokerById } from '../services/trading/brokerCatalog';
+import {
+  LIVE_EXECUTION_COMING_SOON_MESSAGE,
+  LIVE_EXECUTION_COMING_SOON_TITLE,
+  isLiveBrokerExecutionEnabled,
+} from '../config/featureFlags';
 import {
   authenticateNativeBiometric,
   buildPlayIntegrityAttestationHeaders,
@@ -66,6 +73,8 @@ export const MobileCoinDcxConnectModal: React.FC<{
 }) => {
   const [apiKey, setApiKey] = useState('');
   const [apiSecret, setApiSecret] = useState('');
+  const [showApiKey, setShowApiKey] = useState(false);
+  const [showApiSecret, setShowApiSecret] = useState(false);
   const [marginCurrency, setMarginCurrency] = useState<CoinDcxMarginCurrency>(
     status?.defaultMarginCurrency || 'INR',
   );
@@ -1062,48 +1071,100 @@ export const MobileCoinDcxConnectModal: React.FC<{
               <span style={{ fontSize: 11, fontWeight: 700, color: P.muted }}>
                 {isConnected ? 'Replace CoinDCX API Key (optional)' : 'CoinDCX API Key'}
               </span>
-              <input
-                type="text"
-                autoComplete="off"
-                spellCheck={false}
-                data-testid="coindcx-api-key-input"
-                placeholder="Paste CoinDCX API Key"
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-                style={{
-                  padding: '10px 11px',
-                  borderRadius: 9,
-                  border: `1px solid ${P.borderStrong}`,
-                  backgroundColor: P.inputBg,
-                  color: P.textStrong,
-                  fontSize: 12.5,
-                  outline: 'none',
-                }}
-              />
+              <div style={{ position: 'relative' }}>
+                <input
+                  type={showApiKey ? 'text' : 'password'}
+                  autoComplete="off"
+                  spellCheck={false}
+                  data-testid="coindcx-api-key-input"
+                  placeholder="Paste CoinDCX API Key"
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  style={{
+                    width: '100%',
+                    boxSizing: 'border-box',
+                    padding: '10px 38px 10px 11px',
+                    borderRadius: 9,
+                    border: `1px solid ${P.borderStrong}`,
+                    backgroundColor: P.inputBg,
+                    color: P.textStrong,
+                    fontSize: 12.5,
+                    outline: 'none',
+                  }}
+                />
+                <button
+                  type="button"
+                  data-testid="toggle-mobile-coindcx-api-key-visibility"
+                  aria-label={showApiKey ? 'Hide CoinDCX API Key' : 'Show CoinDCX API Key'}
+                  onClick={() => setShowApiKey((v) => !v)}
+                  style={{
+                    position: 'absolute',
+                    right: 8,
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    border: 'none',
+                    background: 'transparent',
+                    color: P.muted,
+                    cursor: 'pointer',
+                    padding: 4,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  {showApiKey ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
+              </div>
             </label>
 
             <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
               <span style={{ fontSize: 11, fontWeight: 700, color: P.muted }}>
                 {isConnected ? 'Replace CoinDCX API Secret (optional)' : 'CoinDCX API Secret'}
               </span>
-              <input
-                type="password"
-                autoComplete="off"
-                spellCheck={false}
-                data-testid="coindcx-api-secret-input"
-                placeholder="Paste CoinDCX API Secret"
-                value={apiSecret}
-                onChange={(e) => setApiSecret(e.target.value)}
-                style={{
-                  padding: '10px 11px',
-                  borderRadius: 9,
-                  border: `1px solid ${P.borderStrong}`,
-                  backgroundColor: P.inputBg,
-                  color: P.textStrong,
-                  fontSize: 12.5,
-                  outline: 'none',
-                }}
-              />
+              <div style={{ position: 'relative' }}>
+                <input
+                  type={showApiSecret ? 'text' : 'password'}
+                  autoComplete="off"
+                  spellCheck={false}
+                  data-testid="coindcx-api-secret-input"
+                  placeholder="Paste CoinDCX API Secret"
+                  value={apiSecret}
+                  onChange={(e) => setApiSecret(e.target.value)}
+                  style={{
+                    width: '100%',
+                    boxSizing: 'border-box',
+                    padding: '10px 38px 10px 11px',
+                    borderRadius: 9,
+                    border: `1px solid ${P.borderStrong}`,
+                    backgroundColor: P.inputBg,
+                    color: P.textStrong,
+                    fontSize: 12.5,
+                    outline: 'none',
+                  }}
+                />
+                <button
+                  type="button"
+                  data-testid="toggle-mobile-coindcx-api-secret-visibility"
+                  aria-label={showApiSecret ? 'Hide CoinDCX API Secret' : 'Show CoinDCX API Secret'}
+                  onClick={() => setShowApiSecret((v) => !v)}
+                  style={{
+                    position: 'absolute',
+                    right: 8,
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    border: 'none',
+                    background: 'transparent',
+                    color: P.muted,
+                    cursor: 'pointer',
+                    padding: 4,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  {showApiSecret ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
+              </div>
             </label>
 
             <label
@@ -1425,12 +1486,31 @@ export const MobileCoinDcxConnectModal: React.FC<{
             </div>
           )}
 
+          {/* Coming Soon Guard Banner when central live execution flag is OFF */}
+          {!isLiveBrokerExecutionEnabled() && (
+            <div
+              data-testid="mobile-coindcx-coming-soon-banner"
+              style={{
+                padding: '10px 12px',
+                borderRadius: 10,
+                backgroundColor: 'rgba(245,158,11,0.14)',
+                border: '1px solid rgba(245,158,11,0.45)',
+                color: '#FCD34D',
+                fontSize: 11.5,
+                fontWeight: 700,
+                lineHeight: 1.45,
+              }}
+            >
+              <strong>{LIVE_EXECUTION_COMING_SOON_TITLE}:</strong> {LIVE_EXECUTION_COMING_SOON_MESSAGE}
+            </div>
+          )}
+
           {/* Action Buttons */}
           <div style={{ display: 'flex', gap: 8 }}>
             <button
               type="button"
               data-testid="coindcx-connect-submit-btn"
-              disabled={busy || !hasSession}
+              disabled={busy || !hasSession || !isLiveBrokerExecutionEnabled()}
               onClick={() => void handleConnect()}
               style={{
                 flex: 1,
@@ -1441,8 +1521,8 @@ export const MobileCoinDcxConnectModal: React.FC<{
                 color: '#0B0F19',
                 fontSize: 12.5,
                 fontWeight: 900,
-                cursor: busy || !hasSession ? 'not-allowed' : 'pointer',
-                opacity: busy || !hasSession ? 0.65 : 1,
+                cursor: busy || !hasSession || !isLiveBrokerExecutionEnabled() ? 'not-allowed' : 'pointer',
+                opacity: busy || !hasSession || !isLiveBrokerExecutionEnabled() ? 0.55 : 1,
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -1450,11 +1530,13 @@ export const MobileCoinDcxConnectModal: React.FC<{
               }}
             >
               <KeyRound size={15} />
-              {busyAction === 'connect'
-                ? 'Verifying with CoinDCX...'
-                : isConnected
-                  ? 'Update & Re-Verify Keys'
-                  : 'Verify & Connect CoinDCX'}
+              {!isLiveBrokerExecutionEnabled()
+                ? 'Live Execution · Coming Soon'
+                : busyAction === 'connect'
+                  ? 'Verifying with CoinDCX...'
+                  : isConnected
+                    ? 'Update & Re-Verify Keys'
+                    : 'Verify & Connect CoinDCX'}
             </button>
 
             {isConnected && (

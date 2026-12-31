@@ -337,7 +337,7 @@ describe('Phase 4 — Login Screen, Create Account & Per-User Workspace Isolatio
     await waitFor(() => {
       expect(logoutSpy).toHaveBeenCalledTimes(1);
       expect(screen.getByTestId('auth-screen')).toBeInTheDocument();
-      expect(useAppStore.getState().appTheme).toBe('dark');
+      expect(useAppStore.getState().appTheme).toBe('black');
       expect(useAppStore.getState().activeChartType).toBe('candlestick');
     });
 

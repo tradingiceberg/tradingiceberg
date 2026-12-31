@@ -3,7 +3,14 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { signJwt } from '../../cloudflare/worker/src/auth';
+import { permanentlyDeleteUserAccount } from '../../cloudflare/worker/src/accountCompliance';
 import { handleWorkerRequest } from '../../cloudflare/worker/src/index';
+import {
+  fetchCloudFootprintArchive,
+  fetchCloudWhaleArchive,
+  pushCloudFootprintArchive,
+  pushCloudWhaleArchive,
+} from '../services/cloudTickArchiveClient';
 import type {
   D1DatabaseLike,
   D1PreparedStatementLike,
@@ -235,6 +242,197 @@ describe('Strict BYO-Broker + User-Entered API Key Commercial Compliance (Option
     );
     const bobJson = (await bobRead.json()) as { events: unknown[] };
     expect(bobJson.events).toHaveLength(0);
+
+    // 5. P0 NSE/BSE/MCX/Forex/MT5/SIM strict cloud archive exclusion (zero Indian/Forex/SIM ticks in D1!)
+    for (const disallowedInst of [
+      'FYERS:NSE:NIFTY50-INDEX',
+      'ZERODHA:NSE:BANKNIFTY',
+      'DHAN:MCX:CRUDEOIL',
+      'NSE:RELIANCE',
+      'EXNESS:XAUUSD',
+      'MT5:EURUSD',
+      'SIM:BTCUSDT',
+    ]) {
+      const getWhaleRes = await handleWorkerRequest(
+        new Request(`https://api.test/api/archive/whales?instrumentId=${encodeURIComponent(disallowedInst)}`, {
+          headers: { Authorization: `Bearer ${userAJwt}` },
+        }),
+        env,
+        upstreamSpy,
+      );
+      expect(getWhaleRes.status, `GET whales ${disallowedInst}`).toBe(403);
+      expect(getWhaleRes.headers.get('Cache-Control')).toContain('no-store');
+      expect(((await getWhaleRes.json()) as { code?: string }).code).toBe('ARCHIVE_INSTRUMENT_NOT_ALLOWED');
+
+      const getFpRes = await handleWorkerRequest(
+        new Request(
+          `https://api.test/api/archive/footprint?instrumentId=${encodeURIComponent(disallowedInst)}&timeframe=1m`,
+          { headers: { Authorization: `Bearer ${userAJwt}` } },
+        ),
+        env,
+        upstreamSpy,
+      );
+      expect(getFpRes.status, `GET footprint ${disallowedInst}`).toBe(403);
+      expect(((await getFpRes.json()) as { code?: string }).code).toBe('ARCHIVE_INSTRUMENT_NOT_ALLOWED');
+
+      const postWhaleRes = await handleWorkerRequest(
+        new Request('https://api.test/api/archive/whales', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userAJwt}` },
+          body: JSON.stringify({
+            events: [
+              {
+                eventId: `blocked_${disallowedInst}`,
+                instrumentId: disallowedInst,
+                symbol: 'NIFTY50',
+                provider: disallowedInst.split(':')[0],
+                timestampMs: tsMs,
+                price: 24500,
+                qty: 50,
+                notionalValue: 1_225_000,
+                side: 'BUY',
+              },
+            ],
+          }),
+        }),
+        env,
+        upstreamSpy,
+      );
+      expect(postWhaleRes.status, `POST whales ${disallowedInst}`).toBe(403);
+      expect(((await postWhaleRes.json()) as { code?: string }).code).toBe('ARCHIVE_INSTRUMENT_NOT_ALLOWED');
+    }
+
+    // 6. P0 Anti-DoS payload size cap (413) & strict canonical timeframe validation (400)
+    const oversizedRes = await handleWorkerRequest(
+      new Request('https://api.test/api/archive/whales', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userAJwt}` },
+        body: JSON.stringify({ events: [], pad: 'x'.repeat(50 * 1024) }),
+      }),
+      env,
+      upstreamSpy,
+    );
+    expect(oversizedRes.status).toBe(413);
+    expect(((await oversizedRes.json()) as { code?: string }).code).toBe('PAYLOAD_TOO_LARGE');
+
+    const badTfRes = await handleWorkerRequest(
+      new Request('https://api.test/api/archive/footprint?instrumentId=BINANCE_SPOT:BTCUSDT&timeframe=7m', {
+        headers: { Authorization: `Bearer ${userAJwt}` },
+      }),
+      env,
+      upstreamSpy,
+    );
+    expect(badTfRes.status).toBe(400);
+
+    // 7. Client archive helper short-circuits NSE/Forex/SIM with ZERO outbound network calls
+    const clientFetchSpy = vi.fn(async () => new Response('{}', { status: 200 }));
+    expect(
+      await fetchCloudWhaleArchive({
+        instrumentId: 'FYERS:NSE:NIFTY50-INDEX',
+        token: userAJwt,
+        fetchFn: clientFetchSpy as unknown as typeof fetch,
+        allowInTest: true,
+      }),
+    ).toEqual([]);
+    expect(
+      await fetchCloudFootprintArchive({
+        instrumentId: 'ZERODHA:NSE:BANKNIFTY',
+        timeframe: '1m',
+        token: userAJwt,
+        fetchFn: clientFetchSpy as unknown as typeof fetch,
+        allowInTest: true,
+      }),
+    ).toEqual({ tickSize: 0.01, candles: [] });
+    expect(
+      await pushCloudWhaleArchive(
+        [
+          {
+            eventId: 'nse_local_only',
+            instrumentId: 'NSE:NIFTY50',
+            symbol: 'NIFTY50',
+            provider: 'FYERS',
+            timestampMs: tsMs,
+            price: 24500,
+            qty: 50,
+            notionalValue: 1_225_000,
+            side: 'BUY',
+          },
+        ],
+        { token: userAJwt, fetchFn: clientFetchSpy as unknown as typeof fetch, allowInTest: true },
+      ),
+    ).toEqual({ ok: false, accepted: 0 });
+    expect(
+      await pushCloudFootprintArchive(
+        [
+          {
+            instrumentId: 'FYERS:NSE:NIFTY50',
+            symbol: 'NIFTY50',
+            provider: 'FYERS',
+            productType: 'INDEX',
+            timeframe: '1m',
+            candleOpenMs: tsMs,
+            tickSize: 0.05,
+            captureStartMs: tsMs,
+            lastTradeMs: tsMs,
+            totalBidVolume: 10,
+            totalAskVolume: 20,
+            totalUnclassifiedVolume: 0,
+            candleDelta: 10,
+            totalVolume: 30,
+            tradeCount: 5,
+            unclassifiedTradeCount: 0,
+            provenance: 'LIVE_EXCHANGE_TRADE_STREAM',
+            aggressorClassification: 'EXCHANGE_MAKER_FLAG',
+            completenessStatus: 'COMPLETE',
+            isComplete: true,
+            hasMissingData: false,
+            isEstimated: false,
+            updatedAtMs: tsMs,
+            levels: [
+              {
+                priceLevel: 24500,
+                bidVolume: 10,
+                askVolume: 20,
+                unclassifiedVolume: 0,
+                delta: 10,
+                totalVolume: 30,
+                tradeCount: 5,
+                unclassifiedTradeCount: 0,
+              },
+            ],
+          },
+        ],
+        { token: userAJwt, fetchFn: clientFetchSpy as unknown as typeof fetch, allowInTest: true },
+      ),
+    ).toEqual({ ok: true, accepted: 0 });
+    expect(clientFetchSpy).not.toHaveBeenCalled();
+
+    // 8. GDPR / Account Deletion compliance: permanentlyDeleteUserAccount purges user's tick archive rows
+    await env.DB.prepare(
+      `INSERT INTO users (id, email, password_hash, display_name, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+      .bind('user_alice', 'alice@byo.test', 'hash', 'Alice', tsMs, tsMs)
+      .run();
+    const delRes = await permanentlyDeleteUserAccount(env, 'user_alice', 'alice@byo.test');
+    expect(delRes.ok).toBe(true);
+    expect(delRes.deleted).toBe(true);
+    expect(delRes.clearedScopes).toContain('cloud_whale_archive');
+    expect(delRes.clearedScopes).toContain('cloud_footprint_archive');
+    const remainingWhaleRows = await env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM cloud_whale_archive WHERE instrument_id LIKE ?`,
+    )
+      .bind('user::user_alice::%')
+      .first<{ cnt: number }>();
+    expect(Number(remainingWhaleRows?.cnt ?? 0)).toBe(0);
+
+    const aliceAfterDelete = await handleWorkerRequest(
+      new Request('https://api.test/api/archive/whales?instrumentId=BINANCE_SPOT:BTCUSDT', {
+        headers: { Authorization: `Bearer ${userAJwt}` },
+      }),
+      env,
+      upstreamSpy,
+    );
+    expect(aliceAfterDelete.status).toBe(401);
   });
 
   it('Electron Main: all REST adapters, WS engines, scanners, and quote services fail closed with 0 outbound calls until user credentials exist', async () => {

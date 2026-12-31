@@ -13,6 +13,12 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import {
+  LIVE_EXECUTION_COMING_SOON_BADGE,
+  LIVE_EXECUTION_COMING_SOON_MESSAGE,
+  LIVE_EXECUTION_COMING_SOON_TITLE,
+  isLiveBrokerExecutionEnabled,
+} from '../../config/featureFlags';
+import {
   calculateOrderFees,
   calculatePnL,
   getBrokerSpecification,
@@ -535,6 +541,96 @@ export const LiveTradingDesk: React.FC<LiveTradingDeskProps> = ({
   };
 
   const totalLivePositionCount = activePositions.length + remotePositions.length;
+
+  if (!isLiveBrokerExecutionEnabled()) {
+    return (
+      <div
+        data-testid="live-execution-coming-soon-card"
+        data-theme={isLight ? 'light' : 'dark'}
+        style={{
+          flex: 1,
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: '12px',
+          padding: '24px',
+          minHeight: 0,
+          background: colors.bg,
+          color: colors.text,
+          textAlign: 'center',
+        }}
+      >
+        <span
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '6px',
+            padding: '4px 10px',
+            borderRadius: '999px',
+            background: sem.amberBg,
+            border: `1px solid ${sem.amberBorder}`,
+            color: sem.amber,
+            fontSize: '10.5px',
+            fontWeight: 800,
+            letterSpacing: '0.06em',
+          }}
+        >
+          <Radio size={12} />
+          LIVE EXECUTION · {LIVE_EXECUTION_COMING_SOON_BADGE}
+        </span>
+        <div style={{ fontSize: '15px', fontWeight: 800, color: colors.text }}>
+          {LIVE_EXECUTION_COMING_SOON_TITLE}
+        </div>
+        <div
+          style={{
+            maxWidth: '520px',
+            fontSize: '12px',
+            lineHeight: 1.5,
+            color: colors.textMuted,
+          }}
+        >
+          {LIVE_EXECUTION_COMING_SOON_MESSAGE}
+        </div>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', justifyContent: 'center', marginTop: '4px' }}>
+          <button
+            type="button"
+            data-testid="coming-soon-switch-paper-btn"
+            onClick={() => connectTradingAccount('PAPER')}
+            style={{
+              padding: '8px 14px',
+              borderRadius: '7px',
+              border: 'none',
+              background: '#10B981',
+              color: '#06281E',
+              fontSize: '12px',
+              fontWeight: 800,
+              cursor: 'pointer',
+            }}
+          >
+            Switch to Paper Trading
+          </button>
+          <button
+            type="button"
+            data-testid="coming-soon-connect-data-btn"
+            onClick={() => openBottomTradingMode('connect')}
+            style={{
+              padding: '8px 14px',
+              borderRadius: '7px',
+              border: `1px solid ${colors.border}`,
+              background: colors.cardBg,
+              color: colors.text,
+              fontSize: '12px',
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            Connect Broker for Live Data
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div

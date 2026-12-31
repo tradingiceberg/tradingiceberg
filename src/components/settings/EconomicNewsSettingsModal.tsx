@@ -141,6 +141,18 @@ export const EconomicNewsSettingsModal: React.FC<EconomicNewsSettingsModalProps>
     currencyScope,
   ]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const updateAndSave = (partial: Parameters<typeof updateChartSettings>[0]) => {
@@ -182,6 +194,9 @@ export const EconomicNewsSettingsModal: React.FC<EconomicNewsSettingsModalProps>
     >
       <div
         ref={cardRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Economic News Settings"
         data-testid="economic-news-settings-card"
         onClick={(e) => e.stopPropagation()}
         style={{

@@ -38,6 +38,10 @@ export interface WorkerEnv {
   GOOGLE_CLIENT_ID?: string;
   /** Cloudflare secret_text: Google OAuth 2.0 Client Secret */
   GOOGLE_CLIENT_SECRET?: string;
+  /** Optional explicit Google OAuth redirect URI (prevents mismatch when called through custom API domain) */
+  GOOGLE_REDIRECT_URI?: string;
+  /** Canonical custom-domain API origin used to mint shared first-party .tradingiceberg.com SSO cookies */
+  SSO_API_ORIGIN?: string;
   /** Cloudflare secret_text: Resend API key for 6-digit Email OTP delivery (free 3,000/mo) */
   RESEND_API_KEY?: string;
   /** Verified sender address for OTP emails (defaults to onboarding@resend.dev) */
@@ -94,6 +98,10 @@ export interface WorkerEnv {
   RAZORPAY_WEBHOOK_SECRET_PREV?: string;
   /** Commercial Billing: Stripe (Global Cards USD) API & Webhook secrets */
   STRIPE_SECRET_KEY?: string;
+  /** Optional HTTPS relay base URL (e.g. Vercel Mumbai bom1 or India static-IP server) for CoinDCX private API */
+  COINDCX_RELAY_URL?: string;
+  /** Shared HMAC-SHA256 secret authenticating Cloudflare Worker requests to COINDCX_RELAY_URL */
+  COINDCX_RELAY_SECRET?: string;
   STRIPE_WEBHOOK_SECRET?: string;
   STRIPE_WEBHOOK_SECRET_PREV?: string;
   /** Optional JSON override for plan pricing in minor units (paise/cents), e.g. {"PRO_MONTHLY":{"INR":149900,"USD":1900}} */

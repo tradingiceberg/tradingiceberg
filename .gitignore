@@ -51,3 +51,6 @@ android/*.keystore
 *.jks
 *.keystore
 android/app/google-services.json
+
+# Large local marketing videos & voiceover exports
+marketing-videos/

@@ -18,12 +18,12 @@ import {
   Link2,
   Lock,
   Pencil,
-  Plug,
   Plus,
   RefreshCw,
   RotateCcw,
   Rows,
   Search,
+  Settings,
   SlidersHorizontal,
   Square,
   Star,
@@ -64,7 +64,6 @@ import {
 import {
   filterAuthorizedInstruments,
   getAuthorizedExchangePills,
-  getConnectedBrokersSummary,
   isCatalogByoFilteringEnforced,
   isFamilyAuthorizedForData,
   useByoAuthVersion,
@@ -293,6 +292,12 @@ export const TopToolbar: React.FC = () => {
   const setMultiChartLayout = useAppStore((s) => s.setMultiChartLayout);
   const multiChartSync = useAppStore((s) => s.multiChartSync);
   const setMultiChartSync = useAppStore((s) => s.setMultiChartSync);
+  const isSettingsModalOpen = useAppStore((s) => s.isSettingsModalOpen);
+  const setSettingsModalOpen = useAppStore((s) => s.setSettingsModalOpen);
+  const connectionState = useAppStore((s) => s.connectionState);
+  const isWebRuntime =
+    typeof window !== 'undefined' &&
+    (!window.insiderview || Boolean(window.insiderview.__isWebRuntime));
 
   const instruments = useAppStore((s) => s.instruments);
   const selectedInstrumentId = useAppStore((s) => s.selectedInstrumentId);
@@ -348,8 +353,6 @@ export const TopToolbar: React.FC = () => {
   const setActiveWorkspace = useAppStore((s) => s.setActiveWorkspace);
   const sessionFilterMode = useAppStore((s) => s.chartSettings.sessionFilterMode ?? 'ETH');
   const updateChartSettings = useAppStore((s) => s.updateChartSettings);
-  const connectedTradingAccount = useAppStore((s) => s.connectedTradingAccount);
-  const toggleTradingPanelFromDock = useAppStore((s) => s.toggleTradingPanelFromDock);
   const appTheme = useAppStore((s) => s.appTheme);
   const isLightTheme = appTheme === 'light';
   const [snapshotFlash, setSnapshotFlash] = useState(false);
@@ -758,6 +761,50 @@ export const TopToolbar: React.FC = () => {
       data-testid="top-toolbar"
       aria-label="Primary Trading Header"
     >
+      {/* Compact Brand Emblem (Icon-only mark placed flush before Symbol Search) */}
+      {isWebRuntime ? (
+        <a
+          href="https://tradingiceberg.com"
+          className="toolbar-brand-emblem"
+          data-testid="toolbar-brand-emblem"
+          title="TradingIceberg"
+          aria-label="TradingIceberg Home"
+        >
+          <img
+            src="./brand-emblem.png"
+            alt="TradingIceberg"
+            width={22}
+            height={22}
+            className="toolbar-brand-emblem-img"
+          />
+          <span
+            className="toolbar-brand-conn-dot"
+            data-state={connectionState}
+            title={`Backend: ${connectionState}`}
+          />
+        </a>
+      ) : (
+        <div
+          className="toolbar-brand-emblem"
+          data-testid="toolbar-brand-emblem"
+          title="TradingIceberg"
+        >
+          <img
+            src="./brand-emblem.png"
+            alt="TradingIceberg"
+            width={22}
+            height={22}
+            className="toolbar-brand-emblem-img"
+          />
+          <span
+            className="toolbar-brand-conn-dot"
+            data-state={connectionState}
+            title={`Backend: ${connectionState}`}
+          />
+        </div>
+      )}
+      <span className="toolbar-brand-sep" aria-hidden="true" />
+
       {/* Return-to-Chart button only when viewing a dedicated full-screen workspace (Options / Scanner / Journal / Calendar / COT) */}
       {activeWorkspace !== 'chart' && (
         <div className="workspace-nav-group" role="tablist" aria-label="Return to Chart Workspace">
@@ -2494,6 +2541,27 @@ export const TopToolbar: React.FC = () => {
           </div>
         )}
       </div>
+      {/* Quick Chart Settings Gear Button */}
+      <button
+        type="button"
+        className={`tf-btn ${isSettingsModalOpen ? 'active' : ''}`}
+        data-testid="toolbar-settings-button"
+        aria-label="Chart Settings"
+        title="Chart Settings"
+        onClick={() => {
+          closeHeaderSearch();
+          setOpenMenu(null);
+          setSettingsModalOpen(true);
+        }}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: '0 6px',
+        }}
+      >
+        <Settings size={15} />
+      </button>
       {/* Quick Chart Snapshot Camera Button */}
       <button
         type="button"
@@ -2524,150 +2592,10 @@ export const TopToolbar: React.FC = () => {
       >
         {snapshotFlash ? <Check size={15} /> : <Camera size={15} />}
       </button>
-
-      {/* High-Contrast Trade CTA */}
-      <button
-        type="button"
-        className="toolbar-trade-cta"
-        data-testid="toolbar-trade-cta"
-        aria-label="Open Trading Panel"
-        title={
-          connectedTradingAccount === 'NONE'
-            ? 'Connect Broker or Paper Account & Trade'
-            : `Toggle ${connectedTradingAccount === 'PAPER' ? 'Paper' : connectedTradingAccount} Trading Panel`
-        }
-        onClick={() => {
-          closeHeaderSearch();
-          setOpenMenu(null);
-          toggleTradingPanelFromDock();
-        }}
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: '5px',
-          height: '24px',
-          padding: '0 11px',
-          borderRadius: '6px',
-          border: 'none',
-          background: isLightTheme ? '#0F172A' : '#F1F5F9',
-          color: isLightTheme ? '#FFFFFF' : '#0B1220',
-          fontSize: '12px',
-          fontWeight: 700,
-          letterSpacing: '0.01em',
-          cursor: 'pointer',
-          flexShrink: 0,
-          transition: 'opacity 0.14s ease, transform 0.12s ease',
-        }}
-      >
-        {connectedTradingAccount !== 'NONE' && (
-          <span
-            aria-hidden="true"
-            style={{
-              width: 6,
-              height: 6,
-              borderRadius: '999px',
-              background: connectedTradingAccount === 'PAPER' ? '#10B981' : '#F59E0B',
-              flexShrink: 0,
-            }}
-          />
-        )}
-        <span>Trade</span>
-      </button>
         </>
       ) : (
         <div className="toolbar-spacer" aria-hidden="true" style={{ flex: '1 1 0', minWidth: 0 }} />
       )}
-
-      {/* Persistent Broker Connection Hub Button across ALL workspaces (Chart, Option Chain, Scanner, Journal, COT) */}
-      {(() => {
-        void byoAuthVersion;
-        const brokerSummary = getConnectedBrokersSummary();
-        return (
-          <button
-            type="button"
-            data-testid="toolbar-brokers-btn"
-            aria-label={
-              brokerSummary.hasAny
-                ? `Connected Brokers: ${brokerSummary.names.join(', ')} — Open Broker Hub`
-                : 'Connect Broker — Open Broker Hub'
-            }
-            title={
-              brokerSummary.hasAny
-                ? `Connected: ${brokerSummary.names.join(' · ')} (Click to manage brokers)`
-                : 'Connect your personal broker for live market data & trading'
-            }
-            onClick={() => {
-              closeHeaderSearch();
-              setOpenMenu(null);
-              openBrokerConnectPanel();
-            }}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '5px',
-              height: '24px',
-              padding: '0 9px',
-              borderRadius: '6px',
-              border: brokerSummary.hasAny
-                ? isLightTheme
-                  ? '1px solid rgba(16, 185, 129, 0.45)'
-                  : '1px solid rgba(52, 211, 153, 0.48)'
-                : simModeActive
-                  ? isLightTheme
-                    ? '1px solid rgba(217, 119, 6, 0.5)'
-                    : '1px solid rgba(245, 158, 11, 0.55)'
-                  : isLightTheme
-                    ? '1px solid rgba(37, 99, 235, 0.45)'
-                    : '1px solid rgba(59, 130, 246, 0.55)',
-              background: brokerSummary.hasAny
-                ? isLightTheme
-                  ? 'rgba(16, 185, 129, 0.12)'
-                  : 'rgba(16, 185, 129, 0.18)'
-                : simModeActive
-                  ? isLightTheme
-                    ? 'rgba(245, 158, 11, 0.14)'
-                    : 'rgba(217, 119, 6, 0.22)'
-                  : isLightTheme
-                    ? 'rgba(37, 99, 235, 0.1)'
-                    : 'rgba(41, 98, 255, 0.2)',
-              color: brokerSummary.hasAny
-                ? isLightTheme
-                  ? '#047857'
-                  : '#6EE7B7'
-                : simModeActive
-                  ? isLightTheme
-                    ? '#92400E'
-                    : '#FCD34D'
-                  : isLightTheme
-                    ? '#1D4ED8'
-                    : '#93C5FD',
-              fontSize: '11.5px',
-              fontWeight: 700,
-              letterSpacing: '0.01em',
-              cursor: 'pointer',
-              flexShrink: 0,
-              whiteSpace: 'nowrap',
-            }}
-          >
-            {brokerSummary.hasAny ? (
-              <span
-                aria-hidden="true"
-                style={{
-                  width: 6,
-                  height: 6,
-                  borderRadius: '999px',
-                  background: '#10B981',
-                  boxShadow: '0 0 6px rgba(16, 185, 129, 0.7)',
-                  flexShrink: 0,
-                }}
-              />
-            ) : (
-              <Plug size={12} aria-hidden="true" />
-            )}
-            <span>{brokerSummary.primaryLabel}</span>
-          </button>
-        );
-      })()}
 
       {/* Right-corner User Profile Menu (includes Chart Settings & Screenshot actions) */}
       <UserProfileMenu />

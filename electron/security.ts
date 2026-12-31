@@ -19,10 +19,10 @@ export function isAllowedApplicationNavigation(candidate: string, isDev: boolean
   }
 }
 
-export const DEFAULT_CLOUD_WORKER_ORIGIN =
-  'https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev';
+export const DEFAULT_CLOUD_WORKER_ORIGIN = 'https://api.tradingiceberg.com';
 
 const LEGACY_PINNED_CLOUD_WORKER_ORIGINS = [
+  'https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev',
   'https://insiderview-cloud-sync.insiderview-app.workers.dev',
 ];
 
@@ -288,7 +288,7 @@ export function applySecurityPolicy(
         const curOrigin = existingOriginKey ? String(reqHeaders[existingOriginKey] || '') : '';
         if (!curOrigin || curOrigin === 'null') {
           if (existingOriginKey) delete reqHeaders[existingOriginKey];
-          reqHeaders['Origin'] = 'https://app.insiderview.in';
+          reqHeaders['Origin'] = 'https://app.tradingiceberg.com';
         }
         callback({ requestHeaders: reqHeaders });
       });

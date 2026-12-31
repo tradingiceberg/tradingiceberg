@@ -131,6 +131,8 @@ export interface JwtClaims {
   jti?: string;
   /** User session token version for instant all-device revocation */
   tv?: number;
+  /** Strict token scope separation: 'sso_cookie' is NEVER accepted as a Bearer API token */
+  use?: 'access' | 'sso_cookie';
 }
 
 export function generateJwtId(): string {

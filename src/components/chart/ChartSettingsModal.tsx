@@ -286,6 +286,7 @@ const SECTION_DEFAULT_KEYS: Record<SettingsSectionId, ReadonlyArray<keyof ChartS
     'backgroundColor',
     'backgroundGradientTopColor',
     'backgroundGradientBottomColor',
+    'ambientGlow',
     'showGrid',
     'showHorizontalGrid',
     'showVerticalGrid',
@@ -1936,6 +1937,13 @@ export const ChartSettingsModal: React.FC = () => {
                     testId="setting-show-grid"
                   />
                   <SettingToggleRow
+                    label="Ambient Ice Glow (outer toolbars & modals)"
+                    checked={chartSettings.ambientGlow ?? true}
+                    onChange={(v) => applyAndPersist({ ambientGlow: v })}
+                    testId="setting-canvas-ambient-glow"
+                  />
+
+                  <SettingToggleRow
                     label="Horizontal grid lines"
                     checked={chartSettings.showHorizontalGrid}
                     disabled={!chartSettings.showGrid}
@@ -2096,6 +2104,13 @@ export const ChartSettingsModal: React.FC = () => {
                       )}
                     </div>
                   </div>
+
+                  <SettingToggleRow
+                    label="Ambient Ice Glow (outer toolbars & modals)"
+                    checked={chartSettings.ambientGlow ?? true}
+                    onChange={(v) => applyAndPersist({ ambientGlow: v })}
+                    testId="setting-canvas-ambient-glow"
+                  />
 
                   <SettingToggleRow
                     label="Horizontal grid lines"

@@ -12,7 +12,10 @@ import {
   ShieldAlert,
   Square,
   Trash2,
+  Zap,
 } from 'lucide-react';
+import { ExnessDirectApiPanel } from './ExnessDirectApiPanel';
+import { fetchExnessDirectStatus } from '../../services/exnessDirectClient';
 import {
   generateMt5BridgeEaSource,
   getMt5WebRequestWhitelistUrl,
@@ -81,6 +84,8 @@ interface Mt5BridgePanelProps {
   onStatusChange?: (connected: boolean, eaOnline: boolean) => void;
   /** Optional security gate (e.g. Android Play Integrity + Biometric prompt); returns error message to block or null to allow. */
   onBeforeLiveTrade?: (actionLabel: string) => Promise<string | null>;
+  /** Initial Exness connection tab: MT5 EA Bridge or Official Exness Direct API (24/7 Cloud). */
+  initialModeTab?: 'bridge' | 'api';
 }
 
 export const Mt5BridgePanel: React.FC<Mt5BridgePanelProps> = ({
@@ -93,8 +98,12 @@ export const Mt5BridgePanel: React.FC<Mt5BridgePanelProps> = ({
   onPurposeChange,
   onStatusChange,
   onBeforeLiveTrade,
+  initialModeTab = 'bridge',
 }) => {
   const isDesktopLocalAvailable = hasDesktopLocalMt5Bridge();
+  const [modeTab, setModeTab] = useState<'bridge' | 'api'>(initialModeTab);
+  const [exnessApiConnected, setExnessApiConnected] = useState(false);
+  const userToggledModeRef = useRef(false);
   const [transport, setTransport] = useState<'local' | 'cloud'>(
     isDesktopLocalAvailable ? 'local' : 'cloud',
   );
@@ -205,22 +214,40 @@ export const Mt5BridgePanel: React.FC<Mt5BridgePanelProps> = ({
           }
         }
 
-        reportStatusIfChanged(anyConnected, anyEaOnline);
+        reportStatusIfChanged(anyConnected || exnessApiConnected, anyEaOnline || exnessApiConnected);
       } finally {
         inFlightRefreshRef.current = false;
       }
     },
-    [isDesktopLocalAvailable, transport, resolveWorker, reportStatusIfChanged],
+    [isDesktopLocalAvailable, transport, resolveWorker, reportStatusIfChanged, exnessApiConnected],
   );
 
+  // Probe Exness Direct API connection once on mount so the 24/7 API tab badge reflects live status
   useEffect(() => {
+    let active = true;
+    void resolveWorker().then(async ({ baseUrl, token }) => {
+      if (!active || !baseUrl || !token) return;
+      const st = await fetchExnessDirectStatus(baseUrl, token);
+      if (!active || !st) return;
+      setExnessApiConnected(Boolean(st.connected));
+      if (st.connected && !userToggledModeRef.current && initialModeTab === 'bridge') {
+        setModeTab('api');
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [resolveWorker, initialModeTab]);
+
+  useEffect(() => {
+    if (modeTab !== 'bridge') return;
     void refreshState(true);
     const id = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       void refreshState(subTab === 'trade');
     }, 3_000);
     return () => window.clearInterval(id);
-  }, [refreshState, subTab]);
+  }, [refreshState, subTab, modeTab]);
 
   // Sync allowLiveOrders mode to Local Bridge & Cloud Relay when user changes the unified purpose pill
   useEffect(() => {
@@ -439,8 +466,8 @@ export const Mt5BridgePanel: React.FC<Mt5BridgePanelProps> = ({
     }
   };
 
-  const handlePlaceLiveOrder = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handlePlaceLiveOrder = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     if (!canTradeLive) {
       setFeedback({ ok: false, text: 'Switch mode to Live Trading or Both to execute orders.' });
       return;
@@ -637,6 +664,119 @@ export const Mt5BridgePanel: React.FC<Mt5BridgePanelProps> = ({
         border: `1px solid ${theme.border}`,
       }}
     >
+      {/* Top-Level Connection Mode Tabs: MT5 EA Bridge vs Exness Direct API (24/7 Cloud) */}
+      <div
+        role="tablist"
+        aria-label="Exness connection mode"
+        data-testid="exness-connection-mode-tabs"
+        style={{
+          display: 'grid',
+          gridTemplateColumns: '1fr 1fr',
+          gap: 5,
+          padding: 4,
+          borderRadius: 9,
+          background: theme.inputBg,
+          border: `1px solid ${theme.border}`,
+        }}
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={modeTab === 'bridge'}
+          data-testid="exness-mode-tab-bridge"
+          onClick={() => {
+            userToggledModeRef.current = true;
+            setModeTab('bridge');
+          }}
+          style={{
+            padding: '7px 8px',
+            borderRadius: 7,
+            border: `1px solid ${modeTab === 'bridge' ? `${theme.accent}77` : 'transparent'}`,
+            background: modeTab === 'bridge' ? `${theme.accent}22` : 'transparent',
+            color: modeTab === 'bridge' ? theme.text : theme.subText,
+            fontSize: 11.5,
+            fontWeight: 700,
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 5,
+          }}
+        >
+          <Laptop size={12} color={modeTab === 'bridge' ? theme.accent : theme.subText} />
+          <span>MT5 EA Bridge</span>
+          {activeEaOnline && (
+            <span
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: 999,
+                background: theme.green,
+                display: 'inline-block',
+              }}
+            />
+          )}
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={modeTab === 'api'}
+          data-testid="exness-mode-tab-api"
+          onClick={() => {
+            userToggledModeRef.current = true;
+            setModeTab('api');
+          }}
+          style={{
+            padding: '7px 8px',
+            borderRadius: 7,
+            border: `1px solid ${modeTab === 'api' ? `${theme.green}77` : 'transparent'}`,
+            background: modeTab === 'api' ? `${theme.green}20` : 'transparent',
+            color: modeTab === 'api' ? theme.text : theme.subText,
+            fontSize: 11.5,
+            fontWeight: 700,
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 5,
+          }}
+        >
+          <Zap size={12} color={modeTab === 'api' ? theme.green : theme.subText} />
+          <span>Exness Direct API</span>
+          <span
+            style={{
+              fontSize: 9,
+              fontWeight: 800,
+              padding: '1px 5px',
+              borderRadius: 999,
+              background: exnessApiConnected ? 'rgba(16, 185, 129, 0.22)' : 'rgba(56, 189, 248, 0.16)',
+              color: exnessApiConnected ? theme.green : '#38BDF8',
+              letterSpacing: '0.03em',
+            }}
+          >
+            {exnessApiConnected ? 'LIVE' : '24/7'}
+          </span>
+        </button>
+      </div>
+
+      {modeTab === 'api' ? (
+        <ExnessDirectApiPanel
+          theme={theme}
+          connectionPurpose={connectionPurpose}
+          allowLiveExecution={allowLiveExecution}
+          defaultSymbol={defaultSymbol}
+          workerUrl={workerUrl}
+          authToken={authToken}
+          onPurposeChange={onPurposeChange}
+          onBeforeLiveTrade={onBeforeLiveTrade}
+          onStatusChange={(connected) => {
+            setExnessApiConnected(connected);
+            reportStatusIfChanged(connected || activeBridgeReady, connected || activeEaOnline);
+          }}
+        />
+      ) : (
+      <>
       {/* Header: Transport Switcher + Setup / Live Trade Tabs */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
         <div style={{ display: 'inline-flex', gap: 4, background: theme.inputBg, padding: 3, borderRadius: 8, border: `1px solid ${theme.border}` }}>
@@ -1094,7 +1234,7 @@ export const Mt5BridgePanel: React.FC<Mt5BridgePanelProps> = ({
       ) : (
         /* Live Trade Execution + Open Positions + Pending Orders */
         <div data-testid="mt5-trade-panel" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <form onSubmit={(e) => void handlePlaceLiveOrder(e)} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div role="form" aria-label="MT5 Live Order Ticket" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 0.9fr 0.9fr', gap: 6 }}>
               <div>
                 <label style={{ fontSize: 10.5, color: theme.subText, display: 'block', marginBottom: 2 }}>Symbol</label>
@@ -1212,9 +1352,10 @@ export const Mt5BridgePanel: React.FC<Mt5BridgePanelProps> = ({
             </label>
 
             <button
-              type="submit"
+              type="button"
               data-testid="mt5-place-order-btn"
               disabled={busy || !orderArmed || !activeEaOnline}
+              onClick={() => void handlePlaceLiveOrder()}
               style={{
                 padding: '9px 12px',
                 borderRadius: 8,
@@ -1229,7 +1370,7 @@ export const Mt5BridgePanel: React.FC<Mt5BridgePanelProps> = ({
             >
               {busy ? 'Executing in MT5...' : `Execute ${orderSide} ${orderLots} ${orderSymbol} (${orderType})`}
             </button>
-          </form>
+          </div>
 
           {/* Open Positions */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
@@ -1384,6 +1525,8 @@ export const Mt5BridgePanel: React.FC<Mt5BridgePanelProps> = ({
           {feedback.ok ? <CheckCircle2 size={13} style={{ flexShrink: 0, marginTop: 1 }} /> : <ShieldAlert size={13} style={{ flexShrink: 0, marginTop: 1 }} />}
           <span>{feedback.text}</span>
         </div>
+      )}
+      </>
       )}
     </div>
   );

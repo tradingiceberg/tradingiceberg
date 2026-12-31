@@ -42,7 +42,7 @@ import { sanitizeOrderflowMarkersSettings } from '../utils/orderflowChartMarkers
 import { DEFAULT_HOTKEY_BINDINGS, sanitizeHotkeyBindings } from '../utils/hotkeyManager';
 import type { WindowLinkGroup } from '../utils/multiWindowLinkBus';
 import { DEFAULT_CHART_SETTINGS } from '../chart-engine/chart-settings';
-import { DEFAULT_FOOTPRINT_SETTINGS, sanitizeFootprintSettings } from '../chart-engine/footprint';
+import { DEFAULT_FOOTPRINT_SETTINGS, sanitizeFootprintSettings } from '../chart-engine/footprint-settings';
 import { type MultiChartSyncConfig, DEFAULT_MULTI_CHART_SYNC, type AppState } from './types';
 import {
   DEFAULT_WORKSPACE_LAYOUT,
@@ -207,7 +207,7 @@ export const useAppStore = create<AppState>((set, get) => {
   customTimeframesUpdatedAtMs: 0,
   favoriteChartTypes: [...DEFAULT_USER_WORKSPACE_PREFERENCES.favoriteChartTypes],
   favoriteDrawingTools: [...DEFAULT_USER_WORKSPACE_PREFERENCES.favoriteDrawingTools],
-  showFavoriteBar: initialUiSnapshot?.showFavoriteBar ?? true,
+  showFavoriteBar: initialUiSnapshot?.showFavoriteBar ?? false,
   activeDrawingTool: DEFAULT_USER_WORKSPACE_PREFERENCES.activeDrawingTool,
   drawModeLocked: initialUiSnapshot?.drawModeLocked ?? false,
   activeSticker: null,

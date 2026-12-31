@@ -1525,6 +1525,9 @@ export const IndicatorsModal: React.FC = () => {
     >
       <div
         ref={cardRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Indicators, Metrics and Strategies"
         data-testid="indicators-modal"
         style={{
           position: pos ? 'fixed' : 'relative',

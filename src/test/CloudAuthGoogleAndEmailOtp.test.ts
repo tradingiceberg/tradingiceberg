@@ -662,4 +662,439 @@ describe('Cloud Auth — 6-Digit Email OTP & Direct Google OAuth 2.0 (PKCE)', ()
       }
     }
   });
+
+  it('supports First-Party .tradingiceberg.com SSO across tradingiceberg.com <-> app.tradingiceberg.com via Same-Tab Google Redirect + single-use handoff + HttpOnly cookie revocation', async () => {
+    const { db } = createRealSqliteD1Mock();
+    const env: WorkerEnv = {
+      DB: db,
+      JWT_SECRET: 'test-jwt-secret-key-for-tradingiceberg-sso-256bit',
+      JWT_ISSUER: 'insiderview-cloud',
+      ALLOWED_ORIGINS: 'https://tradingiceberg.com,https://www.tradingiceberg.com,https://app.tradingiceberg.com',
+      GOOGLE_CLIENT_ID: 'ti-google-client-id.apps.googleusercontent.com',
+      GOOGLE_CLIENT_SECRET: 'ti-google-secret',
+      GOOGLE_REDIRECT_URI: 'https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev/api/auth/google/callback',
+      SSO_API_ORIGIN: 'https://api.tradingiceberg.com',
+    };
+
+    // 1. tradingiceberg.com initiates same-tab redirect Google OAuth
+    const initRes = await handleWorkerRequest(
+      new Request('https://api.tradingiceberg.com/api/auth/google/init', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://tradingiceberg.com',
+        },
+        body: JSON.stringify({
+          clientType: 'web',
+          flowMode: 'redirect',
+          returnOrigin: 'https://tradingiceberg.com',
+          nextUrl: 'https://app.tradingiceberg.com/',
+        }),
+      }),
+      env,
+    );
+    expect(initRes.status).toBe(200);
+    expect(initRes.headers.get('Access-Control-Allow-Origin')).toBe('https://tradingiceberg.com');
+    expect(initRes.headers.get('Access-Control-Allow-Credentials')).toBe('true');
+    const bindSetCookie = initRes.headers.get('Set-Cookie') || '';
+    expect(bindSetCookie).toContain('ti_oauth_bind=');
+    expect(bindSetCookie).toContain('HttpOnly');
+    const bindCookiePair = bindSetCookie.split(';')[0];
+
+    const initJson = (await initRes.json()) as { ok: boolean; state: string; authUrl: string };
+    expect(initJson.ok).toBe(true);
+    expect(initJson.authUrl).toContain(
+      encodeURIComponent('https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev/api/auth/google/callback'),
+    );
+
+    // 1b. Redirect-mode OAuth state MUST be rejected on /api/auth/google/poll (never leaks credentials to poll cache)
+    const pollRedirectRes = await handleWorkerRequest(
+      new Request(
+        `https://api.tradingiceberg.com/api/auth/google/poll?state=${encodeURIComponent(initJson.state)}`,
+      ),
+      env,
+    );
+    expect(pollRedirectRes.status).toBe(400);
+
+    // 2. Google redirects to workers.dev callback -> bounces via single-use handoff code to api.tradingiceberg.com/api/auth/sso/complete
+    const mockGoogleFetch = async (input: string): Promise<Response> => {
+      if (input === 'https://oauth2.googleapis.com/token') {
+        return new Response(JSON.stringify({ access_token: 'goog_tok_sso_1' }), { status: 200 });
+      }
+      if (input === 'https://openidconnect.googleapis.com/v1/userinfo') {
+        return new Response(
+          JSON.stringify({
+            sub: 'google-sub-sso-99',
+            email: 'sso.trader@tradingiceberg.com',
+            email_verified: true,
+            name: 'SSO Trader',
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${input}`);
+    };
+
+    const cbRes = await handleWorkerRequest(
+      new Request(
+        `https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev/api/auth/google/callback?code=g_code_1&state=${encodeURIComponent(initJson.state)}`,
+      ),
+      env,
+      mockGoogleFetch,
+    );
+    expect(cbRes.status).toBe(302);
+    const handoffUrl = cbRes.headers.get('Location') || '';
+    expect(handoffUrl).toMatch(/^https:\/\/api\.tradingiceberg\.com\/api\/auth\/sso\/complete\?code=ivh1\./);
+
+    // 3. api.tradingiceberg.com/api/auth/sso/complete with matching ti_oauth_bind stamps HttpOnly Domain=.tradingiceberg.com cookie
+    const completeRes = await handleWorkerRequest(
+      new Request(handoffUrl, {
+        headers: { Cookie: bindCookiePair },
+      }),
+      env,
+    );
+    expect(completeRes.status).toBe(302);
+    expect(completeRes.headers.get('Location')).toBe('https://app.tradingiceberg.com/');
+    const setCookies =
+      typeof completeRes.headers.getSetCookie === 'function'
+        ? completeRes.headers.getSetCookie()
+        : (completeRes.headers.get('Set-Cookie') || '').split(/,(?=\s*ti_)/);
+    const ssoSetCookie = setCookies.find((c) => c.startsWith('ti_sso=')) || '';
+    const clearedBindCookie = setCookies.find((c) => c.startsWith('ti_oauth_bind=')) || '';
+    expect(ssoSetCookie).toContain('ti_sso=');
+    expect(ssoSetCookie).toContain('Domain=.tradingiceberg.com');
+    expect(ssoSetCookie).toContain('HttpOnly');
+    expect(ssoSetCookie).toContain('Secure');
+    expect(ssoSetCookie).toContain('SameSite=Lax');
+    expect(clearedBindCookie).toContain('Max-Age=0');
+
+    // Replay of the same one-time handoff code MUST be rejected globally via D1
+    const replayRes = await handleWorkerRequest(
+      new Request(handoffUrl, { headers: { Cookie: bindCookiePair } }),
+      env,
+    );
+    expect(replayRes.status).toBe(302);
+    expect(replayRes.headers.get('Location')).toContain('oauthError=');
+
+    const cookiePair = ssoSetCookie.split(';')[0];
+    const ssoRawJwt = cookiePair.slice('ti_sso='.length);
+
+    // 3b. Scope separation: 30-day sso_cookie JWT MUST be rejected as Authorization: Bearer on API routes
+    const bearerAbuseRes = await handleWorkerRequest(
+      new Request('https://api.tradingiceberg.com/api/auth/me', {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${ssoRawJwt}` },
+      }),
+      env,
+    );
+    expect(bearerAbuseRes.status).toBe(401);
+
+    // 4. app.tradingiceberg.com hydrates live session directly from shared HttpOnly cookie (0 clicks!)
+    const sessRes = await handleWorkerRequest(
+      new Request('https://api.tradingiceberg.com/api/auth/sso/session', {
+        method: 'GET',
+        headers: {
+          Origin: 'https://app.tradingiceberg.com',
+          Cookie: cookiePair,
+        },
+      }),
+      env,
+    );
+    expect(sessRes.status).toBe(200);
+    expect(sessRes.headers.get('Access-Control-Allow-Origin')).toBe('https://app.tradingiceberg.com');
+    expect(sessRes.headers.get('Access-Control-Allow-Credentials')).toBe('true');
+    const sessJson = (await sessRes.json()) as {
+      ok: boolean;
+      authenticated: boolean;
+      token: string;
+      user: { email: string; displayName: string };
+      plan: string;
+    };
+    expect(sessJson.ok).toBe(true);
+    expect(sessJson.authenticated).toBe(true);
+    expect(sessJson.token.length).toBeGreaterThan(20);
+    expect(sessJson.user.email).toBe('sso.trader@tradingiceberg.com');
+    expect(sessJson.plan).toBe('Free');
+
+    // 4b. Anti-Logout-CSRF: cross-site or unauthenticated POST /api/auth/logout MUST NOT emit Set-Cookie Max-Age=0
+    const crossSiteLogout = await handleWorkerRequest(
+      new Request('https://api.tradingiceberg.com/api/auth/logout', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://evil.example',
+          'Content-Type': 'application/json',
+          Cookie: cookiePair,
+        },
+        body: '{}',
+      }),
+      env,
+    );
+    expect(crossSiteLogout.status).toBe(403);
+    expect(crossSiteLogout.headers.get('Set-Cookie')).toBeNull();
+
+    const unauthLogout = await handleWorkerRequest(
+      new Request('https://api.tradingiceberg.com/api/auth/logout', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://tradingiceberg.com',
+          'Content-Type': 'application/json',
+        },
+        body: '{}',
+      }),
+      env,
+    );
+    expect(unauthLogout.status).toBe(401);
+    expect(unauthLogout.headers.get('Set-Cookie')).toBeNull();
+
+    // 5. Trusted first-party logout revokes ti_sso jti & clears cookie -> subsequent SSO check returns authenticated: false
+    const logoutRes = await handleWorkerRequest(
+      new Request('https://api.tradingiceberg.com/api/auth/logout', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://tradingiceberg.com',
+          'Content-Type': 'application/json',
+          Cookie: cookiePair,
+        },
+        body: '{}',
+      }),
+      env,
+    );
+    expect(logoutRes.status).toBe(200);
+    expect(logoutRes.headers.get('Set-Cookie')).toContain('Max-Age=0');
+
+    const postLogoutSess = await handleWorkerRequest(
+      new Request('https://api.tradingiceberg.com/api/auth/sso/session', {
+        method: 'GET',
+        headers: {
+          Origin: 'https://app.tradingiceberg.com',
+          Cookie: cookiePair,
+        },
+      }),
+      env,
+    );
+    const postLogoutJson = (await postLogoutSess.json()) as { ok: boolean; authenticated: boolean };
+    expect(postLogoutJson.ok).toBe(true);
+    expect(postLogoutJson.authenticated).toBe(false);
+  });
+
+  it('blocks Login-CSRF without ti_oauth_bind, fails closed on deleted SSO users, and accepts password_reset OTP alias', async () => {
+    const { db, raw } = createRealSqliteD1Mock();
+    const env: WorkerEnv = {
+      DB: db,
+      JWT_SECRET: 'test-jwt-secret-key-for-tradingiceberg-sso-256bit',
+      JWT_ISSUER: 'insiderview-cloud',
+      ALLOWED_ORIGINS: 'https://tradingiceberg.com,https://app.tradingiceberg.com',
+      GOOGLE_CLIENT_ID: 'ti-google-client-id.apps.googleusercontent.com',
+      GOOGLE_CLIENT_SECRET: 'ti-google-secret',
+      GOOGLE_REDIRECT_URI: 'https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev/api/auth/google/callback',
+      SSO_API_ORIGIN: 'https://api.tradingiceberg.com',
+    };
+
+    const mockGoogleFetch = async (input: string): Promise<Response> => {
+      if (input === 'https://oauth2.googleapis.com/token') {
+        return new Response(JSON.stringify({ access_token: 'goog_tok_sec_2' }), { status: 200 });
+      }
+      if (input === 'https://openidconnect.googleapis.com/v1/userinfo') {
+        return new Response(
+          JSON.stringify({
+            sub: 'google-sub-sec-101',
+            email: 'victim.trader@tradingiceberg.com',
+            email_verified: true,
+            name: 'Victim Trader',
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${input}`);
+    };
+
+    // 1. Login-CSRF: redeeming handoff URL without initiating browser's ti_oauth_bind MUST be rejected
+    const init1 = await handleWorkerRequest(
+      new Request('https://api.tradingiceberg.com/api/auth/google/init', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://tradingiceberg.com' },
+        body: JSON.stringify({ clientType: 'web', flowMode: 'redirect', returnOrigin: 'https://tradingiceberg.com' }),
+      }),
+      env,
+    );
+    const init1Json = (await init1.json()) as { state: string };
+    const cb1 = await handleWorkerRequest(
+      new Request(
+        `https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev/api/auth/google/callback?code=c1&state=${encodeURIComponent(init1Json.state)}`,
+      ),
+      env,
+      mockGoogleFetch,
+    );
+    const csrfComplete = await handleWorkerRequest(
+      new Request(cb1.headers.get('Location') || ''),
+      env,
+    );
+    expect(csrfComplete.status).toBe(302);
+    expect(csrfComplete.headers.get('Location')).toContain('oauthError=');
+    expect(csrfComplete.headers.get('Set-Cookie') || '').not.toContain('ti_sso=');
+
+    // 2. Deleted user fail-closed: valid SSO cookie MUST be rejected + cleared once user row is deleted
+    const init2 = await handleWorkerRequest(
+      new Request('https://api.tradingiceberg.com/api/auth/google/init', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://tradingiceberg.com' },
+        body: JSON.stringify({ clientType: 'web', flowMode: 'redirect', returnOrigin: 'https://tradingiceberg.com' }),
+      }),
+      env,
+    );
+    const bind2 = (init2.headers.get('Set-Cookie') || '').split(';')[0];
+    const init2Json = (await init2.json()) as { state: string };
+    const cb2 = await handleWorkerRequest(
+      new Request(
+        `https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev/api/auth/google/callback?code=c2&state=${encodeURIComponent(init2Json.state)}`,
+      ),
+      env,
+      mockGoogleFetch,
+    );
+    const okComplete = await handleWorkerRequest(
+      new Request(cb2.headers.get('Location') || '', { headers: { Cookie: bind2 } }),
+      env,
+    );
+    expect(okComplete.headers.get('Location')).toBe('https://tradingiceberg.com/');
+    const okCookies =
+      typeof okComplete.headers.getSetCookie === 'function'
+        ? okComplete.headers.getSetCookie()
+        : (okComplete.headers.get('Set-Cookie') || '').split(/,(?=\s*ti_)/);
+    const ssoPair = (okCookies.find((c) => c.startsWith('ti_sso=')) || '').split(';')[0];
+    expect(ssoPair).toContain('ti_sso=');
+
+    // Permanently delete the user from D1
+    raw.prepare('DELETE FROM users WHERE email = ?').run('victim.trader@tradingiceberg.com');
+
+    const deletedSessRes = await handleWorkerRequest(
+      new Request('https://api.tradingiceberg.com/api/auth/sso/session', {
+        method: 'GET',
+        headers: { Origin: 'https://tradingiceberg.com', Cookie: ssoPair },
+      }),
+      env,
+    );
+    expect(deletedSessRes.status).toBe(200);
+    const deletedSessJson = (await deletedSessRes.json()) as { ok: boolean; authenticated: boolean };
+    expect(deletedSessJson.authenticated).toBe(false);
+    expect(deletedSessRes.headers.get('Set-Cookie')).toContain('Max-Age=0');
+
+    // 3. OTP request accepts legacy 'password_reset' alias cleanly and stores purpose = 'reset'
+    const envWithResend: WorkerEnv = {
+      ...env,
+      RESEND_API_KEY: 're_test_alias_key',
+      OTP_FROM_EMAIL: 'TradingIceberg <noreply@tradingiceberg.com>',
+    };
+    const mockResendFetch = async (): Promise<Response> =>
+      new Response(JSON.stringify({ id: 'email_alias_123' }), { status: 200 });
+    const otpAliasRes = await handleWorkerRequest(
+      new Request('https://api.tradingiceberg.com/api/auth/otp/request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'alias.test@tradingiceberg.com', purpose: 'password_reset' }),
+      }),
+      envWithResend,
+      mockResendFetch,
+    );
+    expect(otpAliasRes.status).toBe(200);
+    const otpAliasJson = (await otpAliasRes.json()) as { ok: boolean };
+    expect(otpAliasJson.ok).toBe(true);
+    const otpRow = raw
+      .prepare('SELECT purpose FROM email_otps WHERE email = ? ORDER BY created_at_ms DESC LIMIT 1')
+      .get('alias.test@tradingiceberg.com') as { purpose: string } | undefined;
+    expect(otpRow?.purpose).toBe('reset');
+  });
+
+  it('supports top-level GET /api/auth/google/start, preserves ti_oauth_bind across double-taps, and tolerates shadowed bind cookies', async () => {
+    const { db } = createRealSqliteD1Mock();
+    const env: WorkerEnv = {
+      DB: db,
+      JWT_SECRET: 'test-jwt-secret-key-for-tradingiceberg-sso-256bit',
+      JWT_ISSUER: 'insiderview-cloud',
+      GOOGLE_CLIENT_ID: 'google-client-id-start-test.apps.googleusercontent.com',
+      GOOGLE_CLIENT_SECRET: 'google-client-secret-start-test',
+      GOOGLE_REDIRECT_URI: 'https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev/api/auth/google/callback',
+      SSO_API_ORIGIN: 'https://api.tradingiceberg.com',
+      ALLOWED_ORIGINS: 'https://tradingiceberg.com,https://app.tradingiceberg.com',
+    };
+
+    // 1. Top-level GET /api/auth/google/start redirects directly to Google and stamps Domain=.tradingiceberg.com; Path=/; Max-Age=900
+    const start1 = await handleWorkerRequest(
+      new Request(
+        'https://api.tradingiceberg.com/api/auth/google/start?returnOrigin=https%3A%2F%2Ftradingiceberg.com&nextUrl=https%3A%2F%2Fapp.tradingiceberg.com%2F',
+        { method: 'GET' },
+      ),
+      env,
+    );
+    expect(start1.status).toBe(302);
+    const authUrl1 = start1.headers.get('Location') || '';
+    expect(authUrl1).toContain('https://accounts.google.com/o/oauth2/v2/auth?');
+    const start1Cookies =
+      typeof (start1.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie === 'function'
+        ? (start1.headers as unknown as { getSetCookie: () => string[] }).getSetCookie()
+        : (start1.headers.get('Set-Cookie') || '').split(/,(?=\s*ti_)/);
+    const primaryBindSet = start1Cookies.find((c) => c.includes('Max-Age=900')) || '';
+    expect(primaryBindSet).toContain('ti_oauth_bind=');
+    expect(primaryBindSet).toContain('Domain=.tradingiceberg.com');
+    expect(primaryBindSet).toContain('Path=/');
+    expect(primaryBindSet).toContain('HttpOnly');
+    expect(primaryBindSet).toContain('Secure');
+    const bindPair1 = primaryBindSet.split(';')[0];
+
+    // 2. Double-tap in the SAME browser reuses the existing valid ti_oauth_bind nonce (never clobbers Tap 1!)
+    const start2 = await handleWorkerRequest(
+      new Request(
+        'https://api.tradingiceberg.com/api/auth/google/start?returnOrigin=https%3A%2F%2Ftradingiceberg.com',
+        { method: 'GET', headers: { Cookie: bindPair1 } },
+      ),
+      env,
+    );
+    expect(start2.status).toBe(302);
+    const start2Cookies =
+      typeof (start2.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie === 'function'
+        ? (start2.headers as unknown as { getSetCookie: () => string[] }).getSetCookie()
+        : (start2.headers.get('Set-Cookie') || '').split(/,(?=\s*ti_)/);
+    const bindPair2 = (start2Cookies.find((c) => c.includes('Max-Age=900')) || '').split(';')[0];
+    expect(bindPair2).toBe(bindPair1);
+
+    // 3. Completing Tap 1's OAuth callback even when a stale shadowed ti_oauth_bind appears first in Cookie header succeeds!
+    const state1 = new URL(authUrl1).searchParams.get('state') || '';
+    const mockGoogleFetch = async (input: string): Promise<Response> => {
+      if (input === 'https://oauth2.googleapis.com/token') {
+        return new Response(JSON.stringify({ access_token: 'goog_tok_start_1' }), { status: 200 });
+      }
+      if (input === 'https://openidconnect.googleapis.com/v1/userinfo') {
+        return new Response(
+          JSON.stringify({
+            sub: 'google_sub_mobile_fix_1',
+            email: 'mobile.fix@tradingiceberg.com',
+            email_verified: true,
+            name: 'Mobile Fix Trader',
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    const cbRes = await handleWorkerRequest(
+      new Request(
+        `https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev/api/auth/google/callback?code=g_code_1&state=${encodeURIComponent(state1)}`,
+      ),
+      env,
+      mockGoogleFetch,
+    );
+    expect(cbRes.status).toBe(302);
+    const handoffUrl = cbRes.headers.get('Location') || '';
+    expect(handoffUrl).toContain('https://api.tradingiceberg.com/api/auth/sso/complete?code=');
+
+    const completeRes = await handleWorkerRequest(
+      new Request(handoffUrl, {
+        headers: { Cookie: `ti_oauth_bind=stale_old_cookie_value_1234567890; ${bindPair1}` },
+      }),
+      env,
+    );
+    expect(completeRes.status).toBe(302);
+    expect(completeRes.headers.get('Location')).toBe('https://app.tradingiceberg.com/');
+    expect(completeRes.headers.get('Set-Cookie') || '').toContain('ti_sso=');
+  });
 });

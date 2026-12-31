@@ -26,9 +26,10 @@ describe('TitleBar Multi-Tab Chart Workspace', () => {
     });
   });
 
-  it('renders titlebar with logo brand and the initial chart tab', () => {
+  it('renders clean titlebar with initial chart tab (brand emblem moved to TopToolbar)', () => {
     render(<TitleBar />);
-    expect(screen.getByTestId('titlebar-brand')).toBeInTheDocument();
+    expect(screen.getByTestId('app-titlebar')).toBeInTheDocument();
+    expect(screen.queryByTestId('titlebar-brand')).not.toBeInTheDocument();
     expect(screen.getByTestId('titlebar-tabs-container')).toBeInTheDocument();
     expect(screen.getByTestId('titlebar-add-tab-btn')).toBeInTheDocument();
 

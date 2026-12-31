@@ -20,7 +20,7 @@ import {
   isApplyingRemoteCloudSync,
 } from '../settings/CloudSyncModal';
 import { sharedCloudSyncClient, type CloudSyncState } from '../../services/cloudSyncClient';
-import { getGpuRendererTelemetry } from '../../tv-engine';
+import { getGpuRendererTelemetry } from '../../utils/gpuTelemetry';
 import { orderflowWorkerClient } from '../../workers/orderflowWorkerClient';
 import { BottomTradingLeftTabs } from './BottomTradingDockControls';
 import { backendClient } from '../../services/backend-client';
@@ -774,7 +774,8 @@ export const StatusBar: React.FC = () => {
           <span className="statusbar-chip-label">Focus</span>
         </button>
 
-        {/* Clean Engine Diagnostics Popover (keeps technical details accessible without noise) */}
+        {/* Desktop-only Engine Diagnostics Popover (omitted on Web Browser runtime) */}
+        {!(typeof window !== 'undefined' && Boolean(window.insiderview?.__isWebRuntime)) && (
         <div className="status-diagnostics-wrap" ref={diagWrapRef}>
           <button
             type="button"
@@ -1281,6 +1282,7 @@ export const StatusBar: React.FC = () => {
             )}
           </div>
         </div>
+        )}
 
         <StatusBarClock />
         {/* Unified Bottom Bar Slot: Chart Price Scale toggles (% / log / A) merge here in 1x mode */}

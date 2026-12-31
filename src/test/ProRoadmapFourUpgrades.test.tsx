@@ -492,6 +492,7 @@ describe('Pro Roadmap 4 Upgrades: Option Payoff, Python Pro, Mobile Orderflow & 
       DB: db,
       JWT_SECRET: jwtSecret,
       ALLOWED_ORIGINS: '*',
+      ADMIN_USER_EMAILS: 'trader@insiderview.app',
     };
     const token = await signJwt(
       { sub: 'user_archive_1', email: 'trader@insiderview.app', name: 'Trader', iss: 'insiderview-cloud' },

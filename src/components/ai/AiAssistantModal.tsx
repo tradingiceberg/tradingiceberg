@@ -1,4 +1,5 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { DEFAULT_THEME_CANVAS_HEXES, getThemeSurfaces } from '../../utils/themeSurfaces';
 import {
   Activity,
   ArrowRight,
@@ -1065,41 +1066,30 @@ export const AiAssistantModal: React.FC<{
 
   const isLight = appTheme === 'light';
   const palette = useMemo(() => {
-    const isMidnight = appTheme === 'midnight';
-    const isBlack = appTheme === 'black';
-    const isNebula = appTheme === 'nebula';
-    const fallbackChartBg = isLight
-      ? '#FFFFFF'
-      : isNebula
-        ? '#060917'
-        : isBlack
-          ? '#000000'
-          : isMidnight
-            ? '#05070C'
-            : '#090C12';
+    const ts = getThemeSurfaces(appTheme);
     const candidateChartBg =
       typeof chartBgColor === 'string' && /^#[0-9a-f]{3,8}$/i.test(chartBgColor.trim())
         ? chartBgColor.trim()
         : null;
-    const resolvedChartBg =
-      candidateChartBg && isHexColorLight(candidateChartBg) === isLight
-        ? candidateChartBg
-        : fallbackChartBg;
+    const isCustomChartBg =
+      candidateChartBg &&
+      !DEFAULT_THEME_CANVAS_HEXES.has(candidateChartBg.toLowerCase()) &&
+      isHexColorLight(candidateChartBg) === isLight;
     return {
-      overlay: 'rgba(2, 6, 15, 0.62)',
-      bg: resolvedChartBg,
-      panel: isLight ? '#F8F9FD' : isNebula ? '#090D1F' : isBlack ? '#0A0A0A' : isMidnight ? '#080B11' : '#0D1119',
-      panelAlt: isLight ? '#F1F4F9' : isNebula ? '#10162E' : isBlack ? '#121212' : isMidnight ? '#0B0F17' : '#101520',
-      pillBg: isLight ? '#F1F5F9' : isNebula ? 'rgba(124, 92, 255, 0.12)' : 'rgba(148, 163, 184, 0.08)',
-      pillHover: isLight ? '#E2E8F0' : isNebula ? 'rgba(124, 92, 255, 0.22)' : 'rgba(148, 163, 184, 0.14)',
-      border: isLight ? '#E5E7EB' : isNebula ? '#1B2342' : isBlack ? '#1F1F1F' : isMidnight ? '#171D2B' : '#181D29',
-      inputBorder: isLight ? '#D1D5DB' : isBlack ? '#2E2E2E' : isMidnight ? '#242D40' : '#232A3B',
-      text: isLight ? '#0F172A' : '#CBD5E1',
-      subText: isLight ? '#64748B' : '#7D8393',
-      userBubble: isLight ? '#F1F5F9' : isBlack ? '#141414' : isMidnight ? '#101520' : '#131926',
+      overlay: ts.backdropBg,
+      bg: isCustomChartBg ? candidateChartBg : ts.canvas,
+      panel: ts.panel,
+      panelAlt: ts.surface,
+      pillBg: ts.pillBg,
+      pillHover: ts.pillHover,
+      border: ts.border,
+      inputBorder: ts.borderStrong,
+      text: ts.textPrimary,
+      subText: ts.textSecondary,
+      userBubble: ts.userBubble,
       assistantBubble: 'transparent',
-      codeBg: isLight ? '#0F172A' : '#06080D',
-      accent: '#2962FF',
+      codeBg: ts.codeBg,
+      accent: ts.accent,
     };
   }, [appTheme, chartBgColor, isLight]);
 
@@ -2394,6 +2384,7 @@ export const AiAssistantModal: React.FC<{
   const panelBody = (
     <div
       data-testid={isRightDocked || embedded ? 'ai-assistant-modal' : undefined}
+      data-theme={appTheme}
       data-dock-side={isRightDocked ? 'right' : embedded ? 'embedded' : 'modal'}
       style={
         isRightDocked

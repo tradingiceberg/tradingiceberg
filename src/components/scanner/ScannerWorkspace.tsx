@@ -1,38 +1,65 @@
-import React, { useCallback, useEffect, useMemo } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo } from 'react';
 import {
   Activity,
-  Ban,
-  CalendarClock,
   Compass,
-  Crosshair,
+  Flame,
   Layers,
-  LineChart,
+  Lock,
   PackageCheck,
   Radio,
   Shield,
-  TrendingUp,
 } from 'lucide-react';
 import { backendClient } from '../../services/backend-client';
+import {
+  isCatalogByoFilteringEnforced,
+  isFamilyAuthorizedForData,
+  subscribeByoAuthPolicy,
+  type MarketFeedFamily,
+} from '../../services/byoFeedPolicy';
+import { sharedLicenseManager, useLicenseSnapshot } from '../../services/licenseManager';
+import { LICENSE_FEATURE_CATALOG } from '../../services/licensePolicy';
+import { isSimulationModeActive, subscribeSimulationMode } from '../../services/simulationFeedEngine';
 import { useAppStore } from '../../store/useAppStore';
 import type { Instrument, InstrumentTickerSnapshot, ScannerToolId } from '../../types/market';
-import { DeliveryScannerPanel } from './DeliveryScannerPanel';
-import { EventCalendarPanel } from './EventCalendarPanel';
-import { FiiDiiFlowPanel } from './FiiDiiFlowPanel';
-import { FoBanMwplPanel } from './FoBanMwplPanel';
-import { FoBuildupPanel } from './FoBuildupPanel';
-import { InsiderPulsePanel } from '../pulse/InsiderPulsePanel';
-import { NseTopMoversPanel } from './NseTopMoversPanel';
-import { OptionWallScannerPanel } from './OptionWallScannerPanel';
-import { SectorRotationPanel } from './SectorRotationPanel';
-import { SmartStrikePicker } from './SmartStrikePicker';
-import { StrategyPayoffPanel } from './StrategyPayoffPanel';
+import { lazyWithRetry } from '../../utils/lazyWithRetry';
+import { PanelErrorBoundary } from '../layout/PanelErrorBoundary';
 import { openNseSpotChart } from './nse-chart-helper';
-import type { StrikePickerBias } from './smart-strike-engine';
+
+// Lazy-load all 7 scanner panels so ScannerWorkspace initial chunk stays tiny (~15 KB vs 140+ KB)
+const OrderflowFunnelPanel = lazyWithRetry(
+  () => import('./OrderflowFunnelPanel').then((m) => ({ default: m.OrderflowFunnelPanel })),
+  { name: 'OrderflowFunnelPanel' },
+);
+const InsiderPulsePanel = lazyWithRetry(
+  () => import('../pulse/InsiderPulsePanel').then((m) => ({ default: m.InsiderPulsePanel })),
+  { name: 'InsiderPulsePanel' },
+);
+const OptionWallScannerPanel = lazyWithRetry(
+  () => import('./OptionWallScannerPanel').then((m) => ({ default: m.OptionWallScannerPanel })),
+  { name: 'OptionWallScannerPanel' },
+);
+const FoBuildupPanel = lazyWithRetry(
+  () => import('./FoBuildupPanel').then((m) => ({ default: m.FoBuildupPanel })),
+  { name: 'FoBuildupPanel' },
+);
+const SectorRotationPanel = lazyWithRetry(
+  () => import('./SectorRotationPanel').then((m) => ({ default: m.SectorRotationPanel })),
+  { name: 'SectorRotationPanel' },
+);
+const DeliveryScannerPanel = lazyWithRetry(
+  () => import('./DeliveryScannerPanel').then((m) => ({ default: m.DeliveryScannerPanel })),
+  { name: 'DeliveryScannerPanel' },
+);
+const FiiDiiFlowPanel = lazyWithRetry(
+  () => import('./FiiDiiFlowPanel').then((m) => ({ default: m.FiiDiiFlowPanel })),
+  { name: 'FiiDiiFlowPanel' },
+);
 
 interface BannerTickerDef {
   id: string;
   label: string;
   tag: string;
+  family: MarketFeedFamily;
   precision: number;
   accent: string;
   glyph: string;
@@ -46,6 +73,7 @@ const SCANNER_TOP_BANNER_TICKERS: readonly BannerTickerDef[] = [
     id: 'nifty50',
     label: 'NIFTY 50',
     tag: 'NSE · INDEX',
+    family: 'INDIAN',
     precision: 2,
     accent: '#2962FF',
     glyph: 'N50',
@@ -57,6 +85,7 @@ const SCANNER_TOP_BANNER_TICKERS: readonly BannerTickerDef[] = [
     id: 'banknifty',
     label: 'BANK NIFTY',
     tag: 'NSE · INDEX',
+    family: 'INDIAN',
     precision: 2,
     accent: '#7C3AED',
     glyph: 'BNF',
@@ -68,6 +97,7 @@ const SCANNER_TOP_BANNER_TICKERS: readonly BannerTickerDef[] = [
     id: 'indiavix',
     label: 'INDIA VIX',
     tag: 'VOLATILITY',
+    family: 'INDIAN',
     precision: 2,
     accent: '#F59E0B',
     glyph: 'VIX',
@@ -79,28 +109,31 @@ const SCANNER_TOP_BANNER_TICKERS: readonly BannerTickerDef[] = [
     id: 'btcusd',
     label: 'BTCUSD',
     tag: 'CRYPTO',
+    family: 'BINANCE',
     precision: 2,
     accent: '#F7931A',
     glyph: '₿',
     currencyPrefix: '$',
-    candidateIds: ['BINANCE_SPOT:BTCUSDT', 'BINANCE:SPOT:BTCUSDT', 'BINANCE:SPOT:BTCUSD', 'EXNESS:FOREX:BTCUSD', 'crypto-btcusdt'],
+    candidateIds: ['BINANCE_SPOT:BTCUSDT', 'BINANCE:SPOT:BTCUSDT', 'BINANCE:SPOT:BTCUSD', 'crypto-btcusdt'],
     candidateSymbols: ['BTCUSD', 'BTCUSDT'],
   },
   {
     id: 'ethusd',
     label: 'ETHUSD',
     tag: 'CRYPTO',
+    family: 'BINANCE',
     precision: 2,
     accent: '#627EEA',
     glyph: 'Ξ',
     currencyPrefix: '$',
-    candidateIds: ['BINANCE_SPOT:ETHUSDT', 'BINANCE:SPOT:ETHUSDT', 'BINANCE:SPOT:ETHUSD', 'EXNESS:FOREX:ETHUSD', 'crypto-ethusdt'],
+    candidateIds: ['BINANCE_SPOT:ETHUSDT', 'BINANCE:SPOT:ETHUSDT', 'BINANCE:SPOT:ETHUSD', 'crypto-ethusdt'],
     candidateSymbols: ['ETHUSD', 'ETHUSDT'],
   },
   {
     id: 'eurusd',
     label: 'EURUSD',
     tag: 'FOREX',
+    family: 'FOREX',
     precision: 5,
     accent: '#089981',
     glyph: '€',
@@ -109,6 +142,12 @@ const SCANNER_TOP_BANNER_TICKERS: readonly BannerTickerDef[] = [
     candidateSymbols: ['EURUSD', 'EUR/USD'],
   },
 ];
+
+function isBannerFamilyAuthorized(def: BannerTickerDef): boolean {
+  if (isSimulationModeActive()) return false;
+  if (!isCatalogByoFilteringEnforced()) return true;
+  return isFamilyAuthorizedForData(def.family);
+}
 
 function resolveBannerInstrument(
   def: BannerTickerDef,
@@ -149,19 +188,14 @@ const BANNER_LIVE_QUOTE_KEYS: Readonly<Record<string, string>> = {
 
 interface ScannerBannerCardProps {
   def: BannerTickerDef;
-  matchedInst: Instrument | null;
-  onOpen: (def: BannerTickerDef, matchedInst: Instrument | null) => void;
+  onOpen: (def: BannerTickerDef) => void;
 }
 
-const ScannerBannerCard: React.FC<ScannerBannerCardProps> = React.memo(({ def, matchedInst, onOpen }) => {
-  const lookupKeys = useMemo(() => {
-    const keys: string[] = [];
-    if (matchedInst) {
-      keys.push(matchedInst.id, matchedInst.symbol);
-    }
-    keys.push(...def.candidateIds, ...def.candidateSymbols);
-    return Array.from(new Set(keys));
-  }, [def, matchedInst]);
+const ScannerBannerCard: React.FC<ScannerBannerCardProps> = React.memo(({ def, onOpen }) => {
+  const lookupKeys = useMemo(
+    () => Array.from(new Set([...def.candidateIds, ...def.candidateSymbols])),
+    [def],
+  );
 
   const snap = useAppStore((s) => {
     const map = s.tickerSnapshots;
@@ -186,7 +220,7 @@ const ScannerBannerCard: React.FC<ScannerBannerCardProps> = React.memo(({ def, m
     <button
       type="button"
       data-testid={`scanner-banner-card-${def.id}`}
-      onClick={() => onOpen(def, matchedInst)}
+      onClick={() => onOpen(def)}
       title={`Open ${def.label} chart`}
       style={{
         display: 'flex',
@@ -301,44 +335,15 @@ const ScannerBannerCard: React.FC<ScannerBannerCardProps> = React.memo(({ def, m
 });
 
 export const ScannerWorkspace: React.FC = () => {
-  const instruments = useAppStore((s) => s.instruments);
+  useLicenseSnapshot();
   const appTheme = useAppStore((s) => s.appTheme);
   const isDark = appTheme !== 'light';
   const activeTool = useAppStore((s) => s.scannerPreferences.activeTool);
   const updateScannerPreferences = useAppStore((s) => s.updateScannerPreferences);
-
-  const launchSmartStrikePicker = useCallback(
-    (targetMarket: 'NSE' | 'CRYPTO', symbol: string, bias: StrikePickerBias) => {
-      const clean = symbol.trim().toUpperCase().replace(/[^A-Z0-9&-]/g, '');
-      const mapped =
-        clean === 'NIFTY50' ? 'NIFTY' : clean === 'NIFTYBANK' ? 'BANKNIFTY' : clean;
-      if (!mapped) return;
-      updateScannerPreferences({
-        activeTool: 'smart-strike-picker',
-        strikePicker: {
-          market: targetMarket,
-          underlying: mapped,
-          selectedExpiry: '',
-          bias,
-        },
-      });
-    },
-    [updateScannerPreferences],
-  );
-
-  const handlePickNseStrikes = useCallback(
-    (sym: string, bias: StrikePickerBias) => {
-      launchSmartStrikePicker('NSE', sym, bias);
-    },
-    [launchSmartStrikePicker],
-  );
-
-  const handlePickScriptStrikes = useCallback(
-    (mkt: 'NSE' | 'CRYPTO', sym: string, bias: StrikePickerBias) => {
-      launchSmartStrikePicker(mkt, sym, bias);
-    },
-    [launchSmartStrikePicker],
-  );
+  const pulseAccess = sharedLicenseManager.checkFeatureAccess('insiderPulse');
+  const pulseLocked = !pulseAccess.allowed;
+  const effectiveActiveTool: ScannerToolId =
+    pulseLocked && activeTool === 'insider-pulse' ? 'orderflow-funnel' : activeTool;
 
   const themeColors = useMemo(
     () => ({
@@ -405,25 +410,25 @@ export const ScannerWorkspace: React.FC = () => {
 
     const pollMainLiveQuotes = async (): Promise<Set<string>> => {
       const filled = new Set<string>();
-      if (isCancelled || livePollInFlight) return filled;
+      if (isCancelled || livePollInFlight || isSimulationModeActive()) return filled;
+      const authorizedDefs = SCANNER_TOP_BANNER_TICKERS.filter(isBannerFamilyAuthorized);
+      const quoteKeys = authorizedDefs
+        .map((d) => BANNER_LIVE_QUOTE_KEYS[d.id])
+        .filter((k): k is string => Boolean(k));
+      if (quoteKeys.length === 0) return filled;
+
       livePollInFlight = true;
       try {
-        const quotes = await backendClient.fetchLiveQuotes([
-          'NIFTY50',
-          'BANKNIFTY',
-          'INDIAVIX',
-          'BTCUSDT',
-          'ETHUSDT',
-          'EURUSD',
-        ]);
-        if (isCancelled || !quotes || typeof quotes !== 'object') return filled;
+        const quotes = await backendClient.fetchLiveQuotes(quoteKeys);
+        if (isCancelled || isSimulationModeActive() || !quotes || typeof quotes !== 'object') return filled;
         const state = useAppStore.getState();
         const batch: Record<string, InstrumentTickerSnapshot> = {};
 
-        for (const def of SCANNER_TOP_BANNER_TICKERS) {
+        for (const def of authorizedDefs) {
           const qKey = BANNER_LIVE_QUOTE_KEYS[def.id];
           const q = qKey ? quotes[qKey] : undefined;
           if (!q || !Number.isFinite(q.lastPrice) || q.lastPrice <= 0) continue;
+          if (String(q.source || '').toUpperCase().includes('SIMULATION')) continue;
           const matched = getResolvedBannerInstrument(def, state.instruments);
           const targetId = matched?.id ?? q.instrumentId ?? def.candidateIds[0];
           const snap: InstrumentTickerSnapshot = {
@@ -470,6 +475,7 @@ export const ScannerWorkspace: React.FC = () => {
     const fallbackBackoffByBanner = new Map<string, { fails: number; nextAllowedMs: number }>();
 
     const hydrateTickerFallback = async (def: BannerTickerDef, forceLive: boolean) => {
+      if (!isBannerFamilyAuthorized(def)) return;
       // Never overwrite a fresh main-process live quote with stale candle bars
       const nowStart = Date.now();
       const lastLiveMs = lastLiveQuoteAtByBanner.get(def.id) ?? 0;
@@ -582,7 +588,12 @@ export const ScannerWorkspace: React.FC = () => {
         }
 
         const latest = resp.candles[resp.candles.length - 1];
-        if (!Number.isFinite(latest.close) || latest.close <= 0) {
+        if (
+          !Number.isFinite(latest.close) ||
+          latest.close <= 0 ||
+          String(latest.source || '').toUpperCase().includes('SIMULATION') ||
+          isSimulationModeActive()
+        ) {
           markMiss();
           return;
         }
@@ -612,9 +623,12 @@ export const ScannerWorkspace: React.FC = () => {
     };
 
     const runInitialHydration = async () => {
+      if (isSimulationModeActive()) return;
       const filled = await pollMainLiveQuotes();
-      if (isCancelled) return;
-      const missing = SCANNER_TOP_BANNER_TICKERS.filter((d) => !filled.has(d.id));
+      if (isCancelled || isSimulationModeActive()) return;
+      const missing = SCANNER_TOP_BANNER_TICKERS.filter(
+        (d) => isBannerFamilyAuthorized(d) && !filled.has(d.id),
+      );
       if (missing.length > 0 && !fallbackInFlight) {
         fallbackInFlight = true;
         try {
@@ -627,16 +641,47 @@ export const ScannerWorkspace: React.FC = () => {
 
     void runInitialHydration();
 
-    // Reflect incoming Main-process quote/trade stream events ONLY for the 6 banner tickers across aliases
+    const unsubByo = subscribeByoAuthPolicy(() => {
+      if (!isCancelled) {
+        pollFailStreak = 0;
+        nextPollAllowedMs = 0;
+        void runInitialHydration();
+      }
+    });
+    const unsubSim = subscribeSimulationMode((simOn) => {
+      if (!isCancelled && !simOn) {
+        pollFailStreak = 0;
+        nextPollAllowedMs = 0;
+        void runInitialHydration();
+      }
+    });
+
+    // Coalesce high-frequency Main-process quote/trade stream events (250ms batch flush)
+    let pendingStreamBatch: Record<string, InstrumentTickerSnapshot> = {};
+    let streamFlushTimer: number | null = null;
+    const flushPendingStreamBatch = () => {
+      streamFlushTimer = null;
+      if (isCancelled || isSimulationModeActive()) {
+        pendingStreamBatch = {};
+        return;
+      }
+      const toCommit = pendingStreamBatch;
+      pendingStreamBatch = {};
+      if (Object.keys(toCommit).length > 0) {
+        useAppStore.getState().setBatchTickerSnapshots(toCommit);
+      }
+    };
+
     const unsubscribeStream = window.insiderview?.stream?.onEvent?.((event) => {
-      if (isCancelled || !event?.payload) return;
+      if (isCancelled || isSimulationModeActive() || !event?.payload) return;
       const p = event.payload as Record<string, unknown>;
       const instId = String(p.instrumentId || '').trim();
       const rawSym = String(p.symbol || '').trim();
+      if (instId.toUpperCase().startsWith('SIM:')) return;
       const matchedDef =
         (instId ? bannerAliasMap.get(instId.toUpperCase()) : undefined) ??
         (rawSym ? bannerAliasMap.get(rawSym.toUpperCase()) : undefined);
-      if (!matchedDef) return;
+      if (!matchedDef || !isBannerFamilyAuthorized(matchedDef)) return;
 
       let nextPrice = NaN;
       if (event.type === 'live_quote_update') {
@@ -655,6 +700,7 @@ export const ScannerWorkspace: React.FC = () => {
       const matchedInst = getResolvedBannerInstrument(matchedDef, state.instruments);
       const targetId = matchedInst?.id || instId || matchedDef.candidateIds[0];
       const prevSnap =
+        pendingStreamBatch[targetId] ??
         state.tickerSnapshots[targetId] ??
         (instId ? state.tickerSnapshots[instId] : undefined) ??
         state.tickerSnapshots[matchedDef.candidateIds[0]];
@@ -676,25 +722,37 @@ export const ScannerWorkspace: React.FC = () => {
         isPartial: false,
         updatedAtMs: Number(p.timestampMs || Date.now()),
       };
-      commitBannerSnapshot(matchedDef, matchedInst, snap);
+      if (matchedInst) {
+        pendingStreamBatch[matchedInst.id] = snap;
+        pendingStreamBatch[matchedInst.symbol] = snap;
+      }
+      for (const cid of matchedDef.candidateIds) {
+        pendingStreamBatch[cid] = { ...snap, instrumentId: cid };
+      }
+      for (const csym of matchedDef.candidateSymbols) {
+        pendingStreamBatch[csym] = snap;
+      }
       lastLiveQuoteAtByBanner.set(matchedDef.id, Date.now());
+      if (streamFlushTimer === null) {
+        streamFlushTimer = window.setTimeout(flushPendingStreamBatch, 250);
+      }
     });
 
-    // Real-time 2-second live quote refresh loop (pauses when hidden or outside Scanner workspace, backoff-guarded)
+    // Real-time 2-second live quote refresh loop (pauses when hidden, outside Scanner workspace, or in Simulation Mode)
     const livePollTimer = window.setInterval(() => {
-      if (isCancelled || (typeof document !== 'undefined' && document.hidden)) return;
+      if (isCancelled || isSimulationModeActive() || (typeof document !== 'undefined' && document.hidden)) return;
       if (useAppStore.getState().activeWorkspace !== 'scanner') return;
       if (nextPollAllowedMs > 0 && Date.now() < nextPollAllowedMs) return;
       void pollMainLiveQuotes();
     }, 2_000);
 
-    // Backup fallback refresh every 15s ONLY for any card whose live quote is stale
+    // Backup fallback refresh every 15s ONLY for authorized cards whose live quote is stale
     const fallbackTimer = window.setInterval(() => {
-      if (isCancelled || fallbackInFlight || (typeof document !== 'undefined' && document.hidden)) return;
+      if (isCancelled || fallbackInFlight || isSimulationModeActive() || (typeof document !== 'undefined' && document.hidden)) return;
       if (useAppStore.getState().activeWorkspace !== 'scanner') return;
       const nowMs = Date.now();
       const staleDefs = SCANNER_TOP_BANNER_TICKERS.filter(
-        (d) => nowMs - (lastLiveQuoteAtByBanner.get(d.id) ?? 0) >= 15_000,
+        (d) => isBannerFamilyAuthorized(d) && nowMs - (lastLiveQuoteAtByBanner.get(d.id) ?? 0) >= 15_000,
       );
       if (staleDefs.length === 0) return;
       fallbackInFlight = true;
@@ -707,21 +765,18 @@ export const ScannerWorkspace: React.FC = () => {
       isCancelled = true;
       window.clearInterval(livePollTimer);
       window.clearInterval(fallbackTimer);
+      if (streamFlushTimer !== null) {
+        window.clearTimeout(streamFlushTimer);
+      }
+      unsubByo();
+      unsubSim();
       unsubscribeStream?.();
     };
   }, []);
 
-  const bannerCards = useMemo(
-    () =>
-      SCANNER_TOP_BANNER_TICKERS.map((def) => ({
-        def,
-        matchedInst: resolveBannerInstrument(def, instruments),
-      })),
-    [instruments],
-  );
-
-  const handleOpenTickerChart = useCallback((def: BannerTickerDef, matchedInst: Instrument | null) => {
+  const handleOpenTickerChart = useCallback((def: BannerTickerDef) => {
     const store = useAppStore.getState();
+    const matchedInst = resolveBannerInstrument(def, store.instruments);
     if (!matchedInst) {
       if (def.id === 'nifty50' || def.id === 'banknifty' || def.id === 'indiavix') {
         openNseSpotChart(def.candidateSymbols[0], { isIndex: true, timeframe: '5m' });
@@ -777,7 +832,7 @@ export const ScannerWorkspace: React.FC = () => {
         data-testid="scanner-top-banner"
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(6, minmax(0, 1fr))',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))',
           gap: '10px',
           padding: '10px 14px',
           background: 'var(--bg-panel, #131722)',
@@ -785,11 +840,10 @@ export const ScannerWorkspace: React.FC = () => {
           flexShrink: 0,
         }}
       >
-        {bannerCards.map(({ def, matchedInst }) => (
+        {SCANNER_TOP_BANNER_TICKERS.map((def) => (
           <ScannerBannerCard
             key={def.id}
             def={def}
-            matchedInst={matchedInst}
             onOpen={handleOpenTickerChart}
           />
         ))}
@@ -826,24 +880,14 @@ export const ScannerWorkspace: React.FC = () => {
         >
           {[
             {
+              id: 'orderflow-funnel' as const,
+              label: 'Orderflow & OB Funnel',
+              icon: Flame,
+            },
+            {
               id: 'insider-pulse' as const,
               label: 'Insider Pulse',
               icon: Radio,
-            },
-            {
-              id: 'smart-strike-picker' as const,
-              label: 'Smart Strike Picker',
-              icon: Crosshair,
-            },
-            {
-              id: 'strategy-payoff' as const,
-              label: 'Strategy Payoff',
-              icon: LineChart,
-            },
-            {
-              id: 'nse-movers' as const,
-              label: 'NSE Top 10 Movers',
-              icon: TrendingUp,
             },
             {
               id: 'option-walls' as const,
@@ -851,9 +895,9 @@ export const ScannerWorkspace: React.FC = () => {
               icon: Shield,
             },
             {
-              id: 'fii-dii' as const,
-              label: 'FII / DII Flow',
-              icon: Activity,
+              id: 'fo-buildup' as const,
+              label: 'F&O Buildup',
+              icon: Layers,
             },
             {
               id: 'sector-rotation' as const,
@@ -861,37 +905,41 @@ export const ScannerWorkspace: React.FC = () => {
               icon: Compass,
             },
             {
-              id: 'fo-buildup' as const,
-              label: 'F&O Buildup',
-              icon: Layers,
-            },
-            {
               id: 'delivery-scanner' as const,
               label: 'Delivery % + Vol',
               icon: PackageCheck,
             },
             {
-              id: 'fo-ban' as const,
-              label: 'F&O Ban & MWPL',
-              icon: Ban,
-            },
-            {
-              id: 'event-calendar' as const,
-              label: 'Results & Events',
-              icon: CalendarClock,
+              id: 'fii-dii' as const,
+              label: 'FII / DII Flow',
+              icon: Activity,
             },
           ].map((tool) => {
-            const active = activeTool === tool.id;
+            const isLocked = tool.id === 'insider-pulse' && pulseLocked;
+            const active = !isLocked && effectiveActiveTool === tool.id;
             const Icon = tool.icon;
             return (
               <button
                 key={tool.id}
                 type="button"
+                aria-current={active ? 'page' : undefined}
                 data-testid={`scanner-title-item-${tool.id}`}
-                onClick={() => updateScannerPreferences({ activeTool: tool.id as ScannerToolId })}
+                title={
+                  isLocked
+                    ? `${tool.label} (${LICENSE_FEATURE_CATALOG.insiderPulse.requiredTier} Plan — Click to upgrade)`
+                    : tool.label
+                }
+                onClick={() => {
+                  if (isLocked) {
+                    useAppStore.getState().openLicenseModal('insiderPulse');
+                    return;
+                  }
+                  updateScannerPreferences({ activeTool: tool.id as ScannerToolId });
+                }}
                 style={{
                   display: 'flex',
                   alignItems: 'center',
+                  justifyContent: 'space-between',
                   gap: 8,
                   width: '100%',
                   padding: '8px 10px',
@@ -899,14 +947,38 @@ export const ScannerWorkspace: React.FC = () => {
                   border: 'none',
                   background: active ? '#2962FF' : 'transparent',
                   color: active ? '#FFFFFF' : isDark ? '#E1E3E6' : '#0F172A',
+                  opacity: isLocked ? 0.78 : 1,
                   cursor: 'pointer',
                   fontSize: 12.5,
                   fontWeight: 600,
                   textAlign: 'left',
                 }}
               >
-                <Icon size={14} strokeWidth={2} />
-                <span>{tool.label}</span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                  <Icon size={14} strokeWidth={2} />
+                  <span>{tool.label}</span>
+                </span>
+                {isLocked && (
+                  <span
+                    data-testid={`scanner-lock-${tool.id}`}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 3,
+                      padding: '1px 5px',
+                      borderRadius: 999,
+                      background: 'rgba(245, 158, 11, 0.18)',
+                      border: '1px solid rgba(245, 158, 11, 0.42)',
+                      color: isDark ? '#FBBF24' : '#B45309',
+                      fontSize: 9.5,
+                      fontWeight: 800,
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Lock size={9} strokeWidth={2.4} />
+                    <span>{LICENSE_FEATURE_CATALOG.insiderPulse.requiredTier}</span>
+                  </span>
+                )}
               </button>
             );
           })}
@@ -925,29 +997,41 @@ export const ScannerWorkspace: React.FC = () => {
             background: themeColors.outputBg,
           }}
         >
-          {activeTool === 'insider-pulse' ? (
-            <InsiderPulsePanel variant="full" />
-          ) : activeTool === 'smart-strike-picker' ? (
-            <SmartStrikePicker />
-          ) : activeTool === 'strategy-payoff' ? (
-            <StrategyPayoffPanel />
-          ) : activeTool === 'nse-movers' ? (
-            <NseTopMoversPanel onPickStrikesForSymbol={handlePickNseStrikes} />
-          ) : activeTool === 'option-walls' ? (
-            <OptionWallScannerPanel onPickStrikesForScript={handlePickScriptStrikes} />
-          ) : activeTool === 'fii-dii' ? (
-            <FiiDiiFlowPanel />
-          ) : activeTool === 'sector-rotation' ? (
-            <SectorRotationPanel onPickStrikesForSymbol={handlePickNseStrikes} />
-          ) : activeTool === 'fo-buildup' ? (
-            <FoBuildupPanel onPickStrikesForSymbol={handlePickNseStrikes} />
-          ) : activeTool === 'delivery-scanner' ? (
-            <DeliveryScannerPanel onPickStrikesForSymbol={handlePickNseStrikes} />
-          ) : activeTool === 'fo-ban' ? (
-            <FoBanMwplPanel onPickStrikesForSymbol={handlePickNseStrikes} />
-          ) : (
-            <EventCalendarPanel onPickStrikesForSymbol={handlePickNseStrikes} />
-          )}
+          <PanelErrorBoundary panelName="Scanner Tool" resetKey={effectiveActiveTool}>
+            <Suspense
+              fallback={
+                <div
+                  role="status"
+                  aria-live="polite"
+                  style={{
+                    flex: 1,
+                    display: 'grid',
+                    placeItems: 'center',
+                    fontSize: 12,
+                    color: isDark ? '#94A3B8' : '#64748B',
+                  }}
+                >
+                  Loading scanner panel…
+                </div>
+              }
+            >
+              {effectiveActiveTool === 'orderflow-funnel' ? (
+                <OrderflowFunnelPanel />
+              ) : effectiveActiveTool === 'option-walls' ? (
+                <OptionWallScannerPanel />
+              ) : effectiveActiveTool === 'fo-buildup' ? (
+                <FoBuildupPanel />
+              ) : effectiveActiveTool === 'sector-rotation' ? (
+                <SectorRotationPanel />
+              ) : effectiveActiveTool === 'delivery-scanner' ? (
+                <DeliveryScannerPanel />
+              ) : effectiveActiveTool === 'fii-dii' ? (
+                <FiiDiiFlowPanel />
+              ) : (
+                <InsiderPulsePanel variant="full" />
+              )}
+            </Suspense>
+          </PanelErrorBoundary>
         </main>
       </div>
     </div>

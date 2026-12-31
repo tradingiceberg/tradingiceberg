@@ -505,6 +505,9 @@ export const FyersSettingsModal: React.FC = () => {
     >
       <div
         className="tv-settings-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="FYERS Broker Settings"
         style={{
           maxWidth: '560px',
           height: 'auto',

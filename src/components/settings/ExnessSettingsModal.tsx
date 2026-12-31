@@ -224,6 +224,9 @@ export const ExnessSettingsModal: React.FC = () => {
     >
       <div
         className="tv-settings-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Exness API Settings"
         style={{
           maxWidth: '580px',
           height: 'auto',

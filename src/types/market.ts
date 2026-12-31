@@ -2496,6 +2496,7 @@ export interface ChartSettings {
   backgroundType: CanvasBackgroundType;
   backgroundGradientTopColor: string;
   backgroundGradientBottomColor: string;
+  ambientGlow: boolean;
   watermarkVisible: boolean;
   watermarkText: string;
   watermarkColor: string;
@@ -3266,18 +3267,13 @@ export interface UserWorkspacePreferences {
 }
 
 export type ScannerToolId =
-  | 'smart-strike-picker'
-  | 'nse-movers'
-  | 'option-walls'
-  | 'fii-dii'
-  | 'sector-rotation'
-  | 'fo-buildup'
-  | 'delivery-scanner'
-  | 'fo-ban'
-  | 'event-calendar'
-  | 'strategy-payoff'
+  | 'orderflow-funnel'
   | 'insider-pulse'
-  | 'orderflow-scanner';
+  | 'option-walls'
+  | 'fo-buildup'
+  | 'sector-rotation'
+  | 'delivery-scanner'
+  | 'fii-dii';
 
 export type StrategyPayoffTemplateId =
   | 'SHORT_STRANGLE'
@@ -4326,6 +4322,7 @@ export interface InsiderviewBridge {
       workerUrl: string;
       authToken: string;
       connectionPurpose?: 'data' | 'trading' | 'both';
+      withdrawDisabledConfirmed?: boolean;
     }) => Promise<{ ok: boolean; synced: boolean; message: string }>;
     onAuthUpdated?: (callback: (result: TradingBrokerVerifyResponse) => void) => () => void;
   };

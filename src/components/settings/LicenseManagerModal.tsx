@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getThemeSurfaces } from '../../utils/themeSurfaces';
 import {
   AlertTriangle,
   Check,
@@ -591,11 +592,12 @@ export const LicenseManagerModal: React.FC = () => {
     }
   };
 
-  const panelBg = isLight ? '#FFFFFF' : '#151924';
-  const surfaceBg = isLight ? '#F8FAFC' : '#1C2230';
-  const borderCol = isLight ? 'rgba(15, 23, 42, 0.12)' : 'rgba(255, 255, 255, 0.09)';
-  const textPrimary = isLight ? '#0F172A' : '#F1F5F9';
-  const textSecondary = isLight ? '#475569' : '#94A3B8';
+  const ts = getThemeSurfaces(appTheme);
+  const panelBg = ts.panel;
+  const surfaceBg = ts.surface;
+  const borderCol = ts.border;
+  const textPrimary = ts.textBright;
+  const textSecondary = ts.textSecondary;
 
   const getUpgradeCardPricing = (tier: 'LITE' | 'PRO') => {
     const planCode = resolvePlanCodeForTier(tier, billingCycle);
@@ -627,6 +629,10 @@ export const LicenseManagerModal: React.FC = () => {
         : billingCatalog.providers.stripe.configured;
 
     const handlePopupUpgradeClick = (tier: 'LITE' | 'PRO', label: string) => {
+      if (!cloudConnected && typeof window !== 'undefined' && Boolean(window.insiderview?.__isWebRuntime)) {
+        window.location.assign(sharedCloudSyncClient.getWebSsoLoginUrl());
+        return;
+      }
       setShowFullPlanManager(true);
       if (!cloudConnected) {
         setFeedback({
@@ -685,6 +691,17 @@ export const LicenseManagerModal: React.FC = () => {
       },
     ];
 
+    const proBentoBg =
+      appTheme === 'light'
+        ? 'linear-gradient(160deg, #0F172A 0%, #1E1B4B 60%, #0C111E 100%)'
+        : appTheme === 'black'
+          ? 'linear-gradient(160deg, #18181B 0%, #000000 100%)'
+          : appTheme === 'midnight'
+            ? 'linear-gradient(160deg, #182033 0%, #070A12 100%)'
+            : appTheme === 'nebula'
+              ? 'linear-gradient(160deg, #251B58 0%, #090D20 100%)'
+              : 'linear-gradient(160deg, #1A2950 0%, #0B1225 100%)';
+
     return (
       <div
         data-testid="tradingview-upgrade-popup-backdrop"
@@ -692,7 +709,7 @@ export const LicenseManagerModal: React.FC = () => {
           position: 'fixed',
           inset: 0,
           zIndex: 10095,
-          background: 'rgba(2, 6, 18, 0.78)',
+          background: ts.backdropBg,
           backdropFilter: 'blur(6px)',
           display: 'flex',
           alignItems: 'center',
@@ -705,19 +722,18 @@ export const LicenseManagerModal: React.FC = () => {
       >
         <div
           data-testid="tradingview-upgrade-popup"
+          data-theme={appTheme}
           role="dialog"
           aria-modal="true"
           aria-labelledby="upgrade-popup-title"
           style={{
-            width: 'min(620px, calc(100vw - 28px))',
-            maxHeight: 'min(90vh, 720px)',
+            width: 'min(700px, calc(100vw - 28px))',
+            maxHeight: 'min(92vh, 720px)',
             overflowY: 'auto',
-            borderRadius: 16,
-            background: isLight
-              ? '#FFFFFF'
-              : 'linear-gradient(180deg, #131B2E 0%, #0C111E 100%)',
-            border: `1px solid ${isLight ? 'rgba(15,23,42,0.14)' : 'rgba(148,163,184,0.2)'}`,
-            boxShadow: '0 28px 80px rgba(0, 0, 0, 0.68)',
+            borderRadius: 20,
+            background: ts.popupBg,
+            border: `1px solid ${ts.borderStrong}`,
+            boxShadow: '0 28px 80px rgba(0, 0, 0, 0.65)',
             color: textPrimary,
             fontFamily: 'var(--font-ui)',
             position: 'relative',
@@ -735,26 +751,41 @@ export const LicenseManagerModal: React.FC = () => {
             }}
           />
 
-          {/* Header */}
+          {/* Compressed Single-Row Bento Header (Title + Tier Pill + Inline Controls + Close) */}
           <div
+            data-testid="license-feature-gate-banner"
             style={{
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
-              padding: '14px 18px 8px',
+              gap: 10,
+              flexWrap: 'wrap',
+              padding: '13px 18px',
+              borderBottom: `1px solid ${borderCol}`,
             }}
           >
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 9, minWidth: 0, flex: '1 1 220px' }}>
               <img
                 src="./brand-emblem.png"
                 alt="TradingIceberg"
-                width={24}
-                height={24}
-                style={{ width: 24, height: 24, borderRadius: 6, objectFit: 'cover' }}
+                width={22}
+                height={22}
+                style={{ width: 22, height: 22, borderRadius: 6, objectFit: 'cover', flexShrink: 0 }}
               />
-              <span style={{ fontSize: 13, fontWeight: 800, letterSpacing: '-0.02em' }}>
-                Trading<span style={{ color: isLight ? '#0284C7' : '#38BDF8' }}>Iceberg</span>
-              </span>
+              <Crown size={17} color={accentGlow} style={{ flexShrink: 0 }} />
+              <h2
+                id="upgrade-popup-title"
+                style={{
+                  margin: 0,
+                  fontSize: 15,
+                  fontWeight: 800,
+                  letterSpacing: '-0.02em',
+                  lineHeight: 1.25,
+                  minWidth: 0,
+                }}
+              >
+                {hintedBannerMeta.title}
+              </h2>
               <span
                 style={{
                   fontSize: 10,
@@ -764,228 +795,171 @@ export const LicenseManagerModal: React.FC = () => {
                   background: requiredTier === 'PRO' ? 'rgba(245,158,11,0.18)' : 'rgba(56,189,248,0.16)',
                   color: accentGlow,
                   letterSpacing: '0.05em',
+                  flexShrink: 0,
+                  whiteSpace: 'nowrap',
                 }}
               >
-                {requiredTier} FEATURE
+                {requiredTier}
               </span>
             </div>
-            <button
-              type="button"
-              data-testid="upgrade-popup-close-btn"
-              aria-label="Close upgrade prompt"
-              onClick={closeLicenseModal}
-              style={{
-                width: 28,
-                height: 28,
-                borderRadius: 8,
-                border: `1px solid ${borderCol}`,
-                background: 'transparent',
-                color: textSecondary,
-                display: 'grid',
-                placeItems: 'center',
-                cursor: 'pointer',
-              }}
-            >
-              <X size={15} />
-            </button>
+
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', flexShrink: 0 }}>
+              {!isAlreadyAtHighestRequiredTier && (
+                <>
+                  <div
+                    style={{
+                      display: 'inline-flex',
+                      padding: 2,
+                      borderRadius: 9,
+                      background: isLight ? '#F1F5F9' : 'rgba(255,255,255,0.06)',
+                      border: `1px solid ${borderCol}`,
+                    }}
+                  >
+                    {(['monthly', 'yearly'] as const).map((cycle) => {
+                      const active = billingCycle === cycle;
+                      return (
+                        <button
+                          key={cycle}
+                          type="button"
+                          data-testid={`upgrade-popup-cycle-${cycle}`}
+                          onClick={() => setBillingCycle(cycle)}
+                          style={{
+                            padding: '4px 9px',
+                            borderRadius: 7,
+                            border: 'none',
+                            background: active ? ts.accent : 'transparent',
+                            color: active ? '#FFFFFF' : textSecondary,
+                            fontSize: 11,
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                          }}
+                        >
+                          <span>{cycle === 'monthly' ? 'Monthly' : 'Yearly'}</span>
+                          {cycle === 'yearly' && (
+                            <span
+                              style={{
+                                fontSize: 9,
+                                fontWeight: 800,
+                                padding: '1px 4px',
+                                borderRadius: 999,
+                                background: active ? 'rgba(255,255,255,0.22)' : 'rgba(16,185,129,0.2)',
+                                color: active ? '#FFFFFF' : '#10B981',
+                              }}
+                            >
+                              SAVE
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div
+                    style={{
+                      display: 'inline-flex',
+                      padding: 2,
+                      borderRadius: 9,
+                      background: isLight ? '#F1F5F9' : 'rgba(255,255,255,0.06)',
+                      border: `1px solid ${borderCol}`,
+                    }}
+                  >
+                    {(
+                      [
+                        { id: 'razorpay', label: '₹ INR' },
+                        { id: 'stripe', label: '$ USD' },
+                      ] as const
+                    ).map((p) => {
+                      const active = billingProvider === p.id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => setBillingProvider(p.id)}
+                          style={{
+                            padding: '4px 8px',
+                            borderRadius: 7,
+                            border: 'none',
+                            background: active ? (isLight ? '#0F172A' : '#1E293B') : 'transparent',
+                            color: active ? '#FFFFFF' : textSecondary,
+                            fontSize: 11,
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {p.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+
+              <button
+                type="button"
+                data-testid="upgrade-popup-close-btn"
+                aria-label="Close upgrade prompt"
+                onClick={closeLicenseModal}
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: 8,
+                  border: `1px solid ${borderCol}`,
+                  background: isLight ? '#F1F5F9' : 'rgba(255,255,255,0.06)',
+                  color: textSecondary,
+                  display: 'grid',
+                  placeItems: 'center',
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                }}
+              >
+                <X size={15} />
+              </button>
+            </div>
           </div>
 
-          {/* Hero Lock Explanation */}
+          {/* Slim Trust Ribbon */}
           <div
-            data-testid="license-feature-gate-banner"
             style={{
-              padding: '8px 22px 14px',
-              textAlign: 'center',
               display: 'flex',
-              flexDirection: 'column',
               alignItems: 'center',
-              gap: 8,
+              justifyContent: 'space-between',
+              gap: 10,
+              flexWrap: 'wrap',
+              padding: '8px 18px',
+              background: surfaceBg,
+              borderBottom: `1px solid ${borderCol}`,
+              fontSize: 11.5,
             }}
           >
-            <div
-              style={{
-                width: 46,
-                height: 46,
-                borderRadius: 14,
-                background:
-                  requiredTier === 'PRO'
-                    ? 'radial-gradient(circle, rgba(245,158,11,0.28) 0%, rgba(245,158,11,0.06) 100%)'
-                    : 'radial-gradient(circle, rgba(56,189,248,0.28) 0%, rgba(41,98,255,0.08) 100%)',
-                border: `1px solid ${requiredTier === 'PRO' ? 'rgba(245,158,11,0.45)' : 'rgba(56,189,248,0.45)'}`,
-                display: 'grid',
-                placeItems: 'center',
-                color: accentGlow,
-              }}
-            >
-              <Crown size={22} />
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
+              <span style={{ color: textSecondary }}>
+                Your Plan: <strong style={{ color: textPrimary }}>{activeTierMeta.shortLabel}</strong>
+              </span>
+              <span style={{ color: textSecondary, opacity: 0.45 }}>·</span>
+              <span style={{ color: textSecondary }}>{hintedBannerMeta.description}</span>
             </div>
-
-            <h2
-              id="upgrade-popup-title"
-              style={{
-                margin: 0,
-                fontSize: 19,
-                fontWeight: 800,
-                letterSpacing: '-0.02em',
-                lineHeight: 1.25,
-              }}
-            >
-              {hintedBannerMeta.title}
-            </h2>
-            <p
-              style={{
-                margin: 0,
-                fontSize: 12.5,
-                color: textSecondary,
-                maxWidth: 480,
-                lineHeight: 1.5,
-              }}
-            >
-              {hintedBannerMeta.description}
-            </p>
-            <div
+            <span
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
-                gap: 8,
-                flexWrap: 'wrap',
-                justifyContent: 'center',
-                marginTop: 2,
+                gap: 5,
+                fontSize: 11,
+                fontWeight: 800,
+                color: isLight ? '#047857' : '#34D399',
+                whiteSpace: 'nowrap',
               }}
             >
-              <span
-                style={{
-                  fontSize: 11,
-                  fontWeight: 700,
-                  padding: '3px 10px',
-                  borderRadius: 999,
-                  background: isLight ? 'rgba(15,23,42,0.06)' : 'rgba(255,255,255,0.07)',
-                  color: textSecondary,
-                }}
-              >
-                Your Plan: <strong style={{ color: textPrimary }}>{activeTierMeta.shortLabel}</strong>
-              </span>
-              <span
-                style={{
-                  fontSize: 11,
-                  fontWeight: 700,
-                  padding: '3px 10px',
-                  borderRadius: 999,
-                  background: 'rgba(16, 185, 129, 0.14)',
-                  color: isLight ? '#047857' : '#34D399',
-                }}
-              >
-                Real-Time Broker Data: FREE on all plans
-              </span>
-            </div>
+              <ShieldCheck size={13} />
+              Real-Time Broker Data: FREE on all plans
+            </span>
           </div>
 
-          {/* Billing Cycle + Currency Controls (hidden when PRO/LIFETIME user hit hard ceiling) */}
-          {!isAlreadyAtHighestRequiredTier && (
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 10,
-              flexWrap: 'wrap',
-              padding: '0 20px 14px',
-            }}
-          >
-            <div
-              style={{
-                display: 'inline-flex',
-                padding: 3,
-                borderRadius: 9,
-                background: isLight ? '#F1F5F9' : 'rgba(255,255,255,0.06)',
-                border: `1px solid ${borderCol}`,
-              }}
-            >
-              {(['monthly', 'yearly'] as const).map((cycle) => {
-                const active = billingCycle === cycle;
-                return (
-                  <button
-                    key={cycle}
-                    type="button"
-                    data-testid={`upgrade-popup-cycle-${cycle}`}
-                    onClick={() => setBillingCycle(cycle)}
-                    style={{
-                      padding: '5px 12px',
-                      borderRadius: 7,
-                      border: 'none',
-                      background: active ? '#2962FF' : 'transparent',
-                      color: active ? '#FFFFFF' : textSecondary,
-                      fontSize: 11.5,
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 5,
-                    }}
-                  >
-                    <span>{cycle === 'monthly' ? 'Monthly' : 'Yearly'}</span>
-                    {cycle === 'yearly' && (
-                      <span
-                        style={{
-                          fontSize: 9.5,
-                          fontWeight: 800,
-                          padding: '1px 5px',
-                          borderRadius: 999,
-                          background: active ? 'rgba(255,255,255,0.22)' : 'rgba(16,185,129,0.2)',
-                          color: active ? '#FFFFFF' : '#10B981',
-                        }}
-                      >
-                        SAVE
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div
-              style={{
-                display: 'inline-flex',
-                padding: 3,
-                borderRadius: 9,
-                background: isLight ? '#F1F5F9' : 'rgba(255,255,255,0.06)',
-                border: `1px solid ${borderCol}`,
-              }}
-            >
-              {(
-                [
-                  { id: 'razorpay', label: '₹ INR' },
-                  { id: 'stripe', label: '$ USD' },
-                ] as const
-              ).map((p) => {
-                const active = billingProvider === p.id;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => setBillingProvider(p.id)}
-                    style={{
-                      padding: '5px 10px',
-                      borderRadius: 7,
-                      border: 'none',
-                      background: active ? (isLight ? '#0F172A' : '#1E293B') : 'transparent',
-                      color: active ? '#FFFFFF' : textSecondary,
-                      fontSize: 11,
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {p.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-          )}
-
-          {/* Side-by-Side Lite & Pro Cards (or concise cap notice for PRO/LIFETIME users) */}
+          {/* Asymmetric Bento Cards (Light/Theme Lite Card + Signature Metallic Dark-Glass Pro Card) */}
           {isAlreadyAtHighestRequiredTier ? (
-            <div style={{ padding: '0 20px 18px', textAlign: 'center' }}>
+            <div style={{ padding: '18px 20px', textAlign: 'center' }}>
               <div
                 style={{
                   padding: '14px 16px',
@@ -1025,7 +999,7 @@ export const LicenseManagerModal: React.FC = () => {
                     padding: '9px 20px',
                     borderRadius: 8,
                     border: 'none',
-                    background: '#2962FF',
+                    background: ts.accent,
                     color: '#FFFFFF',
                     fontSize: 12.5,
                     fontWeight: 800,
@@ -1037,144 +1011,170 @@ export const LicenseManagerModal: React.FC = () => {
               </div>
             </div>
           ) : (
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
-              gap: 12,
-              padding: '0 20px 16px',
-            }}
-          >
-            {popupTiers.map((card) => {
-              const isHighlighted = card.tier === requiredTier;
-              const isAlreadyOwned =
-                LICENSE_TIER_RANK[snapshot.effectiveTier] >= LICENSE_TIER_RANK[card.tier];
-              const isBlockedByHigherReq = requiredTier === 'PRO' && card.tier === 'LITE';
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+                gap: 14,
+                padding: '16px 18px',
+              }}
+            >
+              {popupTiers.map((card) => {
+                const isHighlighted = card.tier === requiredTier;
+                const isProCard = card.tier === 'PRO';
+                const isAlreadyOwned =
+                  LICENSE_TIER_RANK[snapshot.effectiveTier] >= LICENSE_TIER_RANK[card.tier];
+                const isBlockedByHigherReq = requiredTier === 'PRO' && card.tier === 'LITE';
 
-              return (
-                <div
-                  key={card.tier}
-                  data-testid={`upgrade-popup-card-${card.tier}`}
-                  style={{
-                    padding: 15,
-                    borderRadius: 12,
-                    background: isHighlighted
-                      ? isLight
-                        ? 'rgba(41, 98, 255, 0.05)'
-                        : 'rgba(56, 189, 248, 0.07)'
-                      : surfaceBg,
-                    border: isHighlighted
-                      ? `1.5px solid ${card.accent}`
-                      : `1px solid ${borderCol}`,
-                    boxShadow: isHighlighted ? `0 8px 26px ${card.accent}22` : 'none',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    justifyContent: 'space-between',
-                    gap: 12,
-                    opacity: isBlockedByHigherReq ? 0.78 : 1,
-                  }}
-                >
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                      <span style={{ fontSize: 15, fontWeight: 800, color: card.accent }}>
-                        {card.title}
-                      </span>
-                      {isHighlighted && (
-                        <span
-                          style={{
-                            fontSize: 9.5,
-                            fontWeight: 800,
-                            padding: '2px 7px',
-                            borderRadius: 999,
-                            background: card.accent,
-                            color: '#06101F',
-                            letterSpacing: '0.04em',
-                          }}
-                        >
-                          UNLOCKS THIS
-                        </span>
-                      )}
-                    </div>
-                    <div style={{ fontSize: 11, color: textSecondary, marginTop: 2 }}>
-                      {card.subtitle}
-                    </div>
+                const cardAccent = isProCard ? '#FBBF24' : isLight ? '#0284C7' : '#38BDF8';
+                const cardTitleColor = isProCard ? '#FBBF24' : cardAccent;
+                const cardPrimaryText = isProCard ? '#FFFFFF' : textPrimary;
+                const cardBodyText = isProCard ? '#E2E8F0' : textPrimary;
+                const cardMutedText = isProCard ? '#94A3B8' : textSecondary;
+                const cardBorderColor = isHighlighted
+                  ? cardAccent
+                  : isProCard
+                    ? 'rgba(251, 191, 36, 0.38)'
+                    : borderCol;
+                const cardBg = isProCard
+                  ? proBentoBg
+                  : isHighlighted
+                    ? isLight
+                      ? 'rgba(2, 132, 199, 0.06)'
+                      : 'rgba(56, 189, 248, 0.08)'
+                    : surfaceBg;
 
-                    <div style={{ marginTop: 10, display: 'flex', alignItems: 'baseline', gap: 4 }}>
-                      <span style={{ fontSize: 22, fontWeight: 900, letterSpacing: '-0.02em' }}>
-                        {card.pricing.mainPrice}
-                      </span>
-                      <span style={{ fontSize: 11.5, color: textSecondary }}>/mo</span>
-                    </div>
-                    <div style={{ fontSize: 10.5, color: textSecondary, marginTop: 1 }}>
-                      {card.pricing.billedNote}
-                    </div>
-
-                    <ul
-                      style={{
-                        listStyle: 'none',
-                        padding: 0,
-                        margin: '12px 0 0',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 6,
-                      }}
-                    >
-                      {card.perks.map((perk) => (
-                        <li
-                          key={perk}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'flex-start',
-                            gap: 6,
-                            fontSize: 11.5,
-                            lineHeight: 1.35,
-                          }}
-                        >
-                          <Check size={13} color={card.accent} style={{ marginTop: 2, flexShrink: 0 }} />
-                          <span>{perk}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-
-                  <button
-                    type="button"
-                    data-testid={`upgrade-popup-cta-${card.tier}`}
-                    disabled={isAlreadyOwned}
-                    onClick={() => handlePopupUpgradeClick(card.tier, card.pricing.planLabel)}
+                return (
+                  <div
+                    key={card.tier}
+                    data-testid={`upgrade-popup-card-${card.tier}`}
                     style={{
-                      width: '100%',
-                      padding: '9px 12px',
-                      borderRadius: 8,
-                      border: isHighlighted ? 'none' : `1px solid ${borderCol}`,
-                      background: isAlreadyOwned
-                        ? 'rgba(148, 163, 184, 0.2)'
+                      padding: 16,
+                      borderRadius: 16,
+                      background: cardBg,
+                      border: `1.5px solid ${cardBorderColor}`,
+                      boxShadow: isProCard
+                        ? '0 14px 32px rgba(0, 0, 0, 0.28)'
                         : isHighlighted
-                          ? card.tier === 'PRO'
-                            ? 'linear-gradient(135deg, #F59E0B, #D97706)'
-                            : 'linear-gradient(135deg, #2962FF, #0284C7)'
-                          : 'transparent',
-                      color: isAlreadyOwned
-                        ? textSecondary
-                        : isHighlighted
-                          ? '#FFFFFF'
-                          : textPrimary,
-                      fontSize: 12.5,
-                      fontWeight: 800,
-                      cursor: isAlreadyOwned ? 'default' : 'pointer',
+                          ? `0 10px 24px ${cardAccent}22`
+                          : 'none',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'space-between',
+                      gap: 12,
+                      opacity: isBlockedByHigherReq ? 0.88 : 1,
                     }}
                   >
-                    {isAlreadyOwned
-                      ? 'Current Plan'
-                      : `Upgrade to ${card.title}`}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 6 }}>
+                        <div>
+                          <div style={{ fontSize: 15, fontWeight: 800, color: cardTitleColor }}>
+                            {card.title}
+                          </div>
+                          <div style={{ fontSize: 11, color: cardMutedText, marginTop: 1 }}>
+                            {card.subtitle}
+                          </div>
+                        </div>
+                        {isHighlighted && (
+                          <span
+                            style={{
+                              fontSize: 9.5,
+                              fontWeight: 800,
+                              padding: '2.5px 8px',
+                              borderRadius: 999,
+                              background: isProCard ? '#F59E0B' : '#0284C7',
+                              color: isProCard ? '#0B0F19' : '#FFFFFF',
+                              letterSpacing: '0.04em',
+                              whiteSpace: 'nowrap',
+                              flexShrink: 0,
+                            }}
+                          >
+                            UNLOCKS THIS
+                          </span>
+                        )}
+                      </div>
+
+                      <div style={{ marginTop: 10, display: 'flex', alignItems: 'baseline', gap: 4, fontVariantNumeric: 'tabular-nums' }}>
+                        <span style={{ fontSize: 25, fontWeight: 900, letterSpacing: '-0.02em', color: cardPrimaryText }}>
+                          {card.pricing.mainPrice}
+                        </span>
+                        <span style={{ fontSize: 11.5, color: cardMutedText }}>/mo</span>
+                      </div>
+                      <div style={{ fontSize: 10.5, color: cardMutedText, marginTop: 1 }}>
+                        {card.pricing.billedNote}
+                      </div>
+
+                      <ul
+                        style={{
+                          listStyle: 'none',
+                          padding: 0,
+                          margin: '12px 0 0',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 5.5,
+                        }}
+                      >
+                        {card.perks.map((perk) => (
+                          <li
+                            key={perk}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'flex-start',
+                              gap: 6.5,
+                              fontSize: 11.5,
+                              lineHeight: 1.35,
+                              color: cardBodyText,
+                            }}
+                          >
+                            <Check size={13} color={cardAccent} style={{ marginTop: 2, flexShrink: 0 }} />
+                            <span>{perk}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    <button
+                      type="button"
+                      data-testid={`upgrade-popup-cta-${card.tier}`}
+                      disabled={isAlreadyOwned}
+                      onClick={() => handlePopupUpgradeClick(card.tier, card.pricing.planLabel)}
+                      style={{
+                        width: '100%',
+                        padding: '10px 12px',
+                        borderRadius: 10,
+                        border: isHighlighted
+                          ? 'none'
+                          : `1px solid ${isProCard ? 'rgba(255,255,255,0.2)' : ts.borderStrong}`,
+                        background: isAlreadyOwned
+                          ? 'rgba(148, 163, 184, 0.2)'
+                          : isHighlighted
+                            ? isProCard
+                              ? 'linear-gradient(135deg, #F59E0B, #D97706)'
+                              : 'linear-gradient(135deg, #2962FF, #0284C7)'
+                            : isProCard
+                              ? 'rgba(255,255,255,0.1)'
+                              : ts.panel,
+                        color: isAlreadyOwned
+                          ? cardMutedText
+                          : isHighlighted
+                            ? '#FFFFFF'
+                            : cardPrimaryText,
+                        fontSize: 12.5,
+                        fontWeight: 800,
+                        cursor: isAlreadyOwned ? 'default' : 'pointer',
+                      }}
+                    >
+                      {isAlreadyOwned
+                        ? 'Current Plan'
+                        : `Upgrade to ${card.title}`}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
           )}
 
-          {/* Footer Links */}
+          {/* Integrated Bento Footer */}
           <div
             style={{
               display: 'flex',
@@ -1182,9 +1182,9 @@ export const LicenseManagerModal: React.FC = () => {
               justifyContent: 'space-between',
               gap: 10,
               flexWrap: 'wrap',
-              padding: '12px 20px',
+              padding: '11px 18px',
               borderTop: `1px solid ${borderCol}`,
-              background: isLight ? '#F8FAFC' : 'rgba(0,0,0,0.24)',
+              background: ts.footerBg,
               fontSize: 12,
             }}
           >
@@ -1273,6 +1273,7 @@ export const LicenseManagerModal: React.FC = () => {
       <div
         ref={cardRef}
         data-testid="license-manager-modal"
+        data-theme={appTheme}
         role="dialog"
         aria-modal="true"
         aria-labelledby="license-modal-title"
@@ -1281,7 +1282,7 @@ export const LicenseManagerModal: React.FC = () => {
           width: 'min(860px, calc(100vw - 32px))',
           maxHeight: 'min(88vh, 760px)',
           background: panelBg,
-          border: `1px solid ${borderCol}`,
+          border: `1px solid ${ts.borderStrong}`,
           borderRadius: 12,
           boxShadow: '0 24px 64px rgba(0, 0, 0, 0.55)',
           display: 'flex',
@@ -1460,6 +1461,49 @@ export const LicenseManagerModal: React.FC = () => {
 
         {/* Scrollable Body */}
         <div style={{ flex: 1, overflowY: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {/* Web Guest Sign-In Banner */}
+          {!cloudConnected && typeof window !== 'undefined' && Boolean(window.insiderview?.__isWebRuntime) && (
+            <div
+              data-testid="license-web-guest-signin-banner"
+              style={{
+                padding: '12px 14px',
+                borderRadius: 9,
+                border: '1px solid rgba(56, 189, 248, 0.42)',
+                background: isLight ? 'rgba(56, 189, 248, 0.08)' : 'rgba(56, 189, 248, 0.11)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ flex: 1, minWidth: 200 }}>
+                <div style={{ fontSize: 12.5, fontWeight: 700, color: textPrimary }}>
+                  Sign in to upgrade or redeem a License Key
+                </div>
+                <div style={{ fontSize: 11.5, color: textSecondary, marginTop: 2 }}>
+                  Your plan binds to your TradingIceberg account and syncs automatically across Web, Windows Desktop &amp; Android.
+                </div>
+              </div>
+              <a
+                href={sharedCloudSyncClient.getWebSsoLoginUrl()}
+                data-testid="license-web-signin-cta"
+                style={{
+                  padding: '7px 14px',
+                  borderRadius: 7,
+                  background: '#2962FF',
+                  color: '#FFFFFF',
+                  fontSize: 12,
+                  fontWeight: 800,
+                  textDecoration: 'none',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                Sign In on TradingIceberg
+              </a>
+            </div>
+          )}
+
           {/* Feature / Quota Lock Callout Banner */}
           {hintedBannerMeta && (
             <div

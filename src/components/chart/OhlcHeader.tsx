@@ -735,40 +735,34 @@ export const OhlcHeader: React.FC<OhlcHeaderProps> = React.memo(({
 
       {(showLiveStatus || (showVolume && !isForexOtcUnavailable && !isPerBrickVolumeDisabled && !isZeroQuoteOnlyVolume)) && (
         <div className="chart-status-volume-group" data-testid="chart-status-volume-group">
-          {showLiveStatus && (storeIsReplayActive || simModeActive || streamState !== 'DISCONNECTED') && (
+          {showLiveStatus && (storeIsReplayActive || (!simModeActive && streamState !== 'DISCONNECTED')) && (
             <span
               data-testid="chart-stream-badge"
               className="chart-stream-badge"
-              data-state={storeIsReplayActive ? 'REPLAY' : simModeActive ? 'SIMULATION' : streamState}
+              data-state={storeIsReplayActive ? 'REPLAY' : streamState}
               title={
                 storeIsReplayActive
                   ? 'Historical Bar Replay Active'
-                  : simModeActive
-                    ? 'Simulation Mode · 100% Synthetic Local Market Data (Not Real Prices)'
-                    : streamChannel
-                      ? `Channel: ${streamChannel}`
-                      : undefined
+                  : streamChannel
+                    ? `Channel: ${streamChannel}`
+                    : undefined
               }
               style={
                 storeIsReplayActive
                   ? { background: 'rgba(41, 98, 255, 0.2)', color: '#60A5FA' }
-                  : simModeActive
-                    ? { background: 'rgba(245, 158, 11, 0.18)', color: '#FBBF24' }
-                    : undefined
+                  : undefined
               }
             >
               {storeIsReplayActive
                 ? 'REPLAY'
-                : simModeActive
-                  ? 'SIMULATION'
-                  : streamState === 'CONNECTED'
-                    ? typeof window !== 'undefined' &&
-                      Boolean(window.insiderview?.__isWebRuntime) &&
-                      (brokerName.toUpperCase().includes('BINANCE') ||
-                        Boolean(streamChannel && streamChannel.includes('@kline_')))
-                      ? 'LIVE WS'
-                      : 'LIVE REST'
-                    : streamState}
+                : streamState === 'CONNECTED'
+                  ? typeof window !== 'undefined' &&
+                    Boolean(window.insiderview?.__isWebRuntime) &&
+                    (brokerName.toUpperCase().includes('BINANCE') ||
+                      Boolean(streamChannel && streamChannel.includes('@kline_')))
+                    ? 'LIVE WS'
+                    : 'LIVE REST'
+                  : streamState}
             </span>
           )}
           {showVolume && !isForexOtcUnavailable && !isPerBrickVolumeDisabled && !isZeroQuoteOnlyVolume && (

@@ -9,6 +9,7 @@ import {
   Crown,
   Download,
   Info,
+  LogIn,
   LogOut,
   Maximize2,
   Moon,
@@ -36,6 +37,13 @@ export const UserProfileMenu: React.FC = () => {
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'info' } | null>(null);
 
   const currentUser = useAppStore((s) => s.currentUser);
+  const isWebRuntime =
+    typeof window !== 'undefined' && Boolean(window.insiderview?.__isWebRuntime);
+  const isWebGuest = isWebRuntime && !currentUser;
+  const webLoginUrl =
+    typeof window !== 'undefined'
+      ? `https://tradingiceberg.com/login?next=${encodeURIComponent(window.location.href)}`
+      : 'https://tradingiceberg.com/login';
   const appTheme = useAppStore((s) => s.appTheme);
   const instruments = useAppStore((s) => s.instruments);
   const selectedInstrumentId = useAppStore((s) => s.selectedInstrumentId);
@@ -157,14 +165,45 @@ export const UserProfileMenu: React.FC = () => {
   };
 
   return (
-    <div ref={wrapRef} className="titlebar-logo-menu-wrap toolbar-profile-wrap">
+    <div ref={wrapRef} className="titlebar-logo-menu-wrap toolbar-profile-wrap" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+      {isWebGuest && (
+        <a
+          href={webLoginUrl}
+          data-testid="web-guest-signin-btn"
+          title="Sign in on TradingIceberg to sync charts, brokers & plan"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+            height: 28,
+            padding: '0 12px',
+            borderRadius: 999,
+            background: '#FFFFFF',
+            color: '#020408',
+            fontSize: 12,
+            fontWeight: 700,
+            textDecoration: 'none',
+            whiteSpace: 'nowrap',
+            boxShadow: '0 2px 12px rgba(56, 189, 248, 0.3)',
+          }}
+        >
+          <LogIn size={13} />
+          <span>Sign In</span>
+        </a>
+      )}
       <button
         type="button"
         className={`titlebar-logo-menu-btn toolbar-profile-btn ${isOpen ? 'open' : ''}`}
         data-testid="titlebar-user-badge"
         aria-haspopup="menu"
         aria-expanded={isOpen}
-        title={currentUser ? `${currentUser.fullName} (${currentUser.email}) — Workspace Menu` : 'Account & Workspace Menu'}
+        title={
+          currentUser
+            ? `${currentUser.fullName} (${currentUser.email}) — Workspace Menu`
+            : isWebGuest
+              ? 'Guest Mode · Workspace Menu'
+              : 'Account & Workspace Menu'
+        }
         onClick={(e) => {
           e.stopPropagation();
           setIsOpen((prev) => !prev);
@@ -174,7 +213,7 @@ export const UserProfileMenu: React.FC = () => {
           <span className="titlebar-user-initial" aria-hidden="true">
             {currentUser?.fullName ? currentUser.fullName.trim().charAt(0).toUpperCase() : <UserIcon size={14} />}
           </span>
-          <span className="titlebar-user-text">{currentUser?.fullName || 'Account'}</span>
+          <span className="titlebar-user-text">{currentUser?.fullName || (isWebGuest ? 'Menu' : 'Account')}</span>
         </span>
       </button>
 
@@ -184,7 +223,7 @@ export const UserProfileMenu: React.FC = () => {
           data-testid="user-profile-dropdown"
           onMouseLeave={() => setActiveSub(null)}
         >
-          {currentUser && (
+          {currentUser ? (
             <div className="profile-popover-header">
               <div className="profile-avatar-circle" aria-hidden="true">
                 {(currentUser.fullName || 'U').trim().charAt(0).toUpperCase()}
@@ -194,7 +233,17 @@ export const UserProfileMenu: React.FC = () => {
                 <div className="profile-popover-email">{currentUser.email}</div>
               </div>
             </div>
-          )}
+          ) : isWebGuest ? (
+            <div className="profile-popover-header">
+              <div className="profile-avatar-circle" aria-hidden="true">
+                <UserIcon size={14} />
+              </div>
+              <div style={{ minWidth: 0 }}>
+                <div className="profile-popover-name">Guest Mode</div>
+                <div className="profile-popover-email">Sign in to sync charts &amp; brokers</div>
+              </div>
+            </div>
+          ) : null}
 
           {/* Group 1: Account & License */}
           <button
@@ -534,16 +583,29 @@ export const UserProfileMenu: React.FC = () => {
           <div className="popover-divider" />
 
           {/* Group 5: Session */}
-          <button
-            type="button"
-            className="profile-menu-item danger"
-            data-testid="logout-btn"
-            onMouseEnter={() => setActiveSub(null)}
-            onClick={() => void handleLogout()}
-          >
-            <LogOut size={15} />
-            <span>Logout</span>
-          </button>
+          {isWebGuest ? (
+            <a
+              href={webLoginUrl}
+              className="profile-menu-item"
+              data-testid="menu-signin-btn"
+              onMouseEnter={() => setActiveSub(null)}
+              style={{ color: '#38BDF8', fontWeight: 700, textDecoration: 'none' }}
+            >
+              <LogIn size={15} />
+              <span>Sign In / Create Account</span>
+            </a>
+          ) : (
+            <button
+              type="button"
+              className="profile-menu-item danger"
+              data-testid="logout-btn"
+              onMouseEnter={() => setActiveSub(null)}
+              onClick={() => void handleLogout()}
+            >
+              <LogOut size={15} />
+              <span>Logout</span>
+            </button>
+          )}
         </div>
       )}
 

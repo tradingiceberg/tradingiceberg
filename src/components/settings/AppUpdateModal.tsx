@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { getThemeSurfaces } from '../../utils/themeSurfaces';
 import { APP_VERSION } from '../../utils/appVersion';
 import type { AppUpdaterState } from '../../types/market';
 
@@ -169,15 +170,16 @@ export const AppUpdateModal: React.FC = () => {
   };
 
   const isLight = appTheme === 'light';
-  const cardBg = isLight ? '#FFFFFF' : '#131722';
-  const footerBg = isLight ? '#F3F3F3' : '#0E121B';
-  const borderCol = isLight ? '#D4D4D8' : '#263042';
-  const titleBarText = isLight ? '#18181B' : '#E2E8F0';
-  const headingText = isLight ? '#111827' : '#F1F5F9';
-  const subText = isLight ? '#52525B' : '#94A3B8';
-  const secondaryBtnBg = isLight ? '#FFFFFF' : '#1B2232';
-  const secondaryBtnBorder = isLight ? '#C7CBD1' : '#334155';
-  const secondaryBtnText = isLight ? '#18181B' : '#E2E8F0';
+  const ts = getThemeSurfaces(appTheme);
+  const cardBg = ts.panel;
+  const footerBg = ts.footerBg;
+  const borderCol = ts.borderStrong;
+  const titleBarText = ts.textPrimary;
+  const headingText = ts.textBright;
+  const subText = ts.textSecondary;
+  const secondaryBtnBg = ts.surface;
+  const secondaryBtnBorder = ts.borderStrong;
+  const secondaryBtnText = ts.textPrimary;
 
   const currentVersion = state?.currentVersion || APP_VERSION;
   const candidate = state?.candidate ?? null;

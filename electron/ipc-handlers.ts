@@ -2880,6 +2880,7 @@ export function registerIpcHandlers(
         workerUrl: string;
         authToken: string;
         connectionPurpose?: 'data' | 'trading' | 'both';
+        withdrawDisabledConfirmed?: boolean;
       },
     ) => {
       const up = String(params?.broker || '').toUpperCase();
@@ -2903,6 +2904,7 @@ export function registerIpcHandlers(
         workerOrigin: safeOrigin,
         authToken: safeToken,
         connectionPurpose: purpose,
+        withdrawDisabledConfirmed: params?.withdrawDisabledConfirmed === true,
       });
     },
   );

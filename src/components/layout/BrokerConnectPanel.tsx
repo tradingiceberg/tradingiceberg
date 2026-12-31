@@ -14,6 +14,7 @@ import {
 import { useAppStore } from '../../store/useAppStore';
 import { sharedCloudSyncClient, DEFAULT_CLOUD_SYNC_URL } from '../../services/cloudSyncClient';
 import { getConnectedBrokersSummary } from '../../services/byoFeedPolicy';
+import { isLiveBrokerExecutionEnabled } from '../../config/featureFlags';
 import { sharedLicenseManager } from '../../services/licenseManager';
 import {
   fetchUserBrokerConnections,
@@ -84,6 +85,14 @@ function getBadgeVisual(
     };
   }
   if (badge === 'LIVE') {
+    if (!isLiveBrokerExecutionEnabled()) {
+      return {
+        label: 'DATA · LIVE SOON',
+        bg: 'rgba(245, 158, 11, 0.14)',
+        border: 'rgba(245, 158, 11, 0.42)',
+        color: isLight ? '#B45309' : '#F59E0B',
+      };
+    }
     return {
       label: 'LIVE',
       bg: isLight ? 'rgba(16, 185, 129, 0.12)' : 'rgba(16, 185, 129, 0.16)',
@@ -120,16 +129,21 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
   const paperAccount = useAppStore((s) => s.paperAccount);
   const paperPositionsCount = useAppStore((s) => s.paperPositions.length);
   const liveOrders = useAppStore((s) => s.liveOrders);
+  const currentUser = useAppStore((s) => s.currentUser);
   const appTheme = useAppStore((s) => s.appTheme);
   const isLight = appTheme === 'light';
 
   const isDrilldownOpen = Boolean(activeDrilldownBroker || activeLegacyDrilldownBroker);
+  const isWebRuntime = Boolean(
+    typeof window !== 'undefined' && window.insiderview?.__isWebRuntime,
+  );
   const isDesktopRuntime = Boolean(
     typeof window !== 'undefined' &&
       window.insiderview &&
       !window.insiderview.__isWebRuntime &&
       window.insiderview.tradingBroker?.listAccounts,
   );
+  const isWebGuest = isWebRuntime && !currentUser && !sharedCloudSyncClient.hasActiveSession();
   const platform: UnifiedBrokerPlatform = isDesktopRuntime ? 'desktop' : 'web';
 
   const [vaultSummaries, setVaultSummaries] = useState<
@@ -294,17 +308,19 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
   const primaryCloudDataFeed = cloudConnections.find((c) => c.connected && c.isPrimary) ?? null;
   const activeDataFeedLabel = primaryCloudDataFeed
     ? `${primaryCloudDataFeed.shortName} (Personal NSE)`
-    : mt5LocalStatus?.running && mt5LocalStatus.eaOnline && brokerPurposes.mt5 !== 'trading'
-      ? `MT5 Local EA (${mt5LocalStatus.account?.server || 'Online'})`
-      : mt5CloudStatus?.connected && mt5CloudStatus.eaOnline && mt5CloudStatus.connectionPurpose !== 'trading'
-        ? `MT5 Cloud EA (${mt5CloudStatus.account?.server || 'Online'})`
-        : ctraderStatus?.connected && ctraderStatus.connectionPurpose !== 'trading'
-          ? `cTrader (${ctraderStatus.environment.toUpperCase()})`
-          : binanceDesktopConfigured || cloudSyncSnapshot?.binance?.connected
-            ? 'Binance (Read-Only API)'
-            : vaultSummaries.FYERS?.connected
-              ? 'FYERS Personal'
-              : 'Not Connected (Connect Broker)';
+    : cloudSyncSnapshot?.exnessApi?.connected && brokerPurposes.mt5 !== 'trading'
+      ? `Exness Direct API (${cloudSyncSnapshot.exnessApi.isDemo ? 'Demo' : 'Live'} · 24/7)`
+      : mt5LocalStatus?.running && mt5LocalStatus.eaOnline && brokerPurposes.mt5 !== 'trading'
+        ? `MT5 Local EA (${mt5LocalStatus.account?.server || 'Online'})`
+        : mt5CloudStatus?.connected && mt5CloudStatus.eaOnline && mt5CloudStatus.connectionPurpose !== 'trading'
+          ? `MT5 Cloud EA (${mt5CloudStatus.account?.server || 'Online'})`
+          : ctraderStatus?.connected && ctraderStatus.connectionPurpose !== 'trading'
+            ? `cTrader (${ctraderStatus.environment.toUpperCase()})`
+            : binanceDesktopConfigured || cloudSyncSnapshot?.binance?.connected
+              ? 'Binance (Read-Only API)'
+              : vaultSummaries.FYERS?.connected
+                ? 'FYERS Personal'
+                : 'Not Connected (Connect Broker)';
 
   const handleSetPrimaryDataFeed = async (brokerId: IndianBrokerId, brokerName: string) => {
     const cs = sharedCloudSyncClient.getState();
@@ -367,7 +383,12 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
     if (broker.id === 'ctrader' && ctraderStatus?.connected) {
       return true;
     }
-    if (broker.id === 'mt5' && ((mt5LocalStatus?.running && mt5LocalStatus.eaOnline) || mt5CloudStatus?.connected)) {
+    if (
+      broker.id === 'mt5' &&
+      ((mt5LocalStatus?.running && mt5LocalStatus.eaOnline) ||
+        mt5CloudStatus?.connected ||
+        cloudSyncSnapshot?.exnessApi?.connected)
+    ) {
       return true;
     }
     if (broker.cloudIndianBrokerId) {
@@ -386,7 +407,7 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
         return;
       }
     }
-    if (broker.desktopLiveBrokerId) {
+    if (isDesktopRuntime && broker.desktopLiveBrokerId) {
       const summary = vaultSummaries[broker.desktopLiveBrokerId];
       if (summary?.connected) {
         connectTradingAccount(broker.desktopLiveBrokerId);
@@ -408,7 +429,7 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
         return;
       }
     }
-    if (broker.desktopLiveBrokerId) {
+    if (isDesktopRuntime && broker.desktopLiveBrokerId) {
       openTradingBrokerLoginModal(broker.desktopLiveBrokerId);
       return;
     }
@@ -655,6 +676,51 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
             </button>
           </div>
         </div>
+
+        {/* Web Guest Sign-In Callout Banner */}
+        {isWebGuest && (
+          <div
+            data-testid="broker-hub-web-guest-signin-banner"
+            style={{
+              margin: '0 22px 12px',
+              padding: '10px 14px',
+              borderRadius: 10,
+              border: '1px solid rgba(56, 189, 248, 0.42)',
+              background: isLight ? 'rgba(56, 189, 248, 0.08)' : 'rgba(56, 189, 248, 0.11)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              flexWrap: 'wrap',
+              flexShrink: 0,
+            }}
+          >
+            <div style={{ flex: 1, minWidth: 220 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 700, color: modalTheme.text }}>
+                Sign in to connect your personal BYO broker
+              </div>
+              <div style={{ fontSize: 11.5, color: modalTheme.textMuted, marginTop: 2 }}>
+                Broker credentials are stored in your encrypted TradingIceberg Cloud Vault and sync automatically across Web, Desktop &amp; Android.
+              </div>
+            </div>
+            <a
+              href={sharedCloudSyncClient.getWebSsoLoginUrl()}
+              data-testid="broker-hub-web-signin-cta"
+              style={{
+                padding: '7px 14px',
+                borderRadius: 8,
+                background: '#2962FF',
+                color: '#FFFFFF',
+                fontSize: 12,
+                fontWeight: 800,
+                textDecoration: 'none',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              Sign In on TradingIceberg
+            </a>
+          </div>
+        )}
 
         {/* Unified Single-Tab Filter + Status Strip (Pick Data Feed / Live Trading / Both inside each broker login) */}
         <div

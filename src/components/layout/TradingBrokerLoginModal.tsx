@@ -7,6 +7,8 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
+  Eye,
+  EyeOff,
   HelpCircle,
   KeyRound,
   Link2,
@@ -20,6 +22,11 @@ import {
   X,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import {
+  LIVE_EXECUTION_COMING_SOON_MESSAGE,
+  LIVE_EXECUTION_COMING_SOON_TITLE,
+  isLiveBrokerExecutionEnabled,
+} from '../../config/featureFlags';
 import { Mt5BridgePanel } from './Mt5BridgePanel';
 import { sharedCloudBrokerSyncManager } from '../../services/trading/cloudBrokerSyncManager';
 import { disconnectCoinDcxLiveApi } from '../../services/coindcxLiveClient';
@@ -117,6 +124,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
   const connectedTradingAccount = useAppStore((s) => s.connectedTradingAccount);
   const bumpTradingBrokerVaultVersion = useAppStore((s) => s.bumpTradingBrokerVaultVersion);
   const selectedSymbol = useAppStore((s) => s.selectedSymbol);
+  const currentUser = useAppStore((s) => s.currentUser);
   const appTheme = useAppStore((s) => s.appTheme);
   const isLight = appTheme === 'light';
 
@@ -124,12 +132,16 @@ export const TradingBrokerLoginModal: React.FC = () => {
     activeUnifiedId ?? (activeLiveBroker ? mapDesktopLiveIdToUnified(activeLiveBroker) : null);
   const broker = getUnifiedBrokerById(resolvedUnifiedId);
 
+  const isWebRuntime = Boolean(
+    typeof window !== 'undefined' && window.insiderview?.__isWebRuntime,
+  );
   const isDesktopRuntime = Boolean(
     typeof window !== 'undefined' &&
       window.insiderview &&
       !window.insiderview.__isWebRuntime &&
       window.insiderview.tradingBroker?.listAccounts,
   );
+  const isWebGuest = isWebRuntime && !currentUser && !sharedCloudSyncClient.hasActiveSession();
   const platform: UnifiedBrokerPlatform = isDesktopRuntime ? 'desktop' : 'web';
 
   const [activeTab, setActiveTab] = useState<'connect' | 'trade' | 'terms'>('connect');
@@ -213,6 +225,10 @@ export const TradingBrokerLoginModal: React.FC = () => {
   const [fyersPin, setFyersPin] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [apiSecret, setApiSecret] = useState('');
+  const [coindcxWithdrawOffConfirmed, setCoindcxWithdrawOffConfirmed] = useState(false);
+  const [revealedFields, setRevealedFields] = useState<Record<string, boolean>>({});
+  const toggleFieldReveal = (fieldId: string) =>
+    setRevealedFields((prev) => ({ ...prev, [fieldId]: !prev[fieldId] }));
   const [server, setServer] = useState('');
   const [executionBaseUrl, setExecutionBaseUrl] = useState('');
 
@@ -239,9 +255,14 @@ export const TradingBrokerLoginModal: React.FC = () => {
     : null;
   const badge = broker ? getBrokerStatusBadge(broker, platform) : 'SOON';
 
-  // Use Desktop DPAPI flow for FYERS/CoinDCX/MT5 when LIVE on Desktop, OR when explicitly opened via legacy LiveBrokerId on headless test
+  // Use Desktop DPAPI flow for FYERS/CoinDCX/MT5 on Desktop, CoinDCX API form on Web Cloud Vault,
+  // or legacy LiveBrokerId on non-web headless tests (Web FYERS -> useCloudIndianFlow, Web MT5 -> useMt5CloudFlow)
   const useDesktopLiveFlow = Boolean(
-    liveBrokerId && (isDesktopRuntime || activeLiveBroker !== null) && (badge === 'LIVE' || activeLiveBroker !== null),
+    liveBrokerId &&
+      (isDesktopRuntime ||
+        liveBrokerId === 'COINDCX' ||
+        (!isWebRuntime && activeLiveBroker !== null)) &&
+      (badge === 'LIVE' || activeLiveBroker !== null),
   );
   const useCloudIndianFlow = Boolean(
     !useDesktopLiveFlow && indianMeta && (badge === 'DATA' || badge === 'LIVE'),
@@ -293,6 +314,8 @@ export const TradingBrokerLoginModal: React.FC = () => {
     setSupportHintOpen(false);
     setStatusMsg(null);
     setCloudCoinDcxStatus(null);
+    setCoindcxWithdrawOffConfirmed(false);
+    setRevealedFields({});
     setCloudFields({});
     setCloudAuthCodeOrUrl('');
     setIndOrderSymbol((selectedSymbol || 'RELIANCE').replace(/^.*:/, ''));
@@ -344,9 +367,9 @@ export const TradingBrokerLoginModal: React.FC = () => {
 
     let mounted = true;
     const load = async () => {
-      if (liveBrokerId) {
+      if (liveBrokerId && window.insiderview?.tradingBroker?.listAccounts) {
         try {
-          const list = await window.insiderview?.tradingBroker?.listAccounts();
+          const list = await window.insiderview.tradingBroker.listAccounts();
           const item = list?.[liveBrokerId] || null;
           if (!mounted) return;
           setSummary(item);
@@ -550,6 +573,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
   const tryMirrorDesktopBrokerToCloud = async (
     targetBroker: 'FYERS' | 'EXNESS' | 'COINDCX',
     purpose: BrokerConnectionPurpose,
+    withdrawDisabledConfirmed?: boolean,
   ): Promise<boolean> => {
     if (targetBroker !== 'FYERS' && targetBroker !== 'COINDCX') return false;
     const syncFn = window.insiderview?.tradingBroker?.syncToCloud;
@@ -563,6 +587,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
         workerUrl: cs.serverUrl || DEFAULT_CLOUD_SYNC_URL,
         authToken: cloudTok,
         connectionPurpose: purpose,
+        ...(targetBroker === 'COINDCX' ? { withdrawDisabledConfirmed: withdrawDisabledConfirmed === true } : {}),
       });
       if (syncRes?.ok && syncRes?.synced) {
         void sharedCloudBrokerSyncManager.refresh({ force: true });
@@ -628,42 +653,68 @@ export const TradingBrokerLoginModal: React.FC = () => {
     setStatusMsg(null);
     try {
       const bridge = window.insiderview?.tradingBroker;
-      if (!bridge) {
-        // Web CoinDCX Live via Cloudflare Worker encrypted vault when Cloud Sync + API keys are provided
-        if (liveBrokerId === 'COINDCX' && apiKey.trim() && apiSecret.trim() && apiSecret.trim() !== '***') {
-          const cs = sharedCloudSyncClient.getState();
-          const cloudTok = cs.token || (await sharedCloudSyncClient.ensureFreshAccessToken());
-          if (cloudTok) {
-            const cloudRes = await connectCoinDcxLiveApi(cs.serverUrl || DEFAULT_CLOUD_SYNC_URL, cloudTok, {
-              apiKey: apiKey.trim(),
-              apiSecret: apiSecret.trim(),
-              defaultMarginCurrency: 'INR',
-              defaultMarginMode: 'isolated',
-              defaultLeverage: 5,
-              connectionPurpose,
-            });
-            if (!cloudRes.ok) {
-              setStatusMsg({ ok: false, text: cloudRes.error || 'CoinDCX Cloud API verification failed.' });
-              return;
-            }
-            if (cloudRes.status) setCloudCoinDcxStatus(cloudRes.status);
-            void sharedCloudBrokerSyncManager.syncBrokerPurpose('coindcx', connectionPurpose);
-            void sharedCloudBrokerSyncManager.refresh({ force: true });
-            setStatusMsg({
-              ok: true,
-              text: 'CoinDCX Live API verified & synced across Desktop, Web & Mobile.',
-            });
-            if (brokerPurposeAllowsTrading(connectionPurpose)) {
-              connectTradingAccount('COINDCX');
-            }
-            bumpTradingBrokerVaultVersion();
+      if (!isDesktopRuntime || !bridge) {
+        // Web CoinDCX Live via Cloudflare Worker encrypted vault when on Web runtime or API keys are provided
+        if (liveBrokerId === 'COINDCX' && (isWebRuntime || apiKey.trim() || apiSecret.trim())) {
+          if (!apiKey.trim() || !apiSecret.trim() || apiSecret.trim() === '***') {
+            setStatusMsg({ ok: false, text: 'Enter both CoinDCX API Key and API Secret.' });
             return;
           }
+          if (!coindcxWithdrawOffConfirmed) {
+            setStatusMsg({
+              ok: false,
+              text: 'Safety attestation required: tick the checkbox above to confirm Withdrawal permission is DISABLED on this CoinDCX API key.',
+            });
+            return;
+          }
+          const cs = sharedCloudSyncClient.getState();
+          const cloudTok = cs.token || (await sharedCloudSyncClient.ensureFreshAccessToken());
+          if (!cloudTok) {
+            setStatusMsg({
+              ok: false,
+              text: 'Sign in on TradingIceberg first to save encrypted CoinDCX API keys in Cloud Vault.',
+            });
+            return;
+          }
+          const cloudRes = await connectCoinDcxLiveApi(cs.serverUrl || DEFAULT_CLOUD_SYNC_URL, cloudTok, {
+            apiKey: apiKey.trim(),
+            apiSecret: apiSecret.trim(),
+            defaultMarginCurrency: 'INR',
+            defaultMarginMode: 'isolated',
+            defaultLeverage: 5,
+            withdrawDisabledConfirmed: coindcxWithdrawOffConfirmed,
+            connectionPurpose,
+          });
+          if (!cloudRes.ok) {
+            setStatusMsg({ ok: false, text: cloudRes.error || 'CoinDCX Cloud API verification failed.' });
+            return;
+          }
+          if (cloudRes.status) setCloudCoinDcxStatus(cloudRes.status);
+          setApiKey('');
+          setApiSecret('');
+          void sharedCloudBrokerSyncManager.syncBrokerPurpose('coindcx', connectionPurpose);
+          void sharedCloudBrokerSyncManager.refresh({ force: true });
+          setStatusMsg({
+            ok: true,
+            text: 'CoinDCX Live API verified & synced across Desktop, Web & Mobile.',
+          });
+          if (brokerPurposeAllowsTrading(connectionPurpose)) {
+            connectTradingAccount('COINDCX');
+          }
+          bumpTradingBrokerVaultVersion();
+          return;
         }
         // Headless test / local desk fallback
         connectTradingAccount(liveBrokerId);
         bumpTradingBrokerVaultVersion();
         closeModal();
+        return;
+      }
+      if (liveBrokerId === 'COINDCX' && !coindcxWithdrawOffConfirmed) {
+        setStatusMsg({
+          ok: false,
+          text: 'Safety attestation required: tick the checkbox above to confirm Withdrawal permission is DISABLED on this CoinDCX API key.',
+        });
         return;
       }
       await bridge.saveCredentials(liveBrokerId, buildDesktopSavePayload());
@@ -672,7 +723,11 @@ export const TradingBrokerLoginModal: React.FC = () => {
       void sharedCloudBrokerSyncManager.syncBrokerPurpose(broker.id, connectionPurpose);
       bumpTradingBrokerVaultVersion();
       if (res.ok) {
-        const syncedCloud = await tryMirrorDesktopBrokerToCloud(liveBrokerId, connectionPurpose);
+        const syncedCloud = await tryMirrorDesktopBrokerToCloud(
+          liveBrokerId,
+          connectionPurpose,
+          liveBrokerId === 'COINDCX' ? coindcxWithdrawOffConfirmed : undefined,
+        );
         const syncSuffix = syncedCloud ? ' · Synced across Desktop, Web & Mobile.' : '';
         if (brokerPurposeAllowsTrading(connectionPurpose)) {
           setStatusMsg({ ok: true, text: `${res.message}${syncSuffix}` });
@@ -701,9 +756,11 @@ export const TradingBrokerLoginModal: React.FC = () => {
     if (!liveBrokerId) return;
     setBusy(true);
     try {
-      const next = await window.insiderview?.tradingBroker?.disconnectAccount(liveBrokerId, wipeSecrets);
-      if (next) setSummary(next);
-      if (wipeSecrets && (liveBrokerId === 'FYERS' || liveBrokerId === 'COINDCX')) {
+      if (isDesktopRuntime && window.insiderview?.tradingBroker?.disconnectAccount) {
+        const next = await window.insiderview.tradingBroker.disconnectAccount(liveBrokerId, wipeSecrets);
+        if (next) setSummary(next);
+      }
+      if ((wipeSecrets || !isDesktopRuntime) && (liveBrokerId === 'FYERS' || liveBrokerId === 'COINDCX')) {
         const cs = sharedCloudSyncClient.getState();
         const cloudTok = cs.token || (await sharedCloudSyncClient.ensureFreshAccessToken());
         if (cloudTok) {
@@ -1139,6 +1196,9 @@ export const TradingBrokerLoginModal: React.FC = () => {
 
   // ---------------- cTRADER OPEN API HANDLERS ----------------
   const handleSelectConnectionPurpose = async (nextPurpose: BrokerConnectionPurpose) => {
+    if (!isLiveBrokerExecutionEnabled() && nextPurpose !== 'data') {
+      return;
+    }
     setConnectionPurpose(nextPurpose);
     void sharedCloudBrokerSyncManager.syncBrokerPurpose(broker.id, nextPurpose);
     if (!brokerPurposeAllowsTrading(nextPurpose) && activeTab === 'trade') {
@@ -2600,6 +2660,48 @@ export const TradingBrokerLoginModal: React.FC = () => {
             </div>
           ) : (
             <>
+              {isWebGuest && !isSoonFlow && (
+                <div
+                  data-testid="broker-modal-web-guest-signin-banner"
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 10,
+                    border: '1px solid rgba(56, 189, 248, 0.42)',
+                    background: isLight ? 'rgba(56, 189, 248, 0.08)' : 'rgba(56, 189, 248, 0.11)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div style={{ flex: 1, minWidth: 180 }}>
+                    <div style={{ fontSize: 12, fontWeight: 700, color: palette.text }}>
+                      Sign in required to connect {broker.name}
+                    </div>
+                    <div style={{ fontSize: 11, color: palette.subText, marginTop: 2 }}>
+                      Your encrypted broker connection stays tied to your TradingIceberg account across devices.
+                    </div>
+                  </div>
+                  <a
+                    href={sharedCloudSyncClient.getWebSsoLoginUrl()}
+                    data-testid="broker-modal-web-signin-cta"
+                    style={{
+                      padding: '6px 12px',
+                      borderRadius: 7,
+                      background: '#2962FF',
+                      color: '#FFFFFF',
+                      fontSize: 11.5,
+                      fontWeight: 800,
+                      textDecoration: 'none',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    Sign In on TradingIceberg
+                  </a>
+                </div>
+              )}
+
               {/* Encryption & Scope Reassurance Line */}
               <div style={{ fontSize: 12.5, color: palette.subText, lineHeight: 1.5 }}>
                 {broker.permissionNote}
@@ -2629,14 +2731,16 @@ export const TradingBrokerLoginModal: React.FC = () => {
                   </div>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 5 }}>
                     {BROKER_PURPOSE_OPTIONS.map((opt) => {
-                      const active = connectionPurpose === opt.id;
+                      const lockedByComingSoon = !isLiveBrokerExecutionEnabled() && opt.id !== 'data';
+                      const effectivePurpose = isLiveBrokerExecutionEnabled() ? connectionPurpose : 'data';
+                      const active = effectivePurpose === opt.id;
                       return (
                         <button
                           key={opt.id}
                           type="button"
                           data-testid={`broker-purpose-${opt.id}`}
                           aria-pressed={active}
-                          disabled={busy}
+                          disabled={busy || lockedByComingSoon}
                           onClick={() => void handleSelectConnectionPurpose(opt.id)}
                           style={{
                             padding: '6px 6px',
@@ -2646,16 +2750,26 @@ export const TradingBrokerLoginModal: React.FC = () => {
                             color: active ? palette.text : palette.subText,
                             fontSize: 11,
                             fontWeight: active ? 800 : 600,
-                            cursor: busy ? 'wait' : 'pointer',
+                            opacity: lockedByComingSoon ? 0.5 : 1,
+                            cursor: lockedByComingSoon ? 'not-allowed' : busy ? 'wait' : 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: 4,
                           }}
                         >
-                          {opt.label}
+                          <span>{opt.label}</span>
+                          {lockedByComingSoon && (
+                            <span style={{ fontSize: 9, fontWeight: 800, color: '#F59E0B' }}>SOON</span>
+                          )}
                         </button>
                       );
                     })}
                   </div>
-                  <div style={{ fontSize: 10.5, color: palette.subText, lineHeight: 1.4 }}>
-                    {BROKER_PURPOSE_OPTIONS.find((o) => o.id === connectionPurpose)?.hint}
+                  <div style={{ fontSize: 10.5, color: !isLiveBrokerExecutionEnabled() ? '#F59E0B' : palette.subText, lineHeight: 1.4 }}>
+                    {!isLiveBrokerExecutionEnabled()
+                      ? 'Live Execution · Coming Soon — Broker connections currently power Live Chart Data Feeds; use Paper Trading for simulated orders.'
+                      : BROKER_PURPOSE_OPTIONS.find((o) => o.id === connectionPurpose)?.hint}
                   </div>
                 </div>
               )}
@@ -2834,14 +2948,38 @@ export const TradingBrokerLoginModal: React.FC = () => {
                       </div>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                         <label style={{ fontSize: 12, fontWeight: 600 }}>App Secret</label>
-                        <input
-                          type="password"
-                          value={appSecret}
-                          onChange={(e) => setAppSecret(e.target.value)}
-                          placeholder="Paste FYERS App Secret"
-                          autoComplete="off"
-                          style={inputStyle}
-                        />
+                        <div style={{ position: 'relative' }}>
+                          <input
+                            type={revealedFields['fyers-app-secret'] ? 'text' : 'password'}
+                            value={appSecret}
+                            onChange={(e) => setAppSecret(e.target.value)}
+                            placeholder="Paste FYERS App Secret"
+                            autoComplete="off"
+                            style={{ ...inputStyle, paddingRight: 36 }}
+                          />
+                          <button
+                            type="button"
+                            data-testid="toggle-fyers-app-secret-visibility"
+                            aria-label={revealedFields['fyers-app-secret'] ? 'Hide App Secret' : 'Show App Secret'}
+                            onClick={() => toggleFieldReveal('fyers-app-secret')}
+                            style={{
+                              position: 'absolute',
+                              right: 8,
+                              top: '50%',
+                              transform: 'translateY(-50%)',
+                              border: 'none',
+                              background: 'transparent',
+                              color: palette.subText,
+                              cursor: 'pointer',
+                              padding: 4,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                            }}
+                          >
+                            {revealedFields['fyers-app-secret'] ? <EyeOff size={14} /> : <Eye size={14} />}
+                          </button>
+                        </div>
                       </div>
                       <button
                         type="button"
@@ -2873,26 +3011,126 @@ export const TradingBrokerLoginModal: React.FC = () => {
                     <>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                         <label style={{ fontSize: 12, fontWeight: 600 }}>API Key</label>
-                        <input
-                          type="text"
-                          value={apiKey}
-                          onChange={(e) => setApiKey(e.target.value)}
-                          placeholder={summary?.apiKeyMasked || 'Paste CoinDCX Trading API Key'}
-                          autoComplete="off"
-                          style={inputStyle}
-                        />
+                        <div style={{ position: 'relative' }}>
+                          <input
+                            type={revealedFields['coindcx-api-key'] ? 'text' : 'password'}
+                            data-testid="desktop-coindcx-api-key-input"
+                            value={apiKey}
+                            onChange={(e) => setApiKey(e.target.value)}
+                            placeholder={summary?.apiKeyMasked || 'Paste CoinDCX Trading API Key'}
+                            autoComplete="off"
+                            style={{ ...inputStyle, paddingRight: 36 }}
+                          />
+                          <button
+                            type="button"
+                            data-testid="toggle-coindcx-api-key-visibility"
+                            aria-label={revealedFields['coindcx-api-key'] ? 'Hide API Key' : 'Show API Key'}
+                            onClick={() => toggleFieldReveal('coindcx-api-key')}
+                            style={{
+                              position: 'absolute',
+                              right: 8,
+                              top: '50%',
+                              transform: 'translateY(-50%)',
+                              border: 'none',
+                              background: 'transparent',
+                              color: palette.subText,
+                              cursor: 'pointer',
+                              padding: 4,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                            }}
+                          >
+                            {revealedFields['coindcx-api-key'] ? <EyeOff size={14} /> : <Eye size={14} />}
+                          </button>
+                        </div>
                       </div>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                         <label style={{ fontSize: 12, fontWeight: 600 }}>API Secret</label>
-                        <input
-                          type="password"
-                          value={apiSecret}
-                          onChange={(e) => setApiSecret(e.target.value)}
-                          placeholder="Paste CoinDCX API Secret"
-                          autoComplete="off"
-                          style={inputStyle}
-                        />
+                        <div style={{ position: 'relative' }}>
+                          <input
+                            type={revealedFields['coindcx-api-secret'] ? 'text' : 'password'}
+                            data-testid="desktop-coindcx-api-secret-input"
+                            value={apiSecret}
+                            onChange={(e) => setApiSecret(e.target.value)}
+                            placeholder="Paste CoinDCX API Secret"
+                            autoComplete="off"
+                            style={{ ...inputStyle, paddingRight: 36 }}
+                          />
+                          <button
+                            type="button"
+                            data-testid="toggle-coindcx-api-secret-visibility"
+                            aria-label={revealedFields['coindcx-api-secret'] ? 'Hide API Secret' : 'Show API Secret'}
+                            onClick={() => toggleFieldReveal('coindcx-api-secret')}
+                            style={{
+                              position: 'absolute',
+                              right: 8,
+                              top: '50%',
+                              transform: 'translateY(-50%)',
+                              border: 'none',
+                              background: 'transparent',
+                              color: palette.subText,
+                              cursor: 'pointer',
+                              padding: 4,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                            }}
+                          >
+                            {revealedFields['coindcx-api-secret'] ? <EyeOff size={14} /> : <Eye size={14} />}
+                          </button>
+                        </div>
                       </div>
+                      <label
+                        data-testid="coindcx-withdraw-off-attest-label"
+                        style={{
+                          display: 'flex',
+                          alignItems: 'flex-start',
+                          gap: 8,
+                          padding: '9px 11px',
+                          borderRadius: 9,
+                          border: `1px solid ${
+                            coindcxWithdrawOffConfirmed
+                              ? 'rgba(16,185,129,0.45)'
+                              : 'rgba(245,158,11,0.45)'
+                          }`,
+                          background: coindcxWithdrawOffConfirmed
+                            ? 'rgba(16,185,129,0.08)'
+                            : 'rgba(245,158,11,0.08)',
+                          cursor: 'pointer',
+                          fontSize: 11.5,
+                          lineHeight: 1.45,
+                          color: palette.text,
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          data-testid="coindcx-withdraw-off-checkbox"
+                          checked={coindcxWithdrawOffConfirmed}
+                          onChange={(e) => {
+                            setCoindcxWithdrawOffConfirmed(e.target.checked);
+                            if (
+                              e.target.checked &&
+                              statusMsg &&
+                              !statusMsg.ok &&
+                              /withdrawal/i.test(statusMsg.text)
+                            ) {
+                              setStatusMsg(null);
+                            }
+                          }}
+                          style={{
+                            marginTop: 2,
+                            accentColor: '#10B981',
+                            cursor: 'pointer',
+                            flexShrink: 0,
+                          }}
+                        />
+                        <span>
+                          <strong>Safety confirmation (required):</strong> I confirm that{' '}
+                          <strong>Withdrawal permission is DISABLED</strong> on this CoinDCX API key
+                          (Read + Trade only).
+                        </span>
+                      </label>
                     </>
                   )}
 
@@ -3169,11 +3407,29 @@ export const TradingBrokerLoginModal: React.FC = () => {
                     </div>
                   )}
 
+                  {!isLiveBrokerExecutionEnabled() && liveBrokerId === 'COINDCX' && (
+                    <div
+                      data-testid="broker-coindcx-coming-soon-banner"
+                      style={{
+                        padding: '9px 11px',
+                        borderRadius: 8,
+                        background: 'rgba(245, 158, 11, 0.14)',
+                        border: '1px solid rgba(245, 158, 11, 0.45)',
+                        color: isLight ? '#B45309' : '#FCD34D',
+                        fontSize: 11,
+                        fontWeight: 700,
+                        lineHeight: 1.45,
+                      }}
+                    >
+                      <strong>{LIVE_EXECUTION_COMING_SOON_TITLE}:</strong> {LIVE_EXECUTION_COMING_SOON_MESSAGE}
+                    </div>
+                  )}
+
                   {/* Full-width Vela Primary CTA */}
                   <button
                     type="submit"
                     data-testid="broker-verify-connect-btn"
-                    disabled={busy || oauthBusy}
+                    disabled={busy || oauthBusy || (!isLiveBrokerExecutionEnabled() && liveBrokerId === 'COINDCX')}
                     style={{
                       width: '100%',
                       padding: '10px 14px',
@@ -3183,16 +3439,27 @@ export const TradingBrokerLoginModal: React.FC = () => {
                       color: isLight ? '#FFFFFF' : '#0F172A',
                       fontSize: 13,
                       fontWeight: 800,
-                      cursor: busy ? 'wait' : 'pointer',
+                      cursor:
+                        !isLiveBrokerExecutionEnabled() && liveBrokerId === 'COINDCX'
+                          ? 'not-allowed'
+                          : busy
+                            ? 'wait'
+                            : 'pointer',
                       display: 'inline-flex',
                       alignItems: 'center',
                       justifyContent: 'center',
                       gap: 7,
-                      opacity: busy ? 0.7 : 1,
+                      opacity: busy || (!isLiveBrokerExecutionEnabled() && liveBrokerId === 'COINDCX') ? 0.55 : 1,
                     }}
                   >
                     <Plug size={14} />
-                    <span>{busy ? `Connecting ${broker.name}...` : `Connect ${broker.name}`}</span>
+                    <span>
+                      {!isLiveBrokerExecutionEnabled() && liveBrokerId === 'COINDCX'
+                        ? 'Live Execution · Coming Soon'
+                        : busy
+                          ? `Connecting ${broker.name}...`
+                          : `Connect ${broker.name}`}
+                    </span>
                   </button>
                 </form>
               )}
@@ -3325,18 +3592,47 @@ export const TradingBrokerLoginModal: React.FC = () => {
                     if (cloudConnectMode === 'oauth' && indianMeta.id === 'samco' && f.key === 'sessionToken') return null;
                     if (cloudConnectMode === 'manual' && indianMeta.id === 'samco' && (f.key === 'password' || f.key === 'yob')) return null;
                     if (cloudConnectMode === 'manual' && (indianMeta.id === 'angelone' || indianMeta.id === 'motilal') && (f.key === 'password' || f.key === 'totp')) return null;
+                    const maskable = Boolean(f.secret || /key|secret|token|password|pin/i.test(f.key));
+                    const revealKey = `cloud-${indianMeta.id}-${f.key}`;
+                    const isRevealed = Boolean(revealedFields[revealKey]);
                     return (
                       <div key={f.key} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                         <label style={{ fontSize: 12, fontWeight: 600 }}>{f.label}</label>
-                        <input
-                          type={f.secret ? 'password' : 'text'}
-                          data-testid={`desktop-cloud-broker-field-${f.key}`}
-                          value={cloudFields[f.key] || ''}
-                          onChange={(e) => setCloudFields((prev) => ({ ...prev, [f.key]: e.target.value }))}
-                          placeholder={f.placeholder}
-                          autoComplete="off"
-                          style={inputStyle}
-                        />
+                        <div style={{ position: 'relative' }}>
+                          <input
+                            type={maskable ? (isRevealed ? 'text' : 'password') : 'text'}
+                            data-testid={`desktop-cloud-broker-field-${f.key}`}
+                            value={cloudFields[f.key] || ''}
+                            onChange={(e) => setCloudFields((prev) => ({ ...prev, [f.key]: e.target.value }))}
+                            placeholder={f.placeholder}
+                            autoComplete="off"
+                            style={maskable ? { ...inputStyle, paddingRight: 36 } : inputStyle}
+                          />
+                          {maskable && (
+                            <button
+                              type="button"
+                              data-testid={`toggle-cloud-field-${f.key}-visibility`}
+                              aria-label={isRevealed ? `Hide ${f.label}` : `Show ${f.label}`}
+                              onClick={() => toggleFieldReveal(revealKey)}
+                              style={{
+                                position: 'absolute',
+                                right: 8,
+                                top: '50%',
+                                transform: 'translateY(-50%)',
+                                border: 'none',
+                                background: 'transparent',
+                                color: palette.subText,
+                                cursor: 'pointer',
+                                padding: 4,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                              }}
+                            >
+                              {isRevealed ? <EyeOff size={14} /> : <Eye size={14} />}
+                            </button>
+                          )}
+                        </div>
                       </div>
                     );
                   })}
@@ -3570,27 +3866,75 @@ export const TradingBrokerLoginModal: React.FC = () => {
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                     <label style={{ fontSize: 12, fontWeight: 600 }}>Delta API Key</label>
-                    <input
-                      type="text"
-                      data-testid="delta-api-key-input"
-                      value={deltaKey}
-                      onChange={(e) => setDeltaKey(e.target.value)}
-                      placeholder={deltaStatus?.maskedKey || 'Paste Delta Exchange v2 API Key'}
-                      autoComplete="off"
-                      style={inputStyle}
-                    />
+                    <div style={{ position: 'relative' }}>
+                      <input
+                        type={revealedFields['delta-api-key'] ? 'text' : 'password'}
+                        data-testid="delta-api-key-input"
+                        value={deltaKey}
+                        onChange={(e) => setDeltaKey(e.target.value)}
+                        placeholder={deltaStatus?.maskedKey || 'Paste Delta Exchange v2 API Key'}
+                        autoComplete="off"
+                        style={{ ...inputStyle, paddingRight: 36 }}
+                      />
+                      <button
+                        type="button"
+                        data-testid="toggle-delta-api-key-visibility"
+                        aria-label={revealedFields['delta-api-key'] ? 'Hide Delta API Key' : 'Show Delta API Key'}
+                        onClick={() => toggleFieldReveal('delta-api-key')}
+                        style={{
+                          position: 'absolute',
+                          right: 8,
+                          top: '50%',
+                          transform: 'translateY(-50%)',
+                          border: 'none',
+                          background: 'transparent',
+                          color: palette.subText,
+                          cursor: 'pointer',
+                          padding: 4,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        {revealedFields['delta-api-key'] ? <EyeOff size={14} /> : <Eye size={14} />}
+                      </button>
+                    </div>
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                     <label style={{ fontSize: 12, fontWeight: 600 }}>Delta API Secret</label>
-                    <input
-                      type="password"
-                      data-testid="delta-api-secret-input"
-                      value={deltaSecret}
-                      onChange={(e) => setDeltaSecret(e.target.value)}
-                      placeholder="Paste Delta Exchange API Secret"
-                      autoComplete="off"
-                      style={inputStyle}
-                    />
+                    <div style={{ position: 'relative' }}>
+                      <input
+                        type={revealedFields['delta-api-secret'] ? 'text' : 'password'}
+                        data-testid="delta-api-secret-input"
+                        value={deltaSecret}
+                        onChange={(e) => setDeltaSecret(e.target.value)}
+                        placeholder="Paste Delta Exchange API Secret"
+                        autoComplete="off"
+                        style={{ ...inputStyle, paddingRight: 36 }}
+                      />
+                      <button
+                        type="button"
+                        data-testid="toggle-delta-api-secret-visibility"
+                        aria-label={revealedFields['delta-api-secret'] ? 'Hide Delta API Secret' : 'Show Delta API Secret'}
+                        onClick={() => toggleFieldReveal('delta-api-secret')}
+                        style={{
+                          position: 'absolute',
+                          right: 8,
+                          top: '50%',
+                          transform: 'translateY(-50%)',
+                          border: 'none',
+                          background: 'transparent',
+                          color: palette.subText,
+                          cursor: 'pointer',
+                          padding: 4,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        {revealedFields['delta-api-secret'] ? <EyeOff size={14} /> : <Eye size={14} />}
+                      </button>
+                    </div>
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                     <label style={{ fontSize: 12, fontWeight: 600 }}>Default Leverage</label>

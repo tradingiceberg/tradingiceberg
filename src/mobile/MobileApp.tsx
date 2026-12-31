@@ -50,7 +50,6 @@ import {
   useByoAuthVersion,
 } from '../services/byoFeedPolicy';
 import {
-  SIMULATION_MODE_BANNER_TEXT,
   isSimulationModeActive,
   pickSimulationPracticeInstrument,
   setSimulationModeActive,
@@ -239,6 +238,13 @@ import {
   unregisterPushDeviceTokenWithCloud,
 } from './mobileTelemetry';
 import { mergeAndDedupeCandles, saveCachedWebCandles } from './webHistoryCache';
+import { isLiveBrokerExecutionEnabled } from '../config/featureFlags';
+import {
+  getMobileFontPreset,
+  loadSavedMobileFontId,
+  saveMobileFontId,
+  type MobileFontId,
+} from './mobileFontPresets';
 import {
   type BottomSheetTab,
   type RightDockTab,
@@ -368,6 +374,8 @@ export const MobileApp: React.FC = () => {
     [selectedInstrumentId],
   );
   const [appTheme, setAppTheme] = useState<WebTheme>(initial.theme);
+  const [appFont, setAppFont] = useState<MobileFontId>(() => loadSavedMobileFontId());
+  const activeFontPreset = useMemo(() => getMobileFontPreset(appFont), [appFont]);
   const [drawings, setDrawings] = useState<ChartDrawingObject[]>(initial.drawings);
   const [drawingTemplates, setDrawingTemplates] = useState<DrawingToolTemplate[]>(
     () => initial.drawingTemplates ?? [],
@@ -850,7 +858,9 @@ export const MobileApp: React.FC = () => {
   const [syncMsg, setSyncMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [notificationsEnabled, setNotificationsEnabled] = useState(false);
   // Default to false on native Capacitor builds until native diagnostics confirms flavor !== 'play' (prevents Play Store flash)
-  const [allowCoinDcxRealTrading, setAllowCoinDcxRealTrading] = useState(() => !isNativeCapacitorApp());
+  const [allowCoinDcxRealTrading, setAllowCoinDcxRealTrading] = useState(
+    () => isLiveBrokerExecutionEnabled() && !isNativeCapacitorApp(),
+  );
   const [allowSelfUpdate, setAllowSelfUpdate] = useState(() => !isNativeCapacitorApp());
   const allowSelfUpdateRef = useRef(allowSelfUpdate);
   allowSelfUpdateRef.current = allowSelfUpdate;
@@ -1027,8 +1037,9 @@ export const MobileApp: React.FC = () => {
       .then((diag) => {
         if (!active) return;
         setNotificationsEnabled(diag.notificationsEnabled);
-        // Fail CLOSED on native Capacitor builds: explicitly require `direct` channel for real CoinDCX & self-update
-        const allowRealCdx = !diag.isNative || diag.distributionChannel === 'direct';
+        // Fail CLOSED on native Capacitor builds & obey central live-execution Coming Soon flag
+        const allowRealCdx =
+          isLiveBrokerExecutionEnabled() && (!diag.isNative || diag.distributionChannel === 'direct');
         const canSelfUpdate = (!diag.isNative || diag.distributionChannel === 'direct') && diag.allowSelfUpdate !== false;
         setAllowCoinDcxRealTrading(allowRealCdx);
         setAllowSelfUpdate(canSelfUpdate);
@@ -1254,7 +1265,14 @@ export const MobileApp: React.FC = () => {
       const [, upfrontBio] = await Promise.all([
         isNativeSecureVaultAvailable()
           ? sharedCloudSyncClient.hydrateFromNativeSecureVault()
-          : Promise.resolve(false),
+          : !isNativeCapacitorApp() && sharedCloudSyncClient.isFirstPartySsoHost()
+            ? sharedCloudSyncClient.hydrateFromSsoCookie().then((r) => {
+                if (r.status === 'unauthenticated') {
+                  sharedCloudSyncClient.logout({ skipRemoteRevoke: true });
+                }
+                return r.status === 'authenticated';
+              })
+            : Promise.resolve(false),
         needColdStartBioCheck ? getNativeBiometricStatus() : Promise.resolve(null),
       ]);
       if (!active) return;
@@ -2491,10 +2509,15 @@ export const MobileApp: React.FC = () => {
     };
   }, [isAuthenticated, vaultReady, appBiometricLocked]);
 
-  // Sync theme, chartType & indicators to controller
+  // Sync theme, font, chartType & indicators to controller
   useEffect(() => {
     controllerRef.current?.setAppTheme(appTheme);
   }, [appTheme]);
+
+  useEffect(() => {
+    saveMobileFontId(appFont);
+    controllerRef.current?.setFontFamily(activeFontPreset.numFont);
+  }, [appFont, activeFontPreset, chartController]);
 
   useEffect(() => {
     controllerRef.current?.setChartType(chartType);
@@ -3289,19 +3312,23 @@ export const MobileApp: React.FC = () => {
   const handleSignOut = useCallback(() => {
     setAuthGateNotice(null);
     const cs = sharedCloudSyncClient.getState();
+    const isSsoHost = sharedCloudSyncClient.isFirstPartySsoHost();
     const captured = {
       serverUrl: cs.serverUrl,
       token: cs.token,
       refreshToken: cs.refreshToken ?? null,
       deviceId: cs.deviceId,
     };
+    const revokeServerUrl = isSsoHost
+      ? sharedCloudSyncClient.getSsoApiOrigin()
+      : captured.serverUrl;
     // Clear local session, Keystore, and workspace synchronously so Sign Out is instant even offline
     sharedCloudSyncClient.logout({ preserveTombstones: false, skipRemoteRevoke: true });
     resetLocalWorkspaceAfterSignOut();
-    // Unregister FCM push device first while captured JWT is still valid, then revoke JWT + refresh token
-    if (captured.serverUrl && (captured.token || captured.refreshToken)) {
+    // Unregister FCM push device first while captured JWT is still valid, then revoke JWT + refresh token + SSO cookie
+    if ((captured.serverUrl && (captured.token || captured.refreshToken)) || isSsoHost) {
       void (async () => {
-        if (captured.deviceId && captured.token) {
+        if (captured.serverUrl && captured.deviceId && captured.token) {
           await Promise.race([
             unregisterPushDeviceTokenWithCloud({
               serverUrl: captured.serverUrl,
@@ -3311,7 +3338,10 @@ export const MobileApp: React.FC = () => {
             new Promise<void>((resolve) => window.setTimeout(resolve, 2_000)),
           ]);
         }
-        await sharedCloudSyncClient.revokeRemoteSession(captured);
+        await sharedCloudSyncClient.revokeRemoteSession({
+          ...captured,
+          serverUrl: revokeServerUrl,
+        });
       })();
     }
   }, [resetLocalWorkspaceAfterSignOut]);
@@ -7145,6 +7175,7 @@ export const MobileApp: React.FC = () => {
     <div
       data-testid="mobile-companion-app"
       data-theme={appTheme}
+      data-font={appFont}
       data-layout-mode={isDesktopWeb ? 'desktop-web' : 'mobile'}
       style={{
         display: 'flex',
@@ -7153,12 +7184,22 @@ export const MobileApp: React.FC = () => {
         height: '100%',
         backgroundColor: P.bg,
         color: P.text,
-        fontFamily: "-apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif",
+        fontFamily: activeFontPreset.uiFont,
+        letterSpacing: activeFontPreset.tracking,
         fontWeight: 500,
         userSelect: 'none',
       }}
     >
       <style>{`
+        [data-testid="mobile-companion-app"] button,
+        [data-testid="mobile-companion-app"] input,
+        [data-testid="mobile-companion-app"] select {
+          font-family: inherit;
+          letter-spacing: inherit;
+        }
+        [data-testid="mobile-companion-app"] [style*="tabular-nums"] {
+          font-family: ${activeFontPreset.numFont};
+        }
         @keyframes ivShimmer { 0%, 100% { opacity: 0.38; } 50% { opacity: 0.9; } }
         @keyframes ivSheetSlideUp { from { opacity: 0; transform: translate3d(0, 26px, 0); } to { opacity: 1; transform: translate3d(0, 0, 0); } }
         @keyframes ivBackdropFade { from { opacity: 0; } to { opacity: 1; } }
@@ -7358,6 +7399,11 @@ export const MobileApp: React.FC = () => {
               triggerMobileHaptic('light', hapticsEnabled);
               setAppTheme(nextTheme);
             }}
+            fontId={appFont}
+            onChangeFont={(nextFont) => {
+              triggerMobileHaptic('light', hapticsEnabled);
+              setAppFont(nextFont);
+            }}
             hapticsEnabled={hapticsEnabled}
             onToggleHaptics={() => setHapticsEnabled((v) => !v)}
             notificationsEnabled={notificationsEnabled}
@@ -7510,9 +7556,8 @@ export const MobileApp: React.FC = () => {
             >
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                 <FlaskConical size={12} color={isLight ? '#B45309' : '#FDE68A'} aria-hidden="true" style={{ flexShrink: 0 }} />
-                <span>{SIMULATION_MODE_BANNER_TEXT}</span>
-              </span>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <span>Simulated Mode ON</span>
+                <span aria-hidden="true" style={{ opacity: 0.7 }}>{' · '}</span>
                 <button
                   type="button"
                   data-testid="mobile-sim-connect-broker"
@@ -7522,7 +7567,7 @@ export const MobileApp: React.FC = () => {
                     alignItems: 'center',
                     gap: 4,
                     minHeight: 24,
-                    padding: '0 8px',
+                    padding: '0 9px',
                     borderRadius: 999,
                     border: isLight
                       ? '1px solid rgba(37, 99, 235, 0.45)'
@@ -7535,9 +7580,10 @@ export const MobileApp: React.FC = () => {
                   }}
                 >
                   <Plug size={10} aria-hidden="true" />
-                  <span>Connect Broker</span>
+                  <span>Connect Broker for Live Data</span>
                 </button>
-                <button
+              </span>
+              <button
                   type="button"
                   data-testid="mobile-sim-exit"
                   aria-label="Exit Simulation Mode"
@@ -7568,7 +7614,6 @@ export const MobileApp: React.FC = () => {
                   <X size={10} aria-hidden="true" />
                   <span>Exit</span>
                 </button>
-              </span>
             </div>
           )}
           <main ref={chartMainRef} style={{ flex: 1, position: 'relative', overflow: 'hidden', minHeight: 220 }}>

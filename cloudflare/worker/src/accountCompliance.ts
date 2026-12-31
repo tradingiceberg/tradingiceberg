@@ -159,6 +159,18 @@ export async function permanentlyDeleteUserAccount(
 
   await tryDelete('broker_request_votes', 'DELETE FROM broker_request_votes WHERE voter_key = ?', false, `user:${cleanUserId}`);
   await tryDelete(
+    'cloud_whale_archive',
+    "DELETE FROM cloud_whale_archive WHERE instrument_id LIKE ? ESCAPE '\\'",
+    false,
+    `user::${escapedUserId}::%`,
+  );
+  await tryDelete(
+    'cloud_footprint_archive',
+    "DELETE FROM cloud_footprint_archive WHERE instrument_id LIKE ? ESCAPE '\\'",
+    false,
+    `user::${escapedUserId}::%`,
+  );
+  await tryDelete(
     'security_rate_limits',
     "DELETE FROM security_rate_limits WHERE bucket_key LIKE ? ESCAPE '\\'",
     false,

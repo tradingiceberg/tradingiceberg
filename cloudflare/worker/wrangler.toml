@@ -1,6 +1,11 @@
 name = "tradingiceberg-cloud-sync"
 main = "src/workerEntry.ts"
 compatibility_date = "2026-01-01"
+workers_dev = true
+
+routes = [
+  { pattern = "api.tradingiceberg.com", custom_domain = true }
+]
 
 [observability]
 enabled = true
@@ -13,6 +18,8 @@ head_sampling_rate = 0.1
 [vars]
 ALLOWED_ORIGINS = "https://localhost,http://localhost,capacitor://localhost,https://tradingiceberg-web.tradingiceberg.workers.dev,https://tradingiceberg.com,https://www.tradingiceberg.com,https://app.tradingiceberg.com,https://tradingiceberg.in,https://app.tradingiceberg.in,https://tradingiceberg-web.pages.dev,https://*.tradingiceberg-web.pages.dev,https://tradingiceberg.pages.dev,https://*.tradingiceberg.pages.dev,https://insiderview-web.pages.dev,https://*.insiderview-web.pages.dev,https://insiderview.pages.dev,https://*.insiderview.pages.dev,https://insiderview.in,https://app.insiderview.in,http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174"
 JWT_ISSUER = "insiderview-cloud"
+GOOGLE_REDIRECT_URI = "https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev/api/auth/google/callback"
+SSO_API_ORIGIN = "https://api.tradingiceberg.com"
 
 # Automatic Cloudflare Cron Triggers:
 #  - */5 * * * *: Background FCM price alert evaluator (exits in 1 read when 0 push devices)

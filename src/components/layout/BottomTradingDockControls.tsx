@@ -15,6 +15,10 @@ import {
   getConnectedBrokersSummary,
   useByoAuthVersion,
 } from '../../services/byoFeedPolicy';
+import {
+  isSimulationModeActive,
+  subscribeSimulationMode,
+} from '../../services/simulationFeedEngine';
 import { normalizePaperAccountId } from '../../services/trading/DualPaperAccounts';
 import { convertAmountToAccountCurrency } from '../../services/trading/ExchangeSpecEngine';
 import type { TradingBrokerAccountSummary } from '../../types/market';
@@ -46,6 +50,11 @@ export const BottomTradingLeftTabs: React.FC<BottomTradingLeftTabsProps> = ({ co
   const toggleTradingPanelFromDock = useAppStore((s) => s.toggleTradingPanelFromDock);
   const connectedTradingAccount = useAppStore((s) => s.connectedTradingAccount);
   const byoAuthVersion = useByoAuthVersion();
+  const [simModeActive, setSimModeActive] = useState<boolean>(() => isSimulationModeActive());
+  useEffect(() => {
+    setSimModeActive(isSimulationModeActive());
+    return subscribeSimulationMode((next) => setSimModeActive(next));
+  }, []);
   const connectedBrokers = useMemo(() => {
     void byoAuthVersion;
     return getConnectedBrokersSummary();
@@ -185,22 +194,6 @@ export const BottomTradingLeftTabs: React.FC<BottomTradingLeftTabsProps> = ({ co
                   ? 'Exness Live'
                   : 'Trading Panel'}
         </span>
-        {connectedTradingAccount === 'NONE' && (
-          <span
-            data-testid="bottom-panel-connect-badge"
-            style={{
-              fontSize: '9.5px',
-              padding: '1px 5px',
-              borderRadius: '4px',
-              background: 'var(--bg-panel-elevated)',
-              border: '1px solid var(--border-subtle)',
-              color: 'var(--text-secondary)',
-              fontWeight: 600,
-            }}
-          >
-            Connect
-          </span>
-        )}
         {connectedTradingAccount === 'PAPER' && paperPositions.length > 0 && (
           <span
             data-testid="bottom-panel-pill-badge"
@@ -303,31 +296,33 @@ export const BottomTradingLeftTabs: React.FC<BottomTradingLeftTabsProps> = ({ co
           color={connectedBrokers.hasAny ? '#10B981' : isBrokersTabOpen ? '#60A5FA' : 'var(--text-secondary)'}
         />
         <span>Brokers</span>
-        <span
-          data-testid="bottom-panel-brokers-badge"
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '4px',
-            fontSize: '9.5px',
-            padding: '1px 5px',
-            borderRadius: '4px',
-            background: connectedBrokers.hasAny
-              ? 'rgba(16, 185, 129, 0.16)'
-              : 'rgba(41, 98, 255, 0.16)',
-            border: connectedBrokers.hasAny
-              ? '1px solid rgba(16, 185, 129, 0.4)'
-              : '1px solid rgba(59, 130, 246, 0.35)',
-            color: connectedBrokers.hasAny ? '#10B981' : '#60A5FA',
-            fontWeight: 700,
-          }}
-        >
-          {connectedBrokers.hasAny
-            ? connectedBrokers.count === 1
-              ? connectedBrokers.names[0]
-              : `${connectedBrokers.count} Live`
-            : 'Connect'}
-        </span>
+        {(connectedBrokers.hasAny || !simModeActive) && (
+          <span
+            data-testid="bottom-panel-brokers-badge"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '4px',
+              fontSize: '9.5px',
+              padding: '1px 5px',
+              borderRadius: '4px',
+              background: connectedBrokers.hasAny
+                ? 'rgba(16, 185, 129, 0.16)'
+                : 'rgba(41, 98, 255, 0.16)',
+              border: connectedBrokers.hasAny
+                ? '1px solid rgba(16, 185, 129, 0.4)'
+                : '1px solid rgba(59, 130, 246, 0.35)',
+              color: connectedBrokers.hasAny ? '#10B981' : '#60A5FA',
+              fontWeight: 700,
+            }}
+          >
+            {connectedBrokers.hasAny
+              ? connectedBrokers.count === 1
+                ? connectedBrokers.names[0]
+                : `${connectedBrokers.count} Live`
+              : 'Connect'}
+          </span>
+        )}
       </button>
 
       <button

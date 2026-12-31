@@ -23,11 +23,22 @@ import {
   type PeriodMarketMode,
 } from './period-separators';
 
-export const HTF_CANDLE_TIMEFRAMES = ['5m', '15m', '30m', '1h', '2h', '4h', '1D', '1W', '1M'] as const;
-export type HtfCandleTimeframe = (typeof HTF_CANDLE_TIMEFRAMES)[number];
-export type HtfCandlesMode = 'single' | 'custom' | 'auto';
+import {
+  HTF_CANDLE_TIMEFRAMES,
+  parseCustomHtfTimeframes,
+  serializeCustomHtfTimeframes,
+  type HtfCandleTimeframe,
+  type HtfCandlesMode,
+} from './htf-timeframes';
 
-const HTF_SET = new Set<string>(HTF_CANDLE_TIMEFRAMES);
+export {
+  HTF_CANDLE_TIMEFRAMES,
+  parseCustomHtfTimeframes,
+  serializeCustomHtfTimeframes,
+  type HtfCandleTimeframe,
+  type HtfCandlesMode,
+};
+
 const IST_OFFSET_MS = 330 * 60_000;
 const DAY_MS = 86_400_000;
 const THIRTY_MIN_MS = 30 * 60_000;
@@ -80,33 +91,7 @@ export function formatHtfTimeframeLabel(tf: HtfCandleTimeframe): string {
   }
 }
 
-export function parseCustomHtfTimeframes(raw: unknown): HtfCandleTimeframe[] {
-  if (typeof raw !== 'string') return ['4h'];
-  const tokens = raw
-    .split(',')
-    .map((s) => s.trim())
-    .filter((s): s is HtfCandleTimeframe => HTF_SET.has(s));
-  const unique = Array.from(new Set(tokens));
-  if (unique.length === 0) return ['4h'];
-  return unique
-    .sort(
-      (a, b) =>
-        (getNominalTimeframeDurationSec(a) ?? 0) - (getNominalTimeframeDurationSec(b) ?? 0),
-    )
-    .slice(0, 3);
-}
 
-export function serializeCustomHtfTimeframes(tfs: readonly HtfCandleTimeframe[]): string {
-  const unique = Array.from(new Set(tfs.filter((tf) => HTF_SET.has(tf))));
-  if (unique.length === 0) return '4h';
-  return unique
-    .sort(
-      (a, b) =>
-        (getNominalTimeframeDurationSec(a) ?? 0) - (getNominalTimeframeDurationSec(b) ?? 0),
-    )
-    .slice(0, 3)
-    .join(',');
-}
 
 /**
  * Resolves active overlay timeframes:

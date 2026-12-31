@@ -1500,6 +1500,7 @@ export const LiquidityRadarCanvasOverlay = forwardRef<
       return;
     }
     const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       l2MarketFeedHub.refreshRadarFrame(instrumentId, instrumentSymbol);
     }, 350);
     return () => window.clearInterval(timer);

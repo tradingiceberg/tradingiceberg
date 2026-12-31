@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { getThemeSurfaces } from '../../utils/themeSurfaces';
 import {
   Check,
   CheckCircle2,
@@ -594,6 +595,18 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({ open, onClose, o
     return unsub;
   }, []);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const handleSaveServerUrl = async () => {
@@ -689,13 +702,14 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({ open, onClose, o
     ? new Date(syncState.lastSyncedAtMs).toLocaleTimeString()
     : 'Never';
 
-  const cardBg = isLight ? '#FFFFFF' : '#131722';
-  const headerBg = isLight ? '#F8FAFC' : '#181D2B';
-  const subSurfaceBg = isLight ? '#F8FAFC' : '#0B0F19';
-  const inputBg = isLight ? '#FFFFFF' : '#0B0F19';
-  const borderCol = isLight ? '#CBD5E1' : '#2A2E39';
-  const primaryText = isLight ? '#0F172A' : '#E5E7EB';
-  const mutedText = isLight ? '#64748B' : '#94A3B8';
+  const ts = getThemeSurfaces(appTheme);
+  const cardBg = ts.panel;
+  const headerBg = ts.surface;
+  const subSurfaceBg = ts.canvas;
+  const inputBg = ts.inputBg;
+  const borderCol = ts.borderStrong;
+  const primaryText = ts.textBright;
+  const mutedText = ts.textSecondary;
 
   return (
     <div
@@ -714,6 +728,9 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({ open, onClose, o
       data-testid="cloud-sync-modal"
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Cloud Sync Settings"
         onClick={(e) => e.stopPropagation()}
         style={{
           width: '100%',

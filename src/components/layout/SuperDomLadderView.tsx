@@ -4,7 +4,9 @@ import {
   ChevronUp,
   Crosshair,
   Lock,
+  Repeat2,
   ShieldCheck,
+  Target,
   X,
   Zap,
 } from 'lucide-react';
@@ -17,6 +19,7 @@ import {
   buildSuperDomLadder,
   buildSuperDomStepOptions,
   computeSuperDomBarPct,
+  computeSuperDomBracketLevels,
   resolveDefaultSuperDomStep,
   resolveSuperDomClickOrder,
   type SuperDomOpenPosition,
@@ -84,6 +87,33 @@ function formatSignedDelta(delta: number): string {
   if (abs >= 1000) return `${sign}${(abs / 1000).toFixed(1)}k`;
   if (abs >= 10) return `${sign}${Math.round(abs)}`;
   return `${sign}${Number(abs.toFixed(1))}`;
+}
+
+const SUPERDOM_ATM_STORAGE_KEY = 'insiderview_superdom_atm_v1';
+
+interface SuperDomAtmConfig {
+  enabled: boolean;
+  slTicks: number;
+  tpTicks: number;
+}
+
+function readInitialAtmConfig(): SuperDomAtmConfig {
+  try {
+    if (typeof window !== 'undefined') {
+      const raw = window.localStorage.getItem(SUPERDOM_ATM_STORAGE_KEY);
+      if (raw) {
+        const p = JSON.parse(raw) as Partial<SuperDomAtmConfig>;
+        return {
+          enabled: Boolean(p.enabled),
+          slTicks: typeof p.slTicks === 'number' && p.slTicks > 0 ? Math.min(500, Math.round(p.slTicks)) : 10,
+          tpTicks: typeof p.tpTicks === 'number' && p.tpTicks > 0 ? Math.min(1000, Math.round(p.tpTicks)) : 20,
+        };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { enabled: false, slTicks: 10, tpTicks: 20 };
 }
 
 function formatSignedPnl(pnl: number, currency: string): string {
@@ -155,9 +185,34 @@ export const SuperDomLadderView: React.FC<SuperDomLadderViewProps> = ({
   // Fixed center price (never jumps tick-by-tick; snaps on instrument change, Center button, or Spacebar)
   const [pinnedCenterPrice, setPinnedCenterPrice] = useState<number | null>(null);
   const [oneClickTradeEnabled, setOneClickTradeEnabled] = useState(false);
+  const [atmConfig, setAtmConfig] = useState<SuperDomAtmConfig>(readInitialAtmConfig);
   const [qtyInput, setQtyInput] = useState<string>(() =>
     String(paperDefaultQty > 0 ? paperDefaultQty : spec.defaultQty),
   );
+
+  const updateAtmConfig = useCallback((patch: Partial<SuperDomAtmConfig>) => {
+    setAtmConfig((prev) => {
+      const next: SuperDomAtmConfig = {
+        enabled: patch.enabled !== undefined ? patch.enabled : prev.enabled,
+        slTicks:
+          patch.slTicks !== undefined && Number.isFinite(patch.slTicks) && patch.slTicks >= 0
+            ? Math.min(500, Math.round(patch.slTicks))
+            : prev.slTicks,
+        tpTicks:
+          patch.tpTicks !== undefined && Number.isFinite(patch.tpTicks) && patch.tpTicks >= 0
+            ? Math.min(1000, Math.round(patch.tpTicks))
+            : prev.tpTicks,
+      };
+      try {
+        if (typeof window !== 'undefined') {
+          window.localStorage.setItem(SUPERDOM_ATM_STORAGE_KEY, JSON.stringify(next));
+        }
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
   const [hoveredCell, setHoveredCell] = useState<{
     price: number;
     col: 'BID' | 'ASK';
@@ -226,12 +281,20 @@ export const SuperDomLadderView: React.FC<SuperDomLadderViewProps> = ({
     setQtyInput(String(nextVal));
   }, [paperDefaultQty, spec.defaultQty]);
 
-  const currentQty = Math.max(
-    spec.minStep,
+  const rawParsedQty =
     Number.isFinite(parseFloat(qtyInput)) && parseFloat(qtyInput) > 0
       ? parseFloat(qtyInput)
-      : paperDefaultQty || spec.defaultQty,
-  );
+      : paperDefaultQty || spec.defaultQty;
+  const qtyStepUnit =
+    connectedTradingAccount === 'FYERS' ? Math.max(1, Math.round(spec.minStep || 1)) : spec.minStep;
+  const snappedQty =
+    qtyStepUnit > 0
+      ? Math.max(qtyStepUnit, Math.round(rawParsedQty / qtyStepUnit) * qtyStepUnit)
+      : Math.max(spec.minStep, rawParsedQty);
+  const currentQty =
+    connectedTradingAccount === 'FYERS'
+      ? Math.max(1, Math.round(snappedQty))
+      : Number(snappedQty.toFixed(6));
 
   const matchesSymbol = useCallback(
     (item: { instrumentId?: string; symbol?: string }): boolean => {
@@ -439,11 +502,24 @@ export const SuperDomLadderView: React.FC<SuperDomLadderViewProps> = ({
         precision: pricePrecision,
       });
 
+      const bracket = atmConfig.enabled
+        ? computeSuperDomBracketLevels({
+            side: intent.side,
+            entryPrice: intent.price,
+            slTicks: atmConfig.slTicks,
+            tpTicks: atmConfig.tpTicks,
+            step: activeStep,
+            precision: pricePrecision,
+          })
+        : { stopLoss: null, takeProfit: null };
+
       const res = placeChartRoutedOrder({
         side: intent.side,
         type: intent.orderType,
         qty: currentQty,
         price: intent.price,
+        stopLoss: bracket.stopLoss,
+        takeProfit: bracket.takeProfit,
         entryReferencePrice:
           intent.side === 'BUY'
             ? ladder.bestAskPrice ?? ladder.midpoint ?? intent.price
@@ -455,10 +531,18 @@ export const SuperDomLadderView: React.FC<SuperDomLadderViewProps> = ({
       if (!res.ok) {
         showToast('warn', res.reason || 'Order blocked');
       } else {
-        showToast('ok', `${intent.label} × ${currentQty}`);
+        const atmSuffix =
+          atmConfig.enabled && (bracket.stopLoss || bracket.takeProfit)
+            ? ` · ATM SL/TP`
+            : '';
+        showToast('ok', `${intent.label} × ${currentQty}${atmSuffix}`);
       }
     },
     [
+      activeStep,
+      atmConfig.enabled,
+      atmConfig.slTicks,
+      atmConfig.tpTicks,
       connectedTradingAccount,
       currentQty,
       instrumentId,
@@ -507,10 +591,23 @@ export const SuperDomLadderView: React.FC<SuperDomLadderViewProps> = ({
         showToast('warn', 'Waiting for live market quote');
         return;
       }
+      const bracket = atmConfig.enabled
+        ? computeSuperDomBracketLevels({
+            side,
+            entryPrice: refExec,
+            slTicks: atmConfig.slTicks,
+            tpTicks: atmConfig.tpTicks,
+            step: activeStep,
+            precision: pricePrecision,
+          })
+        : { stopLoss: null, takeProfit: null };
+
       const res = placeChartRoutedOrder({
         side,
         type: 'MARKET',
         qty: currentQty,
+        stopLoss: bracket.stopLoss,
+        takeProfit: bracket.takeProfit,
         entryReferencePrice: refExec,
         symbol: instrumentSymbol,
         instrumentId: instrumentId || instrumentSymbol,
@@ -518,10 +615,15 @@ export const SuperDomLadderView: React.FC<SuperDomLadderViewProps> = ({
       if (!res.ok) {
         showToast('warn', res.reason || 'Order blocked');
       } else {
-        showToast('ok', `${side} MKT ${currentQty} @ ${formatDomPrice(refExec, pricePrecision)}`);
+        const atmSuffix = atmConfig.enabled ? ' · ATM' : '';
+        showToast('ok', `${side} MKT ${currentQty} @ ${formatDomPrice(refExec, pricePrecision)}${atmSuffix}`);
       }
     },
     [
+      activeStep,
+      atmConfig.enabled,
+      atmConfig.slTicks,
+      atmConfig.tpTicks,
       connectedTradingAccount,
       currentQty,
       instrumentId,
@@ -572,6 +674,86 @@ export const SuperDomLadderView: React.FC<SuperDomLadderViewProps> = ({
     showToast,
   ]);
 
+  const handleReversePosition = useCallback(() => {
+    if (!ladder.netPositionSide || ladder.netPositionQty <= 0) return;
+    if (isLiveAccount) {
+      // Real-money safety guard: never submit an opposite live market order before broker confirms close fill,
+      // preventing accidental doubled/hedged exposure if the close IPC fails or times out.
+      showToast(
+        'warn',
+        `Live reverse blocked on ${connectedTradingAccount} — Flatten first & confirm fill before reversing`,
+      );
+      return;
+    }
+    const oppositeSide: 'BUY' | 'SELL' = ladder.netPositionSide === 'BUY' ? 'SELL' : 'BUY';
+    const reverseQty = ladder.netPositionQty;
+    const exitRef =
+      ladder.netPositionSide === 'BUY'
+        ? ladder.bestBidPrice ?? ladder.midpoint ?? ladder.lastTradePrice ?? undefined
+        : ladder.bestAskPrice ?? ladder.midpoint ?? ladder.lastTradePrice ?? undefined;
+    for (let i = 0; i < openPositions.length; i++) {
+      const pos = openPositions[i];
+      if (pos.isLive) closeLiveOrder(pos.id, exitRef);
+      else closePaperPosition(pos.id, exitRef);
+    }
+    const entryRef =
+      oppositeSide === 'BUY'
+        ? ladder.bestAskPrice ?? ladder.midpoint ?? ladder.lastTradePrice ?? 0
+        : ladder.bestBidPrice ?? ladder.midpoint ?? ladder.lastTradePrice ?? 0;
+    if (entryRef <= 0) {
+      showToast('info', `Flattened ${instrumentSymbol}`);
+      return;
+    }
+    const bracket = atmConfig.enabled
+      ? computeSuperDomBracketLevels({
+          side: oppositeSide,
+          entryPrice: entryRef,
+          slTicks: atmConfig.slTicks,
+          tpTicks: atmConfig.tpTicks,
+          step: activeStep,
+          precision: pricePrecision,
+        })
+      : { stopLoss: null, takeProfit: null };
+    const res = placeChartRoutedOrder({
+      side: oppositeSide,
+      type: 'MARKET',
+      qty: reverseQty,
+      stopLoss: bracket.stopLoss,
+      takeProfit: bracket.takeProfit,
+      entryReferencePrice: entryRef,
+      symbol: instrumentSymbol,
+      instrumentId: instrumentId || instrumentSymbol,
+      allowDuplicateTap: true,
+    });
+    if (!res.ok) {
+      showToast('warn', res.reason || 'Reverse order blocked');
+    } else {
+      showToast('ok', `Reversed -> ${oppositeSide} ${formatRadarQty(reverseQty)} @ ${formatDomPrice(entryRef, pricePrecision)}`);
+    }
+  }, [
+    activeStep,
+    atmConfig.enabled,
+    atmConfig.slTicks,
+    atmConfig.tpTicks,
+    closeLiveOrder,
+    closePaperPosition,
+    connectedTradingAccount,
+    instrumentId,
+    instrumentSymbol,
+    isLiveAccount,
+    isLiveChartOrderArmed,
+    ladder.bestAskPrice,
+    ladder.bestBidPrice,
+    ladder.lastTradePrice,
+    ladder.midpoint,
+    ladder.netPositionQty,
+    ladder.netPositionSide,
+    openPositions,
+    placeChartRoutedOrder,
+    pricePrecision,
+    showToast,
+  ]);
+
   const isLight = appTheme === 'light';
   const isTradeArmed = oneClickTradeEnabled && connectedTradingAccount !== 'NONE';
   const tradeAccountLabel =
@@ -581,14 +763,62 @@ export const SuperDomLadderView: React.FC<SuperDomLadderViewProps> = ({
         ? 'PAPER'
         : connectedTradingAccount;
 
+  // Live ATM SL/TP rung preview while hovering a cell with 1-Click + ATM armed
+  const hoverBracketPreview = useMemo(() => {
+    if (!atmConfig.enabled || !isTradeArmed || !hoveredCell) return null;
+    return computeSuperDomBracketLevels({
+      side: hoveredCell.col === 'BID' ? 'BUY' : 'SELL',
+      entryPrice: hoveredCell.price,
+      slTicks: atmConfig.slTicks,
+      tpTicks: atmConfig.tpTicks,
+      step: activeStep,
+      precision: pricePrecision,
+    });
+  }, [activeStep, atmConfig.enabled, atmConfig.slTicks, atmConfig.tpTicks, hoveredCell, isTradeArmed, pricePrecision]);
+
   return (
     <div
       data-testid="superdom-ladder-view"
       tabIndex={0}
       onKeyDown={(e) => {
-        if (e.code === 'Space' && (e.target as HTMLElement)?.tagName !== 'INPUT') {
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+        const targetEl = e.target as HTMLElement | null;
+        const tag = targetEl?.tagName;
+        if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || targetEl?.isContentEditable) return;
+        if (
+          typeof document !== 'undefined' &&
+          document.querySelector('[role="dialog"], [aria-modal="true"], .modal-backdrop')
+        ) {
+          return;
+        }
+        if (e.code === 'Space') {
           e.preventDefault();
           handleRecenter();
+        } else if (e.key === 'b' || e.key === 'B') {
+          if (isTradeArmed) {
+            e.preventDefault();
+            handleMarketOrder('BUY');
+          }
+        } else if (e.key === 's' || e.key === 'S') {
+          if (isTradeArmed) {
+            e.preventDefault();
+            handleMarketOrder('SELL');
+          }
+        } else if (e.key === 'x' || e.key === 'X') {
+          if (workingOrders.length > 0) {
+            e.preventDefault();
+            handleCancelAllOrders();
+          }
+        } else if (e.key === 'f' || e.key === 'F') {
+          if (openPositions.length > 0) {
+            e.preventDefault();
+            handleFlattenPositions();
+          }
+        } else if (e.key === 'r' || e.key === 'R') {
+          if (openPositions.length > 0) {
+            e.preventDefault();
+            handleReversePosition();
+          }
         }
       }}
       style={{
@@ -778,6 +1008,104 @@ export const SuperDomLadderView: React.FC<SuperDomLadderViewProps> = ({
           </label>
         </div>
 
+        {/* Row 3: ATAS-Style ATM Auto-Bracket (OCO SL/TP in Ticks) */}
+        <div
+          data-testid="superdom-atm-bar"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 4,
+            flexWrap: 'wrap',
+          }}
+        >
+          <button
+            type="button"
+            data-testid="superdom-atm-toggle"
+            title="Auto-attach Stop-Loss & Take-Profit bracket (in ticks) to every SuperDOM order"
+            onClick={() => updateAtmConfig({ enabled: !atmConfig.enabled })}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              padding: '2px 7px',
+              borderRadius: 4,
+              fontSize: 9.5,
+              fontWeight: 700,
+              cursor: 'pointer',
+              border: `1px solid ${atmConfig.enabled ? palette.accent : palette.border}`,
+              backgroundColor: atmConfig.enabled ? palette.accentBg : palette.surfaceBg,
+              color: atmConfig.enabled ? palette.accent : palette.subText,
+            }}
+          >
+            <Target size={10} />
+            <span>{atmConfig.enabled ? `ATM ON` : `ATM Bracket`}</span>
+          </button>
+
+          {atmConfig.enabled ? (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 9.5 }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 2, color: palette.spoofColor, fontWeight: 700 }}>
+                <span>SL</span>
+                <input
+                  type="number"
+                  data-testid="superdom-atm-sl"
+                  aria-label="ATM Stop Loss Ticks"
+                  min={0}
+                  max={500}
+                  value={atmConfig.slTicks}
+                  onChange={(e) => updateAtmConfig({ slTicks: Number(e.target.value) })}
+                  style={{
+                    width: 38,
+                    padding: '1px 3px',
+                    borderRadius: 3,
+                    border: `1px solid ${palette.border}`,
+                    backgroundColor: palette.surfaceBg,
+                    color: palette.text,
+                    fontSize: 10,
+                    textAlign: 'right',
+                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+                  }}
+                />
+              </label>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 2, color: palette.bidText, fontWeight: 700 }}>
+                <span>TP</span>
+                <input
+                  type="number"
+                  data-testid="superdom-atm-tp"
+                  aria-label="ATM Take Profit Ticks"
+                  min={0}
+                  max={1000}
+                  value={atmConfig.tpTicks}
+                  onChange={(e) => updateAtmConfig({ tpTicks: Number(e.target.value) })}
+                  style={{
+                    width: 38,
+                    padding: '1px 3px',
+                    borderRadius: 3,
+                    border: `1px solid ${palette.border}`,
+                    backgroundColor: palette.surfaceBg,
+                    color: palette.text,
+                    fontSize: 10,
+                    textAlign: 'right',
+                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+                  }}
+                />
+              </label>
+              <span style={{ color: palette.subText, fontSize: 9 }}>t</span>
+            </div>
+          ) : (
+            <span
+              style={{
+                fontSize: 9,
+                color: palette.subText,
+                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+              }}
+              title="Hotkeys (focused): Space=Center · B=Buy · S=Sell · X=Cancel · F=Flat · R=Reverse"
+            >
+              Space · B/S · X/F/R
+            </span>
+          )}
+        </div>
+
         {/* Active Position Strip (when holding position on current symbol) */}
         {ladder.netPositionSide && ladder.netPositionQty > 0 && (
           <div
@@ -823,6 +1151,34 @@ export const SuperDomLadderView: React.FC<SuperDomLadderViewProps> = ({
             </span>
           </div>
         )}
+      </div>
+
+      {/* Live Pulling & Stacking Net Pressure Telemetry Bar */}
+      <div
+        data-testid="superdom-pull-stack-bar"
+        title="Net visible Bid vs Ask resting liquidity added (+Stack) or cancelled (-Pull)"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          padding: '2px 8px',
+          fontSize: 9.5,
+          fontWeight: 700,
+          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+          backgroundColor: palette.surfaceBg,
+          borderBottom: `1px solid ${palette.border}`,
+          flexShrink: 0,
+        }}
+      >
+        <span style={{ color: ladder.totalBidDelta >= 0 ? palette.bidText : palette.spoofColor }}>
+          Bid {ladder.totalBidDelta >= 0 ? 'Stack' : 'Pull'}{' '}
+          {formatSignedDelta(ladder.totalBidDelta) || '0'}
+        </span>
+        <span style={{ color: palette.subText, fontSize: 9 }}>PULL / STACK</span>
+        <span style={{ color: ladder.totalAskDelta >= 0 ? palette.askText : palette.icebergColor }}>
+          Ask {ladder.totalAskDelta >= 0 ? 'Stack' : 'Pull'}{' '}
+          {formatSignedDelta(ladder.totalAskDelta) || '0'}
+        </span>
       </div>
 
       {/* 5-Column SuperDOM Header */}
@@ -1099,56 +1455,105 @@ export const SuperDomLadderView: React.FC<SuperDomLadderViewProps> = ({
                 </span>
               </div>
 
-              {/* Col 3: Fixed Center Price Cell */}
-              <div
-                data-testid="superdom-price-cell"
-                onClick={() => onCopyPrice(priceStr)}
-                title={`Price ${priceStr} (click to copy)`}
-                style={{
-                  height: '100%',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  padding: '0 3px',
-                  cursor: 'pointer',
-                  fontWeight:
-                    row.isLastTrade || row.isBestBid || row.isBestAsk || row.hasPositionEntry
-                      ? 700
-                      : 600,
-                  backgroundColor: row.isLastTrade
-                    ? row.lastTradeSide === 'SELL'
-                      ? palette.askWallBar
-                      : palette.bidWallBar
-                    : row.hasPositionEntry
-                      ? palette.spoofBg
-                      : palette.surfaceBg,
-                  color: row.isLastTrade
-                    ? palette.text
-                    : row.hasPositionEntry
-                      ? palette.spoofColor
-                      : row.isBestBid
-                        ? palette.bidText
-                        : row.isBestAsk
-                          ? palette.askText
-                          : palette.text,
-                  borderLeft: `1px solid ${
-                    row.isBestBid
-                      ? palette.bidText
-                      : row.hasPositionEntry
+              {/* Col 3: Fixed Center Price Cell + Live VAP Micro-Bar + ATM SL/TP Preview */}
+              {(() => {
+                const isHoverSl =
+                  hoverBracketPreview?.stopLoss != null &&
+                  Math.abs(row.price - hoverBracketPreview.stopLoss) <= activeStep * 0.51;
+                const isHoverTp =
+                  hoverBracketPreview?.takeProfit != null &&
+                  Math.abs(row.price - hoverBracketPreview.takeProfit) <= activeStep * 0.51;
+                const vapPct =
+                  row.recentTradedQty > 0 && ladder.maxTradedQty > 0
+                    ? Math.min(100, Math.max(8, (row.recentTradedQty / ladder.maxTradedQty) * 100))
+                    : 0;
+                return (
+                  <div
+                    data-testid="superdom-price-cell"
+                    onClick={() => onCopyPrice(priceStr)}
+                    title={`Price ${priceStr}${row.recentTradedQty > 0 ? ` · Traded: ${formatRadarQty(row.recentTradedQty)}` : ''} (click to copy)`}
+                    style={{
+                      position: 'relative',
+                      height: '100%',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      padding: '0 3px',
+                      cursor: 'pointer',
+                      overflow: 'hidden',
+                      fontWeight:
+                        row.isLastTrade || row.isBestBid || row.isBestAsk || row.hasPositionEntry || isHoverSl || isHoverTp
+                          ? 700
+                          : 600,
+                      backgroundColor: isHoverSl
+                        ? palette.spoofBg
+                        : isHoverTp
+                          ? palette.bidWallBar
+                          : row.isLastTrade
+                            ? row.lastTradeSide === 'SELL'
+                              ? palette.askWallBar
+                              : palette.bidWallBar
+                            : row.hasPositionEntry
+                              ? palette.spoofBg
+                              : palette.surfaceBg,
+                      color: isHoverSl
                         ? palette.spoofColor
-                        : palette.border
-                  }`,
-                  borderRight: `1px solid ${
-                    row.isBestAsk
-                      ? palette.askText
-                      : row.hasPositionEntry
-                        ? palette.spoofColor
-                        : palette.border
-                  }`,
-                }}
-              >
-                {priceStr}
-              </div>
+                        : isHoverTp
+                          ? palette.bidText
+                          : row.isLastTrade
+                            ? palette.text
+                            : row.hasPositionEntry
+                              ? palette.spoofColor
+                              : row.isBestBid
+                                ? palette.bidText
+                                : row.isBestAsk
+                                  ? palette.askText
+                                  : palette.text,
+                      borderLeft: `1px solid ${
+                        isHoverSl
+                          ? palette.spoofColor
+                          : isHoverTp
+                            ? palette.bidText
+                            : row.isBestBid
+                              ? palette.bidText
+                              : row.hasPositionEntry
+                                ? palette.spoofColor
+                                : palette.border
+                      }`,
+                      borderRight: `1px solid ${
+                        isHoverSl
+                          ? palette.spoofColor
+                          : isHoverTp
+                            ? palette.bidText
+                            : row.isBestAsk
+                              ? palette.askText
+                              : row.hasPositionEntry
+                                ? palette.spoofColor
+                                : palette.border
+                      }`,
+                    }}
+                  >
+                    {vapPct > 0 && (
+                      <div
+                        aria-hidden="true"
+                        style={{
+                          position: 'absolute',
+                          left: 0,
+                          bottom: 0,
+                          height: 2,
+                          width: `${vapPct.toFixed(1)}%`,
+                          backgroundColor: palette.accent,
+                          opacity: 0.72,
+                          pointerEvents: 'none',
+                        }}
+                      />
+                    )}
+                    <span style={{ position: 'relative', zIndex: 1 }}>
+                      {isHoverSl ? `SL ${priceStr}` : isHoverTp ? `TP ${priceStr}` : priceStr}
+                    </span>
+                  </div>
+                );
+              })()}
 
               {/* Col 4: Ask Depth Cell + Working SELL Orders + 1-Click SELL */}
               <div
@@ -1322,7 +1727,7 @@ export const SuperDomLadderView: React.FC<SuperDomLadderViewProps> = ({
         data-testid="superdom-execution-footer"
         style={{
           display: 'grid',
-          gridTemplateColumns: '1fr auto auto 1fr',
+          gridTemplateColumns: '1fr auto auto auto 1fr',
           gap: 4,
           padding: '6px 8px',
           backgroundColor: palette.headerBg,
@@ -1335,7 +1740,7 @@ export const SuperDomLadderView: React.FC<SuperDomLadderViewProps> = ({
           data-testid="superdom-buy-mkt"
           onClick={() => handleMarketOrder('BUY')}
           style={{
-            padding: '5px 6px',
+            padding: '5px 5px',
             borderRadius: 5,
             border: `1px solid ${palette.bidText}`,
             backgroundColor: palette.bidBar,
@@ -1353,9 +1758,9 @@ export const SuperDomLadderView: React.FC<SuperDomLadderViewProps> = ({
           data-testid="superdom-cancel-all"
           disabled={workingOrders.length === 0}
           onClick={handleCancelAllOrders}
-          title="Cancel all working orders on this symbol"
+          title="Cancel all working orders on this symbol (Hotkey: X)"
           style={{
-            padding: '5px 7px',
+            padding: '5px 6px',
             borderRadius: 5,
             border: `1px solid ${palette.border}`,
             backgroundColor: palette.surfaceBg,
@@ -1374,9 +1779,9 @@ export const SuperDomLadderView: React.FC<SuperDomLadderViewProps> = ({
           data-testid="superdom-flatten"
           disabled={openPositions.length === 0}
           onClick={handleFlattenPositions}
-          title="Close all open positions on this symbol"
+          title="Close all open positions on this symbol (Hotkey: F)"
           style={{
-            padding: '5px 7px',
+            padding: '5px 6px',
             borderRadius: 5,
             border: `1px solid ${openPositions.length > 0 ? palette.spoofColor : palette.border}`,
             backgroundColor: openPositions.length > 0 ? palette.spoofBg : palette.surfaceBg,
@@ -1392,10 +1797,35 @@ export const SuperDomLadderView: React.FC<SuperDomLadderViewProps> = ({
 
         <button
           type="button"
+          data-testid="superdom-reverse"
+          disabled={openPositions.length === 0}
+          onClick={handleReversePosition}
+          title="Flatten & immediately reverse position on opposite side (Hotkey: R)"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 2,
+            padding: '5px 6px',
+            borderRadius: 5,
+            border: `1px solid ${openPositions.length > 0 ? palette.accent : palette.border}`,
+            backgroundColor: openPositions.length > 0 ? palette.accentBg : palette.surfaceBg,
+            color: openPositions.length > 0 ? palette.accent : palette.subText,
+            fontSize: 10,
+            fontWeight: 700,
+            cursor: openPositions.length > 0 ? 'pointer' : 'not-allowed',
+            opacity: openPositions.length > 0 ? 1 : 0.55,
+          }}
+        >
+          <Repeat2 size={10} />
+          <span>Rev</span>
+        </button>
+
+        <button
+          type="button"
           data-testid="superdom-sell-mkt"
           onClick={() => handleMarketOrder('SELL')}
           style={{
-            padding: '5px 6px',
+            padding: '5px 5px',
             borderRadius: 5,
             border: `1px solid ${palette.askText}`,
             backgroundColor: palette.askBar,

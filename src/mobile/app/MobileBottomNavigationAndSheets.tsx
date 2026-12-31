@@ -2,7 +2,6 @@ import React from 'react';
 import {
   Activity,
   BarChart3,
-  Bell,
   Briefcase,
   CircleDot,
   Cloud,
@@ -276,6 +275,55 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
 
                 {activeSheet === 'draw' && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    {/* Promoted Object Tree Pill (moved cleanly off the front tools bar!) */}
+                    <button
+                      type="button"
+                      data-testid="mobile-draw-open-objects-btn"
+                      aria-label="Open Object Tree"
+                      title="Object Tree (All Drawings)"
+                      onClick={() => {
+                        triggerMobileHaptic('light', hapticsEnabled);
+                        setActiveSheet('objects');
+                      }}
+                      style={{
+                        width: '100%',
+                        padding: '10px 12px',
+                        borderRadius: 12,
+                        border: `1px solid ${P.accent}`,
+                        backgroundColor: P.accentSoft,
+                        color: P.textStrong,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12.5, fontWeight: 800 }}>
+                        <ListTree size={16} color={P.accentText} />
+                        <span>Object Tree</span>
+                        <span
+                          style={{
+                            minWidth: 20,
+                            height: 20,
+                            padding: '0 6px',
+                            borderRadius: 999,
+                            backgroundColor: P.accent,
+                            color: '#FFFFFF',
+                            fontSize: 10.5,
+                            fontWeight: 800,
+                            display: 'inline-grid',
+                            placeItems: 'center',
+                          }}
+                        >
+                          {drawings.length}
+                        </span>
+                      </span>
+                      <span style={{ fontSize: 11, fontWeight: 700, color: P.accentText }}>
+                        Manage &amp; Hide ›
+                      </span>
+                    </button>
+
                     {/* All Desktop Drawing Tools — Compact Icon-Only Grid */}
                     <div
                       data-testid="mobile-drawing-icons-grid"
@@ -314,35 +362,8 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                       })}
                     </div>
 
-                    {/* Icon-Only Drawing Utility Row: Object Tree · Hide/Show · Undo · Load History · Clear All */}
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 7 }}>
-                      <button
-                        type="button"
-                        data-testid="mobile-draw-open-objects-btn"
-                        aria-label="Open Object Tree"
-                        title="Object Tree (All Drawings)"
-                        onClick={() => {
-                          triggerMobileHaptic('light', hapticsEnabled);
-                          setActiveSheet('objects');
-                        }}
-                        style={{
-                          height: 36,
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          gap: 4,
-                          borderRadius: 8,
-                          border: `1px solid ${P.accent}`,
-                          backgroundColor: P.accentSoft,
-                          color: P.accentText,
-                          fontSize: 11,
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        <ListTree size={16} />
-                        {drawings.length > 0 && <span>{drawings.length}</span>}
-                      </button>
+                    {/* Icon-Only Drawing Utility Row: Hide/Show · Undo · Load History · Clear All */}
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 7 }}>
                       <button
                         type="button"
                         aria-label={drawingsHidden ? 'Show Drawings' : 'Hide Drawings'}
@@ -1145,55 +1166,101 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
             </>
           )}
 
-          {/* Mobile Chart Quick Action Strip: Timeframe · Chart Type · Indicators (with VP) · Draw · Objects · Alerts */}
+          {/* Prism Glass 5-Item Chart Tools Strip: Symbol Search · Timeframe · Chart Type · Draw · Indicators */}
           {!mobileFullscreen && !mobileKeyboardOpen && mobilePrimaryTab === 'chart' && (
             <div
               data-testid="mobile-chart-tools-strip"
               style={{
                 position: 'relative',
-                display: 'grid',
-                gridTemplateColumns: 'repeat(6, 1fr)',
-                backgroundColor: P.surfaceAlt,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 6,
+                padding: '6px 8px',
+                backgroundColor: P.surface,
                 borderTop: `1px solid ${P.border}`,
                 zIndex: 39,
               }}
             >
-              {/* 1. Bottom Timeframe Selector (opens upward with 1m..12M including 8h, 12h, 12M & custom TF builder) */}
-              <div style={{ position: 'relative', display: 'flex' }}>
-                <button
-                  type="button"
-                  data-testid="mobile-timeframe-btn"
-                  aria-label="Select Timeframe"
-                  onClick={() => {
-                    triggerMobileHaptic('light', hapticsEnabled);
-                    setActiveSheet('none');
-                    setIndicatorsDropdownOpen(false);
-                    setChartTypeDropdownOpen(false);
-                    setTimeframeDropdownOpen((o) => !o);
-                  }}
+              {/* 1. Bottom-Left Symbol Search Pill (moved from Top Bar for 1-thumb reach!) */}
+              <button
+                type="button"
+                data-testid="mobile-symbol-btn"
+                onClick={() => {
+                  triggerMobileHaptic('light', hapticsEnabled);
+                  setActiveSheet('none');
+                  setTimeframeDropdownOpen(false);
+                  setChartTypeDropdownOpen(false);
+                  setIndicatorsDropdownOpen(false);
+                  setSymbolPickerOpen(true);
+                }}
+                title="Search Symbol"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  minHeight: 36,
+                  padding: '0 10px',
+                  borderRadius: 12,
+                  border: `1px solid ${P.borderStrong}`,
+                  backgroundColor: P.surfaceAlt,
+                  color: P.textStrong,
+                  fontSize: 12.5,
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  flex: '1 1 auto',
+                  minWidth: 96,
+                  maxWidth: 148,
+                  overflow: 'hidden',
+                }}
+              >
+                <Search size={13} color={P.infoIcon} style={{ flexShrink: 0 }} />
+                <span
                   style={{
-                    flex: 1,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 3,
-                    minHeight: 40,
-                    padding: '8px 2px',
-                    border: 'none',
-                    backgroundColor: timeframeDropdownOpen ? P.accentSoft : 'transparent',
-                    color: timeframeDropdownOpen ? P.accentText : P.textStrong,
-                    fontSize: 12,
-                    fontWeight: 800,
-                    cursor: 'pointer',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
                   }}
                 >
-                  <span>{timeframe}</span>
-                  <span style={{ fontSize: 8.5, opacity: 0.75 }}>▴</span>
-                </button>
-              </div>
+                  {activeSymbol.symbol}
+                </span>
+              </button>
 
-              {/* 2. Bottom Chart / Candle Type Selector (Moved from Top Bar, opens upward!) */}
-              <div style={{ position: 'relative', display: 'flex' }}>
+              {/* 2. Timeframe Selector */}
+              <button
+                type="button"
+                data-testid="mobile-timeframe-btn"
+                aria-label="Select Timeframe"
+                onClick={() => {
+                  triggerMobileHaptic('light', hapticsEnabled);
+                  setActiveSheet('none');
+                  setIndicatorsDropdownOpen(false);
+                  setChartTypeDropdownOpen(false);
+                  setTimeframeDropdownOpen((o) => !o);
+                }}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 3,
+                  minHeight: 36,
+                  padding: '0 9px',
+                  borderRadius: 11,
+                  border: `1px solid ${timeframeDropdownOpen ? P.accent : 'transparent'}`,
+                  backgroundColor: timeframeDropdownOpen ? P.accentSoft : 'transparent',
+                  color: timeframeDropdownOpen ? P.accentText : P.textStrong,
+                  fontSize: 12.5,
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                }}
+              >
+                <span>{timeframe}</span>
+                <span style={{ fontSize: 8.5, opacity: 0.72 }}>▴</span>
+              </button>
+
+              {/* 3. Chart / Candle Type Selector */}
+              <div style={{ position: 'relative', display: 'flex', flexShrink: 0 }}>
                 <button
                   type="button"
                   data-testid="mobile-chart-type-btn"
@@ -1207,21 +1274,21 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                     setChartTypeDropdownOpen((o) => !o);
                   }}
                   style={{
-                    flex: 1,
                     display: 'inline-flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                     gap: 3,
-                    minHeight: 40,
-                    padding: '8px 2px',
-                    border: 'none',
+                    minHeight: 36,
+                    padding: '0 9px',
+                    borderRadius: 11,
+                    border: `1px solid ${chartTypeDropdownOpen ? P.accent : 'transparent'}`,
                     backgroundColor: chartTypeDropdownOpen ? P.accentSoft : 'transparent',
                     color: chartTypeDropdownOpen ? P.accentText : P.textStrong,
                     cursor: 'pointer',
                   }}
                 >
-                  <ChartTypeGlyph type={chartType} size={15} color={chartTypeDropdownOpen ? P.accentText : P.textStrong} />
-                  <span style={{ fontSize: 8.5, opacity: 0.75 }}>▴</span>
+                  <ChartTypeGlyph type={chartType} size={16} color={chartTypeDropdownOpen ? P.accentText : P.textStrong} />
+                  <span style={{ fontSize: 8.5, opacity: 0.72 }}>▴</span>
                 </button>
 
                 {chartTypeDropdownOpen && (
@@ -1234,12 +1301,12 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                       data-testid="mobile-chart-type-menu"
                       style={{
                         position: 'absolute',
-                        bottom: 'calc(100% + 8px)',
-                        left: -12,
+                        bottom: 'calc(100% + 10px)',
+                        left: -48,
                         zIndex: 56,
                         minWidth: 168,
                         padding: 6,
-                        borderRadius: 11,
+                        borderRadius: 12,
                         backgroundColor: P.surface,
                         border: `1px solid ${P.borderStrong}`,
                         boxShadow: '0 -12px 32px rgba(0,0,0,0.5)',
@@ -1274,7 +1341,7 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                               alignItems: 'center',
                               gap: 9,
                               padding: '7px 10px',
-                              borderRadius: 7,
+                              borderRadius: 8,
                               border: 'none',
                               backgroundColor: active ? P.accentSoft : 'transparent',
                               color: active ? P.accentText : P.text,
@@ -1316,7 +1383,53 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                 )}
               </div>
 
-              {/* 3. Bottom Indicators Icon Button (Includes full Volume Profile suite inside!) */}
+              {/* 4. Draw Tools (Moved cleanly between Chart Type & Indicators; Object Tree lives inside!) */}
+              <button
+                type="button"
+                data-testid="mobile-nav-draw"
+                aria-label="Draw Tools & Object Tree"
+                title="Draw Tools & Object Tree"
+                onClick={() => {
+                  triggerMobileHaptic('light', hapticsEnabled);
+                  setIndicatorsDropdownOpen(false);
+                  setTimeframeDropdownOpen(false);
+                  setChartTypeDropdownOpen(false);
+                  setActiveSheet((prev) => (prev === 'draw' ? 'none' : 'draw'));
+                }}
+                style={{
+                  position: 'relative',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  minWidth: 40,
+                  minHeight: 36,
+                  padding: '0 10px',
+                  borderRadius: 11,
+                  border: `1px solid ${activeSheet === 'draw' ? P.accent : P.border}`,
+                  backgroundColor: activeSheet === 'draw' ? P.accentSoft : P.surfaceAlt,
+                  color: activeSheet === 'draw' ? P.accentText : P.textStrong,
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                }}
+              >
+                <Pencil size={15} />
+                {symbolDrawings.length > 0 && (
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      position: 'absolute',
+                      top: 3,
+                      right: 3,
+                      width: 6,
+                      height: 6,
+                      borderRadius: 999,
+                      backgroundColor: P.accent,
+                    }}
+                  />
+                )}
+              </button>
+
+              {/* 5. Indicators & Volume Profile */}
               <button
                 type="button"
                 data-testid="mobile-nav-indicators"
@@ -1334,114 +1447,40 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                   display: 'inline-flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  minHeight: 40,
-                  padding: '8px 2px',
-                  border: 'none',
-                  backgroundColor: indicatorsDropdownOpen ? P.accentSoft : 'transparent',
-                  color: indicatorsDropdownOpen ? P.accentText : P.infoIcon,
+                  gap: 4,
+                  minWidth: 42,
+                  minHeight: 36,
+                  padding: '0 10px',
+                  borderRadius: 11,
+                  border: `1px solid ${indicatorsDropdownOpen || enabledIndicatorCount > 0 ? P.accent : P.border}`,
+                  backgroundColor: indicatorsDropdownOpen || enabledIndicatorCount > 0 ? P.accentSoft : P.surfaceAlt,
+                  color: indicatorsDropdownOpen || enabledIndicatorCount > 0 ? P.accentText : P.infoIcon,
+                  fontSize: 12,
+                  fontWeight: 800,
                   cursor: 'pointer',
+                  flexShrink: 0,
                 }}
               >
-                <SlidersHorizontal size={16} color={indicatorsDropdownOpen ? P.accentText : P.infoIcon} />
+                <SlidersHorizontal size={15} color={indicatorsDropdownOpen || enabledIndicatorCount > 0 ? P.accentText : P.infoIcon} />
                 {enabledIndicatorCount > 0 && (
-                  <span
-                    style={{
-                      position: 'absolute',
-                      top: 3,
-                      right: '20%',
-                      minWidth: 14,
-                      height: 14,
-                      padding: '0 3.5px',
-                      borderRadius: 999,
-                      backgroundColor: P.accent,
-                      color: '#FFFFFF',
-                      fontSize: 9,
-                      fontWeight: 800,
-                      display: 'grid',
-                      placeItems: 'center',
-                      lineHeight: 1,
-                    }}
-                  >
-                    {enabledIndicatorCount}
-                  </span>
+                  <span style={{ lineHeight: 1, fontVariantNumeric: 'tabular-nums' }}>{enabledIndicatorCount}</span>
                 )}
               </button>
-
-              {/* 4. Draw · 5. Objects · 6. Alerts */}
-              {(
-                [
-                  { id: 'draw', label: 'Draw', icon: Pencil, badge: 0 },
-                  { id: 'objects', label: 'Objects', icon: ListTree, badge: symbolDrawings.length },
-                  { id: 'alerts', label: 'Alerts', icon: Bell, badge: 0 },
-                ] as const
-              ).map((tool) => {
-                const Icon = tool.icon;
-                const active = activeSheet === tool.id;
-                return (
-                  <button
-                    key={tool.id}
-                    type="button"
-                    data-testid={`mobile-nav-${tool.id}`}
-                    onClick={() => {
-                      triggerMobileHaptic('light', hapticsEnabled);
-                      setIndicatorsDropdownOpen(false);
-                      setTimeframeDropdownOpen(false);
-                      setChartTypeDropdownOpen(false);
-                      setActiveSheet((prev) => (prev === tool.id ? 'none' : tool.id));
-                    }}
-                    style={{
-                      position: 'relative',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: 4,
-                      minHeight: 40,
-                      padding: '8px 2px',
-                      border: 'none',
-                      backgroundColor: active ? P.accentSoft : 'transparent',
-                      color: active ? P.accentText : P.muted,
-                      fontSize: 10.5,
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <Icon size={13} />
-                    <span>{tool.label}</span>
-                    {tool.badge > 0 && (
-                      <span
-                        style={{
-                          minWidth: 14,
-                          height: 14,
-                          padding: '0 3px',
-                          borderRadius: 999,
-                          backgroundColor: P.accent,
-                          color: '#FFFFFF',
-                          fontSize: 8.5,
-                          fontWeight: 800,
-                          display: 'inline-grid',
-                          placeItems: 'center',
-                          lineHeight: 1,
-                        }}
-                      >
-                        {tool.badge}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
             </div>
           )}
 
-          {/* TradingView-Style 6-Tab Primary Bottom Navigation Bar (auto-hides while soft keyboard is open) */}
+          {/* Prism Glass 6-Tab Primary Bottom Navigation Bar (auto-hides while soft keyboard is open) */}
           {!mobileFullscreen && !mobileKeyboardOpen && (
             <nav
               data-testid="mobile-tv-tabbar"
               style={{
                 display: 'grid',
                 gridTemplateColumns: 'repeat(6, 1fr)',
+                gap: 2,
+                padding: '4px 6px',
                 backgroundColor: P.surface,
                 borderTop: `1px solid ${P.border}`,
-                paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+                paddingBottom: 'calc(4px + env(safe-area-inset-bottom, 0px))',
                 zIndex: 40,
               }}
             >
@@ -1478,14 +1517,15 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                       alignItems: 'center',
                       justifyContent: 'center',
                       gap: 3,
-                      minHeight: 54,
-                      padding: '8px 2px',
+                      minHeight: 48,
+                      padding: '6px 2px',
                       border: 'none',
-                      borderTop: `2.5px solid ${active ? P.accent : 'transparent'}`,
-                      backgroundColor: 'transparent',
+                      borderRadius: 14,
+                      backgroundColor: active ? P.accentSoft : 'transparent',
                       color: active ? P.accentText : P.muted,
                       fontSize: 10,
-                      fontWeight: active ? 700 : 600,
+                      fontWeight: active ? 800 : 600,
+                      transition: 'background-color 140ms ease, color 140ms ease',
                       cursor: 'pointer',
                     }}
                   >
@@ -1495,8 +1535,8 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                       <span
                         style={{
                           position: 'absolute',
-                          top: 4,
-                          right: '22%',
+                          top: 3,
+                          right: '18%',
                           minWidth: 15,
                           height: 15,
                           padding: '0 4px',

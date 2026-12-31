@@ -215,6 +215,7 @@ export function isFamilyAuthorizedForData(family: MarketFeedFamily): boolean {
       if (desktopBrokerAuth.mt5Local && brokerPurposeAllowsData(getSavedBrokerPurpose('mt5', 'both'))) return true;
       if (desktopBrokerAuth.exnessGateway) return true;
       if (cloud?.activeDataBrokers?.forex) return true;
+      if (cloud?.exnessApi?.connected && brokerPurposeAllowsData(getSavedBrokerPurpose('mt5', 'both'))) return true;
       if (cloud?.mt5?.connected && brokerPurposeAllowsData(getSavedBrokerPurpose('mt5', 'both'))) return true;
       if (cloud?.ctrader?.connected && brokerPurposeAllowsData(getSavedBrokerPurpose('ctrader', 'both'))) return true;
       return false;
@@ -287,7 +288,9 @@ export function getConnectedDataBrokerLabel(): string {
     active.push('FYERS (Personal)');
   }
 
-  if (desktopBrokerAuth.mt5Local && brokerPurposeAllowsData(getSavedBrokerPurpose('mt5', 'both'))) {
+  if (cloud?.activeDataBrokers?.forex === 'exness_api' || (cloud?.exnessApi?.connected && brokerPurposeAllowsData(getSavedBrokerPurpose('mt5', 'both')))) {
+    active.push('Exness Direct API');
+  } else if (desktopBrokerAuth.mt5Local && brokerPurposeAllowsData(getSavedBrokerPurpose('mt5', 'both'))) {
     active.push('MT5 Local EA');
   } else if (cloud?.activeDataBrokers?.forex === 'mt5') {
     active.push('MT5 Cloud EA');
@@ -347,7 +350,9 @@ export function getConnectedBrokersSummary(): ConnectedBrokersSummary {
   if (desktopBrokerAuth.fyers) {
     addBroker('fyers', 'FYERS');
   }
-  if (desktopBrokerAuth.mt5Local || cloud?.mt5?.connected) {
+  if (cloud?.exnessApi?.connected) {
+    addBroker('mt5', 'Exness API');
+  } else if (desktopBrokerAuth.mt5Local || cloud?.mt5?.connected) {
     addBroker('mt5', 'MT5');
   }
   if (cloud?.ctrader?.connected) {
@@ -451,7 +456,9 @@ export function getAuthorizedExchangePills(): ReadonlyArray<{ id: ExchangeFilter
 
   if (isFamilyAuthorizedForData('FOREX')) {
     let fxLabel = 'Forex & CFD (BYO)';
-    if (desktopBrokerAuth.mt5Local || cloud?.activeDataBrokers?.forex === 'mt5' || cloud?.mt5?.connected) {
+    if (cloud?.activeDataBrokers?.forex === 'exness_api' || cloud?.exnessApi?.connected) {
+      fxLabel = 'Exness Direct API (24/7)';
+    } else if (desktopBrokerAuth.mt5Local || cloud?.activeDataBrokers?.forex === 'mt5' || cloud?.mt5?.connected) {
       fxLabel = 'MT5 (Forex & CFD)';
     } else if (cloud?.activeDataBrokers?.forex === 'ctrader' || cloud?.ctrader?.connected) {
       fxLabel = 'cTrader (Forex & CFD)';

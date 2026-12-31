@@ -33,6 +33,11 @@ import {
   type Mt5CloudStatus,
 } from './mt5Bridge';
 import {
+  getExnessDirectStatus,
+  updateExnessDirectPurpose,
+  type ExnessDirectStatusView,
+} from './exnessDirectApi';
+import {
   getBinanceByoStatus,
   type BinanceByoStatusView,
 } from './binanceByo';
@@ -210,11 +215,14 @@ export async function setUserBrokerPurpose(
     .bind(userId, cleanId, cleanPurpose, Date.now())
     .run();
 
-  // Mirror cleanly into cTrader / MT5 dedicated state tables if already configured
+  // Mirror cleanly into cTrader / MT5 / Exness Direct API dedicated state tables if already configured
   if (cleanId === 'ctrader') {
     await updateCTraderConnectionPurpose(env, userId, cleanPurpose).catch(() => {});
   } else if (cleanId === 'mt5') {
-    await updateMt5CloudPurpose(env, userId, originUrl, cleanPurpose).catch(() => {});
+    await Promise.all([
+      updateMt5CloudPurpose(env, userId, originUrl, cleanPurpose).catch(() => {}),
+      updateExnessDirectPurpose(env, userId, cleanPurpose).catch(() => {}),
+    ]);
   }
 
   const purposes = await listUserBrokerPurposes(env, userId);
@@ -272,10 +280,11 @@ export interface UnifiedCloudBrokerSyncState {
   binance: BinanceByoStatusView;
   ctrader: Awaited<ReturnType<typeof getCTraderLiveStatus>>;
   mt5: Mt5CloudStatus;
+  exnessApi: ExnessDirectStatusView;
   connectedBrokerIds: UnifiedCloudBrokerId[];
   activeDataBrokers: {
     indian: string | null;
-    forex: 'mt5' | 'ctrader' | null;
+    forex: 'exness_api' | 'mt5' | 'ctrader' | null;
     binance: boolean;
   };
 }
@@ -289,7 +298,7 @@ export async function buildUnifiedBrokerSyncState(
   userId: string,
   originUrl: string | null = null,
 ): Promise<UnifiedCloudBrokerSyncState> {
-  const [purposes, indian, coindcx, delta, binance, ctrader, mt5] = await Promise.all([
+  const [purposes, indian, coindcx, delta, binance, ctrader, mt5, exnessApi] = await Promise.all([
     listUserBrokerPurposes(env, userId).catch(() => ({} as Record<string, CloudBrokerPurpose>)),
     listUserBrokerConnections(env, userId).catch(() => []),
     getCoinDcxLiveStatus(env, userId).catch(() => ({
@@ -350,15 +359,36 @@ export async function buildUnifiedBrokerSyncState(
       watchedSymbols: [],
       updatedAtMs: null,
     })),
+    getExnessDirectStatus(env, userId).catch(() => ({
+      connected: false,
+      verified: false,
+      connectionPurpose: 'both' as const,
+      accountId: null,
+      accountName: null,
+      accountType: null,
+      isDemo: false,
+      currency: null,
+      leverage: null,
+      tradeMode: null,
+      accountStatus: null,
+      executionMode: null,
+      maskedKey: null,
+      discoveryHost: null,
+      accessPointHost: null,
+      connectedAtMs: null,
+      updatedAtMs: null,
+    })),
   ]);
 
-  // Merge dedicated cTrader & MT5 purposes so callers see one canonical map
+  // Merge dedicated cTrader, MT5 & Exness Direct API purposes so callers see one canonical map
   const mergedPurposes: Record<string, CloudBrokerPurpose> = { ...purposes };
   if (ctrader.connected && ctrader.connectionPurpose && !mergedPurposes.ctrader) {
     mergedPurposes.ctrader = ctrader.connectionPurpose;
   }
   if (mt5.connected && mt5.connectionPurpose && !mergedPurposes.mt5) {
     mergedPurposes.mt5 = mt5.connectionPurpose;
+  } else if (exnessApi.connected && exnessApi.connectionPurpose && !mergedPurposes.mt5) {
+    mergedPurposes.mt5 = exnessApi.connectionPurpose;
   }
 
   const connectedBrokerIds: UnifiedCloudBrokerId[] = [];
@@ -371,7 +401,7 @@ export async function buildUnifiedBrokerSyncState(
   if (delta.connected) connectedBrokerIds.push('delta');
   if (binance.connected) connectedBrokerIds.push('binance');
   if (ctrader.connected) connectedBrokerIds.push('ctrader');
-  if (mt5.connected) connectedBrokerIds.push('mt5');
+  if (mt5.connected || exnessApi.connected) connectedBrokerIds.push('mt5');
 
   // Resolve active personal Indian data broker (must be connected AND not restricted to 'trading' only)
   const dataEligibleIndian = indian.filter(
@@ -383,8 +413,10 @@ export async function buildUnifiedBrokerSyncState(
     null;
 
   // Resolve active personal Forex/Metals data broker
-  let activeForexData: 'mt5' | 'ctrader' | null = null;
-  if (mt5.connected && mt5.eaOnline && (mergedPurposes.mt5 ?? mt5.connectionPurpose) !== 'trading') {
+  let activeForexData: 'exness_api' | 'mt5' | 'ctrader' | null = null;
+  if (exnessApi.connected && (mergedPurposes.mt5 ?? exnessApi.connectionPurpose) !== 'trading') {
+    activeForexData = 'exness_api';
+  } else if (mt5.connected && mt5.eaOnline && (mergedPurposes.mt5 ?? mt5.connectionPurpose) !== 'trading') {
     activeForexData = 'mt5';
   } else if (ctrader.connected && (mergedPurposes.ctrader ?? ctrader.connectionPurpose) !== 'trading') {
     activeForexData = 'ctrader';
@@ -401,6 +433,7 @@ export async function buildUnifiedBrokerSyncState(
     binance,
     ctrader,
     mt5,
+    exnessApi,
     connectedBrokerIds,
     activeDataBrokers: {
       indian: primaryIndianDataBroker,

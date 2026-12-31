@@ -3,22 +3,46 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#040508" />
+    <meta name="theme-color" content="#000000" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="description" content="TradingIceberg — Institutional multi-asset charting, orderflow profiles, indicators & real-time Cloud Sync across Desktop and Web." />
-    <link rel="icon" type="image/png" href="./icon-192.png" />
     <link rel="icon" type="image/svg+xml" href="./icon.svg" />
     <link rel="apple-touch-icon" href="./icon-192.png" />
     <link rel="manifest" href="./manifest.webmanifest" />
-    <link rel="preconnect" href="https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev" crossorigin />
+    <link rel="preconnect" href="https://api.tradingiceberg.com" crossorigin />
     <link rel="preconnect" href="https://data-api.binance.vision" crossorigin />
     <link rel="dns-prefetch" href="https://stream.binance.com" />
     <link rel="dns-prefetch" href="https://api.binance.com" />
     <title>TradingIceberg · Institutional Charting & Market Analysis</title>
+    <style>
+      html, body, #root { margin: 0; width: 100%; height: 100%; background: #000000; }
+      .ti-boot-shell {
+        width: 100vw; height: 100dvh; display: flex; flex-direction: column;
+        align-items: center; justify-content: center; gap: 14px;
+        background: radial-gradient(circle at 50% 38%, rgba(56, 189, 248, 0.06), #000000 62%);
+        color: #94A3B8; font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif;
+      }
+      .ti-boot-title { color: #F8FAFC; font-size: 16px; font-weight: 700; letter-spacing: 0.08em; }
+      .ti-boot-title span { color: #38BDF8; }
+      .ti-boot-bar { width: 148px; height: 2px; border-radius: 999px; background: rgba(148, 163, 184, 0.16); overflow: hidden; }
+      .ti-boot-bar-fill { width: 42%; height: 100%; background: linear-gradient(90deg, #0EA5E9, #38BDF8); border-radius: 999px; animation: tiBootSlide 1.15s ease-in-out infinite; }
+      @keyframes tiBootSlide { 0% { transform: translateX(-110%); } 100% { transform: translateX(260%); } }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="ti-boot-shell" aria-label="Loading TradingIceberg">
+        <svg width="42" height="42" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <rect width="64" height="64" rx="14" fill="#071226" stroke="rgba(56,189,248,0.28)" stroke-width="1.5"/>
+          <path d="M32 13L48 37H16L32 13Z" fill="url(#tiTop)"/>
+          <path d="M18 40H46L37 53H27L18 40Z" fill="#0EA5E9" fill-opacity="0.38"/>
+          <defs><linearGradient id="tiTop" x1="32" y1="13" x2="32" y2="37" gradientUnits="userSpaceOnUse"><stop stop-color="#E0F2FE"/><stop offset="1" stop-color="#38BDF8"/></linearGradient></defs>
+        </svg>
+        <div class="ti-boot-title">TRADING<span>ICEBERG</span></div>
+        <div class="ti-boot-bar"><div class="ti-boot-bar-fill"></div></div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

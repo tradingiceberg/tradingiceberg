@@ -24,7 +24,6 @@ import {
 import { isSameInstrumentId } from '../../services/cloudSyncClient';
 import { BYO_BROKER_REQUIRED_MESSAGE } from '../../services/byoFeedPolicy';
 import {
-  SIMULATION_MODE_BANNER_TEXT,
   isSimulationModeActive,
   setSimulationModeActive,
   subscribeSimulationMode,
@@ -895,9 +894,8 @@ export const MobileChartTopAndDrawingHud: React.FC<{
                 >
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                     <FlaskConical size={12} color="#FDE68A" aria-hidden="true" style={{ flexShrink: 0 }} />
-                    <span>{SIMULATION_MODE_BANNER_TEXT}</span>
-                  </span>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <span>Simulated Mode ON</span>
+                    <span aria-hidden="true" style={{ opacity: 0.7 }}>{' · '}</span>
                     <button
                       type="button"
                       data-testid="mobile-sim-connect-broker"
@@ -918,9 +916,10 @@ export const MobileChartTopAndDrawingHud: React.FC<{
                       }}
                     >
                       <Plug size={11} aria-hidden="true" />
-                      <span>Connect Broker</span>
+                      <span>Connect Broker for Live Data</span>
                     </button>
-                    <button
+                  </span>
+                  <button
                       type="button"
                       data-testid="mobile-sim-exit"
                       aria-label="Exit Simulation Mode"
@@ -950,7 +949,6 @@ export const MobileChartTopAndDrawingHud: React.FC<{
                       <X size={11} aria-hidden="true" />
                       <span>Exit</span>
                     </button>
-                  </span>
                 </div>
               </div>
             )}

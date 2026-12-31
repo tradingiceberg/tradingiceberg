@@ -1,4 +1,12 @@
-import { isSameInstrumentId } from '../services/cloudSyncClient';
+import { isSameInstrumentId, sharedCloudSyncClient } from '../services/cloudSyncClient';
+
+export function isWebGuestPersistenceBlocked(): boolean {
+  return Boolean(
+    typeof window !== 'undefined' &&
+      window.insiderview?.__isWebRuntime &&
+      !sharedCloudSyncClient.hasActiveSession(),
+  );
+}
 import {
   DEFAULT_GLOBAL_USD_BALANCE,
   DEFAULT_NSE_INR_BALANCE,
@@ -221,6 +229,7 @@ export function loadInitialChartTabs(): { chartTabs: ChartTabItem[]; activeTabId
 }
 
 export function persistChartTabs(tabs: ChartTabItem[], activeTabId: string) {
+  if (isWebGuestPersistenceBlocked()) return;
   try {
     if (typeof window !== 'undefined') {
       if (window.location?.search && new URLSearchParams(window.location.search).get('popout') === '1') {
@@ -336,6 +345,7 @@ export function capPaperOrders(orders: PaperOrder[], maxTerminal = MAX_TERMINAL_
 }
 
 export function persistJournalEntriesSafely(entries: JournalTradeEntry[]): void {
+  if (isWebGuestPersistenceBlocked()) return;
   if (typeof window === 'undefined' || typeof window.localStorage?.setItem !== 'function') return;
   try {
     window.localStorage.setItem('insiderview_trading_journal_v1', JSON.stringify(entries));
@@ -417,8 +427,13 @@ export function loadStoredCustomScripts(): PythonScriptDefinition[] {
   return [];
 }
 
+export function clearStoredCustomScriptsCache(): void {
+  sessionCustomScriptsCache = null;
+}
+
 export function persistStoredCustomScripts(scripts: PythonScriptDefinition[]): void {
   sessionCustomScriptsCache = scripts;
+  if (isWebGuestPersistenceBlocked()) return;
   try {
     if (typeof window !== 'undefined' && typeof window.localStorage?.setItem === 'function') {
       window.localStorage.setItem(CUSTOM_SCRIPTS_STORAGE_KEY, JSON.stringify(scripts.slice(0, 120)));
@@ -467,6 +482,7 @@ export function pruneAlertEvalBaselines(alerts: readonly PriceAlertItem[]): void
 
 
 export function persistUiSessionSnapshot(state: AppState): void {
+  if (isWebGuestPersistenceBlocked()) return;
   try {
     if (isPopoutWindowContext()) return;
     if (typeof window === 'undefined' || typeof window.localStorage?.setItem !== 'function') {
@@ -582,6 +598,7 @@ export function loadInitialPriceAlerts(): PriceAlertItem[] {
 }
 
 export function persistPriceAlerts(alerts: PriceAlertItem[]) {
+  if (isWebGuestPersistenceBlocked()) return;
   try {
     if (typeof window !== 'undefined' && typeof window.localStorage?.setItem === 'function') {
       const bounded = capPriceAlerts(alerts);
@@ -606,21 +623,23 @@ export function persistPriceAlerts(alerts: PriceAlertItem[]) {
 }
 
 export function loadInitialFavoriteIndicators(): string[] {
+  if (isWebGuestPersistenceBlocked()) return [];
   try {
     const raw =
       typeof window !== 'undefined'
         ? window.localStorage?.getItem('insiderview_fav_indicators')
         : null;
-    if (!raw) return ['visible_range_vp', 'sma', 'ema', 'rsi'];
+    if (!raw) return [];
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return ['visible_range_vp', 'sma', 'ema', 'rsi'];
+    if (!Array.isArray(parsed)) return [];
     return parsed.filter((item) => typeof item === 'string');
   } catch {
-    return ['visible_range_vp', 'sma', 'ema', 'rsi'];
+    return [];
   }
 }
 
 export function persistFavoriteIndicators(favs: string[]) {
+  if (isWebGuestPersistenceBlocked()) return;
   try {
     if (typeof window !== 'undefined') {
       window.localStorage?.setItem('insiderview_fav_indicators', JSON.stringify(favs));
@@ -766,6 +785,7 @@ export function persistPaperTrading(
   accountsById?: Record<PaperAccountId, PaperAccount>,
   updatedAtMs?: number,
 ) {
+  if (isWebGuestPersistenceBlocked()) return;
   try {
     if (typeof window !== 'undefined' && typeof window.localStorage?.setItem === 'function') {
       const resolvedActive: PaperAccountId =

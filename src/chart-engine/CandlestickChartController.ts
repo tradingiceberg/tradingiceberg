@@ -669,7 +669,7 @@ export class CandlestickChartController {
   private candlestickMarkersTargetSeries: ISeriesApi<SeriesType, Time> | null = null;
 
   private activeChartType: ChartType = 'candlestick';
-  private appTheme: AppThemeId = 'dark';
+  private appTheme: AppThemeId = 'black';
   private activeIndicators: IndicatorConfig[] = [];
   private activePythonOverlays: Array<{
     scriptId: string;
@@ -829,7 +829,7 @@ export class CandlestickChartController {
     this.onCrosshairMove = options.onCrosshairMove;
     this.onRenkoAtrBoxLocked = options.onRenkoAtrBoxLocked;
     this.activeChartType = options.chartType ?? 'candlestick';
-    this.appTheme = options.appTheme ?? 'dark';
+    this.appTheme = options.appTheme ?? 'black';
     this.pricePrecision = options.pricePrecision ?? 2;
     this.pipSize = options.pipSize && options.pipSize > 0 ? options.pipSize : 0.01;
     this.compactPriceScale = Boolean(options.compactPriceScale);
@@ -2400,6 +2400,17 @@ export class CandlestickChartController {
         (ind) => ind.enabled && (ind.typeId === 'volume' || ind.id.startsWith('volume')),
       )
     );
+  }
+
+  public setFontFamily(fontFamily: string): void {
+    if (this.isDisposed || !this.chart) return;
+    const resolved = fontFamily.trim();
+    if (!resolved) return;
+    this.chart.applyOptions({
+      layout: {
+        fontFamily: resolved,
+      },
+    });
   }
 
   public setAppTheme(theme: AppThemeId): void {

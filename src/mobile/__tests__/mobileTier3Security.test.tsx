@@ -21,6 +21,7 @@ import {
 } from '../../../cloudflare/worker/src/userBrokers';
 import type { D1DatabaseLike, D1PreparedStatementLike, WorkerEnv } from '../../../cloudflare/worker/src/types';
 import { CloudSyncClient, sharedCloudSyncClient } from '../../services/cloudSyncClient';
+import { setLiveBrokerExecutionOverrideForTests } from '../../config/featureFlags';
 import { MobileCoinDcxConnectModal } from '../MobileCoinDcxConnectModal';
 import { MobileMenuScreen, type MobilePalette } from '../MobileScreens';
 
@@ -653,7 +654,8 @@ describe('Tier 3 Backend Vault Isolation, Risk Caps, Audit Log & CI Security (De
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    // 1. CoinDCX Connect Modal: rejects invalid "0" cap input (never silently clears to null!)
+    // 1. CoinDCX Connect Modal (dormant live execution flow tested with flag override ON): rejects invalid "0" cap input
+    setLiveBrokerExecutionOverrideForTests(true);
     const { unmount } = render(
       <MobileCoinDcxConnectModal
         open
@@ -728,6 +730,7 @@ describe('Tier 3 Backend Vault Isolation, Risk Caps, Audit Log & CI Security (De
     unmountBlocked();
 
     // 3. Menu Audit Log viewer: HTTP 503 MUST show VERIFICATION FAILED (never false green!), tampered shows banner, valid shows verified + VMK badge, and account switch resets state!
+    setLiveBrokerExecutionOverrideForTests(null);
     const baseCloud = {
       serverUrl: WORKER_ORIGIN,
       token: 'jwt-token-123',

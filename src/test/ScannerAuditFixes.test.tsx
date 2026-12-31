@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { ScannerWorkspace } from '../components/scanner/ScannerWorkspace';
-import { FoBanMwplPanel } from '../components/scanner/FoBanMwplPanel';
+import { FoBuildupPanel } from '../components/scanner/FoBuildupPanel';
 import { openNseSpotChart } from '../components/scanner/nse-chart-helper';
 import { backendClient } from '../services/backend-client';
 import { useAppStore, DEFAULT_SCANNER_PREFERENCES, cloneScannerPreferences } from '../store/useAppStore';
@@ -225,48 +225,44 @@ describe('Scanner Page Audit & Real-Time Banner Regression Suite', () => {
     expect(useAppStore.getState().selectedInstrumentId).toBe('FYERS:INDEX:NIFTY50');
   });
 
-  it('FoBanMwplPanel survives undefined/NaN fields without crashing', async () => {
-    vi.spyOn(backendClient, 'fetchFoBanMwpl').mockResolvedValue({
-      viewFilter: 'ALL_WATCHLIST',
-      sortBy: 'MWPL_PCT',
-      banTradeDate: null,
-      mwplDate: null,
-      bannedSymbols: [],
+  it('FoBuildupPanel survives undefined/NaN fields without crashing', async () => {
+    vi.spyOn(backendClient, 'fetchFoBuildupScan').mockResolvedValue({
+      horizon: '1D',
+      bucketFilter: 'ALL',
+      scope: 'ALL',
+      tradeDate: null,
+      baseDate: null,
       summary: {
-        totalScripts: 1,
-        bannedCount: 0,
-        possibleEntrantCount: 0,
-        nearBanExitCount: 0,
-        oiSpurtsCount: 0,
-        topSpurtSymbol: 'INFY',
-        topSpurtPct: -4.2,
+        totalCount: 1,
+        longBuildupCount: 1,
+        shortCoveringCount: 0,
+        shortBuildupCount: 0,
+        longUnwindingCount: 0,
       },
       items: [
         {
           symbol: 'INFY',
-          scripName: undefined as unknown as string,
-          mwplLimit: 1000000,
-          futEqOi: Number.NaN,
-          mwplPct: Number.NaN,
-          limitNextDay: '--',
-          isBanned: false,
-          nearBanExit: false,
-          possibleEntrant: false,
-          banStatus: 'SAFE',
-          liveOiSpurtPct: undefined as unknown as null,
-          liveOiChgLots: null,
+          instrumentType: 'STOCK',
           spotPrice: 1500,
+          futClose: Number.NaN,
+          priceChgPct: Number.NaN,
+          totalFutOi: Number.NaN,
+          futOiChg: Number.NaN,
+          oiChgPct: Number.NaN,
+          futTurnoverCr: Number.NaN,
+          pcrOi: undefined as unknown as number,
+          buildupType: 'LONG_BUILDUP',
+          convictionScore: Number.NaN,
         },
       ],
       dataProvenance: 'EXCHANGE_REAL',
       updatedAtMs: Date.now(),
     });
 
-    render(<FoBanMwplPanel />);
+    render(<FoBuildupPanel />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('fban-row-INFY')).toBeInTheDocument();
-      expect(screen.getByText('INFY (-4.2%)')).toBeInTheDocument();
+      expect(screen.getByTestId('fb-row-INFY')).toBeInTheDocument();
     });
   });
 });

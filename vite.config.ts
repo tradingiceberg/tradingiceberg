@@ -22,6 +22,48 @@ export default defineConfig({
         return null;
       },
     },
+    {
+      name: 'tradingiceberg-boot-preload',
+      transformIndexHtml: {
+        order: 'post',
+        handler(html, ctx) {
+          if (!ctx.bundle) return html;
+          // Preload shared core boot chunks in Hop 2 (parallel with vendor-react & CSS) while
+          // keeping heavy chart-engine / tv-engine / desktopEntry / web-bridge off static HTML preloads
+          // so Mobile Web (<768px) never downloads unused Desktop JS and Electron skips web-bridge.
+          const criticalPrefixes = [
+            'assets/trading-core-',
+            'assets/chart-config-',
+            'assets/web-sync-',
+            'assets/app-core-',
+            'assets/vendor-icons-',
+          ];
+          const tags: string[] = [];
+          // Non-blocking preload of desktop stylesheet so FCP paints inline boot shell immediately
+          const desktopCss = Object.values(ctx.bundle).find(
+            (item) =>
+              item.type === 'asset' &&
+              item.fileName.startsWith('assets/desktopEntry-') &&
+              item.fileName.endsWith('.css'),
+          );
+          if (desktopCss && !html.includes(desktopCss.fileName)) {
+            tags.push(
+              `    <link rel="preload" as="style" media="(min-width: 768px)" crossorigin href="./${desktopCss.fileName}">`,
+            );
+          }
+          for (const prefix of criticalPrefixes) {
+            const match = Object.values(ctx.bundle).find(
+              (item) => item.type === 'chunk' && item.fileName.startsWith(prefix),
+            );
+            if (match && !html.includes(match.fileName)) {
+              tags.push(`    <link rel="modulepreload" crossorigin href="./${match.fileName}">`);
+            }
+          }
+          if (tags.length === 0) return html;
+          return html.replace('</head>', `${tags.join('\n')}\n  </head>`);
+        },
+      },
+    },
   ],
   define: {
     __APP_VERSION__: JSON.stringify(appVersion),
@@ -41,7 +83,7 @@ export default defineConfig({
     strictPort: true,
     proxy: {
       '/__cloud_proxy': {
-        target: 'https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev',
+        target: 'https://api.tradingiceberg.com',
         changeOrigin: true,
         rewrite: (p) => p.replace(/^\/__cloud_proxy/, ''),
       },
@@ -118,7 +160,7 @@ export default defineConfig({
             }
             return 'vendor-misc';
           }
-          // Strict one-way DAG: tv-engine / trading-core -> chart-engine -> web-sync -> app-core -> UI
+          // Strict one-way DAG: trading-core -> chart-config -> tv-engine / chart-engine / web-sync -> app-core -> lazy feeds/brokers -> UI
           if (normalized.includes('/src/tv-engine/')) {
             return 'tv-engine';
           }
@@ -127,6 +169,8 @@ export default defineConfig({
             normalized.includes('/src/services/trading/ExchangeSpecEngine') ||
             normalized.includes('/src/services/trading/DualPaperAccounts') ||
             normalized.includes('/src/services/trading/CoinDcxRealMath') ||
+            normalized.includes('/src/services/simulationFeedEngine') ||
+            normalized.includes('/src/services/live-market-bus') ||
             normalized.includes('/src/utils/marketHours') ||
             normalized.includes('/src/utils/marketHolidays') ||
             normalized.includes('/src/utils/timeframe') ||
@@ -137,6 +181,19 @@ export default defineConfig({
             normalized.includes('/src/utils/aiSecurityGuard')
           ) {
             return 'trading-core';
+          }
+          // Lightweight chart config/settings/catalog leaf modules shared by store/services without dragging in canvas chart-engine or tv-engine
+          if (
+            normalized.includes('/src/chart-engine/chart-settings') ||
+            normalized.includes('/src/chart-engine/htf-timeframes') ||
+            normalized.includes('/src/chart-engine/footprint-settings') ||
+            normalized.includes('/src/chart-engine/indicator-catalog') ||
+            normalized.includes('/src/chart-engine/fifty-two-week-hl') ||
+            normalized.includes('/src/chart-engine/drawing-tools') ||
+            normalized.includes('/src/chart-engine/price-coordinate-contract') ||
+            normalized.includes('/src/chart-engine/tick-aggregator')
+          ) {
+            return 'chart-config';
           }
           if (normalized.includes('/src/chart-engine/local-python-strategy-engine')) {
             return 'python-engine';
@@ -149,12 +206,10 @@ export default defineConfig({
           }
           if (
             normalized.includes('/src/services/cloudSyncClient') ||
-            normalized.includes('/src/services/coindcxLiveClient') ||
             normalized.includes('/src/services/cloudTickArchiveClient') ||
             normalized.includes('/src/services/trading/MobilePaperBrokerEngine') ||
             normalized.includes('/src/utils/alert-audio') ||
             normalized.includes('/src/mobile/mobileTelemetry') ||
-            normalized.includes('/src/mobile/mobileMarketFeed') ||
             normalized.includes('/src/mobile/webHistoryCache') ||
             normalized.includes('/src/mobile/mobileTimeframeAlign') ||
             normalized.includes('/src/mobile/mobileNativeBridge')
@@ -182,7 +237,30 @@ export default defineConfig({
           ) {
             return 'ai-engine';
           }
-          if (normalized.includes('/src/store/') || normalized.includes('/src/services/')) {
+          // Non-boot heavy orderflow/pulse/broker-modal services kept out of app-core so initial boot skips chart-engine & broker modals
+          if (
+            normalized.includes('/src/services/l2MarketFeedHub') ||
+            normalized.includes('/src/services/liquidationFeedClient') ||
+            normalized.includes('/src/services/insiderPulseEngine')
+          ) {
+            return 'chart-feeds';
+          }
+          if (normalized.includes('/src/services/mt5/mt5EaGenerator')) {
+            return 'mt5-ea-gen';
+          }
+          if (
+            normalized.includes('/src/services/userBrokerClient') ||
+            normalized.includes('/src/services/billingClient') ||
+            normalized.includes('/src/services/coindcxLiveClient') ||
+            normalized.includes('/src/services/deltaExchangeClient')
+          ) {
+            return 'broker-clients';
+          }
+          if (
+            normalized.includes('/src/store/') ||
+            normalized.includes('/src/services/') ||
+            normalized.includes('/src/mobile/mobileMarketFeed')
+          ) {
             return 'app-core';
           }
         },

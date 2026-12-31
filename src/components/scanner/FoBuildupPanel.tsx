@@ -364,7 +364,7 @@ export const FoBuildupPanel: React.FC<FoBuildupPanelProps> = React.memo(({
             gap: 12,
           }}
         >
-        {(fetchError || data?.statusReason) && (
+        {(fetchError || data?.statusReason || (data as { message?: string } | null)?.message) && (
           <div
             style={{
               padding: '8px 12px',
@@ -375,7 +375,7 @@ export const FoBuildupPanel: React.FC<FoBuildupPanelProps> = React.memo(({
               fontSize: 11.5,
             }}
           >
-            {fetchError || data?.statusReason}
+            {fetchError || data?.statusReason || (data as { message?: string } | null)?.message}
           </div>
         )}
 

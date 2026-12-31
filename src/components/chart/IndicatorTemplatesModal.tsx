@@ -230,6 +230,9 @@ export const IndicatorTemplatesModal: React.FC<IndicatorTemplatesModalProps> = (
       }}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Indicator Templates"
         onClick={(e) => e.stopPropagation()}
         style={{
           width: mode === 'save' ? '440px' : '500px',

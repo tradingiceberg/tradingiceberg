@@ -14,6 +14,10 @@ import {
 } from '../../utils/live-price';
 import { mapDesktopLiveIdToUnified } from '../../services/trading/brokerCatalog';
 import {
+  LIVE_EXECUTION_COMING_SOON_MESSAGE,
+  isLiveBrokerExecutionEnabled,
+} from '../../config/featureFlags';
+import {
   isSimulationModeActive,
   setSimulationModeActive,
   sharedSimulationFeedEngine,
@@ -266,6 +270,16 @@ export const createLiveBrokerAndJournalSlice = (set: StoreSet, get: StoreGet): L
     })),
 
   connectTradingAccount: (account) => {
+    if (account !== 'PAPER' && account !== 'NONE' && !isLiveBrokerExecutionEnabled()) {
+      set((prev) => ({
+        connectedTradingAccount: prev.connectedTradingAccount === 'PAPER' ? 'PAPER' : 'NONE',
+        bottomTradingMode: 'live',
+        isPaperBottomPanelOpen: true,
+        isLiveChartOrderArmed: false,
+        ...(prev.activeWorkspace === 'journal' ? { activeWorkspace: 'chart' as const } : {}),
+      }));
+      return;
+    }
     // Auto-exit Synthetic Simulation Mode immediately when user connects a real live broker
     if (account !== 'PAPER' && account !== 'NONE' && isSimulationModeActive()) {
       sharedSimulationFeedEngine.clearAllData();
@@ -637,6 +651,15 @@ export const createLiveBrokerAndJournalSlice = (set: StoreSet, get: StoreGet): L
     const state: AppState = get();
     const acct: ConnectedTradingAccount = state.connectedTradingAccount;
 
+    if (acct !== 'PAPER' && !isLiveBrokerExecutionEnabled()) {
+      return {
+        ok: false,
+        routedTo: 'BLOCKED',
+        message: LIVE_EXECUTION_COMING_SOON_MESSAGE,
+        reason: LIVE_EXECUTION_COMING_SOON_MESSAGE,
+      };
+    }
+
     // Prop-Firm Risk Manager Pre-Trade Guard (strictly skipped during Bar Replay)
     if (!state.isReplayActive && state.riskManagerConfig.enabled) {
       const todayUtc = getUtcTradingDayKey();
@@ -915,6 +938,19 @@ export const createLiveBrokerAndJournalSlice = (set: StoreSet, get: StoreGet): L
       ...(order.marginCurrency ? { marginCurrency: order.marginCurrency } : {}),
     });
 
+    // FYERS rejects orders with stopLoss/takeProfit unless productType is BO (SL+TP) or CO (SL only).
+    const hasValidStopLoss =
+      typeof order.stopLoss === 'number' && Number.isFinite(order.stopLoss) && order.stopLoss > 0;
+    const hasValidTakeProfit =
+      typeof order.takeProfit === 'number' && Number.isFinite(order.takeProfit) && order.takeProfit > 0;
+    const resolvedProductType =
+      order.productType ??
+      (acct === 'FYERS' && (hasValidStopLoss || hasValidTakeProfit)
+        ? hasValidTakeProfit
+          ? 'BO'
+          : 'CO'
+        : undefined);
+
     // Dispatch asynchronously to isolated Electron Trading Broker REST Adapter (separate from Chart Data APIs)
     if (typeof window !== 'undefined' && window.insiderview?.tradingBroker?.placeOrder) {
       UI_LIVE_ORDER_IN_FLIGHT.add(lockKey);
@@ -929,6 +965,7 @@ export const createLiveBrokerAndJournalSlice = (set: StoreSet, get: StoreGet): L
           price: execPrice,
           stopLoss: order.stopLoss ?? null,
           takeProfit: order.takeProfit ?? null,
+          ...(resolvedProductType ? { productType: resolvedProductType } : {}),
           ...(order.marketType ? { marketType: order.marketType } : {}),
           ...(order.leverage ? { leverage: order.leverage } : {}),
           ...(order.marginCurrency ? { marginCurrency: order.marginCurrency } : {}),

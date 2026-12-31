@@ -1,0 +1,35 @@
+{
+  "$schema": "../worker/node_modules/wrangler/config-schema.json",
+  "name": "tradingiceberg-site",
+  "main": "./src/index.ts",
+  "compatibility_date": "2026-12-29",
+  "workers_dev": true,
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "routes": [
+    { "pattern": "tradingiceberg.com", "custom_domain": true },
+    { "pattern": "www.tradingiceberg.com", "custom_domain": true }
+  ],
+  "assets": {
+    "directory": "../../../website/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/*",
+      "!/assets/*",
+      "!/showcase/*",
+      "!/favicon.svg",
+      "!/brand-emblem.png",
+      "!/icon-192.png",
+      "!/og-image.jpg",
+      "!/hero-iceberg.webp",
+      "!/hero-iceberg.jpg",
+      "!/devices-showcase.webp",
+      "!/devices-showcase.jpg"
+    ]
+  }
+}

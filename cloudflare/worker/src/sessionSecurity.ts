@@ -858,8 +858,8 @@ export async function pruneSecurityTables(env: WorkerEnv, nowMs = Date.now()): P
     // Best-effort independent cleanup
   }
   try {
-    // Purge orphaned user_security_state rows for permanently deleted users once all 1h JWTs have expired
-    const orphanCutoff = nowMs - 2 * 3600 * 1000;
+    // Purge orphaned user_security_state rows for permanently deleted users only AFTER 30-day SSO JWTs have expired
+    const orphanCutoff = nowMs - (REFRESH_TOKEN_TTL_SEC * 1000 + 2 * 3600 * 1000);
     await env.DB.prepare(
       'DELETE FROM user_security_state WHERE updated_at_ms <= ? AND user_id NOT IN (SELECT id FROM users)',
     )

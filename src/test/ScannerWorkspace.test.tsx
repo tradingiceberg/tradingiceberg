@@ -39,7 +39,7 @@ function installMemoryLocalStorage() {
   });
 }
 
-describe('ISTS-6.5 — Dedicated Scanner Workspace & Top-Level Navigation', () => {
+describe('ISTS-6.5 — Dedicated 7-Tool Institutional Scanner Workspace & Navigation', () => {
   beforeEach(() => {
     installMemoryLocalStorage();
     window.localStorage.removeItem('insiderview_scanner_prefs');
@@ -87,7 +87,7 @@ describe('ISTS-6.5 — Dedicated Scanner Workspace & Top-Level Navigation', () =
     expect(useAppStore.getState().activeWorkspace).toBe('chart');
   });
 
-  it('renders NIFTY 50, BANK NIFTY, BTCUSD, ETHUSD, and EURUSD live banner cards at top of blank Scanner page', () => {
+  it('renders live banner cards and clean 7-tool institutional sidebar defaulting to Insider Pulse', async () => {
     act(() => {
       useAppStore.setState({
         activeWorkspace: 'scanner',
@@ -145,8 +145,25 @@ describe('ISTS-6.5 — Dedicated Scanner Workspace & Top-Level Navigation', () =
     const banner = screen.getByTestId('scanner-top-banner');
     expect(banner).toBeInTheDocument();
     expect(screen.getByTestId('scanner-split-body')).toBeInTheDocument();
-    expect(screen.getByTestId('scanner-title-item-smart-strike-picker')).toHaveTextContent('Smart Strike Picker');
-    expect(screen.getByTestId('smart-strike-picker')).toBeInTheDocument();
+
+    // Only the 7 institutional scanners are exposed in the sidebar
+    expect(screen.getByTestId('scanner-title-item-orderflow-funnel')).toHaveTextContent('Orderflow & OB Funnel');
+    expect(screen.getByTestId('scanner-title-item-insider-pulse')).toHaveTextContent('Insider Pulse');
+    expect(screen.getByTestId('scanner-title-item-option-walls')).toHaveTextContent('OI & GEX Wall Scanner');
+    expect(screen.getByTestId('scanner-title-item-fo-buildup')).toHaveTextContent('F&O Buildup');
+    expect(screen.getByTestId('scanner-title-item-sector-rotation')).toHaveTextContent('Sector Rotation');
+    expect(screen.getByTestId('scanner-title-item-delivery-scanner')).toHaveTextContent('Delivery % + Vol');
+    expect(screen.getByTestId('scanner-title-item-fii-dii')).toHaveTextContent('FII / DII Flow');
+
+    // Removed clutter/duplicate tools must not appear in sidebar
+    expect(screen.queryByTestId('scanner-title-item-smart-strike-picker')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('scanner-title-item-strategy-payoff')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('scanner-title-item-nse-movers')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('scanner-title-item-fo-ban')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('scanner-title-item-event-calendar')).not.toBeInTheDocument();
+
+    // Default active panel is lazy-loaded Insider Pulse
+    expect(await screen.findByTestId('insider-pulse-full-panel')).toBeInTheDocument();
 
     expect(screen.getByTestId('scanner-banner-card-nifty50')).toHaveTextContent('NIFTY 50');
     expect(screen.getByTestId('scanner-banner-price-nifty50')).toHaveTextContent('₹25,642.50');
@@ -289,361 +306,6 @@ describe('ISTS-6.5 — Dedicated Scanner Workspace & Top-Level Navigation', () =
     });
   });
 
-  it('ranks optimal option strikes in SmartStrikePicker across Bullish/Bearish/Budget filters and opens strike chart', async () => {
-    act(() => {
-      useAppStore.setState({
-        activeWorkspace: 'scanner',
-        tickerSnapshots: {},
-      });
-    });
-
-    vi.spyOn(backendClient, 'fetchCandles').mockResolvedValue({
-      instrumentId: 'FYERS:INDEX:NIFTY50',
-      symbol: 'NIFTY 50',
-      timeframe: '1h',
-      count: 0,
-      candles: [],
-      gaps: [],
-    });
-
-    vi.spyOn(backendClient, 'fetchOptionChain').mockResolvedValue({
-      underlying: 'NIFTY',
-      provider: 'NSE',
-      availableExpiries: ['2026-12-03', '2026-12-10'],
-      selectedExpiry: '2026-12-03',
-      dte: 5,
-      spotPrice: 25600,
-      spotChange24hPct: 0.42,
-      pcrRatio: 1.15,
-      maxPainStrike: 25600,
-      callGammaWallStrike: 25800,
-      putGammaWallStrike: 25500,
-      totalCallOi: 500000,
-      totalPutOi: 575000,
-      contractMultiplier: 75,
-      source: 'NSE_PUBLIC_LIVE',
-      dataProvenance: 'EXCHANGE_REAL',
-      updatedAtMs: Date.now(),
-      strikes: [
-        {
-          strike: 25550,
-          isAtm: false,
-          distanceFromSpotPct: -0.2,
-          call: {
-            symbol: 'NIFTY26DEC25550CE',
-            strike: 25550,
-            side: 'CALL',
-            expiry: '2026-12-03',
-            expiryDateFormatted: '03 Dec',
-            dte: 5,
-            ltp: 195,
-            bid: 194.5,
-            ask: 195.2,
-            iv: 13.4,
-            delta: 0.58,
-            theta: -8.5,
-            oi: 240000,
-            oiChange: 45000,
-            volume: 320000,
-            isItm: true,
-          },
-          put: {
-            symbol: 'NIFTY26DEC25550PE',
-            strike: 25550,
-            side: 'PUT',
-            expiry: '2026-12-03',
-            expiryDateFormatted: '03 Dec',
-            dte: 5,
-            ltp: 140,
-            bid: 139.5,
-            ask: 140.2,
-            iv: 13.8,
-            delta: -0.42,
-            theta: -7.2,
-            oi: 180000,
-            oiChange: 22000,
-            volume: 150000,
-            isItm: false,
-          },
-        },
-        {
-          strike: 25800,
-          isAtm: false,
-          distanceFromSpotPct: 0.78,
-          call: {
-            symbol: 'NIFTY26DEC25800CE',
-            strike: 25800,
-            side: 'CALL',
-            expiry: '2026-12-03',
-            expiryDateFormatted: '03 Dec',
-            dte: 5,
-            ltp: 72,
-            bid: 68,
-            ask: 76,
-            iv: 14.9,
-            delta: 0.28,
-            theta: -6.8,
-            oi: 410000,
-            oiChange: 10000,
-            volume: 65000,
-            isItm: false,
-          },
-          put: {
-            symbol: 'NIFTY26DEC25800PE',
-            strike: 25800,
-            side: 'PUT',
-            expiry: '2026-12-03',
-            expiryDateFormatted: '03 Dec',
-            dte: 5,
-            ltp: 280,
-            bid: 279,
-            ask: 281,
-            iv: 14.2,
-            delta: -0.72,
-            theta: -6.1,
-            oi: 90000,
-            oiChange: 5000,
-            volume: 42000,
-            isItm: true,
-          },
-        },
-      ],
-    });
-
-    render(<ScannerWorkspace />);
-
-    // Bullish Scalp picks tight-spread Δ 0.58 25550 CE as #1 BEST PICK (no Entry/SL/TP clutter)
-    const bestCard = await screen.findByTestId('ssp-best-pick-card');
-    expect(bestCard).toHaveTextContent('25550 CE');
-    expect(bestCard).toHaveTextContent('₹14,625.00'); // 195 * 75 lot size
-    expect(screen.queryByText(/ENTRY \(LTP\)/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/STOP LOSS/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/SL \/ TARGET/i)).not.toBeInTheDocument();
-
-    // Switch to Bearish (Buy PE)
-    fireEvent.click(screen.getByTestId('ssp-bias-BEARISH_BUY'));
-    await waitFor(() => {
-      expect(screen.getByTestId('ssp-best-pick-card')).toHaveTextContent('25550 PE');
-    });
-
-    // Click Open Chart on best pick opens OPTION:<symbol> chart tab
-    fireEvent.click(screen.getByTestId('ssp-best-open-chart-btn'));
-    const store = useAppStore.getState();
-    expect(store.activeWorkspace).toBe('chart');
-    expect(store.selectedSymbol).toBe('NIFTY26DEC25550PE');
-    expect(store.selectedInstrumentId).toBe('OPTION:NIFTY26DEC25550PE');
-  });
-
-  it('supports NSE/Crypto switching and searching any F&O stock via Search button in SmartStrikePicker', async () => {
-    act(() => {
-      useAppStore.setState({
-        activeWorkspace: 'scanner',
-        tickerSnapshots: {},
-      });
-    });
-
-    vi.spyOn(backendClient, 'fetchCandles').mockResolvedValue({
-      instrumentId: 'FYERS:INDEX:NIFTY50',
-      symbol: 'NIFTY 50',
-      timeframe: '1h',
-      count: 0,
-      candles: [],
-      gaps: [],
-    });
-
-    vi.spyOn(backendClient, 'fetchSupportedOptionsUnderlyings').mockResolvedValue({
-      provider: 'NSE',
-      supportedUnderlyings: ['NIFTY', 'BANKNIFTY', 'RELIANCE', 'TCS'],
-      allSupported: { NSE: ['NIFTY', 'BANKNIFTY', 'RELIANCE', 'TCS'], DERIBIT: ['BTC', 'ETH'] },
-      timestampMs: Date.now(),
-    });
-
-    const chainSpy = vi.spyOn(backendClient, 'fetchOptionChain').mockImplementation(async (params) => {
-      const und = (params.underlying || 'NIFTY').toUpperCase();
-      const isCrypto = params.provider === 'DERIBIT';
-      const baseSpot = und === 'RELIANCE' ? 1295 : und === 'BTC' ? 96200 : 25600;
-      const strikeVal = und === 'RELIANCE' ? 1300 : und === 'BTC' ? 96000 : 25600;
-      return {
-        underlying: und,
-        provider: params.provider || 'NSE',
-        availableExpiries: ['2026-12-24'],
-        selectedExpiry: '2026-12-24',
-        dte: 12,
-        spotPrice: baseSpot,
-        spotChange24hPct: 1.1,
-        pcrRatio: 1.05,
-        totalCallOi: 200000,
-        totalPutOi: 210000,
-        contractMultiplier: isCrypto ? 1 : 500,
-        source: isCrypto ? 'DERIBIT_PUBLIC' : 'NSE_PUBLIC_LIVE',
-        dataProvenance: 'EXCHANGE_REAL',
-        updatedAtMs: Date.now(),
-        strikes: [
-          {
-            strike: strikeVal,
-            isAtm: true,
-            distanceFromSpotPct: 0.1,
-            call: {
-              symbol: `${und}26DEC${strikeVal}CE`,
-              strike: strikeVal,
-              side: 'CALL',
-              expiry: '2026-12-24',
-              expiryDateFormatted: '24 Dec',
-              dte: 12,
-              ltp: isCrypto ? 1850 : 34.5,
-              bid: isCrypto ? 1845 : 34.3,
-              ask: isCrypto ? 1855 : 34.7,
-              iv: 24.5,
-              delta: 0.52,
-              theta: -1.4,
-              oi: 120000,
-              oiChange: 15000,
-              volume: 95000,
-              isItm: false,
-            },
-            put: {
-              symbol: `${und}26DEC${strikeVal}PE`,
-              strike: strikeVal,
-              side: 'PUT',
-              expiry: '2026-12-24',
-              expiryDateFormatted: '24 Dec',
-              dte: 12,
-              ltp: isCrypto ? 1720 : 31.0,
-              bid: isCrypto ? 1715 : 30.8,
-              ask: isCrypto ? 1725 : 31.2,
-              iv: 25.0,
-              delta: -0.48,
-              theta: -1.2,
-              oi: 110000,
-              oiChange: 10000,
-              volume: 82000,
-              isItm: false,
-            },
-          },
-        ],
-      };
-    });
-
-    render(<ScannerWorkspace />);
-    await screen.findByTestId('ssp-best-pick-card');
-
-    // Search RELIANCE and click Search button
-    const searchInput = screen.getByTestId('ssp-search-input');
-    fireEvent.focus(searchInput);
-    fireEvent.change(searchInput, { target: { value: 'RELIANCE' } });
-    fireEvent.click(screen.getByTestId('ssp-search-btn'));
-
-    await waitFor(() => {
-      expect(chainSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ underlying: 'RELIANCE', provider: 'NSE' }),
-      );
-      expect(screen.getByTestId('ssp-active-underlying-badge')).toHaveTextContent('RELIANCE (NSE)');
-      expect(screen.getByTestId('ssp-best-pick-card')).toHaveTextContent('1300 CE');
-    });
-
-    // Switch Market to Crypto -> defaults to BTC via COINDCX
-    fireEvent.click(screen.getByTestId('ssp-market-CRYPTO'));
-    await waitFor(() => {
-      expect(chainSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ underlying: 'BTC', provider: 'COINDCX' }),
-      );
-      expect(screen.getByTestId('ssp-active-underlying-badge')).toHaveTextContent('BTC (Crypto)');
-      expect(screen.getByTestId('ssp-best-pick-card')).toHaveTextContent('96000 CE');
-    });
-  });
-
-  it('renders NSE Top 10 Gainers & Losers panel and cross-launches SmartStrikePicker on Strikes click', async () => {
-    act(() => {
-      useAppStore.setState({
-        activeWorkspace: 'scanner',
-        tickerSnapshots: {},
-      });
-    });
-
-    vi.spyOn(backendClient, 'fetchCandles').mockResolvedValue({
-      instrumentId: 'FYERS:INDEX:NIFTY50',
-      symbol: 'NIFTY 50',
-      timeframe: '1h',
-      count: 0,
-      candles: [],
-      gaps: [],
-    });
-
-    const moversSpy = vi.spyOn(backendClient, 'fetchNseTopMovers').mockResolvedValue({
-      universe: 'NIFTY',
-      limit: 10,
-      status: 'LIVE',
-      source: 'NSE_PUBLIC_LIVE',
-      updatedAtMs: Date.now(),
-      gainers: [
-        {
-          symbol: 'RELIANCE',
-          series: 'EQ',
-          ltp: 1310.0,
-          prevPrice: 1270.0,
-          openPrice: 1275.0,
-          highPrice: 1315.0,
-          lowPrice: 1272.0,
-          changeAbs: 40.0,
-          perChange: 3.15,
-          tradeQuantity: '200 L',
-          turnover: '2620 Cr',
-        },
-      ],
-      losers: [
-        {
-          symbol: 'INFY',
-          series: 'EQ',
-          ltp: 1750.0,
-          prevPrice: 1800.0,
-          openPrice: 1795.0,
-          highPrice: 1798.0,
-          lowPrice: 1745.0,
-          changeAbs: -50.0,
-          perChange: -2.78,
-          tradeQuantity: '45 L',
-          turnover: '790 Cr',
-        },
-      ],
-    });
-
-    const chainSpy = vi.spyOn(backendClient, 'fetchOptionChain').mockResolvedValue({
-      underlying: 'RELIANCE',
-      provider: 'NSE',
-      availableExpiries: ['2026-12-24'],
-      selectedExpiry: '2026-12-24',
-      dte: 12,
-      spotPrice: 1310,
-      spotChange24hPct: 3.15,
-      pcrRatio: 1.2,
-      totalCallOi: 100000,
-      totalPutOi: 120000,
-      contractMultiplier: 500,
-      source: 'NSE_PUBLIC_LIVE',
-      dataProvenance: 'EXCHANGE_REAL',
-      updatedAtMs: Date.now(),
-      strikes: [],
-    });
-
-    render(<ScannerWorkspace />);
-    fireEvent.click(screen.getByTestId('scanner-title-item-nse-movers'));
-
-    await waitFor(() => {
-      expect(moversSpy).toHaveBeenCalledWith({ universe: 'NIFTY', limit: 10 });
-      expect(screen.getByTestId('nse-gainers-row-RELIANCE')).toHaveTextContent('+3.15%');
-      expect(screen.getByTestId('nse-losers-row-INFY')).toHaveTextContent('-2.78%');
-    });
-
-    // Clicking Strikes on a Gainer cross-launches SmartStrikePicker for that stock with Bullish CE
-    fireEvent.click(screen.getByTestId('nse-gainers-strikes-RELIANCE'));
-    await waitFor(() => {
-      expect(screen.getByTestId('smart-strike-picker')).toBeInTheDocument();
-      expect(chainSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ underlying: 'RELIANCE', provider: 'NSE' }),
-      );
-    });
-  });
-
   it('scans NSE & BTC option chains for OI Support/Resistance and GEX Call/Put Walls', async () => {
     act(() => {
       useAppStore.setState({
@@ -659,23 +321,6 @@ describe('ISTS-6.5 — Dedicated Scanner Workspace & Top-Level Navigation', () =
       count: 0,
       candles: [],
       gaps: [],
-    });
-
-    vi.spyOn(backendClient, 'fetchOptionChain').mockResolvedValue({
-      underlying: 'NIFTY',
-      provider: 'NSE',
-      availableExpiries: [],
-      selectedExpiry: '',
-      dte: 0,
-      spotPrice: 25600,
-      spotChange24hPct: 0,
-      pcrRatio: 1,
-      totalCallOi: 0,
-      totalPutOi: 0,
-      source: 'NSE_PUBLIC_LIVE',
-      dataProvenance: 'EXCHANGE_REAL',
-      updatedAtMs: Date.now(),
-      strikes: [],
     });
 
     const wallSpy = vi.spyOn(backendClient, 'fetchOptionWallScan').mockResolvedValue({
@@ -772,126 +417,12 @@ describe('ISTS-6.5 — Dedicated Scanner Workspace & Top-Level Navigation', () =
       expect(screen.getByTestId('ows-row-BTC')).toHaveTextContent('GEX Call Wall (96500)');
     });
 
-    // Cross-launch SmartStrikePicker from GEX Call Wall BTC row -> CRYPTO BTC
-    fireEvent.click(screen.getByTestId('ows-strikes-BTC'));
-    await waitFor(() => {
-      expect(screen.getByTestId('smart-strike-picker')).toBeInTheDocument();
-      expect(screen.getByTestId('ssp-active-underlying-badge')).toHaveTextContent('BTC (Crypto)');
-    });
+    // SmartStrikePicker button is no longer mounted in ScannerWorkspace; Chain action stays intact
+    expect(screen.queryByTestId('ows-strikes-BTC')).not.toBeInTheDocument();
+    expect(screen.getByTestId('ows-chain-BTC')).toBeInTheDocument();
   });
 
-  it('persists Scanner active tool, filters, and active Scanner tab across unmount and app restart', async () => {
-    vi.spyOn(backendClient, 'fetchOptionWallScan').mockResolvedValue({
-      market: 'CRYPTO',
-      thresholdPct: 2.0,
-      wallFilter: 'GEX_CALL_WALL',
-      summary: {
-        scannedCount: 0,
-        matchedCount: 0,
-        atOiSupport: 0,
-        atOiResistance: 0,
-        atGexPutWall: 0,
-        atGexCallWall: 0,
-      },
-      results: [],
-      updatedAtMs: Date.now(),
-    });
-    vi.spyOn(backendClient, 'fetchCandles').mockResolvedValue({
-      instrumentId: 'FYERS:INDEX:NIFTY50',
-      symbol: 'NIFTY 50',
-      timeframe: '1h',
-      count: 0,
-      candles: [],
-      gaps: [],
-    });
-    vi.spyOn(backendClient, 'fetchOptionChain').mockImplementation(async (params) => ({
-      underlying: (params.underlying || 'NIFTY').toUpperCase(),
-      provider: params.provider || 'NSE',
-      availableExpiries: ['2026-12-01', '2026-12-08'],
-      selectedExpiry: params.expiry || '2026-12-08',
-      dte: 5,
-      spotPrice: 2950,
-      spotChange24hPct: 0.25,
-      pcrRatio: 0.9,
-      maxPainStrike: 2940,
-      totalCallOi: 100000,
-      totalPutOi: 90000,
-      source: 'NSE_PUBLIC_LIVE',
-      dataProvenance: 'EXCHANGE_REAL',
-      strikes: [],
-      updatedAtMs: Date.now(),
-    }));
-
-    // Navigate to Scanner tab via store (writes insiderview_chart_tabs)
-    act(() => {
-      useAppStore.getState().setActiveWorkspace('scanner');
-    });
-
-    const { unmount } = render(<ScannerWorkspace />);
-
-    // Wait for initial NIFTY chain load to finish before clicking Search
-    await waitFor(() => {
-      expect(screen.getByTestId('ssp-search-btn')).not.toBeDisabled();
-    });
-
-    // Configure Smart Strike Picker state and verify persistence into localStorage
-    const searchInput = screen.getByTestId('ssp-search-input');
-    fireEvent.change(searchInput, { target: { value: 'RELIANCE' } });
-    fireEvent.click(screen.getByTestId('ssp-search-btn'));
-    await waitFor(() => {
-      expect(screen.getByTestId('ssp-active-underlying-badge')).toHaveTextContent('RELIANCE (NSE)');
-    });
-    fireEvent.click(screen.getByTestId('ssp-bias-BEARISH_BUY'));
-    fireEvent.click(screen.getByTestId('ssp-style-SWING'));
-    fireEvent.change(screen.getByTestId('ssp-budget-input'), { target: { value: '15000' } });
-
-    // Switch to OI & GEX Wall Scanner & configure filters
-    fireEvent.click(screen.getByTestId('scanner-title-item-option-walls'));
-    fireEvent.click(screen.getByTestId('ows-market-CRYPTO'));
-    fireEvent.click(screen.getByTestId('ows-filter-GEX_CALL_WALL'));
-    fireEvent.click(screen.getByTestId('ows-tolerance-2'));
-    fireEvent.click(screen.getByTestId('ows-only-matched-toggle'));
-
-    await waitFor(() => {
-      const savedPrefs = JSON.parse(window.localStorage.getItem('insiderview_scanner_prefs') || '{}');
-      expect(savedPrefs.activeTool).toBe('option-walls');
-      expect(savedPrefs.optionWalls).toEqual({
-        market: 'CRYPTO',
-        wallFilter: 'GEX_CALL_WALL',
-        thresholdPct: 2.0,
-        onlyMatched: true,
-      });
-      expect(savedPrefs.strikePicker.underlying).toBe('RELIANCE');
-      expect(savedPrefs.strikePicker.bias).toBe('BEARISH_BUY');
-      expect(savedPrefs.strikePicker.style).toBe('SWING');
-      expect(savedPrefs.strikePicker.maxCapital).toBe('15000');
-    });
-
-    unmount();
-
-    // Simulate full Electron/browser restart via vi.resetModules() keeping localStorage intact
-    vi.resetModules();
-    const freshStoreMod = await import('../store/useAppStore');
-    const freshState = freshStoreMod.useAppStore.getState();
-
-    expect(freshState.activeWorkspace).toBe('scanner');
-    expect(freshState.chartTabs.some((t) => t.id === freshState.activeTabId && t.tabType === 'scanner')).toBe(
-      true,
-    );
-    expect(freshState.scannerPreferences.activeTool).toBe('option-walls');
-    expect(freshState.scannerPreferences.optionWalls).toEqual({
-      market: 'CRYPTO',
-      wallFilter: 'GEX_CALL_WALL',
-      thresholdPct: 2.0,
-      onlyMatched: true,
-    });
-    expect(freshState.scannerPreferences.strikePicker.underlying).toBe('RELIANCE');
-    expect(freshState.scannerPreferences.strikePicker.bias).toBe('BEARISH_BUY');
-    expect(freshState.scannerPreferences.strikePicker.style).toBe('SWING');
-    expect(freshState.scannerPreferences.strikePicker.maxCapital).toBe('15000');
-  });
-
-  it('restores Scanner workspace & preferences when authenticating from SQLite profile even without localStorage tabs', async () => {
+  it('restores Scanner workspace & gracefully migrates removed legacy activeTool values to insider-pulse', async () => {
     window.localStorage?.removeItem('insiderview_chart_tabs');
     window.localStorage?.removeItem('insiderview_scanner_prefs');
 
@@ -916,17 +447,6 @@ describe('ISTS-6.5 — Dedicated Scanner Workspace & Top-Level Navigation', () =
               activeWorkspace: 'scanner',
               scannerPreferences: {
                 activeTool: 'nse-movers',
-                strikePicker: {
-                  market: 'CRYPTO',
-                  underlying: 'BTC',
-                  selectedExpiry: '2026-12-25',
-                  bias: 'NEUTRAL_SELL',
-                  style: 'SAFE_ITM',
-                  maxCapital: '2500',
-                },
-                nseMovers: {
-                  universe: 'FOSec',
-                },
                 optionWalls: {
                   market: 'NSE',
                   wallFilter: 'OI_SUPPORT',
@@ -943,10 +463,8 @@ describe('ISTS-6.5 — Dedicated Scanner Workspace & Top-Level Navigation', () =
     const state = useAppStore.getState();
     expect(state.activeWorkspace).toBe('scanner');
     expect(state.chartTabs.some((t) => t.id === state.activeTabId && t.tabType === 'scanner')).toBe(true);
-    expect(state.scannerPreferences.activeTool).toBe('nse-movers');
-    expect(state.scannerPreferences.nseMovers.universe).toBe('FOSec');
-    expect(state.scannerPreferences.strikePicker.underlying).toBe('BTC');
-    expect(state.scannerPreferences.strikePicker.bias).toBe('NEUTRAL_SELL');
+    // Removed legacy tool ID falls back cleanly to default 'insider-pulse'
+    expect(state.scannerPreferences.activeTool).toBe('insider-pulse');
     expect(state.scannerPreferences.optionWalls.market).toBe('NSE');
     expect(state.scannerPreferences.optionWalls.onlyMatched).toBe(true);
   });
@@ -959,22 +477,6 @@ describe('ISTS-6.5 — Dedicated Scanner Workspace & Top-Level Navigation', () =
       count: 0,
       candles: [],
       gaps: [],
-    });
-    vi.spyOn(backendClient, 'fetchOptionChain').mockResolvedValue({
-      underlying: 'NIFTY',
-      provider: 'NSE',
-      availableExpiries: [],
-      selectedExpiry: '',
-      dte: 0,
-      spotPrice: 25600,
-      spotChange24hPct: 0,
-      pcrRatio: 1,
-      totalCallOi: 0,
-      totalPutOi: 0,
-      source: 'NSE_PUBLIC_LIVE',
-      dataProvenance: 'EXCHANGE_REAL',
-      strikes: [],
-      updatedAtMs: Date.now(),
     });
 
     const fiiDiiSpy = vi.spyOn(backendClient, 'fetchFiiDiiFlow').mockResolvedValue({
@@ -1145,22 +647,6 @@ describe('ISTS-6.5 — Dedicated Scanner Workspace & Top-Level Navigation', () =
       candles: [],
       gaps: [],
     });
-    vi.spyOn(backendClient, 'fetchOptionChain').mockImplementation(async (params) => ({
-      underlying: (params.underlying || 'TATASTEEL').toUpperCase(),
-      provider: params.provider || 'NSE',
-      availableExpiries: ['2026-12-24'],
-      selectedExpiry: '2026-12-24',
-      dte: 10,
-      spotPrice: 155,
-      spotChange24hPct: 2.1,
-      pcrRatio: 1.0,
-      totalCallOi: 100000,
-      totalPutOi: 100000,
-      source: 'NSE_PUBLIC_LIVE',
-      dataProvenance: 'EXCHANGE_REAL',
-      strikes: [],
-      updatedAtMs: Date.now(),
-    }));
 
     const srSpy = vi.spyOn(backendClient, 'fetchSectorRotation').mockResolvedValue({
       timeframe: '1D',
@@ -1265,16 +751,9 @@ describe('ISTS-6.5 — Dedicated Scanner Workspace & Top-Level Navigation', () =
       expect(savedPrefs.activeTool).toBe('sector-rotation');
       expect(savedPrefs.sectorRotation).toEqual({ timeframe: '1W', flowFilter: 'INFLOW' });
     });
-
-    // Clicking Strikes on constituent TATASTEEL cross-launches SmartStrikePicker
-    fireEvent.click(screen.getByTestId('sr-stock-strikes-TATASTEEL'));
-    await waitFor(() => {
-      expect(screen.getByTestId('smart-strike-picker')).toBeInTheDocument();
-      expect(screen.getByTestId('ssp-active-underlying-badge')).toHaveTextContent('TATASTEEL (NSE)');
-    });
   });
 
-  it('renders F&O Buildup & Delivery Accumulation scanners with filters, persistence, and SmartStrikePicker launch', async () => {
+  it('renders F&O Buildup scanner with horizon & bucket filters and persistence', async () => {
     vi.spyOn(backendClient, 'fetchCandles').mockResolvedValue({
       instrumentId: 'FYERS:INDEX:NIFTY50',
       symbol: 'NIFTY 50',
@@ -1283,22 +762,6 @@ describe('ISTS-6.5 — Dedicated Scanner Workspace & Top-Level Navigation', () =
       candles: [],
       gaps: [],
     });
-    vi.spyOn(backendClient, 'fetchOptionChain').mockImplementation(async (params) => ({
-      underlying: (params.underlying || 'RELIANCE').toUpperCase(),
-      provider: params.provider || 'NSE',
-      availableExpiries: ['2026-12-24'],
-      selectedExpiry: '2026-12-24',
-      dte: 10,
-      spotPrice: 1320,
-      spotChange24hPct: 1.9,
-      pcrRatio: 1.2,
-      totalCallOi: 250000,
-      totalPutOi: 300000,
-      source: 'NSE_PUBLIC_LIVE',
-      dataProvenance: 'EXCHANGE_REAL',
-      strikes: [],
-      updatedAtMs: Date.now(),
-    }));
 
     const foSpy = vi.spyOn(backendClient, 'fetchFoBuildupScan').mockResolvedValue({
       horizon: '1D',
@@ -1331,6 +794,49 @@ describe('ISTS-6.5 — Dedicated Scanner Workspace & Top-Level Navigation', () =
       ],
       dataProvenance: 'EXCHANGE_REAL',
       updatedAtMs: Date.now(),
+    });
+
+    render(<ScannerWorkspace />);
+
+    fireEvent.click(screen.getByTestId('scanner-title-item-fo-buildup'));
+    await waitFor(() => {
+      expect(foSpy).toHaveBeenCalledWith({
+        horizon: '1D',
+        bucketFilter: 'ALL',
+        scope: 'ALL',
+        refresh: false,
+      });
+      expect(screen.getByTestId('fo-buildup-panel')).toBeInTheDocument();
+      expect(screen.getByTestId('fb-row-RELIANCE')).toHaveTextContent('Long Buildup');
+    });
+
+    fireEvent.click(screen.getByTestId('fb-horizon-5D'));
+    fireEvent.click(screen.getByTestId('fb-bucket-LONG_BUILDUP'));
+    await waitFor(() => {
+      expect(foSpy).toHaveBeenCalledWith({
+        horizon: '5D',
+        bucketFilter: 'LONG_BUILDUP',
+        scope: 'ALL',
+        refresh: false,
+      });
+      const savedPrefs = JSON.parse(window.localStorage.getItem('insiderview_scanner_prefs') || '{}');
+      expect(savedPrefs.activeTool).toBe('fo-buildup');
+      expect(savedPrefs.foBuildup).toEqual({
+        horizon: '5D',
+        bucketFilter: 'LONG_BUILDUP',
+        scope: 'ALL',
+      });
+    });
+  });
+
+  it('renders Delivery % + Vol Accumulation scanner with filters and persistence', async () => {
+    vi.spyOn(backendClient, 'fetchCandles').mockResolvedValue({
+      instrumentId: 'FYERS:INDEX:NIFTY50',
+      symbol: 'NIFTY 50',
+      timeframe: '1h',
+      count: 0,
+      candles: [],
+      gaps: [],
     });
 
     const delivSpy = vi.spyOn(backendClient, 'fetchDeliveryScan').mockResolvedValue({
@@ -1372,31 +878,6 @@ describe('ISTS-6.5 — Dedicated Scanner Workspace & Top-Level Navigation', () =
 
     render(<ScannerWorkspace />);
 
-    // 1. Open F&O Buildup scanner
-    fireEvent.click(screen.getByTestId('scanner-title-item-fo-buildup'));
-    await waitFor(() => {
-      expect(foSpy).toHaveBeenCalledWith({
-        horizon: '1D',
-        bucketFilter: 'ALL',
-        scope: 'ALL',
-        refresh: false,
-      });
-      expect(screen.getByTestId('fo-buildup-panel')).toBeInTheDocument();
-      expect(screen.getByTestId('fb-row-RELIANCE')).toHaveTextContent('Long Buildup');
-    });
-
-    fireEvent.click(screen.getByTestId('fb-horizon-5D'));
-    fireEvent.click(screen.getByTestId('fb-bucket-LONG_BUILDUP'));
-    await waitFor(() => {
-      expect(foSpy).toHaveBeenCalledWith({
-        horizon: '5D',
-        bucketFilter: 'LONG_BUILDUP',
-        scope: 'ALL',
-        refresh: false,
-      });
-    });
-
-    // 2. Open Delivery % + Vol scanner
     fireEvent.click(screen.getByTestId('scanner-title-item-delivery-scanner'));
     await waitFor(() => {
       expect(delivSpy).toHaveBeenCalledWith({
@@ -1416,245 +897,12 @@ describe('ISTS-6.5 — Dedicated Scanner Workspace & Top-Level Navigation', () =
     await waitFor(() => {
       const savedPrefs = JSON.parse(window.localStorage.getItem('insiderview_scanner_prefs') || '{}');
       expect(savedPrefs.activeTool).toBe('delivery-scanner');
-      expect(savedPrefs.foBuildup).toEqual({
-        horizon: '5D',
-        bucketFilter: 'LONG_BUILDUP',
-        scope: 'ALL',
-      });
       expect(savedPrefs.delivery).toEqual({
         universe: 'FO',
         minDelivPct: 65,
         minVolRatio: 1.5,
         signalFilter: 'ALL',
       });
-    });
-
-    // Cross-launch SmartStrikePicker from Delivery row
-    fireEvent.click(screen.getByTestId('dl-strikes-TCS'));
-    await waitFor(() => {
-      expect(screen.getByTestId('smart-strike-picker')).toBeInTheDocument();
-      expect(screen.getByTestId('ssp-active-underlying-badge')).toHaveTextContent('TCS (NSE)');
-    });
-  });
-
-  it('renders F&O Ban (MWPL %) & Live OI Spurts scanner with ban block badge and persisted controls', async () => {
-    vi.spyOn(backendClient, 'fetchCandles').mockResolvedValue({
-      instrumentId: 'FYERS:INDEX:NIFTY50',
-      symbol: 'NIFTY 50',
-      timeframe: '1h',
-      count: 0,
-      candles: [],
-      gaps: [],
-    });
-    vi.spyOn(backendClient, 'fetchOptionChain').mockImplementation(async (params) => ({
-      underlying: (params.underlying || 'DATAPATTNS').toUpperCase(),
-      provider: params.provider || 'NSE',
-      availableExpiries: ['2026-12-24'],
-      selectedExpiry: '2026-12-24',
-      dte: 10,
-      spotPrice: 4336,
-      spotChange24hPct: 2.5,
-      pcrRatio: 1.0,
-      totalCallOi: 100000,
-      totalPutOi: 100000,
-      source: 'NSE_PUBLIC_LIVE',
-      dataProvenance: 'EXCHANGE_REAL',
-      strikes: [],
-      updatedAtMs: Date.now(),
-    }));
-
-    const fbanSpy = vi.spyOn(backendClient, 'fetchFoBanMwpl').mockResolvedValue({
-      viewFilter: 'ALL_WATCHLIST',
-      sortBy: 'MWPL_PCT',
-      banTradeDate: '30-NOV-2026',
-      mwplDate: '27-NOV-2026',
-      bannedSymbols: ['APLAPOLLO'],
-      summary: {
-        totalScripts: 205,
-        bannedCount: 1,
-        possibleEntrantCount: 1,
-        nearBanExitCount: 0,
-        oiSpurtsCount: 20,
-        topSpurtSymbol: 'DATAPATTNS',
-        topSpurtPct: 61.2,
-      },
-      items: [
-        {
-          symbol: 'APLAPOLLO',
-          scripName: 'APL APOLLO TUBES LTD',
-          mwplLimit: 22910401,
-          futEqOi: 22389743,
-          mwplPct: 97.73,
-          limitNextDay: 'No Fresh Positions',
-          isBanned: true,
-          nearBanExit: false,
-          possibleEntrant: false,
-          banStatus: 'BANNED',
-          liveOiSpurtPct: null,
-          liveOiChgLots: null,
-          spotPrice: 0,
-        },
-        {
-          symbol: 'DATAPATTNS',
-          scripName: 'DATA PATTERNS INDIA LTD',
-          mwplLimit: 10000000,
-          futEqOi: 8400000,
-          mwplPct: 84.0,
-          limitNextDay: '1600000',
-          isBanned: false,
-          nearBanExit: false,
-          possibleEntrant: true,
-          banStatus: 'BAN_WATCH',
-          liveOiSpurtPct: 61.2,
-          liveOiChgLots: 3223,
-          spotPrice: 4336,
-        },
-      ],
-      dataProvenance: 'EXCHANGE_REAL',
-      updatedAtMs: Date.now(),
-    });
-
-    render(<ScannerWorkspace />);
-    fireEvent.click(screen.getByTestId('scanner-title-item-fo-ban'));
-
-    await waitFor(() => {
-      expect(fbanSpy).toHaveBeenCalledWith({
-        viewFilter: 'ALL_WATCHLIST',
-        sortBy: 'MWPL_PCT',
-        refresh: false,
-      });
-      expect(screen.getByTestId('fo-ban-mwpl-panel')).toBeInTheDocument();
-      expect(screen.getByTestId('fban-card-banned')).toHaveTextContent('APLAPOLLO');
-      expect(screen.getByTestId('fban-row-APLAPOLLO')).toHaveTextContent('97.73%');
-      expect(screen.getByTestId('fban-locked-APLAPOLLO')).toHaveTextContent('Blocked');
-      expect(screen.getByTestId('fban-row-DATAPATTNS')).toHaveTextContent('+61.20%');
-    });
-
-    fireEvent.click(screen.getByTestId('fban-filter-OI_SPURTS'));
-    fireEvent.click(screen.getByTestId('fban-sort-OI_SPURT'));
-    await waitFor(() => {
-      const savedPrefs = JSON.parse(window.localStorage.getItem('insiderview_scanner_prefs') || '{}');
-      expect(savedPrefs.activeTool).toBe('fo-ban');
-      expect(savedPrefs.foBan).toEqual({
-        viewFilter: 'OI_SPURTS',
-        sortBy: 'OI_SPURT',
-      });
-    });
-
-    // Non-banned script launches SmartStrikePicker cleanly
-    fireEvent.click(screen.getByTestId('fban-strikes-DATAPATTNS'));
-    await waitFor(() => {
-      expect(screen.getByTestId('smart-strike-picker')).toBeInTheDocument();
-      expect(screen.getByTestId('ssp-active-underlying-badge')).toHaveTextContent('DATAPATTNS (NSE)');
-    });
-  });
-
-  it('renders Corporate Results & Event Calendar scanner with F&O filter, persistence, and SmartStrikePicker launch', async () => {
-    vi.spyOn(backendClient, 'fetchCandles').mockResolvedValue({
-      instrumentId: 'FYERS:INDEX:NIFTY50',
-      symbol: 'NIFTY 50',
-      timeframe: '1h',
-      count: 0,
-      candles: [],
-      gaps: [],
-    });
-    vi.spyOn(backendClient, 'fetchOptionChain').mockImplementation(async (params) => ({
-      underlying: (params.underlying || 'TECHM').toUpperCase(),
-      provider: params.provider || 'NSE',
-      availableExpiries: ['2026-12-24'],
-      selectedExpiry: '2026-12-24',
-      dte: 10,
-      spotPrice: 1750,
-      spotChange24hPct: 0.9,
-      pcrRatio: 1.0,
-      totalCallOi: 100000,
-      totalPutOi: 100000,
-      source: 'NSE_PUBLIC_LIVE',
-      dataProvenance: 'EXCHANGE_REAL',
-      strikes: [],
-      updatedAtMs: Date.now(),
-    }));
-
-    const ecSpy = vi.spyOn(backendClient, 'fetchEventCalendar').mockResolvedValue({
-      windowDays: 30,
-      universe: 'ALL',
-      categoryFilter: 'ALL',
-      summary: {
-        totalCount: 2,
-        foCount: 2,
-        criticalCount: 1,
-        resultsCount: 1,
-        corpActionCount: 1,
-      },
-      items: [
-        {
-          id: 'ca-TECHM-1',
-          symbol: 'TECHM',
-          company: 'Tech Mahindra Limited',
-          isFo: true,
-          eventDate: '2026-11-30',
-          dateLabel: '30 Nov 2026',
-          daysRemaining: 1,
-          sourceType: 'CORPORATE_ACTION',
-          category: 'BONUS_SPLIT',
-          title: 'Bonus 1:1',
-          details: 'Ex-Date: 30 Nov 2026 · Record: 30-Nov-2026',
-          urgency: 'CRITICAL',
-        },
-        {
-          id: 'bm-TCS-2',
-          symbol: 'TCS',
-          company: 'Tata Consultancy Services Limited',
-          isFo: true,
-          eventDate: '2026-12-02',
-          dateLabel: '02 Dec 2026',
-          daysRemaining: 3,
-          sourceType: 'BOARD_MEETING',
-          category: 'RESULTS',
-          title: 'Financial Results',
-          details: 'To consider Q3 Financial Results',
-          urgency: 'THIS_WEEK',
-        },
-      ],
-      dataProvenance: 'EXCHANGE_REAL',
-      updatedAtMs: Date.now(),
-    });
-
-    render(<ScannerWorkspace />);
-    fireEvent.click(screen.getByTestId('scanner-title-item-event-calendar'));
-
-    await waitFor(() => {
-      expect(ecSpy).toHaveBeenCalledWith({
-        windowDays: 30,
-        universe: 'ALL',
-        categoryFilter: 'ALL',
-        refresh: false,
-      });
-      expect(screen.getByTestId('event-calendar-panel')).toBeInTheDocument();
-      expect(screen.getByTestId('ec-row-TECHM')).toHaveTextContent('Bonus 1:1');
-      expect(screen.getByTestId('ec-row-TECHM')).toHaveTextContent('Tomorrow');
-      expect(screen.getByTestId('ec-row-TCS')).toHaveTextContent('Financial Results');
-    });
-
-    fireEvent.click(screen.getByTestId('ec-window-7'));
-    fireEvent.click(screen.getByTestId('ec-universe-FO'));
-    fireEvent.click(screen.getByTestId('ec-cat-BONUS_SPLIT'));
-
-    await waitFor(() => {
-      const savedPrefs = JSON.parse(window.localStorage.getItem('insiderview_scanner_prefs') || '{}');
-      expect(savedPrefs.activeTool).toBe('event-calendar');
-      expect(savedPrefs.eventCalendar).toEqual({
-        windowDays: 7,
-        universe: 'FO',
-        categoryFilter: 'BONUS_SPLIT',
-      });
-    });
-
-    // Launch SmartStrikePicker from TECHM event row
-    fireEvent.click(screen.getByTestId('ec-strikes-TECHM'));
-    await waitFor(() => {
-      expect(screen.getByTestId('smart-strike-picker')).toBeInTheDocument();
-      expect(screen.getByTestId('ssp-active-underlying-badge')).toHaveTextContent('TECHM (NSE)');
     });
   });
 
@@ -1707,7 +955,22 @@ describe('ISTS-6.5 — Dedicated Scanner Workspace & Top-Level Navigation', () =
     expect(useAppStore.getState().selectedSymbol).toBe('INDIAVIX');
   });
 
-  it('renders Option Strategy Payoff Builder with Iron Condor, Short Strangle, SVG curves, POP%, and editable legs', async () => {
+  it('persists Scanner active tool, filters, and active Scanner tab across unmount and app restart', async () => {
+    vi.spyOn(backendClient, 'fetchOptionWallScan').mockResolvedValue({
+      market: 'CRYPTO',
+      thresholdPct: 2.0,
+      wallFilter: 'GEX_CALL_WALL',
+      summary: {
+        scannedCount: 0,
+        matchedCount: 0,
+        atOiSupport: 0,
+        atOiResistance: 0,
+        atGexPutWall: 0,
+        atGexCallWall: 0,
+      },
+      results: [],
+      updatedAtMs: Date.now(),
+    });
     vi.spyOn(backendClient, 'fetchCandles').mockResolvedValue({
       instrumentId: 'FYERS:INDEX:NIFTY50',
       symbol: 'NIFTY 50',
@@ -1717,125 +980,48 @@ describe('ISTS-6.5 — Dedicated Scanner Workspace & Top-Level Navigation', () =
       gaps: [],
     });
 
-    vi.spyOn(backendClient, 'fetchOptionChain').mockResolvedValue({
-      underlying: 'NIFTY',
-      provider: 'NSE',
-      availableExpiries: ['2026-12-03', '2026-12-10'],
-      selectedExpiry: '2026-12-03',
-      dte: 6,
-      spotPrice: 25600,
-      spotChange24hPct: 0.25,
-      pcrRatio: 1.05,
-      contractMultiplier: 75,
-      totalCallOi: 400000,
-      totalPutOi: 420000,
-      source: 'NSE_PUBLIC_LIVE',
-      dataProvenance: 'EXCHANGE_REAL',
-      updatedAtMs: Date.now(),
-      strikes: [25400, 25500, 25600, 25700, 25800].map((k) => ({
-        strike: k,
-        isAtm: k === 25600,
-        distanceFromSpotPct: ((k - 25600) / 25600) * 100,
-        call: {
-          symbol: `NIFTY26DEC${k}CE`,
-          strike: k,
-          side: 'CALL',
-          expiry: '2026-12-03',
-          expiryDateFormatted: '03 Dec',
-          dte: 6,
-          ltp: k === 25400 ? 255 : k === 25500 ? 185 : k === 25600 ? 128 : k === 25700 ? 78 : 42,
-          bid: 40,
-          ask: 44,
-          iv: 14.5,
-          delta: 0.5,
-          theta: -12,
-          oi: 120000,
-          oiChange: 5000,
-          volume: 85000,
-          isItm: k < 25600,
-        },
-        put: {
-          symbol: `NIFTY26DEC${k}PE`,
-          strike: k,
-          side: 'PUT',
-          expiry: '2026-12-03',
-          expiryDateFormatted: '03 Dec',
-          dte: 6,
-          ltp: k === 25400 ? 40 : k === 25500 ? 74 : k === 25600 ? 122 : k === 25700 ? 180 : 250,
-          bid: 39,
-          ask: 41,
-          iv: 15.0,
-          delta: -0.5,
-          theta: -11,
-          oi: 130000,
-          oiChange: 6000,
-          volume: 78000,
-          isItm: k > 25600,
-        },
-      })),
+    // Navigate to Scanner tab via store (writes insiderview_chart_tabs)
+    act(() => {
+      useAppStore.getState().setActiveWorkspace('scanner');
     });
 
-    render(<ScannerWorkspace />);
-    fireEvent.click(screen.getByTestId('scanner-title-item-strategy-payoff'));
+    const { unmount } = render(<ScannerWorkspace />);
+
+    // Switch to OI & GEX Wall Scanner & configure filters
+    fireEvent.click(screen.getByTestId('scanner-title-item-option-walls'));
+    fireEvent.click(await screen.findByTestId('ows-market-CRYPTO'));
+    fireEvent.click(screen.getByTestId('ows-filter-GEX_CALL_WALL'));
+    fireEvent.click(screen.getByTestId('ows-tolerance-2'));
+    fireEvent.click(screen.getByTestId('ows-only-matched-toggle'));
 
     await waitFor(() => {
-      expect(screen.getByTestId('strategy-payoff-panel')).toBeInTheDocument();
-      expect(screen.getByTestId('strategy-payoff-chart')).toBeInTheDocument();
-      expect(screen.getByTestId('payoff-target-curve')).toBeInTheDocument();
-      expect(screen.getByTestId('payoff-leg-row-0')).toBeInTheDocument();
-      expect(screen.getByTestId('payoff-leg-row-3')).toBeInTheDocument(); // Default Iron Condor = 4 legs
-    });
-
-    // Switch to Short Strangle -> 2 legs, unlimited risk warning, persisted in store & localStorage
-    fireEvent.click(screen.getByTestId('payoff-tpl-SHORT_STRANGLE'));
-    await waitFor(() => {
-      expect(screen.queryByTestId('payoff-leg-row-2')).not.toBeInTheDocument();
-      expect(screen.getByTestId('payoff-kpi-max-loss')).toHaveTextContent('Unlimited');
       const savedPrefs = JSON.parse(window.localStorage.getItem('insiderview_scanner_prefs') || '{}');
-      expect(savedPrefs.activeTool).toBe('strategy-payoff');
-      expect(savedPrefs.strategyPayoff.template).toBe('SHORT_STRANGLE');
+      expect(savedPrefs.activeTool).toBe('option-walls');
+      expect(savedPrefs.optionWalls).toEqual({
+        market: 'CRYPTO',
+        wallFilter: 'GEX_CALL_WALL',
+        thresholdPct: 2.0,
+        onlyMatched: true,
+      });
     });
 
-    // Add a custom protective leg -> auto-switches to CUSTOM template & persists customLegs
-    fireEvent.click(screen.getByTestId('payoff-add-leg-btn'));
-    expect(screen.getByTestId('payoff-leg-row-2')).toBeInTheDocument();
-    const afterAddPrefs = JSON.parse(window.localStorage.getItem('insiderview_scanner_prefs') || '{}');
-    expect(afterAddPrefs.strategyPayoff.template).toBe('CUSTOM');
-    expect(afterAddPrefs.strategyPayoff.customLegs).toHaveLength(3);
+    unmount();
 
-    // Clear all legs -> start custom strategy from scratch, add leg, edit Entry Price, Save & Reload preset
-    fireEvent.click(screen.getByTestId('payoff-clear-legs-btn'));
-    expect(screen.queryByTestId('payoff-leg-row-0')).not.toBeInTheDocument();
+    // Simulate full Electron/browser restart via vi.resetModules() keeping localStorage intact
+    vi.resetModules();
+    const freshStoreMod = await import('../store/useAppStore');
+    const freshState = freshStoreMod.useAppStore.getState();
 
-    fireEvent.click(screen.getByTestId('payoff-add-leg-btn'));
-    expect(screen.getByTestId('payoff-leg-row-0')).toBeInTheDocument();
-
-    const premInput = screen.getByTestId('payoff-leg-premium-0') as HTMLInputElement;
-    fireEvent.change(premInput, { target: { value: '250' } });
-    expect(premInput.value).toBe('250');
-
-    // Sync to live LTP restores chain price, then set back to 250 for saving
-    fireEvent.click(screen.getByTestId('payoff-leg-sync-ltp-0'));
-    expect(Number((screen.getByTestId('payoff-leg-premium-0') as HTMLInputElement).value)).not.toBe(250);
-    fireEvent.change(screen.getByTestId('payoff-leg-premium-0'), { target: { value: '250' } });
-
-    fireEvent.change(screen.getByTestId('payoff-save-name-input'), {
-      target: { value: 'My Jade Lizard' },
+    expect(freshState.activeWorkspace).toBe('scanner');
+    expect(freshState.chartTabs.some((t) => t.id === freshState.activeTabId && t.tabType === 'scanner')).toBe(
+      true,
+    );
+    expect(freshState.scannerPreferences.activeTool).toBe('option-walls');
+    expect(freshState.scannerPreferences.optionWalls).toEqual({
+      market: 'CRYPTO',
+      wallFilter: 'GEX_CALL_WALL',
+      thresholdPct: 2.0,
+      onlyMatched: true,
     });
-    fireEvent.click(screen.getByTestId('payoff-save-strategy-btn'));
-    expect(screen.getByTestId('payoff-load-saved-0')).toHaveTextContent('My Jade Lizard (NIFTY · 1L)');
-
-    // Switch back to Short Straddle (2 legs), then reload saved custom strategy -> restores 1 leg @ 250
-    fireEvent.click(screen.getByTestId('payoff-tpl-SHORT_STRADDLE'));
-    expect(screen.getByTestId('payoff-leg-row-1')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId('payoff-load-saved-0'));
-    expect(screen.getByTestId('payoff-leg-row-0')).toBeInTheDocument();
-    expect(screen.queryByTestId('payoff-leg-row-1')).not.toBeInTheDocument();
-    expect((screen.getByTestId('payoff-leg-premium-0') as HTMLInputElement).value).toBe('250');
-
-    // Delete saved custom preset
-    fireEvent.click(screen.getByTestId('payoff-delete-saved-0'));
-    expect(screen.queryByTestId('payoff-load-saved-0')).not.toBeInTheDocument();
   });
 });

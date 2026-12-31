@@ -621,17 +621,21 @@ describe('Phase 2.2 — Advanced Chart Types, Volume & Chart Settings Suite', ()
       ).length;
       expect(chartCallsBeforeSwitch).toBeGreaterThanOrEqual(1);
 
-      // Switch through all 4 chart types in TopToolbar — should NOT call getCandlesSpy again
-      fireEvent.click(screen.getByTestId('chart-type-btn-line'));
+      // Switch through all 4 chart types via TopToolbar dropdown — should NOT call getCandlesSpy again
+      fireEvent.click(screen.getByTestId('chart-type-dropdown-btn'));
+      fireEvent.click(screen.getByTestId('chart-type-menu-option-line'));
       expect(useAppStore.getState().activeChartType).toBe('line');
 
-      fireEvent.click(screen.getByTestId('chart-type-btn-heikin-ashi'));
+      fireEvent.click(screen.getByTestId('chart-type-dropdown-btn'));
+      fireEvent.click(screen.getByTestId('chart-type-menu-option-heikin-ashi'));
       expect(useAppStore.getState().activeChartType).toBe('heikin-ashi');
 
-      fireEvent.click(screen.getByTestId('chart-type-btn-renko'));
+      fireEvent.click(screen.getByTestId('chart-type-dropdown-btn'));
+      fireEvent.click(screen.getByTestId('chart-type-menu-option-renko'));
       expect(useAppStore.getState().activeChartType).toBe('renko');
 
-      fireEvent.click(screen.getByTestId('chart-type-btn-candlestick'));
+      fireEvent.click(screen.getByTestId('chart-type-dropdown-btn'));
+      fireEvent.click(screen.getByTestId('chart-type-menu-option-candlestick'));
       expect(useAppStore.getState().activeChartType).toBe('candlestick');
 
       const chartCallsAfterSwitch = getCandlesSpy.mock.calls.filter(

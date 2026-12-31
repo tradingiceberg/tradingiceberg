@@ -1358,8 +1358,11 @@ export function subscribeMobileLiveCandle(
     if (closed || !appIsActive || !cleanWorker || pollTimer !== null || typeof window === 'undefined') return;
     if (entry.provider === 'DERIBIT') return;
     let inFlight = false;
+    let nextAllowedPollMs = 0;
+    let consecutiveErrors = 0;
     const pollOnce = async () => {
       if (pollOnceGuard() || inFlight) return;
+      if (Date.now() < nextAllowedPollMs) return;
       if (isMarketClosedNow()) return;
       inFlight = true;
       try {
@@ -1399,7 +1402,31 @@ export function subscribeMobileLiveCandle(
             );
           }
         }
-        if (!res.ok || closed) return;
+        if (closed) return;
+        // Stop 750ms poll storms on 403 (unconnected BYO broker / unauthorized) or 429 (rate-limited)
+        if (res.status === 403 || res.status === 401) {
+          consecutiveErrors += 1;
+          nextAllowedPollMs = Date.now() + 60_000;
+          callbacks?.onStateChange?.('RECONNECTING', 'REST_FALLBACK');
+          return;
+        }
+        if (res.status === 429) {
+          consecutiveErrors += 1;
+          const retryAfterSec = Number(res.headers.get('Retry-After') || '15');
+          const waitMs =
+            Number.isFinite(retryAfterSec) && retryAfterSec > 0
+              ? Math.max(5_000, Math.min(120_000, retryAfterSec * 1_000))
+              : 15_000;
+          nextAllowedPollMs = Date.now() + waitMs;
+          callbacks?.onStateChange?.('RECONNECTING', 'REST_FALLBACK');
+          return;
+        }
+        if (!res.ok) {
+          consecutiveErrors += 1;
+          const backoffMs = Math.min(30_000, 2_000 * Math.pow(2, Math.min(4, consecutiveErrors - 1)));
+          nextAllowedPollMs = Date.now() + backoffMs;
+          return;
+        }
         const q = (await res.json()) as {
           ok?: boolean;
           price?: number;
@@ -1409,6 +1436,8 @@ export function subscribeMobileLiveCandle(
           source?: string;
         };
         if (closed || !q.ok || typeof q.price !== 'number' || !Number.isFinite(q.price) || q.price <= 0) return;
+        consecutiveErrors = 0;
+        nextAllowedPollMs = 0;
         callbacks?.onStateChange?.('CONNECTED', 'REST_FALLBACK');
         applyLivePriceTick(
           q.price,
@@ -1420,6 +1449,9 @@ export function subscribeMobileLiveCandle(
         );
       } catch {
         if (!closed) {
+          consecutiveErrors += 1;
+          const backoffMs = Math.min(30_000, 2_000 * Math.pow(2, Math.min(4, consecutiveErrors - 1)));
+          nextAllowedPollMs = Date.now() + backoffMs;
           callbacks?.onStateChange?.('RECONNECTING', 'REST_FALLBACK');
         }
       } finally {

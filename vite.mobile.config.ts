@@ -115,18 +115,28 @@ export default defineConfig(({ command }) => ({
           ) {
             return 'trading-core';
           }
+          if (
+            normalized.includes('/src/chart-engine/chart-settings') ||
+            normalized.includes('/src/chart-engine/htf-timeframes') ||
+            normalized.includes('/src/chart-engine/footprint-settings') ||
+            normalized.includes('/src/chart-engine/indicator-catalog') ||
+            normalized.includes('/src/chart-engine/fifty-two-week-hl') ||
+            normalized.includes('/src/chart-engine/drawing-tools') ||
+            normalized.includes('/src/chart-engine/price-coordinate-contract') ||
+            normalized.includes('/src/chart-engine/tick-aggregator')
+          ) {
+            return 'chart-config';
+          }
           if (normalized.includes('/src/chart-engine/')) {
             return 'chart-engine';
           }
           if (
             normalized.includes('/src/services/cloudSyncClient') ||
             normalized.includes('/src/services/trading/MobilePaperBrokerEngine') ||
-            normalized.includes('/src/mobile/mobileMarketFeed') ||
             normalized.includes('/src/mobile/webHistoryCache') ||
             normalized.includes('/src/mobile/mobileTimeframeAlign') ||
             normalized.includes('/src/mobile/mobileNativeBridge') ||
-            normalized.includes('/src/mobile/mobileTelemetry') ||
-            normalized.includes('/src/services/coindcxLiveClient')
+            normalized.includes('/src/mobile/mobileTelemetry')
           ) {
             return 'web-sync';
           }

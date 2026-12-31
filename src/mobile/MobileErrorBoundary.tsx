@@ -28,11 +28,29 @@ export class MobileErrorBoundary extends React.Component<
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo): void {
+    const msg = error?.message || 'React ErrorBoundary caught crash';
     recordTelemetryError(
       'react_crash',
-      error?.message || 'React ErrorBoundary caught crash',
+      msg,
       `${error?.stack || ''}\n${info?.componentStack || ''}`.trim(),
     );
+    const isStaleChunk =
+      /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|Failed to load module script|MIME type|Unable to preload CSS|ChunkLoadError|Loading chunk/i.test(
+        msg,
+      );
+    const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+    if (isStaleChunk && isOnline && typeof window !== 'undefined') {
+      try {
+        const key = 'insiderview:chunk-reload-ts';
+        const last = Number(window.sessionStorage.getItem(key) || '0');
+        if (!last || Date.now() - last > 15_000) {
+          window.sessionStorage.setItem(key, String(Date.now()));
+          this.handleReload();
+        }
+      } catch {
+        // Keep manual recovery screen visible when sessionStorage is restricted
+      }
+    }
   }
 
   handleRetrySection = (): void => {
@@ -40,11 +58,58 @@ export class MobileErrorBoundary extends React.Component<
   };
 
   handleReload = (): void => {
-    try {
-      window.location.reload();
-    } catch {
-      this.setState({ hasError: false, errorMessage: '' });
+    let reloaded = false;
+    const doReload = () => {
+      if (reloaded) return;
+      reloaded = true;
+      try {
+        window.location.reload();
+      } catch {
+        this.setState({ hasError: false, errorMessage: '' });
+      }
+    };
+    const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+    if (!isOnline) {
+      doReload();
+      return;
     }
+    try {
+      const tasks: Promise<unknown>[] = [];
+      if (typeof caches !== 'undefined' && typeof caches.keys === 'function') {
+        tasks.push(
+          caches
+            .keys()
+            .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+            .catch(() => undefined),
+        );
+      }
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        tasks.push(
+          navigator.serviceWorker
+            .getRegistrations()
+            .then((regs) =>
+              Promise.all(
+                regs.map((reg) => {
+                  if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+                  return reg.update().catch(() => undefined);
+                }),
+              ),
+            )
+            .catch(() => undefined),
+        );
+      }
+      if (tasks.length > 0) {
+        const timer = window.setTimeout(doReload, 1500);
+        Promise.all(tasks).finally(() => {
+          window.clearTimeout(timer);
+          doReload();
+        });
+        return;
+      }
+    } catch {
+      // Fallback to direct reload
+    }
+    doReload();
   };
 
   handleResetAndReload = (): void => {

@@ -384,8 +384,9 @@ describe('Object Tree (Desktop + Web + Mobile), CoinDCX INR, Mobile Buy/Sell Hid
     fireEvent.click(screen.getByTestId('mobile-order-line-confirm-btn'));
     expect(screen.queryByTestId('mobile-order-line-draft-entry')).not.toBeInTheDocument();
 
-    // Open Mobile Object Tree bottom sheet from bottom chart tools strip
-    fireEvent.click(screen.getByTestId('mobile-nav-objects'));
+    // Open Mobile Object Tree from inside the Draw sheet (cleanly removed from front tools strip!)
+    fireEvent.click(screen.getByTestId('mobile-nav-draw'));
+    fireEvent.click(screen.getByTestId('mobile-draw-open-objects-btn'));
     expect(screen.getByTestId('mobile-sheet-objects')).toBeInTheDocument();
     expect(screen.getByTestId('object-tree-drawing-mob_drw_1')).toBeInTheDocument();
 

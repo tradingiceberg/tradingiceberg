@@ -41,6 +41,11 @@ import {
   tryFetchMt5CandlesForChart,
 } from './mt5/mt5ChartStream';
 import {
+  isExnessDirectEligibleInstrument,
+  sharedExnessDirectChartStream,
+  tryFetchExnessDirectCandlesForChart,
+} from './exness/exnessDirectChartStream';
+import {
   isIndianCloudEligibleInstrument,
   sharedIndianCloudChartStream,
   tryFetchPersonalIndianCandlesForChart,
@@ -922,6 +927,42 @@ export class BackendCommunicationClient {
       }
     }
 
+    // Personal Exness Direct Trader API Historical Candles (24/7 Cloud, no laptop/MT5 needed)
+    if (isExnessDirectEligibleInstrument(identityKey, params.symbol)) {
+      try {
+        const exnHistory = await tryFetchExnessDirectCandlesForChart({
+          instrumentId: identityKey,
+          symbol: params.symbol,
+          timeframe: params.timeframe,
+          limit: params.limit ?? 350,
+          endTimeMs: params.endTimeMs,
+        });
+        if (exnHistory && exnHistory.candles.length > 0) {
+          const exnResp = {
+            instrumentId: identityKey,
+            symbol: params.symbol.toUpperCase(),
+            timeframe: params.timeframe,
+            count: exnHistory.candles.length,
+            candles: exnHistory.candles,
+            gaps: [] as DataGap[],
+            hasMoreBefore: exnHistory.candles.length >= Math.min(20, params.limit ?? 350),
+          };
+          if (!isRangeQuery && !params.bypassCache) {
+            this.seriesCache.set(key, {
+              candles: exnResp.candles,
+              gaps: exnResp.gaps,
+              hasMoreBefore: exnResp.hasMoreBefore,
+              requestedLimit: params.limit ?? 350,
+              cachedAtMs: Date.now(),
+            });
+          }
+          return exnResp;
+        }
+      } catch {
+        // Silent fallback to MT5 EA Bridge or cTrader
+      }
+    }
+
     // Personal MetaTrader 5 (MT5) EA Historical Candles (Local Bridge or Cloud Relay, when in Data/Both mode)
     if (isMt5EligibleInstrument(identityKey, params.symbol)) {
       try {
@@ -1286,7 +1327,11 @@ export class BackendCommunicationClient {
 
   public async logoutUser(): Promise<void> {
     this.invalidateCache();
-    sharedCloudSyncClient.logout();
+    // On Web runtime, window.insiderview.auth.logout() handles sharedCloudSyncClient.logout() once (avoid double racing revocation)
+    const isWeb = typeof window !== 'undefined' && Boolean(window.insiderview?.__isWebRuntime);
+    if (!isWeb || !window.insiderview?.auth) {
+      sharedCloudSyncClient.logout();
+    }
     if (window.insiderview?.auth) {
       await window.insiderview.auth.logout();
     }
@@ -1629,6 +1674,32 @@ export class BackendCommunicationClient {
         };
       }
     }
+    if (isExnessDirectEligibleInstrument(identityKey, params.symbol)) {
+      const cached = this.seriesCache.get(this.getCacheKey(identityKey, params.timeframe));
+      const seedCandle =
+        cached && cached.candles.length > 0 ? cached.candles[cached.candles.length - 1] : null;
+      const exnStarted = await sharedExnessDirectChartStream.startStream({
+        instrumentId: identityKey,
+        symbol: params.symbol,
+        timeframe: params.timeframe,
+        ownerId: params.ownerId,
+        seedCandle,
+        onLiveCandle: (liveBar, completed) => {
+          if (completed) {
+            this.upsertCachedCandle(identityKey, params.timeframe, completed);
+          }
+          this.upsertCachedCandle(identityKey, params.timeframe, liveBar);
+        },
+      });
+      if (exnStarted) {
+        return {
+          status: 'SUBSCRIBED',
+          streamState: 'CONNECTED',
+          channel: 'exness_direct_api_live',
+          source: 'exness_direct_api',
+        };
+      }
+    }
     if (isMt5EligibleInstrument(identityKey, params.symbol)) {
       const cached = this.seriesCache.get(this.getCacheKey(identityKey, params.timeframe));
       const seedCandle =
@@ -1695,6 +1766,7 @@ export class BackendCommunicationClient {
   }): Promise<Record<string, unknown>> {
     sharedSimulationFeedEngine.releaseStream(params.instrumentId, params.timeframe, params.ownerId);
     sharedIndianCloudChartStream.stopStream(params.instrumentId, params.timeframe, params.ownerId);
+    sharedExnessDirectChartStream.stopStream(params.instrumentId, params.timeframe, params.ownerId);
     sharedMt5ChartStream.stopStream(params.instrumentId, params.timeframe, params.ownerId);
     sharedCTraderChartStream.stopStream(params.instrumentId, params.timeframe, params.ownerId);
     // Always release real Electron/Web stream leases even when entering Simulation Mode so zero real sockets stay open!
@@ -1719,6 +1791,11 @@ export class BackendCommunicationClient {
       params.instrumentId,
       params.timeframe,
     );
+    const exnReleased = sharedExnessDirectChartStream.releaseOwner(
+      params.ownerId,
+      params.instrumentId,
+      params.timeframe,
+    );
     const mt5Released = sharedMt5ChartStream.releaseOwner(
       params.ownerId,
       params.instrumentId,
@@ -1729,7 +1806,9 @@ export class BackendCommunicationClient {
       params.instrumentId,
       params.timeframe,
     );
-    const localReleased = Array.from(new Set([...simReleased, ...indReleased, ...mt5Released, ...ctReleased]));
+    const localReleased = Array.from(
+      new Set([...simReleased, ...indReleased, ...exnReleased, ...mt5Released, ...ctReleased]),
+    );
     if (!window.insiderview?.stream?.releaseOwner) {
       return { status: localReleased.length > 0 ? 'RELEASED' : 'UNAVAILABLE', releasedKeys: localReleased };
     }
@@ -1758,9 +1837,10 @@ export class BackendCommunicationClient {
     reason = 'renderer_online',
   ): Promise<{ ok: boolean; polledLeases: number }> {
     const wokenInd = sharedIndianCloudChartStream.notifyOnline();
+    const wokenExn = sharedExnessDirectChartStream.notifyOnline();
     const wokenMt5 = sharedMt5ChartStream.notifyOnline();
     const wokenCt = sharedCTraderChartStream.notifyOnline();
-    const localWoken = wokenInd + wokenMt5 + wokenCt;
+    const localWoken = wokenInd + wokenExn + wokenMt5 + wokenCt;
     if (!window.insiderview?.stream?.notifyNetworkOnline) {
       return { ok: localWoken > 0, polledLeases: localWoken };
     }

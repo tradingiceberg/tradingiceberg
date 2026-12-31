@@ -281,6 +281,7 @@ const insiderviewBridge = Object.freeze({
       workerUrl: string;
       authToken: string;
       connectionPurpose?: 'data' | 'trading' | 'both';
+      withdrawDisabledConfirmed?: boolean;
     }): Promise<{ ok: boolean; synced: boolean; message: string }> =>
       ipcRenderer.invoke('trading-broker:sync-to-cloud', params),
     onAuthUpdated: (callback: (result: Record<string, unknown>) => void): (() => void) => {

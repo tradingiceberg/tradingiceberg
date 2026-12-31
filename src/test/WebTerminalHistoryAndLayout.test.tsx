@@ -647,4 +647,25 @@ describe('Web Terminal Historical Pagination, IndexedDB Cache & Responsive Deskt
     vi.unstubAllGlobals();
     sharedCloudSyncClient.logout();
   });
+
+  it('prevents app-core <-> web-sync circular chunk deadlocks and never swallows runtime JS errors in vite:preloadError', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const root = process.cwd();
+
+    for (const cfgName of ['vite.config.ts', 'vite.mobile.config.ts']) {
+      const cfg = fs.readFileSync(path.join(root, cfgName), 'utf8');
+      const webSyncMatch = cfg.match(/if\s*\(([\s\S]*?)\)\s*\{\s*return\s*'web-sync';\s*\}/);
+      expect(webSyncMatch, `${cfgName} must define web-sync manualChunks block`).toBeTruthy();
+      const webSyncCondition = webSyncMatch![1];
+      // Modules importing simulationFeedEngine / byoFeedPolicy (app-core) must NEVER be placed in web-sync
+      expect(webSyncCondition).not.toContain('mobileMarketFeed');
+      expect(webSyncCondition).not.toContain('coindcxLiveClient');
+    }
+
+    const mainSrc = fs.readFileSync(path.join(root, 'src/main.tsx'), 'utf8');
+    expect(mainSrc).toContain('STALE_CHUNK_ERR_RE');
+    expect(mainSrc).toContain('/Unable to preload CSS/i.test(msg)');
+    expect(mainSrc).toContain('triggerStaleBuildRecovery()');
+  });
 });

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { setLiveBrokerExecutionOverrideForTests } from '../config/featureFlags';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
   UNIFIED_BROKER_CATALOG,
   getBrokerStatusBadge,
@@ -9,6 +10,7 @@ import { BrokerConnectPanel } from '../components/layout/BrokerConnectPanel';
 import { TradingBrokerLoginModal } from '../components/layout/TradingBrokerLoginModal';
 import { MobileBrokerHubModal } from '../mobile/MobileBrokerHubModal';
 import { MobileBrokerConnectModal } from '../mobile/MobileBrokerConnectModal';
+import { sharedCloudSyncClient } from '../services/cloudSyncClient';
 import { useAppStore } from '../store/useAppStore';
 import { validateExecutionBridgeUrl } from '../../electron/brokers/broker-execution-manager';
 
@@ -262,5 +264,104 @@ describe('Unified 13-Broker Hub (Desktop, Web & Mobile) + Security Hardening', (
     expect(validateExecutionBridgeUrl('https://192.168.1.50:8443').ok).toBe(false);
     expect(validateExecutionBridgeUrl('https://10.0.0.5/orders').ok).toBe(false);
     expect(validateExecutionBridgeUrl('https://user:pass@bridge.mybroker.com').ok).toBe(false);
+  });
+
+  it('requires CoinDCX withdrawal-disabled safety attestation checkbox on Web and sends withdrawDisabledConfirmed=true', async () => {
+    const prevInsiderview = window.insiderview;
+    const prevFetch = globalThis.fetch;
+    const stateSpy = vi.spyOn(sharedCloudSyncClient, 'getState').mockReturnValue({
+      ...sharedCloudSyncClient.getState(),
+      token: 'jwt_web_test_token',
+      serverUrl: 'https://api.tradingiceberg.com',
+    });
+
+    const connectBodies: Array<Record<string, unknown>> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/coindcx/connect')) {
+        connectBodies.push(JSON.parse(String(init?.body || '{}')) as Record<string, unknown>);
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            status: {
+              connected: true,
+              verified: true,
+              maskedKey: '025d...4fb6',
+              clientLabel: 'Trader',
+              defaultMarginCurrency: 'INR',
+              defaultLeverage: 5,
+              defaultMarginMode: 'isolated',
+              connectedAtMs: Date.now(),
+              updatedAtMs: Date.now(),
+              withdrawOffAttested: true,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    try {
+      setLiveBrokerExecutionOverrideForTests(true);
+      window.insiderview = { __isWebRuntime: true } as unknown as typeof window.insiderview;
+      useAppStore.setState({
+        unifiedBrokerModalId: 'coindcx',
+        tradingBrokerLoginModalBroker: 'COINDCX',
+        connectedTradingAccount: 'NONE',
+      });
+
+      render(<TradingBrokerLoginModal />);
+      expect(screen.getByTestId('trading-broker-login-modal')).toBeInTheDocument();
+
+      // API Key & API Secret both default to hidden (password) with working Hide/Unhide toggles
+      const keyInput = screen.getByTestId('desktop-coindcx-api-key-input') as HTMLInputElement;
+      const secretInput = screen.getByTestId('desktop-coindcx-api-secret-input') as HTMLInputElement;
+      expect(keyInput.type).toBe('password');
+      expect(secretInput.type).toBe('password');
+      fireEvent.click(screen.getByTestId('toggle-coindcx-api-key-visibility'));
+      expect(keyInput.type).toBe('text');
+      fireEvent.click(screen.getByTestId('toggle-coindcx-api-key-visibility'));
+      expect(keyInput.type).toBe('password');
+      fireEvent.click(screen.getByTestId('toggle-coindcx-api-secret-visibility'));
+      expect(secretInput.type).toBe('text');
+
+      const checkbox = screen.getByTestId('coindcx-withdraw-off-checkbox') as HTMLInputElement;
+      expect(checkbox.checked).toBe(false);
+
+      fireEvent.change(screen.getByPlaceholderText(/Paste CoinDCX Trading API Key/i), {
+        target: { value: '025d024bd21a63a35adb9ffcb77b6a88' },
+      });
+      fireEvent.change(screen.getByPlaceholderText(/Paste CoinDCX API Secret/i), {
+        target: { value: 'super-secret-coindcx-key-value-123456' },
+      });
+
+      // 1. Submitting without ticking checkbox blocks locally with clear safety message
+      fireEvent.click(screen.getByTestId('broker-verify-connect-btn'));
+      expect(await screen.findByText(/tick the checkbox above to confirm Withdrawal permission is DISABLED/i)).toBeInTheDocument();
+      expect(connectBodies).toHaveLength(0);
+
+      // 2. Ticking checkbox and submitting sends withdrawDisabledConfirmed: true and connects CoinDCX
+      fireEvent.click(checkbox);
+      expect(checkbox.checked).toBe(true);
+      fireEvent.click(screen.getByTestId('broker-verify-connect-btn'));
+
+      await waitFor(() => {
+        expect(connectBodies).toHaveLength(1);
+      });
+      expect(connectBodies[0].withdrawDisabledConfirmed).toBe(true);
+      expect(connectBodies[0].apiKey).toBe('025d024bd21a63a35adb9ffcb77b6a88');
+      await waitFor(() => {
+        expect(useAppStore.getState().connectedTradingAccount).toBe('COINDCX');
+      });
+    } finally {
+      setLiveBrokerExecutionOverrideForTests(null);
+      stateSpy.mockRestore();
+      globalThis.fetch = prevFetch;
+      window.insiderview = prevInsiderview;
+    }
   });
 });

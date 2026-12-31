@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, X } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { getThemeSurfaces } from '../../utils/themeSurfaces';
 import { APP_VERSION } from '../../utils/appVersion';
 import type { AppAboutInfo } from '../../types/market';
 
@@ -126,15 +127,16 @@ export const AboutModal: React.FC = () => {
   if (!isOpen) return null;
 
   const isLight = appTheme === 'light';
-  const cardBg = isLight ? '#FFFFFF' : '#131722';
-  const footerBg = isLight ? '#F3F3F3' : '#0E121B';
-  const borderCol = isLight ? '#D4D4D8' : '#263042';
-  const titleBarText = isLight ? '#18181B' : '#E2E8F0';
+  const ts = getThemeSurfaces(appTheme);
+  const cardBg = ts.panel;
+  const footerBg = ts.footerBg;
+  const borderCol = ts.borderStrong;
+  const titleBarText = ts.textPrimary;
   const headingBlue = isLight ? '#005FB8' : '#38BDF8';
-  const bodyText = isLight ? '#1F2937' : '#D1D5DB';
-  const secondaryBtnBg = isLight ? '#FFFFFF' : '#1B2232';
-  const secondaryBtnBorder = isLight ? '#C7CBD1' : '#334155';
-  const secondaryBtnText = isLight ? '#18181B' : '#E2E8F0';
+  const bodyText = ts.textPrimary;
+  const secondaryBtnBg = ts.surface;
+  const secondaryBtnBorder = ts.borderStrong;
+  const secondaryBtnText = ts.textPrimary;
 
   const handleCopy = async () => {
     try {

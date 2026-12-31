@@ -6,7 +6,7 @@ import {
 import { sharedLicenseManager } from '../../services/licenseManager';
 import type { OrderflowMarkersSettings, CompareOverlayConfig, PriceAlertItem } from '../../types/market';
 import type { ChartDrawingObject, ChartPoint } from '../../chart-engine/drawing-tools';
-import { formatIndicatorDisplayName, getIndicatorMeta } from '../../chart-engine/indicators';
+import { formatIndicatorDisplayName, getIndicatorMeta } from '../../chart-engine/indicator-catalog';
 import type { AppState, DrawingFolderGroup, StoreSet } from '../types';
 import {
   inferIndicatorTypeId,

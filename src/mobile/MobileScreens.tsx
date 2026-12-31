@@ -17,16 +17,14 @@ import {
   Link2,
   Lock,
   LogOut,
-  Moon,
+  Palette,
   RefreshCw,
   RotateCcw,
   Search,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
-  Sparkles,
   Star,
-  Sun,
   Trash2,
   TrendingDown,
   TrendingUp,
@@ -53,6 +51,15 @@ import {
   type MobilePositionLiveValuation,
 } from '../services/trading/MobilePaperBrokerEngine';
 import { APP_VERSION } from '../utils/appVersion';
+import {
+  LIVE_EXECUTION_COMING_SOON_BADGE,
+  isLiveBrokerExecutionEnabled,
+} from '../config/featureFlags';
+import {
+  MOBILE_FONT_PRESETS,
+  getMobileFontPreset,
+  type MobileFontId,
+} from './mobileFontPresets';
 import { useLicenseSnapshot } from '../services/licenseManager';
 import { getLicenseTierMeta } from '../services/licensePolicy';
 import type { MobileUpdateCheckResult } from './mobileAppUpdater';
@@ -1548,7 +1555,10 @@ export const MobileTradeAlertsScreen: React.FC<{
     if (nowMs !== undefined || subTab !== 'trade') return;
     const hasOpt = positions.some((p) => Boolean(p.optionMeta));
     if (!hasOpt) return;
-    const timer = window.setInterval(() => setLocalNowMs(Date.now()), 1000);
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      setLocalNowMs(Date.now());
+    }, 1000);
     return () => window.clearInterval(timer);
   }, [nowMs, subTab, positions]);
 
@@ -2502,6 +2512,8 @@ export const MobileMenuScreen: React.FC<{
   cloudState: CloudSyncState;
   theme: MobileThemeMode;
   onChangeTheme: (t: MobileThemeMode) => void;
+  fontId?: MobileFontId;
+  onChangeFont?: (font: MobileFontId) => void;
   showQuickTradeOverlay?: boolean;
   onToggleQuickTradeOverlay?: () => void;
   showBottomTradeBar?: boolean;
@@ -2552,6 +2564,8 @@ export const MobileMenuScreen: React.FC<{
   cloudState,
   theme,
   onChangeTheme,
+  fontId = 'fintech',
+  onChangeFont,
   hapticsEnabled,
   onToggleHaptics,
   notificationsEnabled = false,
@@ -2600,6 +2614,8 @@ export const MobileMenuScreen: React.FC<{
   const [brokersOpen, setBrokersOpen] = useState(false);
   const [brokerHubOpen, setBrokerHubOpen] = useState(false);
   const [selectedBrokerId, setSelectedBrokerId] = useState<IndianBrokerId | null>(null);
+  const [memberCardFlipped, setMemberCardFlipped] = useState(false);
+  const [openDeck, setOpenDeck] = useState<'brokers' | 'macro' | 'appearance' | 'security' | 'legal' | null>('brokers');
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
   const [deleteBusy, setDeleteBusy] = useState(false);
@@ -2768,6 +2784,79 @@ export const MobileMenuScreen: React.FC<{
   const hasSyncErr = Boolean(cloudState.lastSyncError);
   const linkedBrokerCount = brokerConnections.filter((b) => b.connected).length;
   const appVersionLabel = telemetrySnapshot?.diagnostics?.versionName || APP_VERSION;
+  const walletGradientMap: Record<MobileThemeMode, string> = {
+    dark: 'linear-gradient(135deg, #0F172A 0%, #1E293B 48%, #0C4A6E 100%)',
+    midnight: 'linear-gradient(135deg, #1E1B4B 0%, #312E81 55%, #0F172A 100%)',
+    black: 'linear-gradient(135deg, #09090B 0%, #18181B 50%, #0C4A6E 100%)',
+    nebula: 'linear-gradient(135deg, #3B0764 0%, #581C87 48%, #831843 100%)',
+    light: 'linear-gradient(135deg, #0F172A 0%, #1D4ED8 60%, #0284C7 100%)',
+  };
+  const themeRingOptions: ReadonlyArray<{
+    id: MobileThemeMode;
+    label: string;
+    swatch: string;
+  }> = [
+    { id: 'dark', label: 'Dark Pro', swatch: 'linear-gradient(135deg, #0B1220, #1E3A8A)' },
+    { id: 'midnight', label: 'Midnight', swatch: 'linear-gradient(135deg, #0F172A, #312E81)' },
+    { id: 'black', label: 'Black', swatch: 'linear-gradient(135deg, #000000, #18181B)' },
+    { id: 'nebula', label: 'Nebula', swatch: 'linear-gradient(135deg, #1E1033, #8B5CF6, #EC4899)' },
+    { id: 'light', label: 'Light', swatch: 'linear-gradient(135deg, #FFFFFF, #DBEAFE)' },
+  ];
+  const activeThemeMeta = themeRingOptions.find((t) => t.id === theme) || themeRingOptions[0];
+  const activeFontPreset = getMobileFontPreset(fontId);
+  const hasFirebaseBuild = Boolean(telemetrySnapshot?.diagnostics?.hasFirebaseConfig);
+  const hasCloudFcm = Boolean(cloudPushStatus?.fcmConfigured);
+  const hasRegisteredDevice = (cloudPushStatus?.registeredDevices ?? 0) > 0;
+  const isFcmFullyActive = notificationsEnabled && hasFirebaseBuild && hasCloudFcm && hasRegisteredDevice;
+  const securityBorderColor =
+    deviceIntegrity?.riskLevel === 'blocked'
+      ? 'rgba(239, 68, 68, 0.55)'
+      : deviceIntegrity?.riskLevel === 'warn'
+        ? 'rgba(245, 158, 11, 0.5)'
+        : openDeck === 'security'
+          ? P.accent
+          : P.border;
+  const deckHeaderBtnStyle: React.CSSProperties = {
+    width: '100%',
+    padding: '12px',
+    background: 'transparent',
+    border: 'none',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    textAlign: 'left',
+    cursor: 'pointer',
+  };
+  const renderDeckCollapse = (isOpen: boolean, content: React.ReactNode) => (
+    <div
+      style={{
+        display: 'grid',
+        gridTemplateRows: isOpen ? '1fr' : '0fr',
+        opacity: isOpen ? 1 : 0,
+        pointerEvents: isOpen ? 'auto' : 'none',
+        transition: 'grid-template-rows 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease',
+      }}
+    >
+      <div style={{ overflow: 'hidden', minHeight: 0 }}>
+        {content}
+      </div>
+    </div>
+  );
+  const brokersDeckSubtitle = [
+    linkedBrokerCount > 0 ? `${linkedBrokerCount}/${INDIAN_BROKERS_LIST.length} NSE Live` : `${UNIFIED_BROKER_CATALOG.length} Brokers + Paper`,
+    allowCoinDcxRealTrading && coinDcxLiveStatus?.connected ? 'CoinDCX LIVE' : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const securityDeckSubtitle =
+    deviceIntegrity?.riskLevel === 'blocked'
+      ? 'Integrity Blocked · Action Needed'
+      : deviceIntegrity?.riskLevel === 'warn'
+        ? 'Runtime Warning · Review Vault'
+        : hardwareKeystoreActive
+          ? 'Keystore Vault · Verified'
+          : 'Encrypted Session · Audit Ready';
 
   return (
     <>
@@ -2784,1677 +2873,2221 @@ export const MobileMenuScreen: React.FC<{
         paddingBottom: 28,
       }}
     >
-      <div className="iv-tab-enter" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      {/* 1. Profile & Cloud Sync Card */}
-      <div
-        style={{
-          padding: 14,
-          borderRadius: 14,
-          backgroundColor: P.surface,
-          border: `1px solid ${P.border}`,
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 11,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+      <div className="iv-tab-enter" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        {/* 1. Prism Tap-to-Flip Metallic Member Wallet Card */}
+        <div
+          data-testid="mobile-menu-member-card"
+          style={{
+            position: 'relative',
+            borderRadius: 22,
+            background: walletGradientMap[theme] || walletGradientMap.dark,
+            border: '1px solid rgba(255, 255, 255, 0.18)',
+            boxShadow: '0 14px 30px rgba(0, 0, 0, 0.3)',
+            padding: 16,
+            color: '#FFFFFF',
+            overflow: 'hidden',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 12,
+            flexShrink: 0,
+          }}
+        >
+          {/* Ambient spatial light orb */}
+          <div
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              right: -30,
+              top: -30,
+              width: 126,
+              height: 126,
+              borderRadius: 999,
+              background: 'radial-gradient(circle, rgba(255,255,255,0.16) 0%, rgba(255,255,255,0) 70%)',
+              pointerEvents: 'none',
+            }}
+          />
+
+          {/* Top Card Header Row */}
           <div
             style={{
-              width: 46,
-              height: 46,
-              borderRadius: 14,
-              background: 'linear-gradient(135deg, #2962FF, #0EA5E9)',
-              color: '#FFFFFF',
-              fontWeight: 800,
-              fontSize: 16,
-              display: 'grid',
-              placeItems: 'center',
-              flexShrink: 0,
+              position: 'relative',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
             }}
           >
-            {initials}
-          </div>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <strong
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+              <span
                 style={{
-                  fontSize: 15,
-                  color: P.textStrong,
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
+                  fontSize: 10,
+                  fontWeight: 900,
+                  letterSpacing: '0.12em',
+                  color: 'rgba(255, 255, 255, 0.85)',
                   whiteSpace: 'nowrap',
                 }}
               >
-                {cloudState.user?.displayName || 'TradingIceberg Trader'}
-              </strong>
+                TRADINGICEBERG
+              </span>
               <span
                 style={{
                   fontSize: 9.5,
                   fontWeight: 800,
                   padding: '2px 6px',
                   borderRadius: 999,
-                  backgroundColor: P.accentSoft,
-                  color: P.accentText,
+                  backgroundColor: 'rgba(255, 255, 255, 0.14)',
+                  color: 'rgba(255, 255, 255, 0.92)',
                   flexShrink: 0,
                 }}
               >
                 v{appVersionLabel}
               </span>
             </div>
-            <div
-              style={{
-                fontSize: 12,
-                color: P.muted,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-                marginTop: 1,
-              }}
-            >
-              {cloudState.user?.email}
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+              <span
+                data-testid="mobile-autosync-status"
+                style={{
+                  padding: '3px 8px',
+                  borderRadius: 999,
+                  border: hasSyncErr
+                    ? '1px solid rgba(252, 165, 165, 0.55)'
+                    : '1px solid rgba(110, 231, 183, 0.45)',
+                  backgroundColor: hasSyncErr ? 'rgba(239, 68, 68, 0.25)' : 'rgba(16, 185, 129, 0.2)',
+                  color: hasSyncErr ? '#FECACA' : '#A7F3D0',
+                  fontSize: 9.5,
+                  fontWeight: 800,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                <CheckCircle2 size={10} />
+                {cloudState.syncing ? 'Syncing' : hasSyncErr ? 'Sync Error' : 'Auto-Sync ON'}
+              </span>
+              <span
+                data-testid="mobile-menu-license-tier-badge"
+                style={{
+                  fontSize: 9.5,
+                  fontWeight: 900,
+                  padding: '3px 8px',
+                  borderRadius: 999,
+                  backgroundColor: 'rgba(245, 158, 11, 0.26)',
+                  border: '1px solid rgba(253, 230, 138, 0.48)',
+                  color: '#FDE68A',
+                  letterSpacing: '0.04em',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {licenseTierMeta.shortLabel}
+              </span>
             </div>
           </div>
-          <span
-            data-testid="mobile-autosync-status"
+
+          {/* Interactive Tap-to-Flip Center Body */}
+          <div
+            role="button"
+            tabIndex={0}
+            data-testid="mobile-menu-member-card-flip"
+            aria-label={memberCardFlipped ? 'Show profile summary' : 'Show cloud sync telemetry'}
+            onClick={() => setMemberCardFlipped((v) => !v)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setMemberCardFlipped((v) => !v);
+              }
+            }}
             style={{
-              padding: '4px 8px',
-              borderRadius: 999,
-              border: hasSyncErr
-                ? '1px solid rgba(239, 68, 68, 0.45)'
-                : '1px solid rgba(16, 185, 129, 0.38)',
-              backgroundColor: hasSyncErr ? 'rgba(239, 68, 68, 0.14)' : 'rgba(16, 185, 129, 0.12)',
-              color: hasSyncErr ? sem.dangerText : P.green,
-              fontSize: 10,
-              fontWeight: 800,
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 4,
-              flexShrink: 0,
-              whiteSpace: 'nowrap',
+              position: 'relative',
+              cursor: 'pointer',
+              outline: 'none',
             }}
           >
-            <CheckCircle2 size={11} />
-            {cloudState.syncing ? 'Syncing' : hasSyncErr ? 'Sync Error' : 'Auto-Sync ON'}
-          </span>
-        </div>
+            {!memberCardFlipped ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '4px 0' }}>
+                <div
+                  style={{
+                    width: 48,
+                    height: 48,
+                    borderRadius: 15,
+                    backgroundColor: 'rgba(255, 255, 255, 0.16)',
+                    border: '1px solid rgba(255, 255, 255, 0.3)',
+                    color: '#FFFFFF',
+                    fontWeight: 900,
+                    fontSize: 17,
+                    display: 'grid',
+                    placeItems: 'center',
+                    flexShrink: 0,
+                  }}
+                >
+                  {initials}
+                </div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div
+                    style={{
+                      fontSize: 16,
+                      fontWeight: 900,
+                      color: '#FFFFFF',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {cloudState.user?.displayName || 'TradingIceberg Trader'}
+                  </div>
+                  <div
+                    style={{
+                      fontSize: 11.5,
+                      color: 'rgba(255, 255, 255, 0.78)',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      marginTop: 2,
+                    }}
+                  >
+                    {cloudState.user?.email || 'Cloud Account Ready'}
+                  </div>
+                </div>
+                {hasSyncErr && onManualRetrySync ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onManualRetrySync();
+                    }}
+                    style={{
+                      padding: '4px 9px',
+                      borderRadius: 8,
+                      border: '1px solid rgba(252, 165, 165, 0.6)',
+                      backgroundColor: 'rgba(239, 68, 68, 0.28)',
+                      color: '#FEE2E2',
+                      fontSize: 10.5,
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      flexShrink: 0,
+                    }}
+                  >
+                    Retry
+                  </button>
+                ) : null}
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span style={{ fontSize: 10, fontWeight: 900, letterSpacing: '0.08em', color: 'rgba(255,255,255,0.84)' }}>
+                    CLOUD SYNC TELEMETRY
+                  </span>
+                  <span style={{ fontSize: 10, fontWeight: 700, color: hasSyncErr ? '#FECACA' : '#6EE7B7' }}>
+                    {cloudState.lastSyncedAtMs
+                      ? `Synced ${new Date(cloudState.lastSyncedAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                      : 'Cloud Ready'}
+                  </span>
+                </div>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                    gap: 6,
+                    fontVariantNumeric: 'tabular-nums',
+                  }}
+                >
+                  {[
+                    { val: drawingsCount, label: 'Drawings' },
+                    { val: indicatorsCount, label: 'Indicators' },
+                    { val: alertsCount, label: 'Alerts' },
+                    { val: favoritesCount, label: 'Watch ★' },
+                  ].map((item) => (
+                    <div
+                      key={item.label}
+                      style={{
+                        padding: '7px 10px',
+                        borderRadius: 11,
+                        backgroundColor: 'rgba(255, 255, 255, 0.12)',
+                        border: '1px solid rgba(255, 255, 255, 0.14)',
+                        fontSize: 11.5,
+                        color: 'rgba(255, 255, 255, 0.92)',
+                      }}
+                    >
+                      <strong style={{ fontWeight: 900, marginRight: 4 }}>{item.val}</strong>
+                      <span style={{ opacity: 0.85 }}>{item.label}</span>
+                    </div>
+                  ))}
+                </div>
+                {hasSyncErr && onManualRetrySync && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onManualRetrySync();
+                    }}
+                    style={{
+                      alignSelf: 'flex-start',
+                      padding: '4px 10px',
+                      borderRadius: 8,
+                      border: '1px solid rgba(252, 165, 165, 0.6)',
+                      backgroundColor: 'rgba(239, 68, 68, 0.28)',
+                      color: '#FEE2E2',
+                      fontSize: 10.5,
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Retry Sync
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
 
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            paddingTop: 9,
-            borderTop: `1px solid ${P.border}`,
-            fontSize: 11,
-            color: P.muted,
-            fontVariantNumeric: 'tabular-nums',
-          }}
-        >
-          <span>
-            {drawingsCount} Drawings · {indicatorsCount} Indicators · {alertsCount} Alerts · {favoritesCount} ★
-          </span>
-          {hasSyncErr && onManualRetrySync ? (
+          {/* Bottom Glass Divider Bar */}
+          <div
+            style={{
+              position: 'relative',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              paddingTop: 10,
+              borderTop: '1px solid rgba(255, 255, 255, 0.18)',
+            }}
+          >
+            {onOpenLicenseModal ? (
+              <button
+                type="button"
+                data-testid="mobile-menu-open-license-btn"
+                onClick={() => onOpenLicenseModal(null)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  background: 'rgba(255, 255, 255, 0.1)',
+                  border: '1px solid rgba(255, 255, 255, 0.2)',
+                  borderRadius: 999,
+                  padding: '4px 10px',
+                  color: '#FDE68A',
+                  fontSize: 10.5,
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  minWidth: 0,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                <Crown size={12} color="#FDE68A" style={{ flexShrink: 0 }} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {licenseTierMeta.label} · {licenseSnap.activeDevicesCount}/{licenseSnap.maxDevices} Seats
+                </span>
+              </button>
+            ) : (
+              <span style={{ fontSize: 10.5, fontWeight: 700, color: 'rgba(255,255,255,0.85)' }}>
+                {licenseSnap.activeDevicesCount}/{licenseSnap.maxDevices} Active Device Seats
+              </span>
+            )}
+
             <button
               type="button"
-              onClick={onManualRetrySync}
+              onClick={() => setMemberCardFlipped((v) => !v)}
               style={{
-                padding: '3px 8px',
-                borderRadius: 6,
-                border: '1px solid rgba(239, 68, 68, 0.45)',
-                backgroundColor: 'rgba(239, 68, 68, 0.1)',
-                color: sem.dangerText,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                background: 'transparent',
+                border: 'none',
+                color: 'rgba(255, 255, 255, 0.86)',
                 fontSize: 10.5,
                 fontWeight: 700,
                 cursor: 'pointer',
+                padding: '3px 4px',
+                flexShrink: 0,
+                whiteSpace: 'nowrap',
               }}
             >
-              Retry
+              <RotateCcw size={11} />
+              {memberCardFlipped ? 'Profile' : 'Cloud Stats'}
             </button>
-          ) : (
-            <span style={{ fontSize: 10.5, color: P.muted }}>
-              {cloudState.lastSyncedAtMs
-                ? `Synced ${new Date(cloudState.lastSyncedAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
-                : 'Cloud Ready'}
-            </span>
-          )}
+          </div>
         </div>
 
-        {onOpenLicenseModal && (
-          <button
-            type="button"
-            data-testid="mobile-menu-open-license-btn"
-            onClick={() => onOpenLicenseModal(null)}
+        {/* 2. App Update Alert Banner (Only when a newer version is ready) */}
+        {appUpdate?.status === 'update-available' && appUpdate.latestVersion && (
+          <div
+            data-testid="mobile-update-available-banner"
             style={{
+              padding: '12px 13px',
+              borderRadius: 18,
+              border: `1px solid ${P.accent}`,
+              backgroundColor: P.accentSoft,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
               gap: 10,
-              padding: '10px 12px',
-              borderRadius: 10,
-              backgroundColor: licenseTierMeta.badgeBg,
-              border: `1px solid ${licenseTierMeta.accentColor}`,
-              color: P.textStrong,
-              cursor: 'pointer',
-              textAlign: 'left',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
-              <Crown size={16} color={licenseTierMeta.accentColor} style={{ flexShrink: 0 }} />
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 12.5, fontWeight: 700 }}>
-                  License &amp; Plan · {licenseTierMeta.label}
-                </div>
-                <div style={{ fontSize: 10.5, color: P.muted }}>
-                  {licenseSnap.activeDevicesCount}/{licenseSnap.maxDevices} active device seats · Tap to redeem key
-                </div>
-              </div>
-            </div>
-            <span
-              data-testid="mobile-menu-license-tier-badge"
-              style={{
-                fontSize: 10,
-                fontWeight: 800,
-                padding: '2px 8px',
-                borderRadius: 999,
-                backgroundColor: P.surface,
-                color: licenseTierMeta.accentColor,
-                flexShrink: 0,
-              }}
-            >
-              {licenseTierMeta.shortLabel}
-            </span>
-          </button>
-        )}
-      </div>
-
-      {/* 2. App Update Alert Banner (Only when a newer version is ready) */}
-      {appUpdate?.status === 'update-available' && appUpdate.latestVersion && (
-        <div
-          data-testid="mobile-update-available-banner"
-          style={{
-            padding: 12,
-            borderRadius: 12,
-            border: `1px solid ${P.accent}`,
-            backgroundColor: P.accentSoft,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 10,
-          }}
-        >
-          <div style={{ minWidth: 0 }}>
-            <div style={{ fontSize: 12.5, fontWeight: 800, color: P.textStrong }}>
-              Update v{appUpdate.latestVersion} Ready
-            </div>
-            <div style={{ fontSize: 10.5, color: P.muted, marginTop: 1 }}>
-              {appUpdate.apkSizeBytes > 0 && isNativeCapacitorApp()
-                ? `${(appUpdate.apkSizeBytes / (1024 * 1024)).toFixed(1)} MB · Direct in-app install`
-                : 'Latest features & performance fixes'}
-            </div>
-          </div>
-          <button
-            type="button"
-            data-testid="mobile-install-update-btn"
-            onClick={onInstallAppUpdate}
-            style={{
-              padding: '8px 12px',
-              borderRadius: 8,
-              border: 'none',
-              backgroundColor: P.accent,
-              color: '#FFFFFF',
-              fontSize: 11.5,
-              fontWeight: 800,
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 5,
-              cursor: 'pointer',
               flexShrink: 0,
             }}
           >
-            <ArrowDownToLine size={13} />
-            Update
-          </button>
-        </div>
-      )}
-
-      {/* 2b. Macro Intelligence Quick Shortcuts (Economic Calendar + CFTC COT Report) */}
-      {onOpenScannerTab && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 7, flexShrink: 0 }}>
-          <span
-            style={{
-              fontSize: 11,
-              fontWeight: 800,
-              color: P.muted,
-              textTransform: 'uppercase',
-              letterSpacing: '0.05em',
-              padding: '0 2px',
-            }}
-          >
-            Macro Intelligence
-          </span>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 800, color: P.textStrong }}>
+                Update v{appUpdate.latestVersion} Ready
+              </div>
+              <div style={{ fontSize: 10.5, color: P.muted, marginTop: 1 }}>
+                {appUpdate.apkSizeBytes > 0 && isNativeCapacitorApp()
+                  ? `${(appUpdate.apkSizeBytes / (1024 * 1024)).toFixed(1)} MB · Direct in-app install`
+                  : 'Latest features & performance fixes'}
+              </div>
+            </div>
             <button
               type="button"
-              data-testid="mobile-menu-open-calendar"
-              onClick={() => onOpenScannerTab('calendar')}
+              data-testid="mobile-install-update-btn"
+              onClick={onInstallAppUpdate}
               style={{
-                padding: '11px 10px',
-                borderRadius: 13,
-                backgroundColor: P.surface,
-                border: `1px solid ${P.borderStrong}`,
-                display: 'flex',
+                padding: '8px 12px',
+                borderRadius: 12,
+                border: 'none',
+                backgroundColor: P.accent,
+                color: '#FFFFFF',
+                fontSize: 11.5,
+                fontWeight: 800,
+                display: 'inline-flex',
                 alignItems: 'center',
-                gap: 9,
-                textAlign: 'left',
+                gap: 5,
                 cursor: 'pointer',
+                flexShrink: 0,
               }}
             >
-              <div
-                style={{
-                  width: 32,
-                  height: 32,
-                  borderRadius: 9,
-                  backgroundColor: 'rgba(245, 158, 11, 0.14)',
-                  color: '#F59E0B',
-                  display: 'grid',
-                  placeItems: 'center',
-                  flexShrink: 0,
-                }}
-              >
-                <CalendarDays size={16} />
-              </div>
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 12.5, fontWeight: 800, color: P.textStrong }}>Calendar</div>
-                <div style={{ fontSize: 10, color: P.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  CPI · FOMC · NFP
-                </div>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              data-testid="mobile-menu-open-cot"
-              onClick={() => onOpenScannerTab('cot')}
-              style={{
-                padding: '11px 10px',
-                borderRadius: 13,
-                backgroundColor: P.surface,
-                border: `1px solid ${P.borderStrong}`,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 9,
-                textAlign: 'left',
-                cursor: 'pointer',
-              }}
-            >
-              <div
-                style={{
-                  width: 32,
-                  height: 32,
-                  borderRadius: 9,
-                  backgroundColor: P.accentSoft,
-                  color: P.accentText,
-                  display: 'grid',
-                  placeItems: 'center',
-                  flexShrink: 0,
-                }}
-              >
-                <Landmark size={16} />
-              </div>
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 12.5, fontWeight: 800, color: P.textStrong }}>COT Report</div>
-                <div style={{ fontSize: 10, color: P.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  CFTC Smart Money
-                </div>
-              </div>
+              <ArrowDownToLine size={13} />
+              Update
             </button>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* 3. Unified Trade with Your Broker Hub + NSE Live Data Feed */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 7, flexShrink: 0 }}>
-        <span
+        {/* 3. Prism Color-Ring 5-Theme Picker */}
+        <div
           style={{
-            fontSize: 11,
-            fontWeight: 800,
-            color: P.muted,
-            textTransform: 'uppercase',
-            letterSpacing: '0.05em',
-            padding: '0 2px',
-          }}
-        >
-          Trade with your broker
-        </span>
-        <button
-          type="button"
-          data-testid="mobile-menu-broker-hub-btn"
-          onClick={() => setBrokerHubOpen(true)}
-          style={{
-            width: '100%',
-            minHeight: 58,
-            padding: '12px',
-            borderRadius: 14,
+            borderRadius: 18,
             backgroundColor: P.surface,
-            border: `1px solid ${P.accent}`,
+            border: `1px solid ${P.border}`,
+            padding: '10px 12px',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: 10,
-            textAlign: 'left',
-            cursor: 'pointer',
+            flexShrink: 0,
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
             <div
               style={{
-                width: 34,
-                height: 34,
-                borderRadius: 9,
-                background: 'linear-gradient(135deg, rgba(41,98,255,0.22), rgba(56,189,248,0.18))',
-                border: `1px solid ${P.accent}`,
+                width: 30,
+                height: 30,
+                borderRadius: 10,
+                backgroundColor: P.accentSoft,
                 color: P.accentText,
                 display: 'grid',
                 placeItems: 'center',
                 flexShrink: 0,
               }}
             >
-              <Briefcase size={16} />
+              <Palette size={15} />
             </div>
             <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 13.5, fontWeight: 800, color: P.textStrong }}>
-                Trade with your broker
-              </div>
-              <div
-                style={{
-                  fontSize: 11,
-                  color: P.muted,
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {UNIFIED_BROKER_CATALOG.length} Brokers + Paper · FYERS, Dhan, Zerodha, CoinDCX, MT5…
+              <div style={{ fontSize: 12, fontWeight: 800, color: P.textStrong }}>Theme Ring</div>
+              <div style={{ fontSize: 10, color: P.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {activeThemeMeta.label}
               </div>
             </div>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-            <span
-              style={{
-                fontSize: 10,
-                fontWeight: 800,
-                padding: '3px 7px',
-                borderRadius: 999,
-                backgroundColor: P.accentSoft,
-                border: `1px solid ${P.accent}`,
-                color: P.accentText,
-              }}
-            >
-              {UNIFIED_BROKER_CATALOG.length}
-            </span>
-            <ChevronRight size={15} color={P.accentText} />
-          </div>
-        </button>
 
-        <div
-          data-testid="mobile-menu-indian-brokers"
-          style={{
-            borderRadius: 14,
-            backgroundColor: P.surface,
-            border: `1px solid ${brokersOpen ? P.accent : P.borderStrong}`,
-            overflow: 'hidden',
-            display: 'flex',
-            flexDirection: 'column',
-            flexShrink: 0,
-          }}
-        >
-          <button
-            type="button"
-            data-testid="mobile-menu-indian-brokers-toggle"
-            aria-expanded={brokersOpen}
-            onClick={() => setBrokersOpen((prev) => !prev)}
-            style={{
-              width: '100%',
-              minHeight: 58,
-              padding: '12px',
-              background: 'transparent',
-              border: 'none',
-              borderBottom: brokersOpen ? `1px solid ${P.border}` : 'none',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 10,
-              textAlign: 'left',
-              cursor: 'pointer',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-              <div
-                style={{
-                  width: 34,
-                  height: 34,
-                  borderRadius: 9,
-                  backgroundColor: linkedBrokerCount > 0 ? 'rgba(16,185,129,0.14)' : P.accentSoft,
-                  color: linkedBrokerCount > 0 ? P.green : P.accentText,
-                  display: 'grid',
-                  placeItems: 'center',
-                  flexShrink: 0,
-                }}
-              >
-                <Link2 size={16} />
-              </div>
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 13.5, fontWeight: 800, color: P.textStrong }}>
-                  Connect for NSE Live Data
-                </div>
-                <div
-                  style={{
-                    fontSize: 11,
-                    color: linkedBrokerCount > 0 ? P.green : P.muted,
-                    fontWeight: linkedBrokerCount > 0 ? 700 : 500,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {linkedBrokerCount > 0
-                    ? `${brokerConnections
-                        .filter((b) => b.connected)
-                        .map((b) => b.shortName)
-                        .join(', ')} · Live Quote Active`
-                    : 'Dhan · Upstox · FYERS · Zerodha · Groww +5'}
-                </div>
-              </div>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-              <span
-                style={{
-                  fontSize: 10,
-                  fontWeight: 800,
-                  padding: '3px 7px',
-                  borderRadius: 999,
-                  backgroundColor: linkedBrokerCount > 0 ? 'rgba(16,185,129,0.14)' : P.surfaceAlt,
-                  border: `1px solid ${linkedBrokerCount > 0 ? 'rgba(16,185,129,0.38)' : P.borderStrong}`,
-                  color: linkedBrokerCount > 0 ? P.green : P.accentText,
-                }}
-              >
-                {linkedBrokerCount} / {INDIAN_BROKERS_LIST.length}
-              </span>
-              {brokersOpen ? (
-                <ChevronUp size={16} color={P.accentText} />
-              ) : (
-                <ChevronDown size={16} color={P.accentText} />
-              )}
-            </div>
-          </button>
-
-        {brokersOpen && (
-          <div
-            data-testid="mobile-menu-indian-brokers-list"
-            style={{
-              padding: 10,
-              display: 'grid',
-              gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-              gap: 7,
-            }}
-          >
-            {INDIAN_BROKERS_LIST.map((broker) => {
-              const conn = brokerConnections.find((c) => c.brokerId === broker.id);
-              const isLinked = Boolean(conn?.connected);
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexShrink: 0 }}>
+            {themeRingOptions.map((t) => {
+              const active = theme === t.id;
               return (
                 <button
-                  key={broker.id}
+                  key={t.id}
                   type="button"
-                  data-testid={`mobile-broker-card-${broker.id}`}
-                  onClick={() => setSelectedBrokerId(broker.id)}
+                  data-testid={`mobile-theme-${t.id}`}
+                  aria-label={t.label}
+                  aria-pressed={active}
+                  title={t.label}
+                  onClick={() => onChangeTheme(t.id)}
                   style={{
-                    padding: '9px 10px',
-                    borderRadius: 10,
-                    border: `1px solid ${isLinked ? broker.accentColor : P.border}`,
-                    backgroundColor: isLinked ? `${broker.accentColor}16` : P.inputBg,
-                    color: P.textStrong,
-                    textAlign: 'left',
+                    width: 28,
+                    height: 28,
+                    borderRadius: 999,
+                    background: t.swatch,
+                    border: active ? `2px solid ${P.accent}` : '1.5px solid rgba(148, 163, 184, 0.42)',
+                    boxShadow: active ? `0 0 0 3px ${P.accentSoft}` : 'none',
+                    transform: active ? 'scale(1.12)' : 'scale(1)',
+                    transition: 'transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease',
                     cursor: 'pointer',
+                    padding: 0,
+                    flexShrink: 0,
+                  }}
+                />
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 4. Layered Spatial Accordion Deck */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 9, flexShrink: 0 }}>
+          {/* Deck 1: Brokers & Live Feeds */}
+          <div
+            data-testid="mobile-menu-deck-brokers"
+            style={{
+              borderRadius: 18,
+              backgroundColor: P.surface,
+              border: `1px solid ${openDeck === 'brokers' ? P.accent : P.border}`,
+              boxShadow: openDeck === 'brokers' ? '0 10px 24px rgba(0, 0, 0, 0.18)' : 'none',
+              transition: 'border-color 0.18s ease, box-shadow 0.18s ease',
+              flexShrink: 0,
+            }}
+          >
+            <button
+              type="button"
+              aria-expanded={openDeck === 'brokers'}
+              onClick={() => setOpenDeck((d) => (d === 'brokers' ? null : 'brokers'))}
+              style={deckHeaderBtnStyle}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                <div
+                  style={{
+                    width: 34,
+                    height: 34,
+                    borderRadius: 11,
+                    backgroundColor: P.accentSoft,
+                    color: P.accentText,
+                    display: 'grid',
+                    placeItems: 'center',
+                    flexShrink: 0,
+                  }}
+                >
+                  <Briefcase size={16} />
+                </div>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 13, fontWeight: 800, color: P.textStrong }}>Brokers &amp; Live Feeds</div>
+                  <div style={{ fontSize: 10.5, color: linkedBrokerCount > 0 ? P.green : P.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {brokersDeckSubtitle}
+                  </div>
+                </div>
+              </div>
+              {openDeck === 'brokers' ? (
+                <ChevronUp size={16} color={P.accentText} style={{ flexShrink: 0 }} />
+              ) : (
+                <ChevronDown size={16} color={P.muted} style={{ flexShrink: 0 }} />
+              )}
+            </button>
+
+            {renderDeckCollapse(
+              openDeck === 'brokers',
+              <div style={{ padding: '0 10px 11px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <button
+                  type="button"
+                  data-testid="mobile-menu-broker-hub-btn"
+                  onClick={() => setBrokerHubOpen(true)}
+                  style={{
+                    width: '100%',
+                    minHeight: 54,
+                    padding: '10px 12px',
+                    borderRadius: 14,
+                    backgroundColor: P.accentSoft,
+                    border: `1px solid ${P.accent}`,
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
-                    gap: 6,
-                    minWidth: 0,
+                    gap: 10,
+                    textAlign: 'left',
+                    cursor: 'pointer',
                   }}
                 >
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <span
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                    <div
+                      style={{
+                        width: 32,
+                        height: 32,
+                        borderRadius: 9,
+                        background: 'linear-gradient(135deg, rgba(41,98,255,0.28), rgba(56,189,248,0.22))',
+                        color: P.accentText,
+                        display: 'grid',
+                        placeItems: 'center',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <Briefcase size={15} />
+                    </div>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 13, fontWeight: 800, color: P.textStrong }}>
+                        Trade with your broker
+                      </div>
+                      <div
                         style={{
-                          width: 7,
-                          height: 7,
-                          borderRadius: 99,
-                          backgroundColor: broker.accentColor,
-                          flexShrink: 0,
-                        }}
-                      />
-                      <span
-                        style={{
-                          fontSize: 12,
-                          fontWeight: 800,
-                          color: P.textStrong,
+                          fontSize: 10.5,
+                          color: P.muted,
                           overflow: 'hidden',
                           textOverflow: 'ellipsis',
                           whiteSpace: 'nowrap',
                         }}
                       >
-                        {broker.shortName}
-                      </span>
-                    </div>
-                    <div
-                      style={{
-                        fontSize: 10,
-                        color: isLinked ? P.green : P.muted,
-                        fontWeight: isLinked ? 700 : 500,
-                        marginTop: 2,
-                        paddingLeft: 13,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {isLinked ? (conn?.isPrimary ? 'Primary' : 'Connected') : 'Connect'}
+                        {UNIFIED_BROKER_CATALOG.length} Brokers + Paper · FYERS, Dhan, Zerodha, CoinDCX, MT5…
+                      </div>
                     </div>
                   </div>
-                  <ChevronRight size={14} color={isLinked ? P.green : P.muted} style={{ flexShrink: 0 }} />
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                    <span
+                      style={{
+                        fontSize: 10,
+                        fontWeight: 800,
+                        padding: '2px 7px',
+                        borderRadius: 999,
+                        backgroundColor: P.surface,
+                        border: `1px solid ${P.accent}`,
+                        color: P.accentText,
+                      }}
+                    >
+                      {UNIFIED_BROKER_CATALOG.length}
+                    </span>
+                    <ChevronRight size={15} color={P.accentText} />
+                  </div>
                 </button>
-              );
-            })}
-          </div>
-        )}
-        </div>
 
-        {/* CoinDCX Real Trading (API) — Direct APK & Web builds (hidden on Play Store flavor) */}
-        {allowCoinDcxRealTrading && onOpenCoinDcxConnect && (
-          <button
-            type="button"
-            data-testid="mobile-menu-coindcx-live-btn"
-            onClick={onOpenCoinDcxConnect}
-            style={{
-              width: '100%',
-              minHeight: 58,
-              padding: '12px',
-              borderRadius: 14,
-              backgroundColor: P.surface,
-              border: `1px solid ${coinDcxLiveStatus?.connected ? 'rgba(245,158,11,0.55)' : P.border}`,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 10,
-              textAlign: 'left',
-              cursor: 'pointer',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-              <div
-                style={{
-                  width: 34,
-                  height: 34,
-                  borderRadius: 9,
-                  backgroundColor: 'rgba(245,158,11,0.16)',
-                  border: '1px solid rgba(245,158,11,0.4)',
-                  color: '#F59E0B',
-                  display: 'grid',
-                  placeItems: 'center',
-                  fontSize: 12,
-                  fontWeight: 900,
-                  flexShrink: 0,
-                }}
-              >
-                CX
-              </div>
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 13.5, fontWeight: 800, color: P.textStrong }}>
-                  CoinDCX Real Trading (API)
-                </div>
                 <div
+                  data-testid="mobile-menu-indian-brokers"
                   style={{
-                    fontSize: 11,
-                    color: coinDcxLiveStatus?.connected ? P.green : P.muted,
-                    fontWeight: coinDcxLiveStatus?.connected ? 700 : 500,
+                    borderRadius: 14,
+                    backgroundColor: P.inputBg,
+                    border: `1px solid ${brokersOpen ? P.accent : P.borderStrong}`,
                     overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    flexShrink: 0,
                   }}
                 >
-                  {coinDcxLiveStatus?.connected
-                    ? `Connected (${coinDcxLiveStatus.maskedKey || 'API'}) · ${coinDcxLiveStatus.defaultMarginCurrency} ${coinDcxLiveStatus.defaultLeverage}x`
-                    : 'Connect CoinDCX API Key for Real Spot & Futures'}
-                </div>
-              </div>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-              <span
-                style={{
-                  fontSize: 10,
-                  fontWeight: 800,
-                  padding: '3px 7px',
-                  borderRadius: 999,
-                  backgroundColor: coinDcxLiveStatus?.connected ? 'rgba(16,185,129,0.14)' : 'rgba(245,158,11,0.14)',
-                  border: `1px solid ${coinDcxLiveStatus?.connected ? 'rgba(16,185,129,0.38)' : 'rgba(245,158,11,0.4)'}`,
-                  color: coinDcxLiveStatus?.connected ? P.green : '#F59E0B',
-                }}
-              >
-                {coinDcxLiveStatus?.connected ? 'LIVE' : 'Connect'}
-              </span>
-              <ChevronRight size={15} color={P.muted} />
-            </div>
-          </button>
-        )}
-      </div>
-
-      {/* 4. Appearance & Preferences */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-        <span
-          style={{
-            fontSize: 11,
-            fontWeight: 800,
-            color: P.muted,
-            textTransform: 'uppercase',
-            letterSpacing: '0.05em',
-            padding: '0 2px',
-          }}
-        >
-          Preferences
-        </span>
-        <div
-          style={{
-            borderRadius: 14,
-            backgroundColor: P.surface,
-            border: `1px solid ${P.border}`,
-            overflow: 'hidden',
-            display: 'flex',
-            flexDirection: 'column',
-          }}
-        >
-          {/* Theme Switcher */}
-          <div style={{ padding: 12, borderBottom: `1px solid ${P.border}` }}>
-            <div style={{ fontSize: 12, fontWeight: 700, color: P.textStrong, marginBottom: 8 }}>Theme</div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 7 }}>
-              {(
-                [
-                  { id: 'dark', label: 'Dark Pro', icon: Moon },
-                  { id: 'midnight', label: 'Midnight', icon: Sparkles },
-                  { id: 'black', label: 'Black', icon: Moon },
-                  { id: 'nebula', label: 'Nebula', icon: Sparkles },
-                  { id: 'light', label: 'Light', icon: Sun },
-                ] as const
-              ).map((t) => {
-                const Icon = t.icon;
-                const active = theme === t.id;
-                return (
                   <button
-                    key={t.id}
                     type="button"
-                    data-testid={`mobile-theme-${t.id}`}
-                    onClick={() => onChangeTheme(t.id)}
+                    data-testid="mobile-menu-indian-brokers-toggle"
+                    aria-expanded={brokersOpen}
+                    onClick={() => setBrokersOpen((prev) => !prev)}
                     style={{
-                      gridColumn: t.id === 'light' ? '1 / -1' : undefined,
-                      padding: '8px 6px',
-                      borderRadius: 9,
-                      border: `1px solid ${active ? P.accent : P.border}`,
-                      backgroundColor: active ? P.accentSoft : P.inputBg,
-                      color: active ? P.accentText : P.text,
-                      fontSize: 11.5,
-                      fontWeight: 700,
+                      width: '100%',
+                      minHeight: 58,
+                      padding: '11px 12px',
+                      background: 'transparent',
+                      border: 'none',
+                      borderBottom: brokersOpen ? `1px solid ${P.border}` : 'none',
                       display: 'flex',
                       alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: 5,
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      textAlign: 'left',
                       cursor: 'pointer',
                     }}
                   >
-                    <Icon size={14} />
-                    <span>{t.label}</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                      <div
+                        style={{
+                          width: 32,
+                          height: 32,
+                          borderRadius: 9,
+                          backgroundColor: linkedBrokerCount > 0 ? 'rgba(16,185,129,0.14)' : P.accentSoft,
+                          color: linkedBrokerCount > 0 ? P.green : P.accentText,
+                          display: 'grid',
+                          placeItems: 'center',
+                          flexShrink: 0,
+                        }}
+                      >
+                        <Link2 size={15} />
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 13, fontWeight: 800, color: P.textStrong }}>
+                          Connect for NSE Live Data
+                        </div>
+                        <div
+                          style={{
+                            fontSize: 10.5,
+                            color: linkedBrokerCount > 0 ? P.green : P.muted,
+                            fontWeight: linkedBrokerCount > 0 ? 700 : 500,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {linkedBrokerCount > 0
+                            ? `${brokerConnections
+                                .filter((b) => b.connected)
+                                .map((b) => b.shortName)
+                                .join(', ')} · Live Quote Active`
+                            : 'Dhan · Upstox · FYERS · Zerodha · Groww +5'}
+                        </div>
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                      <span
+                        style={{
+                          fontSize: 10,
+                          fontWeight: 800,
+                          padding: '3px 7px',
+                          borderRadius: 999,
+                          backgroundColor: linkedBrokerCount > 0 ? 'rgba(16,185,129,0.14)' : P.surfaceAlt,
+                          border: `1px solid ${linkedBrokerCount > 0 ? 'rgba(16,185,129,0.38)' : P.borderStrong}`,
+                          color: linkedBrokerCount > 0 ? P.green : P.accentText,
+                        }}
+                      >
+                        {linkedBrokerCount} / {INDIAN_BROKERS_LIST.length}
+                      </span>
+                      {brokersOpen ? (
+                        <ChevronUp size={15} color={P.accentText} />
+                      ) : (
+                        <ChevronDown size={15} color={P.accentText} />
+                      )}
+                    </div>
                   </button>
-                );
-              })}
-            </div>
+
+                  {brokersOpen && (
+                    <div
+                      data-testid="mobile-menu-indian-brokers-list"
+                      style={{
+                        padding: 10,
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                        gap: 7,
+                      }}
+                    >
+                      {INDIAN_BROKERS_LIST.map((broker) => {
+                        const conn = brokerConnections.find((c) => c.brokerId === broker.id);
+                        const isLinked = Boolean(conn?.connected);
+                        return (
+                          <button
+                            key={broker.id}
+                            type="button"
+                            data-testid={`mobile-broker-card-${broker.id}`}
+                            onClick={() => setSelectedBrokerId(broker.id)}
+                            style={{
+                              padding: '9px 10px',
+                              borderRadius: 10,
+                              border: `1px solid ${isLinked ? broker.accentColor : P.border}`,
+                              backgroundColor: isLinked ? `${broker.accentColor}16` : P.surface,
+                              color: P.textStrong,
+                              textAlign: 'left',
+                              cursor: 'pointer',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 6,
+                              minWidth: 0,
+                            }}
+                          >
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                <span
+                                  style={{
+                                    width: 7,
+                                    height: 7,
+                                    borderRadius: 99,
+                                    backgroundColor: broker.accentColor,
+                                    flexShrink: 0,
+                                  }}
+                                />
+                                <span
+                                  style={{
+                                    fontSize: 12,
+                                    fontWeight: 800,
+                                    color: P.textStrong,
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                  }}
+                                >
+                                  {broker.shortName}
+                                </span>
+                              </div>
+                              <div
+                                style={{
+                                  fontSize: 10,
+                                  color: isLinked ? P.green : P.muted,
+                                  fontWeight: isLinked ? 700 : 500,
+                                  marginTop: 2,
+                                  paddingLeft: 13,
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                {isLinked ? (conn?.isPrimary ? 'Primary' : 'Connected') : 'Connect'}
+                              </div>
+                            </div>
+                            <ChevronRight size={14} color={isLinked ? P.green : P.muted} style={{ flexShrink: 0 }} />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* CoinDCX Real Trading (API) — or unified Live Execution Coming Soon card */}
+                {allowCoinDcxRealTrading && onOpenCoinDcxConnect && isLiveBrokerExecutionEnabled() ? (
+                  <button
+                    type="button"
+                    data-testid="mobile-menu-coindcx-live-btn"
+                    onClick={onOpenCoinDcxConnect}
+                    style={{
+                      width: '100%',
+                      minHeight: 54,
+                      padding: '10px 12px',
+                      borderRadius: 14,
+                      backgroundColor: P.inputBg,
+                      border: `1px solid ${coinDcxLiveStatus?.connected ? 'rgba(245,158,11,0.55)' : P.border}`,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                      <div
+                        style={{
+                          width: 32,
+                          height: 32,
+                          borderRadius: 9,
+                          backgroundColor: 'rgba(245,158,11,0.16)',
+                          border: '1px solid rgba(245,158,11,0.4)',
+                          color: '#F59E0B',
+                          display: 'grid',
+                          placeItems: 'center',
+                          fontSize: 11.5,
+                          fontWeight: 900,
+                          flexShrink: 0,
+                        }}
+                      >
+                        CX
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 13, fontWeight: 800, color: P.textStrong }}>
+                          CoinDCX Real Trading (API)
+                        </div>
+                        <div
+                          style={{
+                            fontSize: 10.5,
+                            color: coinDcxLiveStatus?.connected ? P.green : P.muted,
+                            fontWeight: coinDcxLiveStatus?.connected ? 700 : 500,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {coinDcxLiveStatus?.connected
+                            ? `Connected (${coinDcxLiveStatus.maskedKey || 'API'}) · ${coinDcxLiveStatus.defaultMarginCurrency} ${coinDcxLiveStatus.defaultLeverage}x`
+                            : 'Connect CoinDCX API Key for Real Spot & Futures'}
+                        </div>
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                      <span
+                        style={{
+                          fontSize: 10,
+                          fontWeight: 800,
+                          padding: '3px 7px',
+                          borderRadius: 999,
+                          backgroundColor: coinDcxLiveStatus?.connected ? 'rgba(16,185,129,0.14)' : 'rgba(245,158,11,0.14)',
+                          border: `1px solid ${coinDcxLiveStatus?.connected ? 'rgba(16,185,129,0.38)' : 'rgba(245,158,11,0.4)'}`,
+                          color: coinDcxLiveStatus?.connected ? P.green : '#F59E0B',
+                        }}
+                      >
+                        {coinDcxLiveStatus?.connected ? 'LIVE' : 'Connect'}
+                      </span>
+                      <ChevronRight size={15} color={P.muted} />
+                    </div>
+                  </button>
+                ) : !isLiveBrokerExecutionEnabled() ? (
+                  <div
+                    data-testid="mobile-menu-live-trading-coming-soon"
+                    style={{
+                      width: '100%',
+                      minHeight: 54,
+                      padding: '10px 12px',
+                      borderRadius: 14,
+                      backgroundColor: P.inputBg,
+                      border: '1px solid rgba(245, 158, 11, 0.35)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      textAlign: 'left',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                      <div
+                        style={{
+                          width: 32,
+                          height: 32,
+                          borderRadius: 9,
+                          backgroundColor: 'rgba(245,158,11,0.14)',
+                          border: '1px solid rgba(245,158,11,0.38)',
+                          color: '#F59E0B',
+                          display: 'grid',
+                          placeItems: 'center',
+                          flexShrink: 0,
+                        }}
+                      >
+                        <Lock size={15} />
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 13, fontWeight: 800, color: P.textStrong }}>
+                          Live Order Execution
+                        </div>
+                        <div
+                          style={{
+                            fontSize: 10.5,
+                            color: P.muted,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          CoinDCX · NSE · MT5 — Paper &amp; Live Data active
+                        </div>
+                      </div>
+                    </div>
+                    <span
+                      style={{
+                        fontSize: 9.5,
+                        fontWeight: 800,
+                        padding: '3px 7px',
+                        borderRadius: 999,
+                        backgroundColor: 'rgba(245,158,11,0.14)',
+                        border: '1px solid rgba(245,158,11,0.42)',
+                        color: '#F59E0B',
+                        whiteSpace: 'nowrap',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {LIVE_EXECUTION_COMING_SOON_BADGE}
+                    </span>
+                  </div>
+                ) : null}
+              </div>,
+            )}
           </div>
 
-          {/* Haptic Feedback */}
-          <button
-            type="button"
-            role="switch"
-            aria-checked={hapticsEnabled}
-            onClick={onToggleHaptics}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 10,
-              padding: '12px',
-              background: 'transparent',
-              border: 'none',
-              borderBottom: `1px solid ${P.border}`,
-              textAlign: 'left',
-              cursor: 'pointer',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <Vibrate size={16} color={P.accentText} />
-              <div>
-                <div style={{ fontSize: 12.5, fontWeight: 700, color: P.textStrong }}>Haptic Feedback</div>
-                <div style={{ fontSize: 10.5, color: P.muted }}>Vibration on orders &amp; alerts</div>
-              </div>
-            </div>
-            <span
+          {/* Deck 2: Macro Intelligence */}
+          {onOpenScannerTab && (
+            <div
+              data-testid="mobile-menu-deck-macro"
               style={{
-                width: 38,
-                height: 22,
-                borderRadius: 999,
-                backgroundColor: hapticsEnabled ? P.accent : P.borderStrong,
-                padding: 2,
-                display: 'inline-flex',
-                justifyContent: hapticsEnabled ? 'flex-end' : 'flex-start',
-                alignItems: 'center',
+                borderRadius: 18,
+                backgroundColor: P.surface,
+                border: `1px solid ${openDeck === 'macro' ? P.accent : P.border}`,
+                boxShadow: openDeck === 'macro' ? '0 10px 24px rgba(0, 0, 0, 0.18)' : 'none',
+                transition: 'border-color 0.18s ease, box-shadow 0.18s ease',
                 flexShrink: 0,
               }}
             >
-              <span style={{ width: 18, height: 18, borderRadius: 999, backgroundColor: '#FFFFFF' }} />
-            </span>
-          </button>
-
-          {/* Price Alert Notifications */}
-          {(() => {
-            const hasFirebaseBuild = Boolean(telemetrySnapshot?.diagnostics?.hasFirebaseConfig);
-            const hasCloudFcm = Boolean(cloudPushStatus?.fcmConfigured);
-            const hasRegisteredDevice = (cloudPushStatus?.registeredDevices ?? 0) > 0;
-            const isFcmFullyActive = notificationsEnabled && hasFirebaseBuild && hasCloudFcm && hasRegisteredDevice;
-            const statusText = !notificationsEnabled
-              ? 'Permission required for tray & background alerts'
-              : isFcmFullyActive
-                ? 'Enabled · Tray, sound & killed-app FCM push active'
-                : isNativeCapacitorApp() && !hasFirebaseBuild
-                  ? 'Tray enabled · Firebase app config (google-services.json) needed for killed-app alerts'
-                  : cloudState.token && cloudPushStatus && !cloudPushStatus.fcmConfigured
-                    ? 'Tray enabled · Cloud FCM key pending on Worker'
-                    : 'Enabled · Tray & sound alerts active';
-
-            return (
-              <div
-                data-testid="mobile-menu-diagnostics"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 10,
-                  padding: '12px',
-                  borderBottom: `1px solid ${P.border}`,
-                }}
+              <button
+                type="button"
+                aria-expanded={openDeck === 'macro'}
+                onClick={() => setOpenDeck((d) => (d === 'macro' ? null : 'macro'))}
+                style={deckHeaderBtnStyle}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-                  <Bell size={16} color={notificationsEnabled ? P.green : sem.warningText} />
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: 12.5, fontWeight: 700, color: P.textStrong }}>Price Alert Notifications</div>
-                    <div style={{ fontSize: 10.5, color: P.muted, lineHeight: 1.35 }}>
-                      {statusText}
-                    </div>
-                  </div>
-                </div>
-                {!notificationsEnabled && onRequestNotifications ? (
-                  <button
-                    type="button"
-                    data-testid="mobile-enable-notifications-btn"
-                    onClick={onRequestNotifications}
+                  <div
                     style={{
-                      padding: '6px 10px',
-                      borderRadius: 8,
-                      border: `1px solid ${P.accent}`,
-                      backgroundColor: P.accentSoft,
-                      color: P.accentText,
-                      fontSize: 11,
-                      fontWeight: 700,
-                      cursor: 'pointer',
+                      width: 34,
+                      height: 34,
+                      borderRadius: 11,
+                      backgroundColor: 'rgba(245, 158, 11, 0.14)',
+                      color: '#F59E0B',
+                      display: 'grid',
+                      placeItems: 'center',
                       flexShrink: 0,
                     }}
                   >
-                    Enable
-                  </button>
+                    <CalendarDays size={16} />
+                  </div>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 13, fontWeight: 800, color: P.textStrong }}>Macro Intelligence</div>
+                    <div style={{ fontSize: 10.5, color: P.muted }}>Calendar · CFTC COT Report</div>
+                  </div>
+                </div>
+                {openDeck === 'macro' ? (
+                  <ChevronUp size={16} color={P.accentText} style={{ flexShrink: 0 }} />
                 ) : (
-                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                    {onTestAlertNotification && (
-                      <button
-                        type="button"
-                        data-testid="mobile-test-notifications-btn"
-                        onClick={onTestAlertNotification}
-                        style={{
-                          padding: '4px 8px',
-                          borderRadius: 8,
-                          border: `1px solid ${P.borderStrong}`,
-                          backgroundColor: P.surfaceAlt,
-                          color: P.textStrong,
-                          fontSize: 10.5,
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        Test
-                      </button>
-                    )}
-                    <span
-                      style={{
-                        fontSize: 10.5,
-                        fontWeight: 800,
-                        color: P.green,
-                        padding: '3px 8px',
-                        borderRadius: 999,
-                        backgroundColor: 'rgba(16,185,129,0.12)',
-                      }}
-                    >
-                      {isFcmFullyActive ? 'FCM ON' : 'ON'}
-                    </span>
-                  </div>
+                  <ChevronDown size={16} color={P.muted} style={{ flexShrink: 0 }} />
                 )}
-              </div>
-            );
-          })()}
-
-          {/* Check for App Updates */}
-          {onCheckForUpdates && (
-            <button
-              type="button"
-              data-testid="mobile-check-updates-btn"
-              disabled={isCheckingUpdate}
-              onClick={onCheckForUpdates}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 10,
-                padding: '12px',
-                background: 'transparent',
-                border: 'none',
-                textAlign: 'left',
-                cursor: isCheckingUpdate ? 'wait' : 'pointer',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <Smartphone size={16} color={P.accentText} />
-                <div>
-                  <div style={{ fontSize: 12.5, fontWeight: 700, color: P.textStrong }}>App Updates</div>
-                  <div style={{ fontSize: 10.5, color: P.muted }}>
-                    {isCheckingUpdate
-                      ? 'Checking for latest release...'
-                      : appUpdate?.status === 'up-to-date'
-                        ? `Up to date (v${appUpdate.latestVersion || appVersionLabel})`
-                        : `Installed v${appVersionLabel} · Tap to check`}
-                  </div>
-                </div>
-              </div>
-              <RefreshCw size={14} color={isCheckingUpdate ? P.accentText : P.muted} />
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* 5. Legal & Account */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-        <span
-          style={{
-            fontSize: 11,
-            fontWeight: 800,
-            color: P.muted,
-            textTransform: 'uppercase',
-            letterSpacing: '0.05em',
-            padding: '0 2px',
-          }}
-        >
-          Legal &amp; Account
-        </span>
-        <div
-          data-testid="mobile-menu-legal-card"
-          style={{
-            borderRadius: 14,
-            backgroundColor: P.surface,
-            border: `1px solid ${P.border}`,
-            overflow: 'hidden',
-            display: 'flex',
-            flexDirection: 'column',
-          }}
-        >
-          <button
-            type="button"
-            data-testid="mobile-menu-privacy-btn"
-            onClick={() => {
-              if (onOpenLegal) {
-                onOpenLegal('privacy');
-              } else {
-                void openNativeExternalBrowser(legalUrls.privacyUrl);
-              }
-            }}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              padding: '11px 12px',
-              background: 'transparent',
-              border: 'none',
-              borderBottom: `1px solid ${P.border}`,
-              color: P.textStrong,
-              fontSize: 12.5,
-              fontWeight: 700,
-              cursor: 'pointer',
-            }}
-          >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 9 }}>
-              <ShieldCheck size={15} color={P.accentText} />
-              Privacy Policy
-            </span>
-            <ChevronRight size={14} color={P.muted} />
-          </button>
-          <button
-            type="button"
-            data-testid="mobile-menu-terms-btn"
-            onClick={() => {
-              if (onOpenLegal) {
-                onOpenLegal('terms');
-              } else {
-                void openNativeExternalBrowser(legalUrls.termsUrl);
-              }
-            }}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              padding: '11px 12px',
-              background: 'transparent',
-              border: 'none',
-              borderBottom: `1px solid ${P.border}`,
-              color: P.textStrong,
-              fontSize: 12.5,
-              fontWeight: 700,
-              cursor: 'pointer',
-            }}
-          >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 9 }}>
-              <FileText size={15} color={P.accentText} />
-              Terms &amp; Risk Disclaimer
-            </span>
-            <ChevronRight size={14} color={P.muted} />
-          </button>
-          <button
-            type="button"
-            data-testid="mobile-menu-refund-btn"
-            onClick={() => {
-              if (onOpenLegal) {
-                onOpenLegal('refund');
-              } else {
-                void openNativeExternalBrowser(legalUrls.refundUrl);
-              }
-            }}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              padding: '11px 12px',
-              background: 'transparent',
-              border: 'none',
-              borderBottom: `1px solid ${P.border}`,
-              color: P.textStrong,
-              fontSize: 12.5,
-              fontWeight: 700,
-              cursor: 'pointer',
-            }}
-          >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 9 }}>
-              <FileText size={15} color={P.green} />
-              7-Day Refund &amp; Billing Policy
-            </span>
-            <ChevronRight size={14} color={P.muted} />
-          </button>
-          {(cloudState.token || cloudState.refreshToken) && (
-            <button
-              type="button"
-              data-testid="mobile-delete-account-open-btn"
-              onClick={() => {
-                setDeleteConfirmInput('');
-                setDeleteError(null);
-                setDeleteModalOpen(true);
-              }}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                padding: '11px 12px',
-                background: 'transparent',
-                border: 'none',
-                borderBottom: `1px solid ${P.border}`,
-                color: sem.dangerText,
-                fontSize: 12.5,
-                fontWeight: 700,
-                cursor: 'pointer',
-              }}
-            >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 9 }}>
-                <Trash2 size={15} />
-                Delete Account &amp; Cloud Data
-              </span>
-              <ChevronRight size={14} color={sem.dangerText} />
-            </button>
-          )}
-          <div style={{ padding: '9px 12px', fontSize: 10, color: P.muted, lineHeight: 1.4 }}>
-            Paper trading is simulated for analytical &amp; educational use only. TradingIceberg is not a SEBI-registered advisor or broker.
-          </div>
-        </div>
-      </div>
-
-      {/* Security & Device Protection (Tier 1 Hardening) */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flexShrink: 0 }}>
-        <div
-          style={{
-            fontSize: 10.5,
-            fontWeight: 800,
-            color: P.muted,
-            letterSpacing: '0.08em',
-            textTransform: 'uppercase',
-            padding: '0 4px',
-          }}
-        >
-          Security &amp; Device Protection
-        </div>
-        <div
-          style={{
-            borderRadius: 14,
-            backgroundColor: P.surface,
-            border: `1px solid ${P.border}`,
-            overflow: 'hidden',
-            display: 'flex',
-            flexDirection: 'column',
-          }}
-        >
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              padding: '10px 12px',
-              borderBottom: `1px solid ${P.border}`,
-              gap: 10,
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
-              <ShieldCheck size={15} color={P.green} />
-              <div>
-                <div style={{ fontSize: 12, fontWeight: 700, color: P.textStrong }}>
-                  {hardwareKeystoreActive ? 'Android Hardware Keystore Vault' : 'Encrypted Session Rotation'}
-                </div>
-                <div style={{ fontSize: 10, color: P.muted }}>
-                  {hardwareKeystoreActive
-                    ? 'AES-256-GCM hardware vault · 1h rotating JWT'
-                    : 'Short-lived 1h JWT · server-side revocation active'}
-                </div>
-              </div>
-            </div>
-            <span
-              style={{
-                fontSize: 9.5,
-                fontWeight: 800,
-                padding: '3px 7px',
-                borderRadius: 999,
-                backgroundColor: 'rgba(16, 185, 129, 0.14)',
-                color: P.green,
-                border: '1px solid rgba(16, 185, 129, 0.35)',
-                flexShrink: 0,
-              }}
-            >
-              ACTIVE
-            </span>
-          </div>
-
-          {deviceIntegrity && (
-            <div
-              data-testid="mobile-menu-device-integrity-row"
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                padding: '10px 12px',
-                borderBottom: `1px solid ${P.border}`,
-                gap: 10,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
-                {deviceIntegrity.riskLevel === 'blocked' ? (
-                  <ShieldAlert size={15} color="#ef4444" style={{ flexShrink: 0 }} />
-                ) : deviceIntegrity.riskLevel === 'warn' ? (
-                  <ShieldAlert size={15} color="#f59e0b" style={{ flexShrink: 0 }} />
-                ) : (
-                  <ShieldCheck size={15} color={P.green} style={{ flexShrink: 0 }} />
-                )}
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: 12, fontWeight: 700, color: P.textStrong }}>
-                    Device Integrity &amp; Anti-Tamper
-                  </div>
-                  <div
-                    style={{
-                      fontSize: 10,
-                      color: deviceIntegrity.riskLevel === 'blocked' ? '#fca5a5' : P.muted,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                    }}
-                  >
-                    {deviceIntegrity.riskLevel === 'blocked'
-                      ? `Live trading blocked: ${deviceIntegrity.reasons.map(formatIntegrityReasonLabel).join(' · ') || 'compromised device'}`
-                      : deviceIntegrity.riskLevel === 'warn'
-                        ? deviceIntegrity.reasons.map(formatIntegrityReasonLabel).join(' · ') || 'Runtime warning detected'
-                        : deviceIntegrity.isNative
-                          ? 'TLS SPKI pinning · APK cert pinning · Clean runtime'
-                          : 'HTTPS + server-verified session integrity'}
-                  </div>
-                </div>
-              </div>
-              <span
-                data-testid="mobile-menu-device-integrity-badge"
-                style={{
-                  fontSize: 9.5,
-                  fontWeight: 800,
-                  padding: '3px 7px',
-                  borderRadius: 999,
-                  backgroundColor:
-                    deviceIntegrity.riskLevel === 'blocked'
-                      ? 'rgba(239, 68, 68, 0.16)'
-                      : deviceIntegrity.riskLevel === 'warn'
-                        ? 'rgba(245, 158, 11, 0.16)'
-                        : 'rgba(16, 185, 129, 0.14)',
-                  color:
-                    deviceIntegrity.riskLevel === 'blocked'
-                      ? '#f87171'
-                      : deviceIntegrity.riskLevel === 'warn'
-                        ? '#fbbf24'
-                        : P.green,
-                  border:
-                    deviceIntegrity.riskLevel === 'blocked'
-                      ? '1px solid rgba(239, 68, 68, 0.4)'
-                      : deviceIntegrity.riskLevel === 'warn'
-                        ? '1px solid rgba(245, 158, 11, 0.4)'
-                        : '1px solid rgba(16, 185, 129, 0.35)',
-                  flexShrink: 0,
-                }}
-              >
-                {deviceIntegrity.riskLevel === 'blocked'
-                  ? 'BLOCKED'
-                  : deviceIntegrity.riskLevel === 'warn'
-                    ? 'WARN'
-                    : 'VERIFIED'}
-              </span>
-            </div>
-          )}
-
-          {isNativeCapacitorApp() && onToggleScreenPrivacy && (
-            <button
-              type="button"
-              role="switch"
-              data-testid="mobile-menu-screen-privacy-toggle"
-              aria-checked={screenPrivacyEnabled}
-              onClick={onToggleScreenPrivacy}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                padding: '11px 12px',
-                background: 'transparent',
-                border: 'none',
-                borderBottom: `1px solid ${P.border}`,
-                textAlign: 'left',
-                cursor: 'pointer',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
-                <EyeOff size={15} color={P.accentText} />
-                <div>
-                  <div style={{ fontSize: 12.5, fontWeight: 700, color: P.textStrong }}>
-                    Screen Capture Privacy
-                  </div>
-                  <div style={{ fontSize: 10, color: P.muted }}>
-                    {biometricAvailable && biometricAppLockEnabled
-                      ? 'Always enforced while Biometric App Lock is ON'
-                      : 'Auto-block screenshots & Recents on login, API keys & live trades'}
-                  </div>
-                </div>
-              </div>
-              <div
-                style={{
-                  width: 38,
-                  height: 22,
-                  borderRadius: 999,
-                  backgroundColor: screenPrivacyEnabled ? P.accent : P.borderStrong,
-                  padding: 2,
-                  display: 'inline-flex',
-                  justifyContent: screenPrivacyEnabled ? 'flex-end' : 'flex-start',
-                  alignItems: 'center',
-                  flexShrink: 0,
-                }}
-              >
-                <div style={{ width: 18, height: 18, borderRadius: '50%', backgroundColor: '#ffffff' }} />
-              </div>
-            </button>
-          )}
-
-          {onToggleBiometricAppLock && (
-            <button
-              type="button"
-              role="switch"
-              data-testid="mobile-menu-biometric-app-lock-toggle"
-              aria-checked={biometricAvailable && biometricAppLockEnabled}
-              disabled={!biometricAvailable}
-              onClick={onToggleBiometricAppLock}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                padding: '11px 12px',
-                background: 'transparent',
-                border: 'none',
-                borderBottom: `1px solid ${P.border}`,
-                textAlign: 'left',
-                cursor: biometricAvailable ? 'pointer' : 'not-allowed',
-                opacity: biometricAvailable ? 1 : 0.55,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
-                <Fingerprint size={16} color={P.accentText} />
-                <div>
-                  <div style={{ fontSize: 12.5, fontWeight: 700, color: P.textStrong }}>
-                    Biometric App Lock
-                  </div>
-                  <div style={{ fontSize: 10, color: P.muted }}>
-                    {biometricAvailable
-                      ? 'Require Fingerprint / Face / PIN after 30s away'
-                      : 'Enroll fingerprint or screen lock in Android Settings'}
-                  </div>
-                </div>
-              </div>
-              <div
-                style={{
-                  width: 38,
-                  height: 22,
-                  borderRadius: 999,
-                  backgroundColor: biometricAvailable && biometricAppLockEnabled ? P.accent : P.borderStrong,
-                  padding: 2,
-                  display: 'inline-flex',
-                  justifyContent: biometricAvailable && biometricAppLockEnabled ? 'flex-end' : 'flex-start',
-                  alignItems: 'center',
-                  flexShrink: 0,
-                }}
-              >
-                <div style={{ width: 18, height: 18, borderRadius: '50%', backgroundColor: '#ffffff' }} />
-              </div>
-            </button>
-          )}
-
-          {allowCoinDcxRealTrading && onToggleBiometricOrderLock && (
-            <button
-              type="button"
-              role="switch"
-              data-testid="mobile-menu-biometric-order-lock-toggle"
-              aria-checked={biometricAvailable && biometricOrderLockEnabled}
-              disabled={!biometricAvailable}
-              onClick={onToggleBiometricOrderLock}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                padding: '11px 12px',
-                background: 'transparent',
-                border: 'none',
-                textAlign: 'left',
-                cursor: biometricAvailable ? 'pointer' : 'not-allowed',
-                opacity: biometricAvailable ? 1 : 0.55,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
-                <Lock size={15} color={P.accentText} />
-                <div>
-                  <div style={{ fontSize: 12.5, fontWeight: 700, color: P.textStrong }}>
-                    Biometric Live Order Gate
-                  </div>
-                  <div style={{ fontSize: 10, color: P.muted }}>
-                    {biometricAvailable
-                      ? 'Confirm with Biometrics / PIN before every live order'
-                      : 'Available on native Android devices with screen lock'}
-                  </div>
-                </div>
-              </div>
-              <div
-                style={{
-                  width: 38,
-                  height: 22,
-                  borderRadius: 999,
-                  backgroundColor: biometricAvailable && biometricOrderLockEnabled ? P.accent : P.borderStrong,
-                  padding: 2,
-                  display: 'inline-flex',
-                  justifyContent: biometricAvailable && biometricOrderLockEnabled ? 'flex-end' : 'flex-start',
-                  alignItems: 'center',
-                  flexShrink: 0,
-                }}
-              >
-                <div style={{ width: 18, height: 18, borderRadius: '50%', backgroundColor: '#ffffff' }} />
-              </div>
-            </button>
-          )}
-
-          {(cloudState.token || cloudState.refreshToken) && (
-            <div style={{ borderTop: `1px solid ${P.border}` }}>
-              <button
-                type="button"
-                data-testid="mobile-menu-audit-log-toggle"
-                onClick={() => {
-                  const next = !auditLogOpen;
-                  setAuditLogOpen(next);
-                  if (next && !auditLogData) {
-                    void loadSecurityAuditLog();
-                  }
-                }}
-                style={{
-                  width: '100%',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '11px 12px',
-                  background: 'transparent',
-                  border: 'none',
-                  textAlign: 'left',
-                  cursor: 'pointer',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
-                  <FileText size={15} color={P.accentText} />
-                  <div>
-                    <div style={{ fontSize: 12.5, fontWeight: 700, color: P.textStrong }}>
-                      Security &amp; Trade Audit Log
-                    </div>
-                    <div style={{ fontSize: 10, color: P.muted }}>
-                      Immutable hash-chained logins, API links &amp; live orders
-                    </div>
-                  </div>
-                </div>
-                {auditLogOpen ? <ChevronUp size={15} color={P.muted} /> : <ChevronDown size={15} color={P.muted} />}
               </button>
 
-              {auditLogOpen && (
-                <div
-                  data-testid="mobile-menu-audit-log-panel"
-                  style={{
-                    padding: '0 12px 12px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 6,
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-                      <span
-                        data-testid="mobile-menu-audit-chain-badge"
-                        style={{
-                          fontSize: 9.5,
-                          fontWeight: 800,
-                          padding: '2px 7px',
-                          borderRadius: 999,
-                          backgroundColor: auditLogLoading
-                            ? 'rgba(59,130,246,0.14)'
-                            : auditLogError || !auditLogData
-                              ? 'rgba(245,158,11,0.16)'
-                              : !auditLogData.chainValid
-                                ? 'rgba(239,68,68,0.18)'
-                                : 'rgba(16,185,129,0.14)',
-                          color: auditLogLoading
-                            ? P.accentText
-                            : auditLogError || !auditLogData
-                              ? '#fbbf24'
-                              : !auditLogData.chainValid
-                                ? '#f87171'
-                                : P.green,
-                          border: auditLogLoading
-                            ? '1px solid rgba(59,130,246,0.35)'
-                            : auditLogError || !auditLogData
-                              ? '1px solid rgba(245,158,11,0.4)'
-                              : !auditLogData.chainValid
-                                ? '1px solid rgba(239,68,68,0.45)'
-                                : '1px solid rgba(16,185,129,0.35)',
-                        }}
-                      >
-                        {auditLogLoading
-                          ? 'VERIFYING...'
-                          : auditLogError || !auditLogData
-                            ? 'VERIFICATION FAILED'
-                            : !auditLogData.chainValid
-                              ? 'CHAIN TAMPER ALERT'
-                              : 'SHA-256 CHAIN VERIFIED'}
-                      </span>
-                      {auditLogData?.vaultIsolationMode && (
-                        <span
-                          data-testid="mobile-menu-vault-mode-badge"
-                          style={{
-                            fontSize: 9,
-                            fontWeight: 800,
-                            padding: '2px 6px',
-                            borderRadius: 999,
-                            backgroundColor:
-                              auditLogData.vaultIsolationMode === 'dedicated_vmk'
-                                ? 'rgba(16,185,129,0.12)'
-                                : 'rgba(245,158,11,0.14)',
-                            color: auditLogData.vaultIsolationMode === 'dedicated_vmk' ? P.green : '#fbbf24',
-                            border:
-                              auditLogData.vaultIsolationMode === 'dedicated_vmk'
-                                ? '1px solid rgba(16,185,129,0.3)'
-                                : '1px solid rgba(245,158,11,0.35)',
-                          }}
-                        >
-                          {auditLogData.vaultIsolationMode === 'dedicated_vmk' ? 'DEDICATED VMK' : 'LEGACY VAULT'}
-                        </span>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      data-testid="mobile-menu-audit-refresh-btn"
-                      disabled={auditLogLoading}
-                      onClick={() => void loadSecurityAuditLog()}
-                      style={{
-                        padding: '3px 8px',
-                        borderRadius: 6,
-                        border: `1px solid ${P.borderStrong}`,
-                        backgroundColor: P.surfaceAlt,
-                        color: P.text,
-                        fontSize: 10,
-                        fontWeight: 700,
-                        cursor: auditLogLoading ? 'wait' : 'pointer',
-                      }}
-                    >
-                      {auditLogError ? 'Retry' : 'Refresh'}
-                    </button>
-                  </div>
-
-                  {auditLogError && (
+              {renderDeckCollapse(
+                openDeck === 'macro',
+                <div style={{ padding: '0 10px 11px', display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
+                  <button
+                    type="button"
+                    data-testid="mobile-menu-open-calendar"
+                    onClick={() => onOpenScannerTab('calendar')}
+                    style={{
+                      padding: '11px 10px',
+                      borderRadius: 13,
+                      backgroundColor: P.inputBg,
+                      border: `1px solid ${P.borderStrong}`,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'flex-start',
+                      gap: 7,
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                    }}
+                  >
                     <div
-                      data-testid="mobile-menu-audit-error"
                       style={{
-                        padding: '8px 10px',
-                        borderRadius: 8,
-                        backgroundColor: 'rgba(245,158,11,0.12)',
-                        border: '1px solid rgba(245,158,11,0.4)',
-                        color: '#fbbf24',
-                        fontSize: 10.5,
-                        fontWeight: 700,
-                        lineHeight: 1.4,
+                        width: 32,
+                        height: 32,
+                        borderRadius: 9,
+                        backgroundColor: 'rgba(245, 158, 11, 0.14)',
+                        color: '#F59E0B',
+                        display: 'grid',
+                        placeItems: 'center',
                       }}
                     >
-                      {auditLogError}
+                      <CalendarDays size={16} />
                     </div>
-                  )}
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 12.5, fontWeight: 800, color: P.textStrong }}>Calendar</div>
+                      <div style={{ fontSize: 10.5, color: P.muted }}>CPI · FOMC · NFP</div>
+                    </div>
+                  </button>
 
-                  {auditLogData && !auditLogData.chainValid && (
+                  <button
+                    type="button"
+                    data-testid="mobile-menu-open-cot"
+                    onClick={() => onOpenScannerTab('cot')}
+                    style={{
+                      padding: '11px 10px',
+                      borderRadius: 13,
+                      backgroundColor: P.inputBg,
+                      border: `1px solid ${P.borderStrong}`,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'flex-start',
+                      gap: 7,
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                    }}
+                  >
                     <div
-                      data-testid="mobile-menu-audit-tamper-banner"
                       style={{
-                        padding: '9px 10px',
-                        borderRadius: 8,
-                        backgroundColor: 'rgba(239,68,68,0.16)',
-                        border: '1px solid rgba(239,68,68,0.55)',
-                        color: '#fca5a5',
-                        fontSize: 10.5,
-                        fontWeight: 800,
-                        lineHeight: 1.45,
+                        width: 32,
+                        height: 32,
+                        borderRadius: 9,
+                        backgroundColor: P.accentSoft,
+                        color: P.accentText,
+                        display: 'grid',
+                        placeItems: 'center',
                       }}
                     >
-                      SECURITY ALERT: Cryptographic SHA-256 audit chain integrity check failed (missing or modified entries detected). Enable the 24h Kill Switch, tap Sign Out All Devices, and rotate your exchange API keys immediately.
+                      <Landmark size={16} />
                     </div>
-                  )}
-
-                  {auditLogData && auditLogData.events.length === 0 ? (
-                    <div style={{ fontSize: 10.5, color: P.muted, padding: '6px 0' }}>
-                      No security or live-trade events recorded yet.
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 12.5, fontWeight: 800, color: P.textStrong }}>COT Report</div>
+                      <div style={{ fontSize: 10.5, color: P.muted }}>CFTC Smart Money</div>
                     </div>
-                  ) : auditLogData ? (
-                    <>
-                      {(auditShowAll ? auditLogData.events : auditLogData.events.slice(0, 10)).map((ev) => (
-                        <div
-                          key={ev.id}
-                          style={{
-                            padding: '7px 9px',
-                            borderRadius: 8,
-                            backgroundColor: P.inputBg,
-                            border: `1px solid ${ev.severity === 'warn' || ev.severity === 'critical' ? 'rgba(245,158,11,0.35)' : P.border}`,
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: 2,
-                            minWidth: 0,
-                          }}
-                        >
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6, fontSize: 10 }}>
-                            <span
-                              style={{
-                                fontWeight: 800,
-                                minWidth: 0,
-                                overflowWrap: 'anywhere',
-                                color:
-                                  ev.severity === 'critical'
-                                    ? '#f87171'
-                                    : ev.severity === 'warn'
-                                      ? '#fbbf24'
-                                      : P.accentText,
-                              }}
-                            >
-                              #{ev.seq} · {ev.eventType}
-                            </span>
-                            <span style={{ color: P.muted, flexShrink: 0, whiteSpace: 'nowrap' }}>
-                              {new Date(ev.createdAtMs).toLocaleDateString([], { month: 'short', day: 'numeric' })}{' '}
-                              {new Date(ev.createdAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                            </span>
-                          </div>
-                          <div style={{ fontSize: 10.5, color: P.text, lineHeight: 1.35, overflowWrap: 'anywhere' }}>
-                            {ev.summary}
-                          </div>
-                        </div>
-                      ))}
-                      {auditLogData.events.length > 10 && (
-                        <button
-                          type="button"
-                          onClick={() => setAuditShowAll((v) => !v)}
-                          style={{
-                            padding: '5px 8px',
-                            borderRadius: 7,
-                            border: `1px solid ${P.borderStrong}`,
-                            backgroundColor: P.surfaceAlt,
-                            color: P.accentText,
-                            fontSize: 10.5,
-                            fontWeight: 700,
-                            cursor: 'pointer',
-                          }}
-                        >
-                          {auditShowAll ? 'Show Less' : `Show All (${auditLogData.events.length})`}
-                        </button>
-                      )}
-                    </>
-                  ) : null}
-                </div>
+                  </button>
+                </div>,
               )}
             </div>
           )}
-        </div>
-      </div>
 
-      {/* Sign Out & Sign Out All Devices */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, flexShrink: 0 }}>
-        {(cloudState.token || cloudState.refreshToken) && onSignOutAllDevices && (
-          <button
-            type="button"
-            data-testid="mobile-menu-logout-all-btn"
-            disabled={logoutAllBusy}
-            onClick={() => {
-              if (!confirmLogoutAll) {
-                setConfirmLogoutAll(true);
+          {/* Deck 3: Preferences & Alerts */}
+          <div
+            data-testid="mobile-menu-deck-appearance"
+            style={{
+              borderRadius: 18,
+              backgroundColor: P.surface,
+              border: `1px solid ${openDeck === 'appearance' ? P.accent : P.border}`,
+              boxShadow: openDeck === 'appearance' ? '0 10px 24px rgba(0, 0, 0, 0.18)' : 'none',
+              transition: 'border-color 0.18s ease, box-shadow 0.18s ease',
+              flexShrink: 0,
+            }}
+          >
+            <button
+              type="button"
+              aria-expanded={openDeck === 'appearance'}
+              onClick={() => setOpenDeck((d) => (d === 'appearance' ? null : 'appearance'))}
+              style={deckHeaderBtnStyle}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                <div
+                  style={{
+                    width: 34,
+                    height: 34,
+                    borderRadius: 11,
+                    backgroundColor: P.surfaceAlt,
+                    color: P.accentText,
+                    display: 'grid',
+                    placeItems: 'center',
+                    flexShrink: 0,
+                  }}
+                >
+                  <Bell size={16} />
+                </div>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 13, fontWeight: 800, color: P.textStrong }}>Preferences &amp; Alerts</div>
+                  <div style={{ fontSize: 10.5, color: P.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {activeFontPreset.shortLabel} · {hapticsEnabled ? 'Haptics ON' : 'Haptics OFF'} · {isFcmFullyActive ? 'FCM ON' : notificationsEnabled ? 'Alerts ON' : 'Alerts OFF'}
+                  </div>
+                </div>
+              </div>
+              {openDeck === 'appearance' ? (
+                <ChevronUp size={16} color={P.accentText} style={{ flexShrink: 0 }} />
+              ) : (
+                <ChevronDown size={16} color={P.muted} style={{ flexShrink: 0 }} />
+              )}
+            </button>
+
+            {renderDeckCollapse(
+              openDeck === 'appearance',
+              <div style={{ padding: '0 10px 11px' }}>
+                <div
+                  style={{
+                    borderRadius: 14,
+                    backgroundColor: P.inputBg,
+                    border: `1px solid ${P.border}`,
+                    overflow: 'hidden',
+                    display: 'flex',
+                    flexDirection: 'column',
+                  }}
+                >
+                  {/* 6-Font Live Typography Switcher */}
+                  {onChangeFont && (
+                    <div
+                      data-testid="mobile-menu-font-switcher"
+                      style={{
+                        padding: '12px',
+                        borderBottom: `1px solid ${P.border}`,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <div style={{ fontSize: 12.5, fontWeight: 700, color: P.textStrong }}>Font Style</div>
+                        <span
+                          style={{
+                            fontSize: 10,
+                            fontWeight: 800,
+                            color: P.accentText,
+                            backgroundColor: P.accentSoft,
+                            padding: '2px 7px',
+                            borderRadius: 999,
+                          }}
+                        >
+                          {activeFontPreset.shortLabel}
+                        </span>
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 6 }}>
+                        {MOBILE_FONT_PRESETS.map((preset) => {
+                          const active = fontId === preset.id;
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              data-testid={`mobile-font-${preset.id}`}
+                              aria-pressed={active}
+                              onClick={() => onChangeFont(preset.id)}
+                              style={{
+                                padding: '8px 9px',
+                                borderRadius: 10,
+                                border: `1px solid ${active ? P.accent : P.border}`,
+                                backgroundColor: active ? P.accentSoft : P.surface,
+                                textAlign: 'left',
+                                cursor: 'pointer',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: 2,
+                                minWidth: 0,
+                              }}
+                            >
+                              <span
+                                style={{
+                                  fontFamily: preset.uiFont,
+                                  letterSpacing: preset.tracking,
+                                  fontSize: 12,
+                                  fontWeight: 800,
+                                  color: active ? P.accentText : P.textStrong,
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                {preset.shortLabel}
+                              </span>
+                              <span
+                                style={{
+                                  fontFamily: preset.numFont,
+                                  fontVariantNumeric: 'tabular-nums',
+                                  fontSize: 10.5,
+                                  fontWeight: 700,
+                                  color: P.muted,
+                                }}
+                              >
+                                1.98172 · 15m
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Haptic Feedback */}
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={hapticsEnabled}
+                    onClick={onToggleHaptics}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      padding: '12px',
+                      background: 'transparent',
+                      border: 'none',
+                      borderBottom: `1px solid ${P.border}`,
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <Vibrate size={16} color={P.accentText} />
+                      <div>
+                        <div style={{ fontSize: 12.5, fontWeight: 700, color: P.textStrong }}>Haptic Feedback</div>
+                        <div style={{ fontSize: 10.5, color: P.muted }}>Vibration on orders &amp; alerts</div>
+                      </div>
+                    </div>
+                    <span
+                      style={{
+                        width: 38,
+                        height: 22,
+                        borderRadius: 999,
+                        backgroundColor: hapticsEnabled ? P.accent : P.borderStrong,
+                        padding: 2,
+                        display: 'inline-flex',
+                        justifyContent: hapticsEnabled ? 'flex-end' : 'flex-start',
+                        alignItems: 'center',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <span style={{ width: 18, height: 18, borderRadius: 999, backgroundColor: '#FFFFFF' }} />
+                    </span>
+                  </button>
+
+                  {/* Price Alert Notifications */}
+                  {(() => {
+                    const statusText = !notificationsEnabled
+                      ? 'Permission required for tray & background alerts'
+                      : isFcmFullyActive
+                        ? 'Enabled · Tray, sound & killed-app FCM push active'
+                        : isNativeCapacitorApp() && !hasFirebaseBuild
+                          ? 'Tray enabled · Firebase app config (google-services.json) needed for killed-app alerts'
+                          : cloudState.token && cloudPushStatus && !cloudPushStatus.fcmConfigured
+                            ? 'Tray enabled · Cloud FCM key pending on Worker'
+                            : 'Enabled · Tray & sound alerts active';
+
+                    return (
+                      <div
+                        data-testid="mobile-menu-diagnostics"
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 10,
+                          padding: '12px',
+                          borderBottom: onCheckForUpdates ? `1px solid ${P.border}` : 'none',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                          <Bell size={16} color={notificationsEnabled ? P.green : sem.warningText} />
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: 12.5, fontWeight: 700, color: P.textStrong }}>Price Alert Notifications</div>
+                            <div style={{ fontSize: 10.5, color: P.muted, lineHeight: 1.35 }}>
+                              {statusText}
+                            </div>
+                          </div>
+                        </div>
+                        {!notificationsEnabled && onRequestNotifications ? (
+                          <button
+                            type="button"
+                            data-testid="mobile-enable-notifications-btn"
+                            onClick={onRequestNotifications}
+                            style={{
+                              padding: '6px 10px',
+                              borderRadius: 8,
+                              border: `1px solid ${P.accent}`,
+                              backgroundColor: P.accentSoft,
+                              color: P.accentText,
+                              fontSize: 11,
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                              flexShrink: 0,
+                            }}
+                          >
+                            Enable
+                          </button>
+                        ) : (
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                            {onTestAlertNotification && (
+                              <button
+                                type="button"
+                                data-testid="mobile-test-notifications-btn"
+                                onClick={onTestAlertNotification}
+                                style={{
+                                  padding: '4px 8px',
+                                  borderRadius: 8,
+                                  border: `1px solid ${P.borderStrong}`,
+                                  backgroundColor: P.surfaceAlt,
+                                  color: P.textStrong,
+                                  fontSize: 10.5,
+                                  fontWeight: 700,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                Test
+                              </button>
+                            )}
+                            <span
+                              style={{
+                                fontSize: 10.5,
+                                fontWeight: 800,
+                                color: P.green,
+                                padding: '3px 8px',
+                                borderRadius: 999,
+                                backgroundColor: 'rgba(16,185,129,0.12)',
+                              }}
+                            >
+                              {isFcmFullyActive ? 'FCM ON' : 'ON'}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                  {/* Check for App Updates */}
+                  {onCheckForUpdates && (
+                    <button
+                      type="button"
+                      data-testid="mobile-check-updates-btn"
+                      disabled={isCheckingUpdate}
+                      onClick={onCheckForUpdates}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                        padding: '12px',
+                        background: 'transparent',
+                        border: 'none',
+                        textAlign: 'left',
+                        cursor: isCheckingUpdate ? 'wait' : 'pointer',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                        <Smartphone size={16} color={P.accentText} />
+                        <div>
+                          <div style={{ fontSize: 12.5, fontWeight: 700, color: P.textStrong }}>App Updates</div>
+                          <div style={{ fontSize: 10.5, color: P.muted }}>
+                            {isCheckingUpdate
+                              ? 'Checking for latest release...'
+                              : appUpdate?.status === 'up-to-date'
+                                ? `Up to date (v${appUpdate.latestVersion || appVersionLabel})`
+                                : `Installed v${appVersionLabel} · Tap to check`}
+                          </div>
+                        </div>
+                      </div>
+                      <RefreshCw size={14} color={isCheckingUpdate ? P.accentText : P.muted} />
+                    </button>
+                  )}
+                </div>
+              </div>,
+            )}
+          </div>
+
+          {/* Deck 4: Security Vault & Audit */}
+          <div
+            data-testid="mobile-menu-deck-security"
+            style={{
+              borderRadius: 18,
+              backgroundColor: P.surface,
+              border: `1px solid ${securityBorderColor}`,
+              boxShadow: openDeck === 'security' ? '0 10px 24px rgba(0, 0, 0, 0.18)' : 'none',
+              transition: 'border-color 0.18s ease, box-shadow 0.18s ease',
+              flexShrink: 0,
+            }}
+          >
+            <button
+              type="button"
+              aria-expanded={openDeck === 'security'}
+              onClick={() => setOpenDeck((d) => (d === 'security' ? null : 'security'))}
+              style={deckHeaderBtnStyle}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                <div
+                  style={{
+                    width: 34,
+                    height: 34,
+                    borderRadius: 11,
+                    backgroundColor:
+                      deviceIntegrity?.riskLevel === 'blocked'
+                        ? 'rgba(239, 68, 68, 0.16)'
+                        : deviceIntegrity?.riskLevel === 'warn'
+                          ? 'rgba(245, 158, 11, 0.16)'
+                          : 'rgba(16, 185, 129, 0.14)',
+                    color:
+                      deviceIntegrity?.riskLevel === 'blocked'
+                        ? '#f87171'
+                        : deviceIntegrity?.riskLevel === 'warn'
+                          ? '#fbbf24'
+                          : P.green,
+                    display: 'grid',
+                    placeItems: 'center',
+                    flexShrink: 0,
+                  }}
+                >
+                  {deviceIntegrity?.riskLevel === 'blocked' || deviceIntegrity?.riskLevel === 'warn' ? (
+                    <ShieldAlert size={16} />
+                  ) : (
+                    <ShieldCheck size={16} />
+                  )}
+                </div>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 13, fontWeight: 800, color: P.textStrong }}>Security Vault &amp; Audit</div>
+                  <div
+                    style={{
+                      fontSize: 10.5,
+                      color:
+                        deviceIntegrity?.riskLevel === 'blocked'
+                          ? '#fca5a5'
+                          : deviceIntegrity?.riskLevel === 'warn'
+                            ? '#fbbf24'
+                            : P.green,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {securityDeckSubtitle}
+                  </div>
+                </div>
+              </div>
+              {openDeck === 'security' ? (
+                <ChevronUp size={16} color={P.accentText} style={{ flexShrink: 0 }} />
+              ) : (
+                <ChevronDown size={16} color={P.muted} style={{ flexShrink: 0 }} />
+              )}
+            </button>
+
+            {renderDeckCollapse(
+              openDeck === 'security',
+              <div style={{ padding: '0 10px 11px' }}>
+                <div
+                  style={{
+                    borderRadius: 14,
+                    backgroundColor: P.inputBg,
+                    border: `1px solid ${P.border}`,
+                    overflow: 'hidden',
+                    display: 'flex',
+                    flexDirection: 'column',
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '10px 12px',
+                      borderBottom: `1px solid ${P.border}`,
+                      gap: 10,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+                      <ShieldCheck size={15} color={P.green} />
+                      <div>
+                        <div style={{ fontSize: 12, fontWeight: 700, color: P.textStrong }}>
+                          {hardwareKeystoreActive ? 'Android Hardware Keystore Vault' : 'Encrypted Session Rotation'}
+                        </div>
+                        <div style={{ fontSize: 10, color: P.muted }}>
+                          {hardwareKeystoreActive
+                            ? 'AES-256-GCM hardware vault · 1h rotating JWT'
+                            : 'Short-lived 1h JWT · server-side revocation active'}
+                        </div>
+                      </div>
+                    </div>
+                    <span
+                      style={{
+                        fontSize: 9.5,
+                        fontWeight: 800,
+                        padding: '3px 7px',
+                        borderRadius: 999,
+                        backgroundColor: 'rgba(16, 185, 129, 0.14)',
+                        color: P.green,
+                        border: '1px solid rgba(16, 185, 129, 0.35)',
+                        flexShrink: 0,
+                      }}
+                    >
+                      ACTIVE
+                    </span>
+                  </div>
+
+                  {deviceIntegrity && (
+                    <div
+                      data-testid="mobile-menu-device-integrity-row"
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '10px 12px',
+                        borderBottom: `1px solid ${P.border}`,
+                        gap: 10,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+                        {deviceIntegrity.riskLevel === 'blocked' ? (
+                          <ShieldAlert size={15} color="#ef4444" style={{ flexShrink: 0 }} />
+                        ) : deviceIntegrity.riskLevel === 'warn' ? (
+                          <ShieldAlert size={15} color="#f59e0b" style={{ flexShrink: 0 }} />
+                        ) : (
+                          <ShieldCheck size={15} color={P.green} style={{ flexShrink: 0 }} />
+                        )}
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 12, fontWeight: 700, color: P.textStrong }}>
+                            Device Integrity &amp; Anti-Tamper
+                          </div>
+                          <div
+                            style={{
+                              fontSize: 10,
+                              color: deviceIntegrity.riskLevel === 'blocked' ? '#fca5a5' : P.muted,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                            }}
+                          >
+                            {deviceIntegrity.riskLevel === 'blocked'
+                              ? `Live trading blocked: ${deviceIntegrity.reasons.map(formatIntegrityReasonLabel).join(' · ') || 'compromised device'}`
+                              : deviceIntegrity.riskLevel === 'warn'
+                                ? deviceIntegrity.reasons.map(formatIntegrityReasonLabel).join(' · ') || 'Runtime warning detected'
+                                : deviceIntegrity.isNative
+                                  ? 'TLS SPKI pinning · APK cert pinning · Clean runtime'
+                                  : 'HTTPS + server-verified session integrity'}
+                          </div>
+                        </div>
+                      </div>
+                      <span
+                        data-testid="mobile-menu-device-integrity-badge"
+                        style={{
+                          fontSize: 9.5,
+                          fontWeight: 800,
+                          padding: '3px 7px',
+                          borderRadius: 999,
+                          backgroundColor:
+                            deviceIntegrity.riskLevel === 'blocked'
+                              ? 'rgba(239, 68, 68, 0.16)'
+                              : deviceIntegrity.riskLevel === 'warn'
+                                ? 'rgba(245, 158, 11, 0.16)'
+                                : 'rgba(16, 185, 129, 0.14)',
+                          color:
+                            deviceIntegrity.riskLevel === 'blocked'
+                              ? '#f87171'
+                              : deviceIntegrity.riskLevel === 'warn'
+                                ? '#fbbf24'
+                                : P.green,
+                          border:
+                            deviceIntegrity.riskLevel === 'blocked'
+                              ? '1px solid rgba(239, 68, 68, 0.4)'
+                              : deviceIntegrity.riskLevel === 'warn'
+                                ? '1px solid rgba(245, 158, 11, 0.4)'
+                                : '1px solid rgba(16, 185, 129, 0.35)',
+                          flexShrink: 0,
+                        }}
+                      >
+                        {deviceIntegrity.riskLevel === 'blocked'
+                          ? 'BLOCKED'
+                          : deviceIntegrity.riskLevel === 'warn'
+                            ? 'WARN'
+                            : 'VERIFIED'}
+                      </span>
+                    </div>
+                  )}
+
+                  {isNativeCapacitorApp() && onToggleScreenPrivacy && (
+                    <button
+                      type="button"
+                      role="switch"
+                      data-testid="mobile-menu-screen-privacy-toggle"
+                      aria-checked={screenPrivacyEnabled}
+                      onClick={onToggleScreenPrivacy}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '11px 12px',
+                        background: 'transparent',
+                        border: 'none',
+                        borderBottom: `1px solid ${P.border}`,
+                        textAlign: 'left',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+                        <EyeOff size={15} color={P.accentText} />
+                        <div>
+                          <div style={{ fontSize: 12.5, fontWeight: 700, color: P.textStrong }}>
+                            Screen Capture Privacy
+                          </div>
+                          <div style={{ fontSize: 10, color: P.muted }}>
+                            {biometricAvailable && biometricAppLockEnabled
+                              ? 'Always enforced while Biometric App Lock is ON'
+                              : 'Auto-block screenshots & Recents on login, API keys & live trades'}
+                          </div>
+                        </div>
+                      </div>
+                      <div
+                        style={{
+                          width: 38,
+                          height: 22,
+                          borderRadius: 999,
+                          backgroundColor: screenPrivacyEnabled ? P.accent : P.borderStrong,
+                          padding: 2,
+                          display: 'inline-flex',
+                          justifyContent: screenPrivacyEnabled ? 'flex-end' : 'flex-start',
+                          alignItems: 'center',
+                          flexShrink: 0,
+                        }}
+                      >
+                        <div style={{ width: 18, height: 18, borderRadius: '50%', backgroundColor: '#ffffff' }} />
+                      </div>
+                    </button>
+                  )}
+
+                  {onToggleBiometricAppLock && (
+                    <button
+                      type="button"
+                      role="switch"
+                      data-testid="mobile-menu-biometric-app-lock-toggle"
+                      aria-checked={biometricAvailable && biometricAppLockEnabled}
+                      disabled={!biometricAvailable}
+                      onClick={onToggleBiometricAppLock}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '11px 12px',
+                        background: 'transparent',
+                        border: 'none',
+                        borderBottom: `1px solid ${P.border}`,
+                        textAlign: 'left',
+                        cursor: biometricAvailable ? 'pointer' : 'not-allowed',
+                        opacity: biometricAvailable ? 1 : 0.55,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+                        <Fingerprint size={16} color={P.accentText} />
+                        <div>
+                          <div style={{ fontSize: 12.5, fontWeight: 700, color: P.textStrong }}>
+                            Biometric App Lock
+                          </div>
+                          <div style={{ fontSize: 10, color: P.muted }}>
+                            {biometricAvailable
+                              ? 'Require Fingerprint / Face / PIN after 30s away'
+                              : 'Enroll fingerprint or screen lock in Android Settings'}
+                          </div>
+                        </div>
+                      </div>
+                      <div
+                        style={{
+                          width: 38,
+                          height: 22,
+                          borderRadius: 999,
+                          backgroundColor: biometricAvailable && biometricAppLockEnabled ? P.accent : P.borderStrong,
+                          padding: 2,
+                          display: 'inline-flex',
+                          justifyContent: biometricAvailable && biometricAppLockEnabled ? 'flex-end' : 'flex-start',
+                          alignItems: 'center',
+                          flexShrink: 0,
+                        }}
+                      >
+                        <div style={{ width: 18, height: 18, borderRadius: '50%', backgroundColor: '#ffffff' }} />
+                      </div>
+                    </button>
+                  )}
+
+                  {allowCoinDcxRealTrading && onToggleBiometricOrderLock && (
+                    <button
+                      type="button"
+                      role="switch"
+                      data-testid="mobile-menu-biometric-order-lock-toggle"
+                      aria-checked={biometricAvailable && biometricOrderLockEnabled}
+                      disabled={!biometricAvailable}
+                      onClick={onToggleBiometricOrderLock}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '11px 12px',
+                        background: 'transparent',
+                        border: 'none',
+                        textAlign: 'left',
+                        cursor: biometricAvailable ? 'pointer' : 'not-allowed',
+                        opacity: biometricAvailable ? 1 : 0.55,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+                        <Lock size={15} color={P.accentText} />
+                        <div>
+                          <div style={{ fontSize: 12.5, fontWeight: 700, color: P.textStrong }}>
+                            Biometric Live Order Gate
+                          </div>
+                          <div style={{ fontSize: 10, color: P.muted }}>
+                            {biometricAvailable
+                              ? 'Confirm with Biometrics / PIN before every live order'
+                              : 'Available on native Android devices with screen lock'}
+                          </div>
+                        </div>
+                      </div>
+                      <div
+                        style={{
+                          width: 38,
+                          height: 22,
+                          borderRadius: 999,
+                          backgroundColor: biometricAvailable && biometricOrderLockEnabled ? P.accent : P.borderStrong,
+                          padding: 2,
+                          display: 'inline-flex',
+                          justifyContent: biometricAvailable && biometricOrderLockEnabled ? 'flex-end' : 'flex-start',
+                          alignItems: 'center',
+                          flexShrink: 0,
+                        }}
+                      >
+                        <div style={{ width: 18, height: 18, borderRadius: '50%', backgroundColor: '#ffffff' }} />
+                      </div>
+                    </button>
+                  )}
+
+                  {(cloudState.token || cloudState.refreshToken) && (
+                    <div style={{ borderTop: `1px solid ${P.border}` }}>
+                      <button
+                        type="button"
+                        data-testid="mobile-menu-audit-log-toggle"
+                        onClick={() => {
+                          const next = !auditLogOpen;
+                          setAuditLogOpen(next);
+                          if (next && !auditLogData) {
+                            void loadSecurityAuditLog();
+                          }
+                        }}
+                        style={{
+                          width: '100%',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          padding: '11px 12px',
+                          background: 'transparent',
+                          border: 'none',
+                          textAlign: 'left',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+                          <FileText size={15} color={P.accentText} />
+                          <div>
+                            <div style={{ fontSize: 12.5, fontWeight: 700, color: P.textStrong }}>
+                              Security &amp; Trade Audit Log
+                            </div>
+                            <div style={{ fontSize: 10, color: P.muted }}>
+                              Immutable hash-chained logins, API links &amp; live orders
+                            </div>
+                          </div>
+                        </div>
+                        {auditLogOpen ? <ChevronUp size={15} color={P.muted} /> : <ChevronDown size={15} color={P.muted} />}
+                      </button>
+
+                      {auditLogOpen && (
+                        <div
+                          data-testid="mobile-menu-audit-log-panel"
+                          style={{
+                            padding: '0 12px 12px',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 6,
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                              <span
+                                data-testid="mobile-menu-audit-chain-badge"
+                                style={{
+                                  fontSize: 9.5,
+                                  fontWeight: 800,
+                                  padding: '2px 7px',
+                                  borderRadius: 999,
+                                  backgroundColor: auditLogLoading
+                                    ? 'rgba(59,130,246,0.14)'
+                                    : auditLogError || !auditLogData
+                                      ? 'rgba(245,158,11,0.16)'
+                                      : !auditLogData.chainValid
+                                        ? 'rgba(239,68,68,0.18)'
+                                        : 'rgba(16,185,129,0.14)',
+                                  color: auditLogLoading
+                                    ? P.accentText
+                                    : auditLogError || !auditLogData
+                                      ? '#fbbf24'
+                                      : !auditLogData.chainValid
+                                        ? '#f87171'
+                                        : P.green,
+                                  border: auditLogLoading
+                                    ? '1px solid rgba(59,130,246,0.35)'
+                                    : auditLogError || !auditLogData
+                                      ? '1px solid rgba(245,158,11,0.4)'
+                                      : !auditLogData.chainValid
+                                        ? '1px solid rgba(239,68,68,0.45)'
+                                        : '1px solid rgba(16,185,129,0.35)',
+                                }}
+                              >
+                                {auditLogLoading
+                                  ? 'VERIFYING...'
+                                  : auditLogError || !auditLogData
+                                    ? 'VERIFICATION FAILED'
+                                    : !auditLogData.chainValid
+                                      ? 'CHAIN TAMPER ALERT'
+                                      : 'SHA-256 CHAIN VERIFIED'}
+                              </span>
+                              {auditLogData?.vaultIsolationMode && (
+                                <span
+                                  data-testid="mobile-menu-vault-mode-badge"
+                                  style={{
+                                    fontSize: 9,
+                                    fontWeight: 800,
+                                    padding: '2px 6px',
+                                    borderRadius: 999,
+                                    backgroundColor:
+                                      auditLogData.vaultIsolationMode === 'dedicated_vmk'
+                                        ? 'rgba(16,185,129,0.12)'
+                                        : 'rgba(245,158,11,0.14)',
+                                    color: auditLogData.vaultIsolationMode === 'dedicated_vmk' ? P.green : '#fbbf24',
+                                    border:
+                                      auditLogData.vaultIsolationMode === 'dedicated_vmk'
+                                        ? '1px solid rgba(16,185,129,0.3)'
+                                        : '1px solid rgba(245,158,11,0.35)',
+                                  }}
+                                >
+                                  {auditLogData.vaultIsolationMode === 'dedicated_vmk' ? 'DEDICATED VMK' : 'LEGACY VAULT'}
+                                </span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              data-testid="mobile-menu-audit-refresh-btn"
+                              disabled={auditLogLoading}
+                              onClick={() => void loadSecurityAuditLog()}
+                              style={{
+                                padding: '3px 8px',
+                                borderRadius: 6,
+                                border: `1px solid ${P.borderStrong}`,
+                                backgroundColor: P.surfaceAlt,
+                                color: P.text,
+                                fontSize: 10,
+                                fontWeight: 700,
+                                cursor: auditLogLoading ? 'wait' : 'pointer',
+                              }}
+                            >
+                              {auditLogError ? 'Retry' : 'Refresh'}
+                            </button>
+                          </div>
+
+                          {auditLogError && (
+                            <div
+                              data-testid="mobile-menu-audit-error"
+                              style={{
+                                padding: '8px 10px',
+                                borderRadius: 8,
+                                backgroundColor: 'rgba(245,158,11,0.12)',
+                                border: '1px solid rgba(245,158,11,0.4)',
+                                color: '#fbbf24',
+                                fontSize: 10.5,
+                                fontWeight: 700,
+                                lineHeight: 1.4,
+                              }}
+                            >
+                              {auditLogError}
+                            </div>
+                          )}
+
+                          {auditLogData && !auditLogData.chainValid && (
+                            <div
+                              data-testid="mobile-menu-audit-tamper-banner"
+                              style={{
+                                padding: '9px 10px',
+                                borderRadius: 8,
+                                backgroundColor: 'rgba(239,68,68,0.16)',
+                                border: '1px solid rgba(239,68,68,0.55)',
+                                color: '#fca5a5',
+                                fontSize: 10.5,
+                                fontWeight: 800,
+                                lineHeight: 1.45,
+                              }}
+                            >
+                              SECURITY ALERT: Cryptographic SHA-256 audit chain integrity check failed (missing or modified entries detected). Enable the 24h Kill Switch, tap Sign Out All Devices, and rotate your exchange API keys immediately.
+                            </div>
+                          )}
+
+                          {auditLogData && auditLogData.events.length === 0 ? (
+                            <div style={{ fontSize: 10.5, color: P.muted, padding: '6px 0' }}>
+                              No security or live-trade events recorded yet.
+                            </div>
+                          ) : auditLogData ? (
+                            <>
+                              {(auditShowAll ? auditLogData.events : auditLogData.events.slice(0, 10)).map((ev) => (
+                                <div
+                                  key={ev.id}
+                                  style={{
+                                    padding: '7px 9px',
+                                    borderRadius: 8,
+                                    backgroundColor: P.surface,
+                                    border: `1px solid ${ev.severity === 'warn' || ev.severity === 'critical' ? 'rgba(245,158,11,0.35)' : P.border}`,
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    gap: 2,
+                                    minWidth: 0,
+                                  }}
+                                >
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6, fontSize: 10 }}>
+                                    <span
+                                      style={{
+                                        fontWeight: 800,
+                                        minWidth: 0,
+                                        overflowWrap: 'anywhere',
+                                        color:
+                                          ev.severity === 'critical'
+                                            ? '#f87171'
+                                            : ev.severity === 'warn'
+                                              ? '#fbbf24'
+                                              : P.accentText,
+                                      }}
+                                    >
+                                      #{ev.seq} · {ev.eventType}
+                                    </span>
+                                    <span style={{ color: P.muted, flexShrink: 0, whiteSpace: 'nowrap' }}>
+                                      {new Date(ev.createdAtMs).toLocaleDateString([], { month: 'short', day: 'numeric' })}{' '}
+                                      {new Date(ev.createdAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                    </span>
+                                  </div>
+                                  <div style={{ fontSize: 10.5, color: P.text, lineHeight: 1.35, overflowWrap: 'anywhere' }}>
+                                    {ev.summary}
+                                  </div>
+                                </div>
+                              ))}
+                              {auditLogData.events.length > 10 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setAuditShowAll((v) => !v)}
+                                  style={{
+                                    padding: '5px 8px',
+                                    borderRadius: 7,
+                                    border: `1px solid ${P.borderStrong}`,
+                                    backgroundColor: P.surfaceAlt,
+                                    color: P.accentText,
+                                    fontSize: 10.5,
+                                    fontWeight: 700,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  {auditShowAll ? 'Show Less' : `Show All (${auditLogData.events.length})`}
+                                </button>
+                              )}
+                            </>
+                          ) : null}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>,
+            )}
+          </div>
+
+          {/* Deck 5: Legal & Account */}
+          <div
+            data-testid="mobile-menu-deck-legal"
+            style={{
+              borderRadius: 18,
+              backgroundColor: P.surface,
+              border: `1px solid ${openDeck === 'legal' ? P.accent : P.border}`,
+              boxShadow: openDeck === 'legal' ? '0 10px 24px rgba(0, 0, 0, 0.18)' : 'none',
+              transition: 'border-color 0.18s ease, box-shadow 0.18s ease',
+              flexShrink: 0,
+            }}
+          >
+            <button
+              type="button"
+              aria-expanded={openDeck === 'legal'}
+              onClick={() => setOpenDeck((d) => (d === 'legal' ? null : 'legal'))}
+              style={deckHeaderBtnStyle}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                <div
+                  style={{
+                    width: 34,
+                    height: 34,
+                    borderRadius: 11,
+                    backgroundColor: P.surfaceAlt,
+                    color: P.muted,
+                    display: 'grid',
+                    placeItems: 'center',
+                    flexShrink: 0,
+                  }}
+                >
+                  <FileText size={16} />
+                </div>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 13, fontWeight: 800, color: P.textStrong }}>Legal &amp; Account</div>
+                  <div style={{ fontSize: 10.5, color: P.muted }}>Policies · Refund · Delete Data</div>
+                </div>
+              </div>
+              {openDeck === 'legal' ? (
+                <ChevronUp size={16} color={P.accentText} style={{ flexShrink: 0 }} />
+              ) : (
+                <ChevronDown size={16} color={P.muted} style={{ flexShrink: 0 }} />
+              )}
+            </button>
+
+            {renderDeckCollapse(
+              openDeck === 'legal',
+              <div style={{ padding: '0 10px 11px' }}>
+                <div
+                  data-testid="mobile-menu-legal-card"
+                  style={{
+                    borderRadius: 14,
+                    backgroundColor: P.inputBg,
+                    border: `1px solid ${P.border}`,
+                    overflow: 'hidden',
+                    display: 'flex',
+                    flexDirection: 'column',
+                  }}
+                >
+                  <button
+                    type="button"
+                    data-testid="mobile-menu-privacy-btn"
+                    onClick={() => {
+                      if (onOpenLegal) {
+                        onOpenLegal('privacy');
+                      } else {
+                        void openNativeExternalBrowser(legalUrls.privacyUrl);
+                      }
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '11px 12px',
+                      background: 'transparent',
+                      border: 'none',
+                      borderBottom: `1px solid ${P.border}`,
+                      color: P.textStrong,
+                      fontSize: 12.5,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 9 }}>
+                      <ShieldCheck size={15} color={P.accentText} />
+                      Privacy Policy
+                    </span>
+                    <ChevronRight size={14} color={P.muted} />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="mobile-menu-terms-btn"
+                    onClick={() => {
+                      if (onOpenLegal) {
+                        onOpenLegal('terms');
+                      } else {
+                        void openNativeExternalBrowser(legalUrls.termsUrl);
+                      }
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '11px 12px',
+                      background: 'transparent',
+                      border: 'none',
+                      borderBottom: `1px solid ${P.border}`,
+                      color: P.textStrong,
+                      fontSize: 12.5,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 9 }}>
+                      <FileText size={15} color={P.accentText} />
+                      Terms &amp; Risk Disclaimer
+                    </span>
+                    <ChevronRight size={14} color={P.muted} />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="mobile-menu-refund-btn"
+                    onClick={() => {
+                      if (onOpenLegal) {
+                        onOpenLegal('refund');
+                      } else {
+                        void openNativeExternalBrowser(legalUrls.refundUrl);
+                      }
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '11px 12px',
+                      background: 'transparent',
+                      border: 'none',
+                      borderBottom: `1px solid ${P.border}`,
+                      color: P.textStrong,
+                      fontSize: 12.5,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 9 }}>
+                      <FileText size={15} color={P.green} />
+                      7-Day Refund &amp; Billing Policy
+                    </span>
+                    <ChevronRight size={14} color={P.muted} />
+                  </button>
+                  {(cloudState.token || cloudState.refreshToken) && (
+                    <button
+                      type="button"
+                      data-testid="mobile-delete-account-open-btn"
+                      onClick={() => {
+                        setDeleteConfirmInput('');
+                        setDeleteError(null);
+                        setDeleteModalOpen(true);
+                      }}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '11px 12px',
+                        background: 'transparent',
+                        border: 'none',
+                        borderBottom: `1px solid ${P.border}`,
+                        color: sem.dangerText,
+                        fontSize: 12.5,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 9 }}>
+                        <Trash2 size={15} />
+                        Delete Account &amp; Cloud Data
+                      </span>
+                      <ChevronRight size={14} color={sem.dangerText} />
+                    </button>
+                  )}
+                  <div style={{ padding: '9px 12px', fontSize: 10, color: P.muted, lineHeight: 1.4 }}>
+                    Paper trading is simulated for analytical &amp; educational use only. TradingIceberg is not a SEBI-registered advisor or broker.
+                  </div>
+                </div>
+              </div>,
+            )}
+          </div>
+        </div>
+
+        {/* 5. Floating Split Session Dock */}
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns:
+              (cloudState.token || cloudState.refreshToken) && onSignOutAllDevices
+                ? 'repeat(2, minmax(0, 1fr))'
+                : 'minmax(0, 1fr)',
+            gap: 8,
+            paddingTop: 2,
+            flexShrink: 0,
+          }}
+        >
+          {(cloudState.token || cloudState.refreshToken) && onSignOutAllDevices && (
+            <button
+              type="button"
+              data-testid="mobile-menu-logout-all-btn"
+              disabled={logoutAllBusy}
+              onClick={() => {
+                if (!confirmLogoutAll) {
+                  setConfirmLogoutAll(true);
+                  if (logoutAllResetTimerRef.current !== null) {
+                    window.clearTimeout(logoutAllResetTimerRef.current);
+                  }
+                  logoutAllResetTimerRef.current = window.setTimeout(() => {
+                    logoutAllResetTimerRef.current = null;
+                    setConfirmLogoutAll(false);
+                  }, 4_000);
+                  return;
+                }
                 if (logoutAllResetTimerRef.current !== null) {
                   window.clearTimeout(logoutAllResetTimerRef.current);
-                }
-                logoutAllResetTimerRef.current = window.setTimeout(() => {
                   logoutAllResetTimerRef.current = null;
-                  setConfirmLogoutAll(false);
-                }, 4_000);
-                return;
-              }
-              if (logoutAllResetTimerRef.current !== null) {
-                window.clearTimeout(logoutAllResetTimerRef.current);
-                logoutAllResetTimerRef.current = null;
-              }
-              setConfirmLogoutAll(false);
-              setLogoutAllBusy(true);
-              void Promise.resolve(onSignOutAllDevices()).finally(() => setLogoutAllBusy(false));
-            }}
+                }
+                setConfirmLogoutAll(false);
+                setLogoutAllBusy(true);
+                void Promise.resolve(onSignOutAllDevices()).finally(() => setLogoutAllBusy(false));
+              }}
+              style={{
+                padding: '11px 10px',
+                borderRadius: 14,
+                border: `1px solid ${confirmLogoutAll ? 'rgba(245, 158, 11, 0.7)' : P.borderStrong}`,
+                backgroundColor: confirmLogoutAll ? 'rgba(245, 158, 11, 0.14)' : P.surface,
+                color: confirmLogoutAll ? '#fbbf24' : P.textStrong,
+                fontSize: 11.5,
+                fontWeight: 800,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+                cursor: logoutAllBusy ? 'wait' : 'pointer',
+                opacity: logoutAllBusy ? 0.6 : 1,
+                textAlign: 'center',
+                lineHeight: 1.2,
+              }}
+            >
+              <ShieldCheck size={14} style={{ flexShrink: 0 }} />
+              <span>
+                {logoutAllBusy
+                  ? 'Revoking all sessions…'
+                  : confirmLogoutAll
+                    ? 'Tap again to revoke ALL devices'
+                    : 'Sign Out All Devices'}
+              </span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            data-testid="mobile-menu-logout-btn"
+            onClick={onSignOut}
             style={{
-              padding: '10px 12px',
-              borderRadius: 12,
-              border: `1px solid ${confirmLogoutAll ? 'rgba(245, 158, 11, 0.7)' : P.borderStrong}`,
-              backgroundColor: confirmLogoutAll ? 'rgba(245, 158, 11, 0.14)' : P.surface,
-              color: confirmLogoutAll ? '#fbbf24' : P.textStrong,
-              fontSize: 12,
+              padding: '11px 12px',
+              borderRadius: 14,
+              border: '1px solid rgba(239, 68, 68, 0.42)',
+              backgroundColor: 'rgba(239, 68, 68, 0.1)',
+              color: sem.dangerText,
+              fontSize: 12.5,
               fontWeight: 800,
               display: 'inline-flex',
               alignItems: 'center',
               justifyContent: 'center',
               gap: 7,
-              cursor: logoutAllBusy ? 'wait' : 'pointer',
-              opacity: logoutAllBusy ? 0.6 : 1,
+              cursor: 'pointer',
+              flexShrink: 0,
             }}
           >
-            <ShieldCheck size={14} />
-            {logoutAllBusy
-              ? 'Revoking all sessions…'
-              : confirmLogoutAll
-                ? 'Tap again to revoke ALL devices'
-                : 'Sign Out All Devices'}
+            <LogOut size={15} />
+            Sign Out
           </button>
-        )}
-
-        <button
-          type="button"
-          data-testid="mobile-menu-logout-btn"
-          onClick={onSignOut}
-          style={{
-            padding: '11px 12px',
-            borderRadius: 12,
-            border: '1px solid rgba(239, 68, 68, 0.42)',
-            backgroundColor: 'rgba(239, 68, 68, 0.1)',
-            color: sem.dangerText,
-            fontSize: 13,
-            fontWeight: 800,
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 7,
-            cursor: 'pointer',
-            flexShrink: 0,
-          }}
-        >
-          <LogOut size={15} />
-          Sign Out
-        </button>
-      </div>
+        </div>
       </div>
     </div>
 

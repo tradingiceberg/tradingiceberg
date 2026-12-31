@@ -1153,14 +1153,22 @@ export function compactCandlesForBubbleWorker(
 export function extractFootprintLevelsForWorker(
   candles: readonly CanonicalCandle[],
   footprintMap?: Map<number, FootprintCandle>,
+  isReplayActive = false,
 ): ComputeBubblesInput['footprintLevelsByOpenMs'] {
   if (!footprintMap || footprintMap.size === 0 || candles.length === 0) return undefined;
+  const lastCandleOpenMs = candles[candles.length - 1]?.openTimeMs ?? Infinity;
   const out: Array<{
     openTimeMs: number;
     levels: ReadonlyArray<{ priceLevel: number; bidVolume: number; askVolume: number }>;
   }> = [];
   for (let i = 0; i < candles.length; i++) {
-    const openMs = candles[i].openTimeMs;
+    const c = candles[i];
+    // Bar Replay zero-lookahead guard: never leak a completed historical footprint bar onto an
+    // actively forming partial replay candle (isComplete === false) or past the replay frontier.
+    if (isReplayActive && (c.isComplete === false || c.openTimeMs > lastCandleOpenMs)) {
+      continue;
+    }
+    const openMs = c.openTimeMs;
     const fp = footprintMap.get(openMs);
     if (fp && fp.levels && fp.levels.length > 0) {
       out.push({ openTimeMs: openMs, levels: fp.levels });

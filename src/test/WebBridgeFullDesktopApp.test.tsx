@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleWorkerRequest } from '../../cloudflare/worker/src/index';
 import type {
@@ -217,25 +217,36 @@ describe('Full Insiderview Desktop App Running Natively on Web Browser (TradingV
 
     const { unmount } = render(<App />);
 
-    // 1. Boots straight to exact Desktop AuthScreen without Windows caption buttons
-    await waitFor(() => {
-      expect(screen.getByTestId('auth-screen')).toBeInTheDocument();
-    });
+    // 1. TradingView / GoCharting Web Guest Flow: boots straight into the full workspace without a blocking login wall or Windows caption buttons!
+    await waitFor(
+      () => {
+        expect(screen.getByTestId('insiderview-app-shell')).toBeInTheDocument();
+        expect(screen.getByTestId('web-guest-signin-btn')).toBeInTheDocument();
+      },
+      { timeout: 5_000 },
+    );
+    expect(screen.queryByTestId('auth-screen')).not.toBeInTheDocument();
     expect(screen.queryByTestId('titlebar-controls')).not.toBeInTheDocument();
+    expect(screen.getByTestId('web-guest-signin-btn')).toHaveAttribute(
+      'href',
+      expect.stringContaining('https://tradingiceberg.com/login?next='),
+    );
 
-    // 2. Sign in with Cloudflare account -> opens full Insiderview Desktop workspace!
-    fireEvent.change(screen.getByTestId('login-email-input'), {
-      target: { value: 'deskweb@insiderview.app' },
+    // 2. Cloud sign-in via bridge updates workspace directly into authenticated Cloud Sync session!
+    const loginRes = await window.insiderview!.auth!.login({
+      email: 'deskweb@insiderview.app',
+      password: 'DeskWeb#2026',
+      rememberMe: true,
+      serverUrl: 'https://sync.test',
     });
-    fireEvent.change(screen.getByTestId('login-password-input'), {
-      target: { value: 'DeskWeb#2026' },
-    });
-    fireEvent.click(screen.getByTestId('login-submit-btn'));
+    expect(loginRes.authenticated).toBe(true);
+    useAppStore.getState().setAuthenticatedSession(loginRes);
 
     await waitFor(
       () => {
         expect(useAppStore.getState().authState).toBe('AUTHENTICATED');
         expect(useAppStore.getState().currentUser?.email).toBe('deskweb@insiderview.app');
+        expect(screen.queryByTestId('web-guest-signin-btn')).not.toBeInTheDocument();
       },
       { timeout: 5_000 },
     );

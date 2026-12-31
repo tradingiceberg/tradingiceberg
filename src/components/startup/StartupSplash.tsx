@@ -157,8 +157,24 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({
 
       if (!session.authenticated || !session.user) {
         // First-time launch or returning after explicit logout
-        // Immediately transition to unauthenticated login without fake progress
         clearAuthSessionAndResetWorkspace();
+        if (bridge.__isWebRuntime) {
+          // TradingView / GoCharting Web Guest Flow: hydrate catalog & default chart tab immediately so
+          // app.tradingiceberg.com opens straight into the live Simulation Chart without a hard login wall!
+          const state = useAppStore.getState();
+          if (state.chartTabs.length === 0) {
+            state.addChartTab();
+          }
+          const catalogOutcome = await bridge.instruments.list().catch(() => null);
+          if (isActiveRun() && catalogOutcome?.instruments) {
+            setInstruments(catalogOutcome.instruments);
+          }
+          if (!isActiveRun()) return;
+          onSessionResolved(session);
+          onComplete();
+          return;
+        }
+        // Desktop Electron: immediately transition to unauthenticated AuthScreen without fake progress
         onSessionResolved(session);
         return;
       }

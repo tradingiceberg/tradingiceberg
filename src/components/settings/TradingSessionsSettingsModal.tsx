@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { X, Clock, RotateCcw } from 'lucide-react';
 import { useDraggableModal } from '../../hooks/useDraggableModal';
 import { useAppStore } from '../../store/useAppStore';
@@ -37,6 +37,18 @@ export const TradingSessionsSettingsModal: React.FC<TradingSessionsSettingsModal
   const appTheme = useAppStore((s) => s.appTheme);
   const isDark = appTheme !== 'light';
   const { cardRef, dragStyle, headerDragProps } = useDraggableModal(isOpen);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -124,6 +136,9 @@ export const TradingSessionsSettingsModal: React.FC<TradingSessionsSettingsModal
     >
       <div
         ref={cardRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Trading Sessions Settings"
         data-testid="trading-sessions-settings-card"
         onClick={(e) => e.stopPropagation()}
         style={{

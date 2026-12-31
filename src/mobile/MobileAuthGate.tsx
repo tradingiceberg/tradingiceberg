@@ -16,7 +16,7 @@ import {
 import { DEFAULT_CLOUD_SYNC_URL, sharedCloudSyncClient } from '../services/cloudSyncClient';
 import { openSafeExternalUrl } from '../services/legalCompliance';
 import { APP_VERSION } from '../utils/appVersion';
-import { runMobileGoogleOAuthFlow } from './mobileNativeBridge';
+import { isNativeCapacitorApp, runMobileGoogleOAuthFlow } from './mobileNativeBridge';
 
 const MOBILE_COSMIC_STARS = Array.from({ length: 24 }, (_, i) => ({
   id: i,
@@ -246,6 +246,17 @@ export const MobileAuthGate: React.FC<MobileAuthGateProps> = ({ onAuthenticated 
     setGooglePending(true);
     sharedCloudSyncClient.setRememberSession(rememberMe);
     try {
+      // On first-party *.tradingiceberg.com mobile browsers, use top-level GET /api/auth/google/start so
+      // strict cookie-blocking browsers (Safari ITP, Brave, Samsung Internet, Chrome Incognito) always persist ti_oauth_bind!
+      if (!isNativeCapacitorApp() && sharedCloudSyncClient.isFirstPartySsoHost()) {
+        const apiOrigin = sharedCloudSyncClient.getSsoApiOrigin();
+        const qs = new URLSearchParams({
+          returnOrigin: window.location.origin,
+          nextUrl: window.location.href,
+        });
+        window.location.assign(`${apiOrigin}/api/auth/google/start?${qs.toString()}`);
+        return;
+      }
       await runMobileGoogleOAuthFlow({
         cloudClient: sharedCloudSyncClient,
         abortRef: googleAbortRef,

@@ -37,12 +37,65 @@ body,
 /* 1. Flush Top TitleBar (Straight Clean Join into TopToolbar) */
 .app-shell[data-runtime='web'] {
   --titlebar-height: 25px;
-  --top-toolbar-height: 31px;
+  --top-toolbar-height: 36px;
 }
 
 .app-shell[data-runtime='web'] .top-toolbar {
-  padding-top: 1px;
-  padding-bottom: 1px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+
+.toolbar-brand-emblem {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  text-decoration: none;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, transform 0.15s ease;
+}
+
+.toolbar-brand-emblem:hover {
+  background-color: var(--bg-hover);
+}
+
+.toolbar-brand-emblem-img {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  object-fit: cover;
+  display: block;
+}
+
+.toolbar-brand-conn-dot {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #64748b;
+  box-shadow: 0 0 0 1.5px var(--bg-panel);
+}
+
+.toolbar-brand-conn-dot[data-state='CONNECTED'] {
+  background: #10b981;
+}
+
+.toolbar-brand-conn-dot[data-state='DISCONNECTED'],
+.toolbar-brand-conn-dot[data-state='ERROR'] {
+  background: #f43f5e;
+}
+
+.toolbar-brand-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--border-subtle);
+  margin: 0 2px;
+  flex-shrink: 0;
 }
 
 .toolbar-trade-cta:hover {
@@ -697,6 +750,10 @@ body,
   background-color: #252e42 !important;
 }
 
+.app-shell[data-theme='black'] .chart-type-popover .menu-option-row.active {
+  background-color: #242424 !important;
+}
+
 .app-shell[data-theme='nebula'] .chart-type-popover .menu-option-row.active {
   background-color: rgba(124, 92, 255, 0.24) !important;
 }
@@ -814,8 +871,8 @@ body,
   background-color: var(--bg-panel);
   border: none;
   border-radius: 0 var(--panel-radius, 6px) 0 0;
-  padding: 5px 0;
-  gap: clamp(1px, 0.35vh, 3px);
+  padding: 2px 0;
+  gap: 1px;
   box-shadow: none;
 }
 
@@ -833,23 +890,38 @@ body,
   transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
-/* Viewport-adaptive vertical fit so all drawing tools stay crisp inside 46px bar */
+/* Viewport-adaptive vertical fit: bold 25–28px drawing icons while guaranteeing zero StatusBar overlap */
 .app-shell .left-toolbar .tool-icon-btn {
-  width: clamp(32px, 4.8vh, 36px);
-  height: clamp(24px, calc((100vh - 122px) / 17.5), 36px);
+  width: 36px;
+  height: clamp(23px, calc((100dvh - 172px) / 17.2), 36px);
 }
 
 .app-shell .left-toolbar .tool-icon-btn > svg {
-  width: clamp(19px, calc((100vh - 122px) / 20), 26px);
-  height: clamp(19px, calc((100vh - 122px) / 20), 26px);
+  width: clamp(21px, calc((100dvh - 172px) / 18.2), 28px);
+  height: clamp(21px, calc((100dvh - 172px) / 18.2), 28px);
+}
+
+.app-shell .left-toolbar .tool-fav-toggle-btn > svg {
+  width: clamp(17px, calc((100dvh - 172px) / 24), 21px);
+  height: clamp(17px, calc((100dvh - 172px) / 24), 21px);
+}
+
+.app-shell .left-toolbar .tool-collapse-btn {
+  height: 18px;
+}
+
+.app-shell .left-toolbar .tool-collapse-btn > svg {
+  width: 15px;
+  height: 15px;
 }
 
 .app-shell .left-toolbar .tool-sep {
-  margin: clamp(2px, 0.45vh, 5px) 0;
+  margin: clamp(1px, 0.2dvh, 3px) 0;
+  flex-shrink: 0;
 }
 
 .app-shell .left-toolbar .tool-corner-arrow {
-  height: clamp(22px, calc((100vh - 140px) / 18), 34px);
+  height: clamp(20px, calc((100dvh - 180px) / 18.2), 34px);
 }
 
 .tool-icon-btn:hover {
@@ -2471,6 +2543,7 @@ body,
    ========================================================================== */
 .app-shell[data-theme='dark'] .toolbar-symbol-pill,
 .app-shell[data-theme='midnight'] .toolbar-symbol-pill,
+.app-shell[data-theme='black'] .toolbar-symbol-pill,
 .app-shell[data-theme='nebula'] .toolbar-symbol-pill {
   color: var(--text-bright);
   font-weight: 700;
@@ -2478,6 +2551,7 @@ body,
 
 .app-shell[data-theme='dark'] .workspace-nav-btn:hover,
 .app-shell[data-theme='midnight'] .workspace-nav-btn:hover,
+.app-shell[data-theme='black'] .workspace-nav-btn:hover,
 .app-shell[data-theme='nebula'] .workspace-nav-btn:hover {
   background-color: var(--bg-hover);
   color: var(--text-bright);
@@ -2485,6 +2559,7 @@ body,
 
 .app-shell[data-theme='dark'] .workspace-nav-btn.active,
 .app-shell[data-theme='midnight'] .workspace-nav-btn.active,
+.app-shell[data-theme='black'] .workspace-nav-btn.active,
 .app-shell[data-theme='nebula'] .workspace-nav-btn.active {
   background: var(--bg-hover);
   border-color: transparent;
@@ -2493,6 +2568,7 @@ body,
 
 .app-shell[data-theme='dark'] .chart-symbol-title,
 .app-shell[data-theme='midnight'] .chart-symbol-title,
+.app-shell[data-theme='black'] .chart-symbol-title,
 .app-shell[data-theme='nebula'] .chart-symbol-title {
   color: var(--text-bright) !important;
   font-weight: 700;
@@ -2500,6 +2576,7 @@ body,
 
 .app-shell[data-theme='dark'] .chart-symbol-subtitle,
 .app-shell[data-theme='midnight'] .chart-symbol-subtitle,
+.app-shell[data-theme='black'] .chart-symbol-subtitle,
 .app-shell[data-theme='nebula'] .chart-symbol-subtitle {
   color: var(--text-secondary) !important;
   font-weight: 500;
@@ -2507,6 +2584,7 @@ body,
 
 .app-shell[data-theme='dark'] .chart-vol-value,
 .app-shell[data-theme='midnight'] .chart-vol-value,
+.app-shell[data-theme='black'] .chart-vol-value,
 .app-shell[data-theme='nebula'] .chart-vol-value {
   color: var(--text-primary) !important;
   font-weight: 600;
@@ -2528,6 +2606,14 @@ body,
 .app-shell[data-theme='midnight'] .status-tz-popover,
 .app-shell[data-theme='midnight'] .status-diagnostics-popover,
 .app-shell[data-theme='midnight'] .command-palette-card,
+.app-shell[data-theme='black'] .header-popover,
+.app-shell[data-theme='black'] .symbol-search-modal,
+.app-shell[data-theme='black'] .drawing-flyout-menu,
+.app-shell[data-theme='black'] .layers-popover,
+.app-shell[data-theme='black'] .chart-context-menu,
+.app-shell[data-theme='black'] .status-tz-popover,
+.app-shell[data-theme='black'] .status-diagnostics-popover,
+.app-shell[data-theme='black'] .command-palette-card,
 .app-shell[data-theme='nebula'] .header-popover,
 .app-shell[data-theme='nebula'] .symbol-search-modal,
 .app-shell[data-theme='nebula'] .drawing-flyout-menu,
@@ -2580,12 +2666,14 @@ body,
 
 .app-shell[data-theme='dark'] .context-menu-item,
 .app-shell[data-theme='midnight'] .context-menu-item,
+.app-shell[data-theme='black'] .context-menu-item,
 .app-shell[data-theme='nebula'] .context-menu-item {
   color: #d1d4dc;
 }
 
 .app-shell[data-theme='dark'] .context-menu-item:hover:not(:disabled),
 .app-shell[data-theme='midnight'] .context-menu-item:hover:not(:disabled),
+.app-shell[data-theme='black'] .context-menu-item:hover:not(:disabled),
 .app-shell[data-theme='nebula'] .context-menu-item:hover:not(:disabled) {
   background-color: var(--bg-hover);
   color: #f0f3fa;
@@ -2593,6 +2681,7 @@ body,
 
 .app-shell[data-theme='dark'] .statusbar,
 .app-shell[data-theme='midnight'] .statusbar,
+.app-shell[data-theme='black'] .statusbar,
 .app-shell[data-theme='nebula'] .statusbar {
   background-color: var(--bg-panel);
   border-top: 1px solid var(--border-subtle);
@@ -2601,6 +2690,7 @@ body,
 
 .app-shell[data-theme='dark'] .status-clock-btn,
 .app-shell[data-theme='midnight'] .status-clock-btn,
+.app-shell[data-theme='black'] .status-clock-btn,
 .app-shell[data-theme='nebula'] .status-clock-btn {
   color: var(--text-primary);
   font-weight: 600;
@@ -2610,6 +2700,8 @@ body,
 .app-shell[data-theme='dark'] .bottom-trading-strip,
 .app-shell[data-theme='midnight'] .paper-bottom-collapsed-strip,
 .app-shell[data-theme='midnight'] .bottom-trading-strip,
+.app-shell[data-theme='black'] .paper-bottom-collapsed-strip,
+.app-shell[data-theme='black'] .bottom-trading-strip,
 .app-shell[data-theme='nebula'] .paper-bottom-collapsed-strip,
 .app-shell[data-theme='nebula'] .bottom-trading-strip {
   background: var(--bg-panel) !important;
@@ -2618,14 +2710,29 @@ body,
 
 .app-shell[data-theme='dark'] .right-vertical-rail,
 .app-shell[data-theme='midnight'] .right-vertical-rail,
+.app-shell[data-theme='black'] .right-vertical-rail,
 .app-shell[data-theme='nebula'] .right-vertical-rail {
   border-left: 1px solid var(--border-subtle);
 }
 
 .app-shell[data-theme='dark'] .right-watchlist.collapsed .right-vertical-rail,
 .app-shell[data-theme='midnight'] .right-watchlist.collapsed .right-vertical-rail,
+.app-shell[data-theme='black'] .right-watchlist.collapsed .right-vertical-rail,
 .app-shell[data-theme='nebula'] .right-watchlist.collapsed .right-vertical-rail {
   border-left: none;
+}
+
+.app-shell[data-theme='black'] ::-webkit-scrollbar-track {
+  background: #000000;
+}
+
+.app-shell[data-theme='black'] ::-webkit-scrollbar-thumb {
+  background: #242424;
+  border-radius: 6px;
+}
+
+.app-shell[data-theme='black'] ::-webkit-scrollbar-thumb:hover {
+  background: #383838;
 }
 
 .app-shell[data-theme='dark'] ::-webkit-scrollbar-track {
@@ -2665,4 +2772,82 @@ body,
 
 .app-shell[data-theme='nebula'] ::-webkit-scrollbar-thumb:hover {
   background: #37457a;
+}
+
+/* ==========================================================================
+   AMBIENT ICE GLOW — Zero-GPU-Lag Static Radial Chrome Lighting
+   Applies strictly to outer toolbars, docks & modals while keeping the live
+   chart, Footprint, Heatmap & SuperDOM canvases 100% pure crisp solid color.
+   ========================================================================== */
+.app-shell[data-ambient-glow='subtle'] {
+  --ambient-ice-primary: rgba(56, 189, 248, 0.11);
+  --ambient-ice-secondary: rgba(41, 98, 255, 0.085);
+  --ambient-ice-soft: rgba(56, 189, 248, 0.065);
+  --ambient-ice-rim: rgba(56, 189, 248, 0.18);
+}
+
+.app-shell[data-ambient-glow='subtle'][data-theme='black'] {
+  --ambient-ice-primary: rgba(56, 189, 248, 0.10);
+  --ambient-ice-secondary: rgba(41, 98, 255, 0.075);
+  --ambient-ice-soft: rgba(56, 189, 248, 0.055);
+  --ambient-ice-rim: rgba(56, 189, 248, 0.16);
+}
+
+.app-shell[data-ambient-glow='subtle'][data-theme='nebula'] {
+  --ambient-ice-primary: rgba(124, 92, 255, 0.14);
+  --ambient-ice-secondary: rgba(34, 211, 238, 0.085);
+  --ambient-ice-soft: rgba(124, 92, 255, 0.075);
+  --ambient-ice-rim: rgba(124, 92, 255, 0.24);
+}
+
+.app-shell[data-ambient-glow='subtle'][data-theme='light'] {
+  --ambient-ice-primary: rgba(2, 132, 199, 0.065);
+  --ambient-ice-secondary: rgba(41, 98, 255, 0.045);
+  --ambient-ice-soft: rgba(2, 132, 199, 0.038);
+  --ambient-ice-rim: rgba(2, 132, 199, 0.15);
+}
+
+.app-shell[data-ambient-glow='subtle'] .titlebar {
+  background-image:
+    radial-gradient(420px 60px at 8% 0%, var(--ambient-ice-primary), transparent 72%),
+    radial-gradient(360px 60px at 92% 0%, var(--ambient-ice-secondary), transparent 72%);
+  border-bottom-color: var(--ambient-ice-rim);
+}
+
+.app-shell[data-ambient-glow='subtle'] .top-toolbar {
+  background-image:
+    radial-gradient(480px 72px at 10% 0%, var(--ambient-ice-soft), transparent 74%),
+    radial-gradient(420px 72px at 90% 0%, var(--ambient-ice-secondary), transparent 76%);
+}
+
+.app-shell[data-ambient-glow='subtle'] .left-drawing-bar {
+  background-image:
+    radial-gradient(120px 260px at 0% 6%, var(--ambient-ice-soft), transparent 78%),
+    radial-gradient(120px 220px at 0% 94%, var(--ambient-ice-secondary), transparent 80%);
+}
+
+.app-shell[data-ambient-glow='subtle'] .right-watchlist,
+.app-shell[data-ambient-glow='subtle'] .right-vertical-rail {
+  background-image:
+    radial-gradient(240px 240px at 100% 4%, var(--ambient-ice-soft), transparent 76%),
+    radial-gradient(220px 220px at 100% 96%, var(--ambient-ice-secondary), transparent 78%);
+}
+
+.app-shell[data-ambient-glow='subtle'] .status-bar,
+.app-shell[data-ambient-glow='subtle'] .bottom-trading-panel {
+  background-image:
+    radial-gradient(520px 70px at 18% 100%, var(--ambient-ice-soft), transparent 75%),
+    radial-gradient(460px 70px at 84% 100%, var(--ambient-ice-secondary), transparent 75%);
+}
+
+.app-shell[data-ambient-glow='subtle'] .scanner-top-banner {
+  background-image:
+    radial-gradient(540px 90px at 12% 0%, var(--ambient-ice-primary), transparent 72%),
+    radial-gradient(520px 90px at 88% 0%, var(--ambient-ice-secondary), transparent 72%);
+}
+
+.app-shell[data-ambient-glow='subtle'] .tv-settings-modal,
+.app-shell[data-ambient-glow='subtle'] .indicators-modal {
+  background-image: radial-gradient(460px 140px at 50% 0%, var(--ambient-ice-primary), transparent 72%);
+  border-color: var(--ambient-ice-rim);
 }

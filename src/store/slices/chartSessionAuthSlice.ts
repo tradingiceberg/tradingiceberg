@@ -5,6 +5,7 @@ import {
   sharedCloudSyncClient,
 } from '../../services/cloudSyncClient';
 import { sharedLicenseManager } from '../../services/licenseManager';
+import { enforceLicenseEntitlementsWithStore } from '../../services/licenseWorkspaceGuardCore';
 import { getConnectedBrokersSummary } from '../../services/byoFeedPolicy';
 import { resolveExchangeIanaTimezone, toChartTimezoneId, toV2TimezoneSelection } from '../../utils/timezones';
 import { isCandleMatchingChart, resolveActiveInstrument } from '../../utils/live-price';
@@ -69,7 +70,7 @@ import { multiWindowLinkBus } from '../../utils/multiWindowLinkBus';
 import { alertAudioManager } from '../../utils/alert-audio';
 import { snapshotsNearlyEqual, type PriceCoordinateSnapshot } from '../../chart-engine/price-coordinate-contract';
 import { DEFAULT_CHART_SETTINGS, areChartSettingsEqual, sanitizeChartSettings } from '../../chart-engine/chart-settings';
-import { DEFAULT_FOOTPRINT_SETTINGS, sanitizeFootprintSettings } from '../../chart-engine/footprint';
+import { DEFAULT_FOOTPRINT_SETTINGS, sanitizeFootprintSettings } from '../../chart-engine/footprint-settings';
 import type {
   MultiChartSyncConfig,
   AppState,
@@ -83,6 +84,10 @@ import {
   createDefaultChartTab,
   persistChartTabs,
   capLogicalRangesRecord,
+  CUSTOM_SCRIPTS_STORAGE_KEY,
+  clearStoredCustomScriptsCache,
+  createDefaultDesktopPaperAccounts,
+  DEFAULT_PAPER_ACCOUNT,
   persistStoredCustomScripts,
   loadStoredIndicatorTemplates,
   persistIndicatorTemplates,
@@ -3816,7 +3821,7 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
         drawingsLocked: Boolean(profile.drawingsLocked),
         drawingsHidden: Boolean(profile.drawingsHidden),
         drawModeLocked: Boolean(profile.drawModeLocked),
-        showFavoriteBar: profile.showFavoriteBar !== false,
+        showFavoriteBar: profile.showFavoriteBar === true,
         isCandleVisible: profile.isCandleVisible !== false,
         isZenMode: Boolean(profile.isZenMode),
         drawings: sanitizeUserDrawings(drawingsRaw),
@@ -3896,9 +3901,7 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
       };
     });
     queueMicrotask(() => {
-      void import('../../services/licenseWorkspaceGuard').then((m) =>
-        m.enforceLicenseEntitlementsOnWorkspace(),
-      );
+      enforceLicenseEntitlementsWithStore(get, set);
     });
   },
 
@@ -3964,6 +3967,23 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
         ...workspaceLayout,
         multiChartLayout: resolvedMultiLayout,
       };
+      const isWebGuestTransition = Boolean(
+        typeof window !== 'undefined' &&
+          window.insiderview?.__isWebRuntime &&
+          prev.authState !== 'AUTHENTICATED',
+      );
+      const isAccountSwitch = Boolean(
+        prev.currentUser?.id &&
+          session.user?.id &&
+          prev.currentUser.id !== session.user.id,
+      );
+      const shouldResetLocalEphemeralState = isWebGuestTransition || isAccountSwitch;
+      if (shouldResetLocalEphemeralState) {
+        clearStoredCustomScriptsCache();
+      }
+      const freshPaperDefaults = shouldResetLocalEphemeralState
+        ? createDefaultDesktopPaperAccounts()
+        : null;
 
       return {
         authState: 'AUTHENTICATED',
@@ -3972,6 +3992,21 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
         authSessionExpiresAt: session.expiresAt ?? null,
         legacyImportAvailable: Boolean(session.legacyImportAvailable),
         cloudSyncActive: Boolean(session.cloudSyncActive),
+        ...(shouldResetLocalEphemeralState && freshPaperDefaults
+          ? {
+              alerts: [],
+              unifiedAlerts: [],
+              paperAccount: freshPaperDefaults.binance_usd,
+              activePaperAccountId: 'binance_usd' as const,
+              paperAccountsById: freshPaperDefaults,
+              paperAccountsUpdatedAtMs: 0,
+              paperPositions: [],
+              paperOrders: [],
+              paperTradeHistory: [],
+              journalEntries: [],
+              customScripts: [],
+            }
+          : {}),
         appTheme: hasSavedProfile ? profile.theme : prev.appTheme,
         watchlists: profile.watchlists,
         activeWatchlistId: profile.activeWatchlistId,
@@ -3994,7 +4029,7 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
         drawingsLocked: Boolean(profile.drawingsLocked),
         drawingsHidden: Boolean(profile.drawingsHidden),
         drawModeLocked: Boolean(profile.drawModeLocked),
-        showFavoriteBar: profile.showFavoriteBar !== false,
+        showFavoriteBar: profile.showFavoriteBar === true,
         isCandleVisible: profile.isCandleVisible !== false,
         isZenMode: Boolean(profile.isZenMode),
         drawings:
@@ -4082,9 +4117,7 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
       };
     });
     queueMicrotask(() => {
-      void import('../../services/licenseWorkspaceGuard').then((m) =>
-        m.enforceLicenseEntitlementsOnWorkspace(),
-      );
+      enforceLicenseEntitlementsWithStore(get, set);
     });
   },
 
@@ -4099,6 +4132,7 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
     clearUserScopedBoolPref(PAPER_HISTORICAL_LEVELS_STORAGE_KEY);
     clearUserScopedBoolPref(TRADING_SHOW_BUYSELL_STORAGE_KEY);
     clearUiSessionSnapshot();
+    clearStoredCustomScriptsCache();
     // Wipe all user-local trading, journal, alert, live-order & Telegram keys on logout
     // so User A's data never leaks to User B on shared Desktop/Web installations.
     try {
@@ -4111,7 +4145,10 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
           'insiderview_live_orders_v1',
           'insiderview_connected_trading_account_v1',
           'insiderview_telegram_alerts_v1',
+          CUSTOM_SCRIPTS_STORAGE_KEY,
           'insiderview_custom_scripts',
+          'insiderview_drawing_groups_v1',
+          'insiderview_ai_chat_history_v1',
           'insiderview_smartdom_atm_v1',
           'insiderview_risk_mgr_cfg_v1',
           'insiderview_risk_mgr_state_v1',
@@ -4132,6 +4169,7 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
     }
     const defaultTab = createDefaultChartTab();
     persistChartTabs([defaultTab], defaultTab.id);
+    const resetPaperAccounts = createDefaultDesktopPaperAccounts();
     set({
       ...RESET_REPLAY_STATE,
       authState: 'UNAUTHENTICATED',
@@ -4149,7 +4187,13 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
       activeUnifiedAlertToast: null,
       isCreateAlertModalOpen: false,
       createAlertTarget: null,
+      paperAccount: { ...DEFAULT_PAPER_ACCOUNT },
+      activePaperAccountId: 'binance_usd',
+      paperAccountsById: resetPaperAccounts,
+      paperAccountsUpdatedAtMs: 0,
       paperPositions: [],
+      paperOrders: [],
+      paperTradeHistory: [],
       telegramAlertConfig: { enabled: false, botToken: '', chatId: '' },
       customScripts: [],
       chartTabs: [defaultTab],
@@ -4172,6 +4216,7 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
       customTimeframes: [],
       customTimeframesUpdatedAtMs: 0,
       favoriteDrawingTools: [...DEFAULT_USER_WORKSPACE_PREFERENCES.favoriteDrawingTools],
+      showFavoriteBar: false,
       activeDrawingTool: DEFAULT_USER_WORKSPACE_PREFERENCES.activeDrawingTool,
       magnetEnabled: false,
       magnetMode: 'off',

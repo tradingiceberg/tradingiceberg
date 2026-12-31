@@ -47,6 +47,102 @@ const COINDCX_PUBLIC_BASE = 'https://public.coindcx.com';
 const COINDCX_BROKER_ID = 'coindcx_live';
 const encoder = new TextEncoder();
 
+export interface CoinDcxRelayConfig {
+  endpointUrl: string;
+  secret: string;
+}
+
+export function resolveCoinDcxRelayConfig(env: WorkerEnv | null | undefined): CoinDcxRelayConfig | null {
+  const rawUrl = String(env?.COINDCX_RELAY_URL || '').trim();
+  const secret = String(env?.COINDCX_RELAY_SECRET || '').trim();
+  if (!rawUrl || secret.length < 16) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return null;
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    const finalPath = cleanPath === '' || cleanPath === '/' ? '/api/relay' : cleanPath;
+    return {
+      endpointUrl: `${parsed.origin}${finalPath}`,
+      secret,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function forwardCoinDcxViaRelay<T>(
+  relay: CoinDcxRelayConfig,
+  params: {
+    method: 'POST' | 'GET';
+    endpointPath: string;
+    apiKey: string;
+    signature: string;
+    jsonBody: string;
+    timeoutMs: number;
+  },
+  fetchFn: BrokerFetchLike,
+): Promise<{ ok: boolean; status: number; data: T | null; error?: string }> {
+  const relayTs = String(Date.now());
+  const relayBody = JSON.stringify({
+    method: params.method,
+    path: params.endpointPath,
+    apiKey: params.apiKey,
+    signature: params.signature,
+    body: params.jsonBody,
+  });
+  const relaySig = await signCoinDcxBody(relay.secret, `${relayTs}.${relayBody}`);
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), params.timeoutMs) : null;
+  try {
+    const res = await fetchFn(relay.endpointUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'X-Relay-Timestamp': relayTs,
+        'X-Relay-Signature': relaySig,
+        'User-Agent': 'TradingIceberg-Worker/1.0',
+      },
+      body: relayBody,
+      signal: controller?.signal,
+    });
+    const text = await res.text().catch(() => '');
+    let parsed: unknown = null;
+    if (text) {
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = null;
+      }
+    }
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        data: null as T | null,
+        error: extractCoinDcxErrorMessage(parsed, res.status, {
+          rawText: text,
+          cfMitigated:
+            res.headers?.get?.('x-upstream-cf-mitigated') ??
+            res.headers?.get?.('cf-mitigated') ??
+            null,
+        }),
+      };
+    }
+    return { ok: true, status: res.status, data: parsed as T };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 502,
+      data: null as T | null,
+      error: err instanceof Error ? err.message : 'CoinDCX Mumbai relay request failed.',
+    };
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
 export interface CoinDcxStoredCredentials {
   apiKey: string;
   apiSecret: string;
@@ -650,7 +746,11 @@ export async function fetchCoinDcxInstrumentSpec(
   };
 }
 
-function extractCoinDcxErrorMessage(payload: unknown, status: number): string {
+function extractCoinDcxErrorMessage(
+  payload: unknown,
+  status: number,
+  opts?: { rawText?: string; cfMitigated?: string | null },
+): string {
   const isCleanMsg = (s: unknown): s is string =>
     typeof s === 'string' && s.trim().length > 0 && !s.trimStart().startsWith('<');
   if (payload && typeof payload === 'object') {
@@ -672,8 +772,19 @@ function extractCoinDcxErrorMessage(payload: unknown, status: number): string {
       }
     }
   }
+  const rawTrim = (opts?.rawText || '').trimStart();
+  const isWafHtml =
+    Boolean(opts?.cfMitigated) ||
+    rawTrim.startsWith('<!DOCTYPE') ||
+    rawTrim.startsWith('<html') ||
+    /just a moment|cloudflare|attention required/i.test(rawTrim.slice(0, 600));
   if (status === 401) return 'CoinDCX rejected API key or signature (401). Check your Key/Secret.';
-  if (status === 403) return 'CoinDCX blocked this request (403). Check API Trade permissions or IP whitelist.';
+  if (status === 403) {
+    if (isWafHtml) {
+      return 'CoinDCX firewall (WAF) blocked this cloud edge request (403). Connect CoinDCX via TradingIceberg Windows Desktop (direct local Indian IP), or retry shortly.';
+    }
+    return 'CoinDCX blocked this request (403). Ensure Read + Trade permissions are ON and IP Whitelist is blank on CoinDCX API Dashboard.';
+  }
   if (status === 429) return 'CoinDCX rate limit reached (429). Wait a few seconds and retry.';
   if (status >= 500) return `CoinDCX upstream unavailable (HTTP ${status}). Retry shortly.`;
   return `CoinDCX API returned HTTP ${status}.`;
@@ -742,7 +853,7 @@ async function callCoinDcxPrivateGetWithBody<T>(
   endpointPath: string,
   payloadWithoutTs: Record<string, unknown>,
   fetchFn: BrokerFetchLike | undefined,
-  opts?: { timeoutMs?: number },
+  opts?: { timeoutMs?: number; relay?: CoinDcxRelayConfig | null },
 ): Promise<{ ok: boolean; status: number; data: T | null; error?: string }> {
   if (/[\r\n]/.test(creds.apiKey) || /[\r\n]/.test(endpointPath)) {
     return { ok: false, status: 400, data: null, error: 'Invalid CoinDCX request header characters.' };
@@ -750,6 +861,22 @@ async function callCoinDcxPrivateGetWithBody<T>(
   const timestamp = Date.now();
   const jsonBody = JSON.stringify({ ...payloadWithoutTs, timestamp });
   const signature = await signCoinDcxBody(creds.apiSecret, jsonBody);
+
+  // When Mumbai HTTPS relay is configured, forward CoinDCX GET-with-body through the relay (native Node https.request)
+  if (opts?.relay) {
+    return forwardCoinDcxViaRelay<T>(
+      opts.relay,
+      {
+        method: 'GET',
+        endpointPath,
+        apiKey: creds.apiKey,
+        signature,
+        jsonBody,
+        timeoutMs: opts.timeoutMs ?? 12_000,
+      },
+      fetchFn ?? ((u, init) => fetch(u, init)),
+    );
+  }
 
   // When a custom fetchFn (e.g., test mock) is supplied, dispatch directly so tests verify method + HMAC
   if (fetchFn) {
@@ -932,12 +1059,27 @@ async function callCoinDcxPrivate<T>(
   endpointPath: string,
   payloadWithoutTs: Record<string, unknown>,
   fetchFn: BrokerFetchLike,
-  opts?: { timestampUnit?: 'ms' | 'sec'; timeoutMs?: number },
+  opts?: { timestampUnit?: 'ms' | 'sec'; timeoutMs?: number; relay?: CoinDcxRelayConfig | null },
 ): Promise<{ ok: boolean; status: number; data: T | null; error?: string }> {
   const runOnce = async (unit: 'ms' | 'sec') => {
     const timestamp = unit === 'sec' ? Math.floor(Date.now() / 1000) : Date.now();
     const jsonBody = JSON.stringify({ ...payloadWithoutTs, timestamp });
     const signature = await signCoinDcxBody(creds.apiSecret, jsonBody);
+
+    if (opts?.relay) {
+      return forwardCoinDcxViaRelay<T>(
+        opts.relay,
+        {
+          method: 'POST',
+          endpointPath,
+          apiKey: creds.apiKey,
+          signature,
+          jsonBody,
+          timeoutMs: opts.timeoutMs ?? 12_000,
+        },
+        fetchFn,
+      );
+    }
 
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), opts?.timeoutMs ?? 12_000) : null;
@@ -968,7 +1110,10 @@ async function callCoinDcxPrivate<T>(
           ok: false,
           status: res.status,
           data: null as T | null,
-          error: extractCoinDcxErrorMessage(parsed, res.status),
+          error: extractCoinDcxErrorMessage(parsed, res.status, {
+            rawText: text,
+            cfMitigated: res.headers?.get?.('cf-mitigated') ?? null,
+          }),
         };
       }
       return { ok: true, status: res.status, data: parsed as T };
@@ -1145,6 +1290,7 @@ export async function connectCoinDcxLiveAccount(
   const defaultLeverage = clampCoinDcxLeverage(input?.defaultLeverage, 5, 150);
   const defaultMarginMode = normalizeCoinDcxMarginMode(input?.defaultMarginMode, 'isolated');
 
+  const relay = resolveCoinDcxRelayConfig(env);
   let clientLabel = maskBrokerLabel(apiKey);
   let verified = false;
   const infoRes = await callCoinDcxPrivate<{
@@ -1152,7 +1298,7 @@ export async function connectCoinDcxLiveAccount(
     first_name?: string;
     last_name?: string;
     email?: string;
-  }>({ apiKey, apiSecret }, '/exchange/v1/users/info', {}, fetchFn);
+  }>({ apiKey, apiSecret }, '/exchange/v1/users/info', {}, fetchFn, { relay });
 
   if (infoRes.ok && infoRes.data) {
     verified = true;
@@ -1164,6 +1310,7 @@ export async function connectCoinDcxLiveAccount(
       '/exchange/v1/users/balances',
       {},
       fetchFn,
+      { relay },
     );
     if (balRes.ok && Array.isArray(balRes.data)) {
       verified = true;
@@ -1306,6 +1453,7 @@ export async function fetchCoinDcxLiveAccount(
     };
   }
 
+  const relay = resolveCoinDcxRelayConfig(env);
   const warnings: string[] = [];
   const spotMarketClean = opts?.spotMarket ? normalizeCoinDcxSpotMarket(opts.spotMarket) : '';
   const [spotRes, futWalletRes, posRes, ordBuyRes, ordSellRes, usdtInrRate, rtMap, spotOrdRes] = await Promise.all([
@@ -1314,6 +1462,7 @@ export async function fetchCoinDcxLiveAccount(
       '/exchange/v1/users/balances',
       {},
       effectiveFetch,
+      { relay },
     ),
     callCoinDcxPrivateGetWithBody<
       Array<{
@@ -1324,12 +1473,13 @@ export async function fetchCoinDcxLiveAccount(
         cross_order_margin?: string | number;
         cross_user_margin?: string | number;
       }>
-    >(creds, '/exchange/v1/derivatives/futures/wallets', {}, fetchFn),
+    >(creds, '/exchange/v1/derivatives/futures/wallets', {}, fetchFn, { relay }),
     callCoinDcxPrivate<Array<Record<string, unknown>>>(
       creds,
       '/exchange/v1/derivatives/futures/positions',
       { page: '1', size: '50', margin_currency_short_name: ['INR', 'USDT'] },
       effectiveFetch,
+      { relay },
     ),
     callCoinDcxPrivate<Array<Record<string, unknown>>>(
       creds,
@@ -1342,6 +1492,7 @@ export async function fetchCoinDcxLiveAccount(
         margin_currency_short_name: ['INR', 'USDT'],
       },
       effectiveFetch,
+      { relay },
     ),
     callCoinDcxPrivate<Array<Record<string, unknown>>>(
       creds,
@@ -1354,6 +1505,7 @@ export async function fetchCoinDcxLiveAccount(
         margin_currency_short_name: ['INR', 'USDT'],
       },
       effectiveFetch,
+      { relay },
     ),
     fetchCoinDcxUsdtInrRate(effectiveFetch),
     fetchCoinDcxFuturesRtMap(effectiveFetch),
@@ -1363,6 +1515,7 @@ export async function fetchCoinDcxLiveAccount(
           '/exchange/v1/orders/active_orders',
           { market: spotMarketClean },
           effectiveFetch,
+          { relay },
         )
       : Promise.resolve(null),
   ]);
@@ -1859,11 +2012,13 @@ export async function placeCoinDcxLiveOrder(
       orderObj.time_in_force = 'good_till_cancel';
     }
 
+    const relay = resolveCoinDcxRelayConfig(env);
     const res = await callCoinDcxPrivate<Array<{ id?: string; status?: string }> | { id?: string; status?: string }>(
       creds,
       '/exchange/v1/derivatives/futures/orders/create',
       { order: orderObj },
       fetchFn,
+      { relay },
     );
     if (!res.ok) {
       // Only release idempotency key & refund daily quota on definitive 4xx exchange rejection (keep locked on 5xx/timeout)
@@ -1924,7 +2079,7 @@ export async function placeCoinDcxLiveOrder(
             margin_currency_short_name: ['INR', 'USDT'],
           },
           fetchFn,
-          { timeoutMs: 8_000 },
+          { timeoutMs: 8_000, relay },
         );
         if (!posRes.ok || !Array.isArray(posRes.data)) return null;
         const match = posRes.data.find((p) => {
@@ -2003,7 +2158,7 @@ export async function placeCoinDcxLiveOrder(
     orders?: Array<{ id?: string; status?: string }>;
     id?: string;
     status?: string;
-  }>(creds, '/exchange/v1/orders/create', spotBody, fetchFn);
+  }>(creds, '/exchange/v1/orders/create', spotBody, fetchFn, { relay: resolveCoinDcxRelayConfig(env) });
   if (!spotRes.ok) {
     if (spotRes.status >= 400 && spotRes.status < 500) {
       await finalizeOrderIdempotencyKey(env, userId, clientOrderId, null);
@@ -2081,6 +2236,7 @@ export async function exitCoinDcxFuturesPosition(
     '/exchange/v1/derivatives/futures/positions/exit',
     { id: cleanId },
     fetchFn,
+    { relay: resolveCoinDcxRelayConfig(env) },
   );
   if (!res.ok) {
     return {
@@ -2153,7 +2309,9 @@ export async function setCoinDcxFuturesPositionTpSl(
     take_profit?: { success?: boolean; error?: string; message?: string };
     error?: string;
     message?: string;
-  }>(creds, '/exchange/v1/derivatives/futures/positions/create_tpsl', payload, fetchFn);
+  }>(creds, '/exchange/v1/derivatives/futures/positions/create_tpsl', payload, fetchFn, {
+    relay: resolveCoinDcxRelayConfig(env),
+  });
   if (!res.ok) {
     return {
       status: mapCoinDcxFailureStatus(res.status),
@@ -2199,7 +2357,13 @@ export async function cancelCoinDcxLiveOrder(
     String(input.marketType || '').trim().toUpperCase() === 'SPOT'
       ? '/exchange/v1/orders/cancel'
       : '/exchange/v1/derivatives/futures/orders/cancel';
-  const res = await callCoinDcxPrivate<Record<string, unknown>>(creds, path, { id: cleanId }, fetchFn);
+  const res = await callCoinDcxPrivate<Record<string, unknown>>(
+    creds,
+    path,
+    { id: cleanId },
+    fetchFn,
+    { relay: resolveCoinDcxRelayConfig(env) },
+  );
   if (!res.ok) {
     return {
       status: mapCoinDcxFailureStatus(res.status),

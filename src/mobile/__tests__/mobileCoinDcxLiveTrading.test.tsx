@@ -14,6 +14,7 @@ import {
   normalizeCoinDcxFuturesPair,
   normalizeCoinDcxSpotMarket,
   placeCoinDcxLiveOrder,
+  resolveCoinDcxRelayConfig,
   setCoinDcxFuturesPositionTpSl,
   signCoinDcxBody,
 } from '../../../cloudflare/worker/src/coindcxTrading';
@@ -1313,5 +1314,114 @@ describe('CoinDCX Real Trading Deep Financial Audit (FX, Margin, Fees, Liquidati
     // Typed custom qty MUST remain 0.025 (never wiped back to 0.01!)
     expect((screen.getByTestId('mobile-coindcx-confirm-qty-input') as HTMLInputElement).value).toBe('0.025');
     unmountHarness();
+  });
+
+  it('routes CoinDCX private POST and GET-with-body requests via HMAC-signed Mumbai relay without sending apiSecret', async () => {
+    const relaySecret = 'a'.repeat(64);
+    const apiKey = 'cdx_relay_test_key_123456';
+    const apiSecret = 'cdx_super_secret_must_never_leave_worker_987654';
+    const { db } = createInMemoryBrokerD1();
+    const baseEnv: WorkerEnv = { DB: db, JWT_SECRET: 'test-jwt-secret-for-coindcx-relay' };
+
+    expect(resolveCoinDcxRelayConfig(baseEnv)).toBeNull();
+    expect(
+      resolveCoinDcxRelayConfig({
+        ...baseEnv,
+        COINDCX_RELAY_URL: 'http://insecure.example.com',
+        COINDCX_RELAY_SECRET: relaySecret,
+      }),
+    ).toBeNull();
+    expect(
+      resolveCoinDcxRelayConfig({
+        ...baseEnv,
+        COINDCX_RELAY_URL: 'https://ti-relay.vercel.app',
+        COINDCX_RELAY_SECRET: 'too-short',
+      }),
+    ).toBeNull();
+
+    const env: WorkerEnv = {
+      ...baseEnv,
+      COINDCX_RELAY_URL: 'https://ti-relay.vercel.app',
+      COINDCX_RELAY_SECRET: relaySecret,
+    };
+
+    const relayCalls: Array<{
+      url: string;
+      method: string;
+      ts: string;
+      sig: string;
+      rawBody: string;
+      parsed: { method: string; path: string; apiKey: string; signature: string; body: string };
+    }> = [];
+
+    const relayFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url === 'https://ti-relay.vercel.app/api/relay') {
+        const headers = new Headers(init?.headers);
+        const ts = headers.get('X-Relay-Timestamp') || '';
+        const sig = headers.get('X-Relay-Signature') || '';
+        const rawBody = String(init?.body || '');
+        const expectedSig = crypto
+          .createHmac('sha256', relaySecret)
+          .update(`${ts}.${rawBody}`, 'utf8')
+          .digest('hex');
+        expect(sig).toBe(expectedSig);
+        expect(rawBody).not.toContain(apiSecret);
+
+        const parsed = JSON.parse(rawBody) as {
+          method: string;
+          path: string;
+          apiKey: string;
+          signature: string;
+          body: string;
+        };
+        expect(parsed.apiKey).toBe(apiKey);
+        expect(parsed.signature).toMatch(/^[0-9a-f]{64}$/);
+        relayCalls.push({ url, method: init?.method || 'GET', ts, sig, rawBody, parsed });
+
+        if (parsed.path === '/exchange/v1/users/info') {
+          return new Response(JSON.stringify({ coindcx_id: 'u_relay', first_name: 'Relay' }), { status: 200 });
+        }
+        if (parsed.path === '/exchange/v1/users/balances') {
+          return new Response(JSON.stringify([{ currency: 'INR', balance: '25000', locked_balance: '0' }]), { status: 200 });
+        }
+        if (parsed.path === '/exchange/v1/derivatives/futures/wallets') {
+          return new Response(
+            JSON.stringify([{ id: 'w_rel', currency_short_name: 'INR', balance: '10000', locked_balance: '0' }]),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.includes('/conversions')) {
+        return new Response(JSON.stringify([{ symbol: 'USDTINR', conversion_price: 90 }]), { status: 200 });
+      }
+      if (url.includes('/current_prices/futures/rt')) {
+        return new Response(JSON.stringify({ prices: {} }), { status: 200 });
+      }
+      return new Response('unexpected', { status: 500 });
+    });
+
+    const conn = await connectCoinDcxLiveAccount(
+      env,
+      'user_relay_1',
+      { apiKey, apiSecret, withdrawDisabledConfirmed: true },
+      relayFetch,
+    );
+    expect(conn.status).toBe(200);
+    expect(conn.body.ok).toBe(true);
+    expect(relayCalls[0].method).toBe('POST');
+    expect(relayCalls[0].parsed.method).toBe('POST');
+    expect(relayCalls[0].parsed.path).toBe('/exchange/v1/users/info');
+
+    const acct = await fetchCoinDcxLiveAccount(env, 'user_relay_1', relayFetch);
+    expect(acct.status).toBe(200);
+    expect(acct.body.spotBalances[0]?.available).toBe(25000);
+    expect(acct.body.futuresWallets[0]?.balance).toBe(10000);
+
+    const walletsCall = relayCalls.find((c) => c.parsed.path === '/exchange/v1/derivatives/futures/wallets');
+    expect(walletsCall).toBeDefined();
+    expect(walletsCall?.parsed.method).toBe('GET');
+    expect(walletsCall?.parsed.body).toContain('"timestamp"');
   });
 });

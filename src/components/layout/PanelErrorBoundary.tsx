@@ -22,6 +22,8 @@ function isDynamicChunkLoadError(message: string): boolean {
     m.includes('failed to fetch dynamically imported module') ||
     m.includes('importing a module script failed') ||
     m.includes('error loading dynamically imported module') ||
+    m.includes('unable to preload css') ||
+    m.includes('mime type') ||
     m.includes('loading chunk') ||
     m.includes('chunkloaderror') ||
     m.includes('outdated optimize dep') ||

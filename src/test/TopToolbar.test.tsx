@@ -91,17 +91,19 @@ describe('TopToolbar — Icon-Only Chart Type & Timeframe Overflow Slider', () =
       </>,
     );
 
-    // Top-left TitleBar displays clean Insiderview branding without user profile menu
-    const titleBarBrand = screen.getByTestId('titlebar-brand');
-    expect(titleBarBrand).toHaveTextContent('TradingIceberg');
-    expect(screen.queryByTestId('toolbar-settings-button')).not.toBeInTheDocument();
+    // TopToolbar displays compact icon-only TradingIceberg emblem without wordmark in TitleBar
+    const toolbar = screen.getByTestId('top-toolbar');
+    const brandEmblem = screen.getByTestId('toolbar-brand-emblem');
+    expect(toolbar.contains(brandEmblem)).toBe(true);
+    expect(brandEmblem.querySelector('img[alt="TradingIceberg"]')).toBeInTheDocument();
+    expect(brandEmblem).not.toHaveTextContent('TradingIceberg');
+    expect(screen.queryByTestId('titlebar-brand')).not.toBeInTheDocument();
+    expect(screen.getByTestId('toolbar-settings-button')).toBeInTheDocument();
     expect(screen.queryByTestId('toolbar-camera-button')).not.toBeInTheDocument();
 
     // UserProfileMenu is mounted inside TopToolbar right corner
-    const toolbar = screen.getByTestId('top-toolbar');
     const userBadge = screen.getByTestId('titlebar-user-badge');
     expect(toolbar.contains(userBadge)).toBe(true);
-    expect(titleBarBrand.contains(userBadge)).toBe(false);
     expect(userBadge).not.toHaveTextContent('TradingIceberg');
 
     // Dropdown opens right-aligned and reveals Chart Settings + Chart Snapshot submenu
@@ -217,14 +219,15 @@ describe('TopToolbar — Icon-Only Chart Type & Timeframe Overflow Slider', () =
     expect(screen.getByTestId('toolbar-replay-button')).toBeInTheDocument();
     expect(screen.getByTestId('toolbar-layout-button')).toBeInTheDocument();
     expect(screen.getByTestId('toolbar-screenshot-btn')).toBeInTheDocument();
-    expect(screen.getByTestId('toolbar-trade-cta')).toHaveTextContent('Trade');
+    expect(screen.queryByTestId('toolbar-trade-cta')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('toolbar-brokers-btn')).not.toBeInTheDocument();
     expect(screen.queryByTestId('workspace-nav-chart')).not.toBeInTheDocument();
 
-    // Clicking high-contrast Trade CTA opens the bottom trading panel / broker hub
+    // Clicking the single persistent Bottom Dock Paper Trading tab opens the bottom trading panel
     act(() => {
       useAppStore.setState({ isPaperBottomPanelOpen: false });
     });
-    fireEvent.click(screen.getByTestId('toolbar-trade-cta'));
+    fireEvent.click(screen.getByTestId('bottom-panel-toggle-pill'));
     expect(useAppStore.getState().isPaperBottomPanelOpen).toBe(true);
   });
 

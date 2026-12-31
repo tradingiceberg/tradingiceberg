@@ -3,6 +3,7 @@ import {
   Activity,
   ExternalLink,
   Flame,
+  Lock,
   Maximize2,
   Pause,
   Play,
@@ -23,6 +24,9 @@ import {
   type InsiderPulseEventKind,
   type InsiderPulseMarket,
 } from '../../services/insiderPulseEngine';
+import { sharedLicenseManager, useLicenseSnapshot } from '../../services/licenseManager';
+import { LICENSE_FEATURE_CATALOG } from '../../services/licensePolicy';
+import { openNseSpotChart } from '../scanner/nse-chart-helper';
 import { useAppStore } from '../../store/useAppStore';
 import type { Instrument } from '../../types/market';
 
@@ -76,7 +80,10 @@ function formatPulsePrice(price: number): string {
   return price.toFixed(5);
 }
 
-function resolveBadgeMeta(ev: InsiderPulseEvent): {
+function resolveBadgeMeta(
+  ev: InsiderPulseEvent,
+  isDark: boolean,
+): {
   label: string;
   bg: string;
   border: string;
@@ -88,7 +95,7 @@ function resolveBadgeMeta(ev: InsiderPulseEvent): {
       label: isLongLiq ? 'LONG LIQ' : 'SHORT LIQ',
       bg: isLongLiq ? 'rgba(249, 115, 22, 0.16)' : 'rgba(168, 85, 247, 0.18)',
       border: isLongLiq ? 'rgba(249, 115, 22, 0.45)' : 'rgba(168, 85, 247, 0.48)',
-      color: isLongLiq ? '#FB923C' : '#C084FC',
+      color: isLongLiq ? (isDark ? '#FB923C' : '#C2410C') : (isDark ? '#C084FC' : '#7E22CE'),
     };
   }
   if (ev.kind === 'ABSORPTION') {
@@ -97,7 +104,7 @@ function resolveBadgeMeta(ev: InsiderPulseEvent): {
       label: isBull ? 'BID ABSORB' : 'ASK ABSORB',
       bg: isBull ? 'rgba(14, 165, 233, 0.16)' : 'rgba(245, 158, 11, 0.16)',
       border: isBull ? 'rgba(14, 165, 233, 0.48)' : 'rgba(245, 158, 11, 0.48)',
-      color: isBull ? '#38BDF8' : '#FBBF24',
+      color: isBull ? (isDark ? '#38BDF8' : '#0369A1') : (isDark ? '#FBBF24' : '#B45309'),
     };
   }
   if (ev.kind === 'SWEEP') {
@@ -106,7 +113,7 @@ function resolveBadgeMeta(ev: InsiderPulseEvent): {
       label: isBull ? 'BUY SWEEP' : 'SELL SWEEP',
       bg: isBull ? 'rgba(8, 153, 129, 0.18)' : 'rgba(242, 54, 69, 0.18)',
       border: isBull ? 'rgba(8, 153, 129, 0.5)' : 'rgba(242, 54, 69, 0.5)',
-      color: isBull ? '#34D399' : '#FB7185',
+      color: isBull ? (isDark ? '#34D399' : '#047857') : (isDark ? '#FB7185' : '#BE123C'),
     };
   }
   if (ev.kind === 'TICK_FLOW') {
@@ -115,7 +122,7 @@ function resolveBadgeMeta(ev: InsiderPulseEvent): {
       label: ev.market === 'NSE' ? (isBull ? 'NSE SURGE' : 'NSE DROP') : isBull ? 'FX PULSE ↑' : 'FX PULSE ↓',
       bg: isBull ? 'rgba(16, 185, 129, 0.14)' : 'rgba(239, 68, 68, 0.14)',
       border: isBull ? 'rgba(16, 185, 129, 0.4)' : 'rgba(239, 68, 68, 0.4)',
-      color: isBull ? '#34D399' : '#F87171',
+      color: isBull ? (isDark ? '#34D399' : '#047857') : (isDark ? '#F87171' : '#B91C1C'),
     };
   }
   const isBull = ev.side === 'BUY';
@@ -123,7 +130,7 @@ function resolveBadgeMeta(ev: InsiderPulseEvent): {
     label: isBull ? 'WHALE BUY' : 'WHALE SELL',
     bg: isBull ? 'rgba(8, 153, 129, 0.18)' : 'rgba(242, 54, 69, 0.18)',
     border: isBull ? 'rgba(8, 153, 129, 0.48)' : 'rgba(242, 54, 69, 0.48)',
-    color: isBull ? '#10B981' : '#F23645',
+    color: isBull ? (isDark ? '#10B981' : '#047857') : (isDark ? '#F23645' : '#BE123C'),
   };
 }
 
@@ -188,7 +195,7 @@ const subscribeInsiderPulse = (cb: () => void): (() => void) =>
   insiderPulseEngine.subscribe(cb);
 const getInsiderPulseSnapshot = () => insiderPulseEngine.getSnapshot();
 
-export const InsiderPulsePanel: React.FC<InsiderPulsePanelProps> = ({ variant = 'dock' }) => {
+const InsiderPulsePanelInner: React.FC<InsiderPulsePanelProps> = React.memo(({ variant = 'dock' }) => {
   const isFull = variant === 'full';
   const appTheme = useAppStore((s) => s.appTheme);
   const isDark = appTheme !== 'light';
@@ -237,6 +244,21 @@ export const InsiderPulsePanel: React.FC<InsiderPulsePanelProps> = ({ variant = 
 
   const handleOpenChart = useCallback(
     (ev: Pick<InsiderPulseEvent, 'symbol' | 'instrumentId' | 'market'>) => {
+      if (ev.market === 'NSE') {
+        const up = ev.symbol.toUpperCase();
+        const isIndex =
+          up === 'NIFTY50' ||
+          up === 'NIFTY 50' ||
+          up === 'NIFTY' ||
+          up === 'BANKNIFTY' ||
+          up === 'NIFTY BANK' ||
+          up === 'INDIAVIX' ||
+          up === 'INDIA VIX' ||
+          up === 'FINNIFTY' ||
+          up === 'SENSEX';
+        openNseSpotChart(ev.symbol, { isIndex, timeframe: '5m' });
+        return;
+      }
       const store = useAppStore.getState();
       const matched = findInstrumentForPulseEvent(ev, store.instruments);
       const isSpecialTab = (tabType?: string) =>
@@ -263,17 +285,15 @@ export const InsiderPulsePanel: React.FC<InsiderPulsePanelProps> = ({ variant = 
           ev.instrumentId ||
           (ev.market === 'CRYPTO'
             ? `BINANCE:FUTURES:${ev.symbol}`
-            : ev.market === 'NSE'
-              ? `FYERS:NSE:${ev.symbol}`
-              : `EXNESS:FOREX:${ev.symbol}`);
+            : `EXNESS:FOREX:${ev.symbol}`);
         store.setSelectedInstrument({
           id: fallbackId,
           symbol: ev.symbol,
           displayName: ev.symbol,
-          assetCategory: ev.market === 'CRYPTO' ? 'CRYPTO' : ev.market === 'NSE' ? 'STOCK' : 'FOREX',
+          assetCategory: ev.market === 'CRYPTO' ? 'CRYPTO' : 'FOREX',
           baseCurrency: ev.symbol.replace(/USDT|USD$/i, '') || ev.symbol,
-          quoteCurrency: ev.market === 'NSE' ? 'INR' : 'USDT',
-          dataProvider: ev.market === 'CRYPTO' ? 'BINANCE' : ev.market === 'NSE' ? 'FYERS' : 'EXNESS_API',
+          quoteCurrency: 'USDT',
+          dataProvider: ev.market === 'CRYPTO' ? 'BINANCE' : 'EXNESS_API',
           productType: ev.market === 'CRYPTO' ? 'FUTURES' : 'SPOT',
           pricePrecision: ev.market === 'FOREX' ? 5 : 2,
           pipSize: ev.market === 'FOREX' ? 0.0001 : 0.01,
@@ -493,7 +513,7 @@ export const InsiderPulsePanel: React.FC<InsiderPulsePanelProps> = ({ variant = 
           data-testid="insider-pulse-kpi-grid"
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(195px, 1fr))',
             gap: 10,
             padding: '10px 16px',
             borderBottom: `1px solid ${borderCol}`,
@@ -633,6 +653,7 @@ export const InsiderPulsePanel: React.FC<InsiderPulsePanelProps> = ({ variant = 
               <button
                 key={tab.id}
                 type="button"
+                aria-pressed={active}
                 data-testid={`insider-pulse-filter-${tab.id.toLowerCase()}`}
                 onClick={() => setKindFilter(tab.id)}
                 style={{
@@ -643,7 +664,7 @@ export const InsiderPulsePanel: React.FC<InsiderPulsePanelProps> = ({ variant = 
                   cursor: 'pointer',
                   border: active ? '1px solid #2962FF' : `1px solid ${borderCol}`,
                   background: active ? 'rgba(41, 98, 255, 0.2)' : 'transparent',
-                  color: active ? '#60A5FA' : mutedText,
+                  color: active ? (isDark ? '#60A5FA' : '#1D4ED8') : mutedText,
                 }}
               >
                 {isFull ? tab.label : tab.shortLabel}
@@ -664,6 +685,7 @@ export const InsiderPulsePanel: React.FC<InsiderPulsePanelProps> = ({ variant = 
             <Search size={11} color={mutedText} style={{ position: 'absolute', left: 7, pointerEvents: 'none' }} />
             <input
               type="text"
+              aria-label="Filter pulse events by symbol"
               data-testid="insider-pulse-search-input"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
@@ -749,7 +771,7 @@ export const InsiderPulsePanel: React.FC<InsiderPulsePanelProps> = ({ variant = 
               margin: 'auto',
               textAlign: 'center',
               padding: '28px 16px',
-              maxWidth: 320,
+              maxWidth: 360,
               color: mutedText,
               display: 'flex',
               flexDirection: 'column',
@@ -760,19 +782,45 @@ export const InsiderPulsePanel: React.FC<InsiderPulsePanelProps> = ({ variant = 
             <Activity size={24} color="#2962FF" style={{ opacity: 0.7 }} />
             <div style={{ fontSize: 12.5, fontWeight: 700, color: brightText }}>
               {snapshot.events.length === 0
-                ? 'Scanning Live Institutional Orderflow…'
+                ? !snapshot.byoConnected && snapshot.status === 'IDLE'
+                  ? 'Connect a Broker for Live Institutional Pulse'
+                  : 'Scanning Live Institutional Orderflow…'
                 : 'No pulse events match current filters'}
             </div>
             <div style={{ fontSize: 11, lineHeight: 1.45 }}>
               {snapshot.events.length === 0
-                ? `Monitoring ${snapshot.trackedCryptoCount} top Crypto Futures pairs + global forced liquidations + live Forex/NSE velocity in real time.`
+                ? !snapshot.byoConnected && snapshot.status === 'IDLE'
+                  ? 'Insider Pulse streams live Whales, Sweeps, Iceberg Absorption, Liquidations & FX/NSE velocity once your personal broker or Binance API key is connected.'
+                  : `Monitoring ${snapshot.trackedCryptoCount} top Crypto Futures pairs + global forced liquidations + live Forex/NSE velocity in real time.`
                 : 'Try lowering the minimum size or switching back to All Flow.'}
             </div>
+            {snapshot.events.length === 0 && !snapshot.byoConnected && snapshot.status === 'IDLE' && (
+              <button
+                type="button"
+                data-testid="insider-pulse-connect-broker-btn"
+                onClick={() => useAppStore.getState().openBrokerConnectPanel()}
+                style={{
+                  marginTop: 4,
+                  padding: '6px 14px',
+                  borderRadius: 6,
+                  border: 'none',
+                  background: '#2962FF',
+                  color: '#FFFFFF',
+                  fontSize: 11.5,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Connect Broker
+              </button>
+            )}
           </div>
         ) : isFull ? (
+          <div style={{ width: '100%', overflowX: 'auto' }}>
           <table
             style={{
               width: '100%',
+              minWidth: 680,
               borderCollapse: 'collapse',
               fontSize: 12,
               fontVariantNumeric: 'tabular-nums',
@@ -791,12 +839,19 @@ export const InsiderPulsePanel: React.FC<InsiderPulsePanelProps> = ({ variant = 
             </thead>
             <tbody>
               {filteredEvents.map((ev) => {
-                const badge = resolveBadgeMeta(ev);
+                const badge = resolveBadgeMeta(ev, isDark);
                 return (
                   <tr
                     key={ev.id}
+                    tabIndex={0}
                     data-testid={`insider-pulse-row-${ev.id}`}
                     onClick={() => handleOpenChart(ev)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleOpenChart(ev);
+                      }
+                    }}
                     style={{
                       borderBottom: `1px solid ${borderCol}`,
                       cursor: 'pointer',
@@ -835,7 +890,7 @@ export const InsiderPulsePanel: React.FC<InsiderPulsePanelProps> = ({ variant = 
                       {formatPulsePrice(ev.price)}
                     </td>
                     <td style={{ padding: '7px 8px', textAlign: 'right', fontWeight: 700, color: badge.color }}>
-                      {ev.kind === 'TICK_FLOW' && typeof ev.priceMovePct === 'number'
+                      {ev.kind === 'TICK_FLOW' && typeof ev.priceMovePct === 'number' && Number.isFinite(ev.priceMovePct)
                         ? `${ev.priceMovePct >= 0 ? '+' : ''}${ev.priceMovePct.toFixed(2)}%`
                         : formatPulseNotional(ev.notionalUsd, ev.market)}
                     </td>
@@ -873,9 +928,10 @@ export const InsiderPulsePanel: React.FC<InsiderPulsePanelProps> = ({ variant = 
               })}
             </tbody>
           </table>
+          </div>
         ) : (
           filteredEvents.map((ev) => {
-            const badge = resolveBadgeMeta(ev);
+            const badge = resolveBadgeMeta(ev, isDark);
             return (
               <div
                 key={ev.id}
@@ -926,7 +982,7 @@ export const InsiderPulsePanel: React.FC<InsiderPulsePanelProps> = ({ variant = 
                     </span>
                   </div>
                   <span style={{ fontSize: 12, fontWeight: 700, color: badge.color, fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
-                    {ev.kind === 'TICK_FLOW' && typeof ev.priceMovePct === 'number'
+                    {ev.kind === 'TICK_FLOW' && typeof ev.priceMovePct === 'number' && Number.isFinite(ev.priceMovePct)
                       ? `${ev.priceMovePct >= 0 ? '+' : ''}${ev.priceMovePct.toFixed(2)}%`
                       : formatPulseNotional(ev.notionalUsd, ev.market)}
                   </span>
@@ -947,4 +1003,74 @@ export const InsiderPulsePanel: React.FC<InsiderPulsePanelProps> = ({ variant = 
       </div>
     </div>
   );
-};
+});
+
+export const InsiderPulsePanel: React.FC<InsiderPulsePanelProps> = React.memo((props) => {
+  useLicenseSnapshot();
+  const appTheme = useAppStore((s) => s.appTheme);
+  const isDark = appTheme !== 'light';
+  const access = sharedLicenseManager.checkFeatureAccess('insiderPulse');
+
+  if (!access.allowed) {
+    const meta = LICENSE_FEATURE_CATALOG.insiderPulse;
+    return (
+      <div
+        data-testid="insider-pulse-locked-panel"
+        style={{
+          flex: 1,
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: 24,
+          textAlign: 'center',
+          gap: 10,
+          background: isDark ? '#0B0F19' : '#F8FAFC',
+          color: isDark ? '#E3E6EE' : '#0F172A',
+        }}
+      >
+        <div
+          style={{
+            width: 42,
+            height: 42,
+            borderRadius: 12,
+            background: 'rgba(245, 158, 11, 0.16)',
+            border: '1px solid rgba(245, 158, 11, 0.42)',
+            color: isDark ? '#FBBF24' : '#B45309',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <Lock size={19} />
+        </div>
+        <div style={{ fontSize: 14, fontWeight: 800 }}>
+          {meta.title} ({meta.requiredTier} Plan)
+        </div>
+        <div style={{ fontSize: 12, color: isDark ? '#94A3B8' : '#475569', maxWidth: 380, lineHeight: 1.5 }}>
+          {meta.description}
+        </div>
+        <button
+          type="button"
+          data-testid="insider-pulse-upgrade-btn"
+          onClick={() => useAppStore.getState().openLicenseModal('insiderPulse')}
+          style={{
+            marginTop: 4,
+            padding: '7px 16px',
+            borderRadius: 6,
+            border: 'none',
+            background: '#2962FF',
+            color: '#FFFFFF',
+            fontSize: 12,
+            fontWeight: 700,
+            cursor: 'pointer',
+          }}
+        >
+          Upgrade to {meta.requiredTier} / Redeem Key
+        </button>
+      </div>
+    );
+  }
+
+  return <InsiderPulsePanelInner {...props} />;
+});

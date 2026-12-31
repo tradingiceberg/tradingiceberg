@@ -123,9 +123,9 @@ import {
   type DrawingToolType,
   type FibLevelConfig,
 } from '../chart-engine/drawing-tools';
-import { getIndicatorMeta } from '../chart-engine/indicators';
+import { getIndicatorMeta } from '../chart-engine/indicator-catalog';
 import { DEFAULT_CHART_SETTINGS, sanitizeChartSettings } from '../chart-engine/chart-settings';
-import { DEFAULT_FOOTPRINT_SETTINGS, sanitizeFootprintSettings } from '../chart-engine/footprint';
+import { DEFAULT_FOOTPRINT_SETTINGS, sanitizeFootprintSettings } from '../chart-engine/footprint-settings';
 import {
   isValidCanonicalTimeframe,
   sortTimeframesAscending,
@@ -154,7 +154,7 @@ import {
 export const SCANNER_PREFS_STORAGE_KEY = 'insiderview_scanner_prefs';
 
 export const DEFAULT_SCANNER_PREFERENCES: ScannerWorkspacePrefs = {
-  activeTool: 'smart-strike-picker',
+  activeTool: 'insider-pulse',
   strikePicker: {
     market: 'NSE',
     underlying: 'NIFTY',
@@ -306,18 +306,13 @@ export function sanitizeScannerPreferences(
   }
   const r = raw as Record<string, unknown>;
   const activeTool: ScannerToolId =
-    r.activeTool === 'nse-movers' ||
-    r.activeTool === 'option-walls' ||
-    r.activeTool === 'fii-dii' ||
-    r.activeTool === 'sector-rotation' ||
-    r.activeTool === 'fo-buildup' ||
-    r.activeTool === 'delivery-scanner' ||
-    r.activeTool === 'fo-ban' ||
-    r.activeTool === 'event-calendar' ||
-    r.activeTool === 'strategy-payoff' ||
+    r.activeTool === 'orderflow-funnel' ||
     r.activeTool === 'insider-pulse' ||
-    r.activeTool === 'orderflow-scanner' ||
-    r.activeTool === 'smart-strike-picker'
+    r.activeTool === 'option-walls' ||
+    r.activeTool === 'fo-buildup' ||
+    r.activeTool === 'sector-rotation' ||
+    r.activeTool === 'delivery-scanner' ||
+    r.activeTool === 'fii-dii'
       ? r.activeTool
       : fallback.activeTool;
 
@@ -682,22 +677,28 @@ export function mergeHydratedScannerAndWorkspace(
   }
 
   const tabsToInspect = patch.chartTabs ?? prev.chartTabs;
-  if (profile.activeWorkspace === 'scanner' && !tabsToInspect.some((t) => t.tabType === 'scanner')) {
-    const scannerCount = tabsToInspect.filter((t) => t.tabType === 'scanner').length + 1;
-    const newId = `tab-scan-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const newTab: ChartTabItem = {
-      id: newId,
-      title: scannerCount === 1 ? 'Scanner' : `Scanner #${scannerCount}`,
-      instrumentId: 'SCANNER',
-      symbol: 'SCANNER',
-      timeframe: '1m',
-      chartType: 'candlestick',
-      tabType: 'scanner',
-    };
-    const nextTabs = [...tabsToInspect, newTab];
-    persistChartTabs(nextTabs, newId);
-    patch.chartTabs = nextTabs;
-    patch.activeTabId = newId;
+  if (profile.activeWorkspace === 'scanner') {
+    const existingScanner = tabsToInspect.find((t) => t.tabType === 'scanner');
+    if (existingScanner) {
+      patch.activeTabId = existingScanner.id;
+      persistChartTabs(tabsToInspect, existingScanner.id);
+    } else {
+      const scannerCount = tabsToInspect.filter((t) => t.tabType === 'scanner').length + 1;
+      const newId = `tab-scan-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const newTab: ChartTabItem = {
+        id: newId,
+        title: scannerCount === 1 ? 'Scanner' : `Scanner #${scannerCount}`,
+        instrumentId: 'SCANNER',
+        symbol: 'SCANNER',
+        timeframe: '1m',
+        chartType: 'candlestick',
+        tabType: 'scanner',
+      };
+      const nextTabs = [...tabsToInspect, newTab];
+      persistChartTabs(nextTabs, newId);
+      patch.chartTabs = nextTabs;
+      patch.activeTabId = newId;
+    }
   } else if (profile.activeWorkspace === 'calendar' && !tabsToInspect.some((t) => t.tabType === 'calendar')) {
     const newId = `tab-calendar-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const newTab: ChartTabItem = {
@@ -1659,7 +1660,7 @@ export function sanitizeZigZagSettings(
 }
 
 export const DEFAULT_USER_WORKSPACE_PREFERENCES: UserWorkspacePreferences = {
-  theme: 'dark',
+  theme: 'black',
   watchlists: DEFAULT_WATCHLISTS,
   activeWatchlistId: 'default',
   watchlistViewPrefs: { ...DEFAULT_WATCHLIST_VIEW_PREFS },
@@ -1669,18 +1670,12 @@ export const DEFAULT_USER_WORKSPACE_PREFERENCES: UserWorkspacePreferences = {
   selectedSymbol: 'BTCUSDT',
   rightDockTab: 'watchlist',
   activeChartType: 'candlestick',
-  favoriteChartTypes: ['candlestick', 'line', 'heikin-ashi', 'renko'],
+  favoriteChartTypes: [],
   activeTimeframe: '1h',
-  favoriteTimeframes: ['1m', '15m', '1h', '4h', '1D'],
+  favoriteTimeframes: [],
   customTimeframes: [],
-  favoriteDrawingTools: [
-    'trendline',
-    'hline',
-    'vline',
-    'rectangle',
-    'path',
-    'text',
-  ],
+  favoriteDrawingTools: [],
+  showFavoriteBar: false,
   activeDrawingTool: 'crosshair',
   magnetEnabled: false,
   drawingsLocked: false,
@@ -2642,13 +2637,15 @@ export function sanitizeUserWorkspacePreferences(
   const theme: AppThemeId =
     raw.theme === 'light'
       ? 'light'
-      : raw.theme === 'midnight'
-        ? 'midnight'
-        : raw.theme === 'black'
-          ? 'black'
-          : raw.theme === 'nebula'
-            ? 'nebula'
-            : 'dark';
+      : raw.theme === 'dark'
+        ? 'dark'
+        : raw.theme === 'midnight'
+          ? 'midnight'
+          : raw.theme === 'black'
+            ? 'black'
+            : raw.theme === 'nebula'
+              ? 'nebula'
+              : d.theme;
   const selectedExchange: ExchangeFilter =
     raw.selectedExchange === 'BINANCE' ||
     raw.selectedExchange === 'COINDCX' ||
@@ -2990,7 +2987,7 @@ export function sanitizeUserWorkspacePreferences(
       ? sanitizeIndicatorTemplates(raw.indicatorTemplates)
       : undefined,
     drawModeLocked: typeof raw.drawModeLocked === 'boolean' ? raw.drawModeLocked : false,
-    showFavoriteBar: typeof raw.showFavoriteBar === 'boolean' ? raw.showFavoriteBar : true,
+    showFavoriteBar: typeof raw.showFavoriteBar === 'boolean' ? raw.showFavoriteBar : false,
     isCandleVisible: typeof raw.isCandleVisible === 'boolean' ? raw.isCandleVisible : true,
     isZenMode: typeof raw.isZenMode === 'boolean' ? raw.isZenMode : false,
     isMarketProfileActive:

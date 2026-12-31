@@ -5788,6 +5788,9 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
   return (
     <div
       className="option-chain-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Option Chain and Payoff Builder"
       data-testid="option-chain-modal"
       onClick={closeOptionChain}
       style={{

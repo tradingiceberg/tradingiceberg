@@ -39,7 +39,7 @@ const TOLERANCE_OPTIONS: readonly { val: number; label: string }[] = [
 function formatPrice(val: number | null | undefined, market: 'NSE' | 'CRYPTO'): string {
   if (val === undefined || val === null || !Number.isFinite(val) || val <= 0) return '--';
   const cur = market === 'NSE' ? '₹' : '$';
-  const digits = val >= 1000 ? 0 : val >= 100 ? 2 : 2;
+  const digits = val >= 1000 ? 0 : 2;
   return `${cur}${val.toLocaleString('en-US', {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
@@ -203,10 +203,22 @@ export const OptionWallScannerPanel: React.FC<OptionWallScannerPanelProps> = Rea
     const summary = {
       scannedCount: scanData?.summary?.scannedCount ?? rescored.length,
       matchedCount: rescored.filter((r) => r.proximityStatus !== 'WATCH').length,
-      atOiSupport: rescored.filter((r) => r.matchedWalls.some((w) => w.type === 'OI_SUPPORT')).length,
-      atOiResistance: rescored.filter((r) => r.matchedWalls.some((w) => w.type === 'OI_RESISTANCE')).length,
-      atGexPutWall: rescored.filter((r) => r.matchedWalls.some((w) => w.type === 'GEX_PUT_WALL')).length,
-      atGexCallWall: rescored.filter((r) => r.matchedWalls.some((w) => w.type === 'GEX_CALL_WALL')).length,
+      atOiSupport: raw.filter((item) => {
+        const walls = Array.isArray(item.allWalls) && item.allWalls.length > 0 ? item.allWalls : item.matchedWalls ?? [];
+        return walls.some((w) => w.type === 'OI_SUPPORT' && Number.isFinite(w.distancePct) && w.distancePct <= thresholdPct);
+      }).length,
+      atOiResistance: raw.filter((item) => {
+        const walls = Array.isArray(item.allWalls) && item.allWalls.length > 0 ? item.allWalls : item.matchedWalls ?? [];
+        return walls.some((w) => w.type === 'OI_RESISTANCE' && Number.isFinite(w.distancePct) && w.distancePct <= thresholdPct);
+      }).length,
+      atGexPutWall: raw.filter((item) => {
+        const walls = Array.isArray(item.allWalls) && item.allWalls.length > 0 ? item.allWalls : item.matchedWalls ?? [];
+        return walls.some((w) => w.type === 'GEX_PUT_WALL' && Number.isFinite(w.distancePct) && w.distancePct <= thresholdPct);
+      }).length,
+      atGexCallWall: raw.filter((item) => {
+        const walls = Array.isArray(item.allWalls) && item.allWalls.length > 0 ? item.allWalls : item.matchedWalls ?? [];
+        return walls.some((w) => w.type === 'GEX_CALL_WALL' && Number.isFinite(w.distancePct) && w.distancePct <= thresholdPct);
+      }).length,
     };
 
     const filtered = onlyMatched
@@ -539,7 +551,7 @@ export const OptionWallScannerPanel: React.FC<OptionWallScannerPanelProps> = Rea
             gap: 12,
           }}
         >
-        {(scanError || scanData?.error) && (
+        {(scanError || scanData?.error || (scanData as { message?: string } | null)?.message) && (
           <div
             data-testid="ows-error"
             style={{
@@ -551,7 +563,7 @@ export const OptionWallScannerPanel: React.FC<OptionWallScannerPanelProps> = Rea
               fontSize: 12,
             }}
           >
-            {scanError || scanData?.error}
+            {scanError || scanData?.error || (scanData as { message?: string } | null)?.message}
           </div>
         )}
 
@@ -578,9 +590,10 @@ export const OptionWallScannerPanel: React.FC<OptionWallScannerPanelProps> = Rea
               borderRadius: 10,
               border: `1px solid ${colors.border}`,
               background: colors.cardBg,
-              overflow: 'hidden',
+              overflowX: 'auto',
             }}
           >
+            <div style={{ minWidth: 900 }}>
             <div
               style={{
                 display: 'grid',
@@ -786,6 +799,7 @@ export const OptionWallScannerPanel: React.FC<OptionWallScannerPanelProps> = Rea
                 </div>
               );
             })}
+            </div>
           </div>
         )}
         </div>

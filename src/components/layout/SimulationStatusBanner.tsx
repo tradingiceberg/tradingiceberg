@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { FlaskConical, Plug, X } from 'lucide-react';
 import {
-  SIMULATION_MODE_BANNER_TEXT,
   isSimulationModeActive,
   subscribeSimulationMode,
 } from '../../services/simulationFeedEngine';
@@ -35,7 +34,7 @@ export const SimulationStatusBanner: React.FC = () => {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        gap: 10,
+        gap: 8,
         minHeight: 28,
         padding: '3px 12px',
         flexShrink: 0,
@@ -67,10 +66,8 @@ export const SimulationStatusBanner: React.FC = () => {
           aria-hidden="true"
           style={{ flexShrink: 0 }}
         />
-        <span>{SIMULATION_MODE_BANNER_TEXT}</span>
-      </span>
-
-      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+        <span>Simulated Mode ON</span>
+        <span aria-hidden="true" style={{ opacity: 0.7 }}>{' · '}</span>
         <button
           type="button"
           data-testid="sim-banner-connect-broker"
@@ -78,9 +75,9 @@ export const SimulationStatusBanner: React.FC = () => {
           style={{
             display: 'inline-flex',
             alignItems: 'center',
-            gap: 4,
+            gap: 5,
             height: 21,
-            padding: '0 9px',
+            padding: '0 10px',
             borderRadius: 999,
             border: isLightTheme
               ? '1px solid rgba(37, 99, 235, 0.45)'
@@ -94,37 +91,38 @@ export const SimulationStatusBanner: React.FC = () => {
           }}
         >
           <Plug size={11} aria-hidden="true" />
-          <span>Connect Broker</span>
-        </button>
-
-        <button
-          type="button"
-          data-testid="sim-banner-exit"
-          aria-label="Exit Simulation Mode"
-          title="Exit Simulation Mode"
-          onClick={() => exitSimulationMode({ manual: true })}
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 3,
-            height: 21,
-            padding: '0 8px',
-            borderRadius: 999,
-            border: isLightTheme
-              ? '1px solid rgba(146, 64, 14, 0.35)'
-              : '1px solid rgba(254, 243, 199, 0.35)',
-            background: isLightTheme ? 'rgba(180, 83, 9, 0.14)' : 'rgba(120, 53, 15, 0.72)',
-            color: isLightTheme ? '#78350F' : '#FFFFFF',
-            fontSize: 10.5,
-            fontWeight: 700,
-            cursor: 'pointer',
-            whiteSpace: 'nowrap',
-          }}
-        >
-          <X size={11} aria-hidden="true" />
-          <span>Exit</span>
+          <span>Connect Broker for Live Data</span>
         </button>
       </span>
+
+      <button
+        type="button"
+        data-testid="sim-banner-exit"
+        aria-label="Exit Simulation Mode"
+        title="Exit Simulation Mode"
+        onClick={() => exitSimulationMode({ manual: true })}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 3,
+          height: 21,
+          padding: '0 8px',
+          borderRadius: 999,
+          border: isLightTheme
+            ? '1px solid rgba(146, 64, 14, 0.35)'
+            : '1px solid rgba(254, 243, 199, 0.35)',
+          background: isLightTheme ? 'rgba(180, 83, 9, 0.14)' : 'rgba(120, 53, 15, 0.72)',
+          color: isLightTheme ? '#78350F' : '#FFFFFF',
+          fontSize: 10.5,
+          fontWeight: 700,
+          cursor: 'pointer',
+          whiteSpace: 'nowrap',
+          flexShrink: 0,
+        }}
+      >
+        <X size={11} aria-hidden="true" />
+        <span>Exit</span>
+      </button>
     </div>
   );
 };

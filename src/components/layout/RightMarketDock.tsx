@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Activity,
@@ -32,10 +32,22 @@ import { AlertsPanel } from './AlertsPanel';
 import { OrderBookDockPanel } from './OrderBookDockPanel';
 import { TimeSalesDockPanel } from './TimeSalesDockPanel';
 import { ObjectTreePanel } from './ObjectTreePanel';
-import { InsiderPulsePanel } from '../pulse/InsiderPulsePanel';
 import { TradingSessionsSettingsModal } from '../settings/TradingSessionsSettingsModal';
 import { HtfCandlesSettingsModal } from '../settings/HtfCandlesSettingsModal';
-import { EconomicNewsSettingsModal } from '../settings/EconomicNewsSettingsModal';
+import { lazyWithRetry } from '../../utils/lazyWithRetry';
+import { PanelErrorBoundary } from './PanelErrorBoundary';
+
+const InsiderPulsePanel = lazyWithRetry(
+  () => import('../pulse/InsiderPulsePanel').then((m) => ({ default: m.InsiderPulsePanel })),
+  { name: 'InsiderPulsePanel' },
+);
+const EconomicNewsSettingsModal = lazyWithRetry(
+  () =>
+    import('../settings/EconomicNewsSettingsModal').then((m) => ({
+      default: m.EconomicNewsSettingsModal,
+    })),
+  { name: 'EconomicNewsSettingsModal' },
+);
 import {
   formatHtfTimeframeLabel,
   resolveEffectiveHtfTimeframes,
@@ -426,6 +438,7 @@ export const RightMarketDock: React.FC = () => {
   const workspaceLayout = useAppStore((s) => s.workspaceLayout);
   const currentUser = useAppStore((s) => s.currentUser);
   const appTheme = useAppStore((s) => s.appTheme);
+  const ambientGlow = useAppStore((s) => s.chartSettings.ambientGlow ?? true);
   const authSessionExpiresAt = useAppStore((s) => s.authSessionExpiresAt);
   const licenseSnapshot = useLicenseSnapshot();
 
@@ -1381,12 +1394,29 @@ export const RightMarketDock: React.FC = () => {
     let roundRobinIdx = 0;
     const exnessLastForceMs = new Map<string, number>();
 
+    const isActiveReplayInstrument = (instId: string, sym?: string): boolean => {
+      const stNow = useAppStore.getState();
+      if (!stNow.isReplayActive) return false;
+      const targetUpper = instId.trim().toUpperCase();
+      const selInstUpper = (stNow.selectedInstrumentId || '').trim().toUpperCase();
+      const selSymUpper = (stNow.selectedSymbol || '').trim().toUpperCase();
+      if (selInstUpper && targetUpper === selInstUpper) return true;
+      if (selSymUpper && (targetUpper === selSymUpper || (sym && sym.trim().toUpperCase() === selSymUpper))) {
+        return true;
+      }
+      return false;
+    };
+
     // Update visible watchlist rows directly from live WebSocket OR Simulation quotes without REST storms
     const handleWlQuoteEvent = (event: { type: string; payload?: Record<string, unknown> }) => {
       if (isCancelled || event.type !== 'live_quote_update') return;
       const p = event.payload || {};
       const instId = String(p.instrumentId || '').trim();
       if (!instId) return;
+      // Never overwrite the active Bar Replay symbol's price snapshot with live future market quotes
+      if (isActiveReplayInstrument(instId, typeof p.symbol === 'string' ? p.symbol : undefined)) {
+        return;
+      }
       const prevSnap = useAppStore.getState().tickerSnapshots[instId];
       const quoteSnap = buildQuoteTickerSnapshot(p, prevSnap);
       if (quoteSnap) {
@@ -1486,6 +1516,7 @@ export const RightMarketDock: React.FC = () => {
 
     const pollVisibleLive = async () => {
       if (isCancelled || isPollInFlight) return;
+      if (useAppStore.getState().isReplayActive) return;
       isPollInFlight = true;
       try {
         const { start, end } = visibleRangeRef.current;
@@ -2176,111 +2207,177 @@ export const RightMarketDock: React.FC = () => {
     );
   };
 
-  const renderProfileContent = () => (
-    <div className="dock-subpanel profile-dock-panel" data-testid="profile-account-panel">
-      <div className="profile-dock-card">
-        <div className="profile-avatar-circle">
-          <UserIcon size={18} color="#2962FF" />
-        </div>
-        <div>
-          <div className="profile-dock-name">{currentUser?.fullName ?? 'Guest'}</div>
-          <div className="profile-dock-email">{currentUser?.email ?? 'Local Session'}</div>
-        </div>
-      </div>
+  const renderProfileContent = () => {
+    const isWebRuntime =
+      typeof window !== 'undefined' && Boolean(window.insiderview?.__isWebRuntime);
+    const isWebGuest = isWebRuntime && !currentUser;
+    const webLoginUrl =
+      typeof window !== 'undefined'
+        ? `https://tradingiceberg.com/login?next=${encodeURIComponent(window.location.href)}`
+        : 'https://tradingiceberg.com/login';
 
-      <div className="profile-meta-list">
-        <div className="profile-meta-row">
-          <span>Commercial Plan</span>
-          <strong data-testid="profile-commercial-plan-badge">
-            {(() => {
-              const meta = getLicenseTierMeta(licenseSnapshot.effectiveTier);
-              return `${meta.shortLabel} (${licenseSnapshot.activeDevicesCount}/${licenseSnapshot.maxDevices} seats)`;
-            })()}
-          </strong>
-        </div>
-        <div className="profile-meta-row">
-          <span>Auth Storage</span>
-          <strong>LOCAL_SQLITE</strong>
-        </div>
-        <div className="profile-meta-row">
-          <span>Active Theme</span>
-          <strong>{appTheme.toUpperCase()}</strong>
-        </div>
-        {authSessionExpiresAt && (
-          <div className="profile-meta-row">
-            <span>Session Expires</span>
-            <strong>{authSessionExpiresAt.slice(0, 10)}</strong>
+    return (
+      <div className="dock-subpanel profile-dock-panel" data-testid="profile-account-panel">
+        <div className="profile-dock-card">
+          <div className="profile-avatar-circle">
+            <UserIcon size={18} color="#2962FF" />
           </div>
-        )}
-      </div>
+          <div>
+            <div className="profile-dock-name">{currentUser?.fullName ?? 'Guest Trader'}</div>
+            <div className="profile-dock-email">
+              {currentUser?.email ?? (isWebGuest ? 'Sign in to sync charts & brokers' : 'Local Session')}
+            </div>
+          </div>
+        </div>
 
-      <button
-        type="button"
-        className="watchlist-refresh-btn"
-        data-testid="profile-open-license-btn"
-        style={{
-          width: '100%',
-          height: 34,
-          gap: 6,
-          marginTop: 8,
-          background: 'rgba(41, 98, 255, 0.14)',
-          borderColor: 'rgba(41, 98, 255, 0.45)',
-          color: '#60A5FA',
-          fontWeight: 700,
-        }}
-        onClick={() => useAppStore.getState().openLicenseModal()}
-      >
-        <Crown size={13} />
-        <span>Manage License / Redeem Key</span>
-      </button>
+        <div className="profile-meta-list">
+          <div className="profile-meta-row">
+            <span>Commercial Plan</span>
+            <strong data-testid="profile-commercial-plan-badge">
+              {(() => {
+                const meta = getLicenseTierMeta(licenseSnapshot.effectiveTier);
+                return `${meta.shortLabel} (${licenseSnapshot.activeDevicesCount}/${licenseSnapshot.maxDevices} seats)`;
+              })()}
+            </strong>
+          </div>
+          <div className="profile-meta-row">
+            <span>Auth Storage</span>
+            <strong>{isWebRuntime ? (isWebGuest ? 'GUEST_SIMULATION' : 'CLOUD_SSO') : 'LOCAL_SQLITE'}</strong>
+          </div>
+          <div className="profile-meta-row">
+            <span>Active Theme</span>
+            <strong>{appTheme.toUpperCase()}</strong>
+          </div>
+          {authSessionExpiresAt && (
+            <div className="profile-meta-row">
+              <span>Session Expires</span>
+              <strong>{authSessionExpiresAt.slice(0, 10)}</strong>
+            </div>
+          )}
+        </div>
 
-      <div className="dock-section-heading">
-        <span>Theme Preference</span>
-      </div>
-      <div className="profile-theme-grid">
-        {(['dark', 'light', 'midnight', 'black', 'nebula'] as AppThemeId[]).map((th) => (
-          <button
-            key={th}
-            type="button"
-            data-testid={`dock-theme-${th}`}
-            className={`exchange-pill ${appTheme === th ? 'active' : ''}`}
-            onClick={() => handleThemeSwitch(th)}
+        {isWebGuest ? (
+          <a
+            href={webLoginUrl}
+            className="watchlist-refresh-btn"
+            data-testid="profile-web-signin-btn"
+            style={{
+              width: '100%',
+              height: 36,
+              gap: 6,
+              marginTop: 10,
+              background: '#FFFFFF',
+              borderColor: '#FFFFFF',
+              color: '#020408',
+              fontWeight: 800,
+              textDecoration: 'none',
+            }}
           >
-            {th.charAt(0).toUpperCase() + th.slice(1)}
+            <span>Sign In on TradingIceberg</span>
+          </a>
+        ) : (
+          <button
+            type="button"
+            className="watchlist-refresh-btn"
+            data-testid="profile-open-license-btn"
+            style={{
+              width: '100%',
+              height: 34,
+              gap: 6,
+              marginTop: 8,
+              background: 'rgba(41, 98, 255, 0.14)',
+              borderColor: 'rgba(41, 98, 255, 0.45)',
+              color: '#60A5FA',
+              fontWeight: 700,
+            }}
+            onClick={() => useAppStore.getState().openLicenseModal()}
+          >
+            <Crown size={13} />
+            <span>Manage License / Redeem Key</span>
           </button>
-        ))}
-      </div>
+        )}
 
-      <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
-        <button
-          type="button"
-          className="watchlist-refresh-btn"
-          data-testid="profile-back-btn"
-          style={{ flex: 1, height: 32, gap: 6, width: 'auto' }}
-          onClick={() => setRightDockTab('watchlist')}
-        >
-          Back to Watchlist
-        </button>
-        <button
-          type="button"
-          className="watchlist-refresh-btn"
-          data-testid="profile-logout-btn"
-          style={{
-            flex: 1,
-            height: 32,
-            gap: 6,
-            width: 'auto',
-            color: 'var(--color-bearish)',
-            borderColor: 'var(--color-bearish)',
-          }}
-          onClick={() => void handleLogout()}
-        >
-          <LogOut size={13} />
-          <span>Logout</span>
-        </button>
+        <div className="dock-section-heading">
+          <span>Theme Preference</span>
+        </div>
+        <div className="profile-theme-grid">
+          {(['dark', 'light', 'midnight', 'black', 'nebula'] as AppThemeId[]).map((th) => (
+            <button
+              key={th}
+              type="button"
+              data-testid={`dock-theme-${th}`}
+              className={`exchange-pill ${appTheme === th ? 'active' : ''}`}
+              onClick={() => handleThemeSwitch(th)}
+            >
+              {th.charAt(0).toUpperCase() + th.slice(1)}
+            </button>
+          ))}
+        </div>
+
+        <div className="dock-section-heading" style={{ marginTop: 12 }}>
+          <span>Ambient Ice Glow</span>
+          <span style={{ fontSize: 10, color: 'var(--text-muted)', fontWeight: 500 }}>
+            Shell &amp; Modals Only
+          </span>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+          <button
+            type="button"
+            data-testid="dock-ambient-glow-off"
+            className={`exchange-pill ${!ambientGlow ? 'active' : ''}`}
+            onClick={() => {
+              updateChartSettings({ ambientGlow: false });
+              void backendClient.saveChartSettings();
+            }}
+          >
+            Off
+          </button>
+          <button
+            type="button"
+            data-testid="dock-ambient-glow-subtle"
+            className={`exchange-pill ${ambientGlow ? 'active' : ''}`}
+            onClick={() => {
+              updateChartSettings({ ambientGlow: true });
+              void backendClient.saveChartSettings();
+            }}
+          >
+            Subtle
+          </button>
+        </div>
+
+        <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
+          <button
+            type="button"
+            className="watchlist-refresh-btn"
+            data-testid="profile-back-btn"
+            style={{ flex: 1, height: 32, gap: 6, width: 'auto' }}
+            onClick={() => setRightDockTab('watchlist')}
+          >
+            Back to Watchlist
+          </button>
+          {!isWebGuest && (
+            <button
+              type="button"
+              className="watchlist-refresh-btn"
+              data-testid="profile-logout-btn"
+              style={{
+                flex: 1,
+                height: 32,
+                gap: 6,
+                width: 'auto',
+                color: 'var(--color-bearish)',
+                borderColor: 'var(--color-bearish)',
+              }}
+              onClick={() => void handleLogout()}
+            >
+              <LogOut size={13} />
+              <span>Logout</span>
+            </button>
+          )}
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   const effectiveRightDockTab: RightDockTab =
     rightDockTab === 'orderbook' ||
@@ -2345,10 +2442,14 @@ export const RightMarketDock: React.FC = () => {
           isOpen={htfSettingsOpen}
           onClose={() => setHtfSettingsOpen(false)}
         />
-        <EconomicNewsSettingsModal
-          isOpen={economicNewsSettingsOpen}
-          onClose={() => setEconomicNewsSettingsOpen(false)}
-        />
+        {economicNewsSettingsOpen && (
+          <Suspense fallback={null}>
+            <EconomicNewsSettingsModal
+              isOpen={economicNewsSettingsOpen}
+              onClose={() => setEconomicNewsSettingsOpen(false)}
+            />
+          </Suspense>
+        )}
       </div>
     );
   }
@@ -2386,7 +2487,28 @@ export const RightMarketDock: React.FC = () => {
             {effectiveRightDockTab === 'orderbook' && <OrderBookDockPanel />}
             {effectiveRightDockTab === 'timesales' && <TimeSalesDockPanel />}
             {effectiveRightDockTab === 'alerts' && <AlertsPanel />}
-            {effectiveRightDockTab === 'pulse' && <InsiderPulsePanel variant="dock" />}
+            {effectiveRightDockTab === 'pulse' && (
+              <PanelErrorBoundary panelName="Insider Pulse">
+                <Suspense
+                  fallback={
+                    <div
+                      role="status"
+                      style={{
+                        flex: 1,
+                        display: 'grid',
+                        placeItems: 'center',
+                        fontSize: 11,
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      Loading Insider Pulse…
+                    </div>
+                  }
+                >
+                  <InsiderPulsePanel variant="dock" />
+                </Suspense>
+              </PanelErrorBoundary>
+            )}
             {effectiveRightDockTab === 'objects' && <ObjectTreePanel />}
             {effectiveRightDockTab === 'profile' && renderProfileContent()}
           </div>
@@ -3863,10 +3985,14 @@ export const RightMarketDock: React.FC = () => {
         isOpen={htfSettingsOpen}
         onClose={() => setHtfSettingsOpen(false)}
       />
-      <EconomicNewsSettingsModal
-        isOpen={economicNewsSettingsOpen}
-        onClose={() => setEconomicNewsSettingsOpen(false)}
-      />
+      {economicNewsSettingsOpen && (
+        <Suspense fallback={null}>
+          <EconomicNewsSettingsModal
+            isOpen={economicNewsSettingsOpen}
+            onClose={() => setEconomicNewsSettingsOpen(false)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

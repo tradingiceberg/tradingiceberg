@@ -15,6 +15,7 @@ import {
 import { backendClient } from '../../services/backend-client';
 import { historicalDataManager } from '../../services/historical-data-manager';
 import { useAppStore } from '../../store/useAppStore';
+import { getThemeSurfaces } from '../../utils/themeSurfaces';
 import type {
   CanonicalCandle,
   PythonScriptDefinition,
@@ -620,18 +621,19 @@ export const PythonStudioModal: React.FC<{
   const panelFontFamily =
     "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Ubuntu, sans-serif";
 
+  const ts = getThemeSurfaces(appTheme);
   const palette = {
-    overlay: isLight ? 'rgba(15, 23, 42, 0.45)' : 'rgba(2, 6, 23, 0.76)',
-    bg: isLight ? '#FFFFFF' : '#111520',
-    panel: isLight ? '#F8FAFC' : '#0D111A',
-    card: isLight ? '#F1F5F9' : '#161B28',
-    editorBg: isLight ? '#FFFFFF' : '#0B0E16',
-    gutterBg: isLight ? '#F8FAFC' : '#0E121C',
-    border: isLight ? '#E2E8F0' : 'rgba(148, 163, 184, 0.16)',
-    heading: isLight ? '#0F0F0F' : '#F0F3FA',
-    text: isLight ? '#131722' : '#D1D4DC',
-    subText: isLight ? '#787B86' : '#787B86',
-    accent: '#2962FF',
+    overlay: ts.backdropBg,
+    bg: ts.canvas,
+    panel: ts.panel,
+    card: ts.surface,
+    editorBg: ts.inputBg,
+    gutterBg: ts.panel,
+    border: ts.border,
+    heading: ts.textBright,
+    text: ts.textPrimary,
+    subText: ts.textSecondary,
+    accent: ts.accent,
   };
 
   const basePanelTypography: React.CSSProperties = {
@@ -652,6 +654,7 @@ export const PythonStudioModal: React.FC<{
   const studioBody = (
     <div
       data-testid="python-studio-modal"
+      data-theme={appTheme}
       data-dock-side={isRightDocked ? 'right' : embedded ? 'embedded' : 'modal'}
       style={
         isRightDocked

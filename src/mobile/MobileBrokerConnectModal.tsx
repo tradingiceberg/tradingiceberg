@@ -4,6 +4,8 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
+  Eye,
+  EyeOff,
   KeyRound,
   Link2,
   ShieldAlert,
@@ -70,6 +72,7 @@ export const MobileBrokerConnectModal: React.FC<{
   const [whereOpen, setWhereOpen] = useState(false);
   const [connectMode, setConnectMode] = useState<'oauth' | 'manual'>('oauth');
   const [fields, setFields] = useState<Record<string, string>>({});
+  const [revealedFields, setRevealedFields] = useState<Record<string, boolean>>({});
   const [authCodeOrUrl, setAuthCodeOrUrl] = useState('');
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
@@ -95,6 +98,7 @@ export const MobileBrokerConnectModal: React.FC<{
         : 'manual',
     );
     setFields({});
+    setRevealedFields({});
     setAuthCodeOrUrl('');
     setFeedback(null);
   }, [open, broker]);
@@ -671,28 +675,58 @@ export const MobileBrokerConnectModal: React.FC<{
             if (connectMode === 'manual' && (broker.id === 'angelone' || broker.id === 'motilal') && (f.key === 'password' || f.key === 'totp')) {
               return null;
             }
+            const maskable = Boolean(f.secret || /key|secret|token|password|pin/i.test(f.key));
+            const isRevealed = Boolean(revealedFields[f.key]);
             return (
               <div key={f.key} style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                 <label style={{ fontSize: 10.5, fontWeight: 700, color: P.muted }}>{f.label}</label>
-                <input
-                  type={f.secret ? 'password' : 'text'}
-                  data-testid={`mobile-broker-field-${f.key}`}
-                  value={fields[f.key] || ''}
-                  onChange={(e) => setFieldVal(f.key, e.target.value)}
-                  placeholder={f.placeholder}
-                  autoComplete="off"
-                  style={{
-                    width: '100%',
-                    boxSizing: 'border-box',
-                    padding: '8px 10px',
-                    borderRadius: 8,
-                    border: `1px solid ${P.borderStrong}`,
-                    backgroundColor: P.inputBg,
-                    color: P.textStrong,
-                    fontSize: 12,
-                    outline: 'none',
-                  }}
-                />
+                <div style={{ position: 'relative' }}>
+                  <input
+                    type={maskable ? (isRevealed ? 'text' : 'password') : 'text'}
+                    data-testid={`mobile-broker-field-${f.key}`}
+                    value={fields[f.key] || ''}
+                    onChange={(e) => setFieldVal(f.key, e.target.value)}
+                    placeholder={f.placeholder}
+                    autoComplete="off"
+                    style={{
+                      width: '100%',
+                      boxSizing: 'border-box',
+                      padding: maskable ? '8px 34px 8px 10px' : '8px 10px',
+                      borderRadius: 8,
+                      border: `1px solid ${P.borderStrong}`,
+                      backgroundColor: P.inputBg,
+                      color: P.textStrong,
+                      fontSize: 12,
+                      outline: 'none',
+                    }}
+                  />
+                  {maskable && (
+                    <button
+                      type="button"
+                      data-testid={`toggle-mobile-broker-field-${f.key}-visibility`}
+                      aria-label={isRevealed ? `Hide ${f.label}` : `Show ${f.label}`}
+                      onClick={() =>
+                        setRevealedFields((prev) => ({ ...prev, [f.key]: !prev[f.key] }))
+                      }
+                      style={{
+                        position: 'absolute',
+                        right: 6,
+                        top: '50%',
+                        transform: 'translateY(-50%)',
+                        border: 'none',
+                        background: 'transparent',
+                        color: P.muted,
+                        cursor: 'pointer',
+                        padding: 4,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      {isRevealed ? <EyeOff size={14} /> : <Eye size={14} />}
+                    </button>
+                  )}
+                </div>
               </div>
             );
           })}

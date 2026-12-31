@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setLiveBrokerExecutionOverrideForTests } from '../config/featureFlags';
 import {
   buildUnifiedBrokerSyncState,
   checkBrokerTradingPurposeAllowed,
@@ -159,6 +160,7 @@ describe('Unified Per-User Cross-Platform Cloud Broker Sync (Desktop + Web + And
   const tempDirs: string[] = [];
 
   beforeEach(() => {
+    setLiveBrokerExecutionOverrideForTests(true);
     vi.restoreAllMocks();
     if (typeof window !== 'undefined' && typeof window.localStorage?.clear === 'function') {
       window.localStorage.clear();
@@ -166,6 +168,7 @@ describe('Unified Per-User Cross-Platform Cloud Broker Sync (Desktop + Web + And
   });
 
   afterEach(() => {
+    setLiveBrokerExecutionOverrideForTests(null);
     for (const dir of tempDirs.splice(0)) {
       try {
         fs.rmSync(dir, { recursive: true, force: true });

@@ -217,7 +217,7 @@ describe('Phase 5 — TradingView-Inspired UI Redesign, Real Indicators & Drawin
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('header-branding')).toBeInTheDocument();
+      expect(screen.getByTestId('toolbar-brand-emblem')).toBeInTheDocument();
     });
 
     // Provider badge starts on Binance Spot
@@ -235,6 +235,8 @@ describe('Phase 5 — TradingView-Inspired UI Redesign, Real Indicators & Drawin
     // Chart Type Dropdown: Footprint enabled in Phase 6.2; favorite toggle updates quick strip
     fireEvent.click(screen.getByTestId('chart-type-dropdown-btn'));
     expect(screen.getByTestId('chart-type-menu-option-footprint')).toBeEnabled();
+    expect(screen.queryByTestId('chart-type-btn-renko')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('chart-type-star-renko'));
     expect(screen.getByTestId('chart-type-btn-renko')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('chart-type-star-renko'));
     expect(screen.queryByTestId('chart-type-btn-renko')).not.toBeInTheDocument();
@@ -254,7 +256,7 @@ describe('Phase 5 — TradingView-Inspired UI Redesign, Real Indicators & Drawin
     expect(screen.queryByTestId('remove-custom-tf-2h')).not.toBeInTheDocument();
 
     // Favoriting all 13 grouped timeframes + 1 custom timeframe must render ALL 14 pills inside header quick strip
-    const extraFavs = ['3m', '5m', '30m', '2h', '6h', '12h', '1W', '1M'];
+    const extraFavs = ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '12h', '1D', '1W', '1M'];
     for (const tf of extraFavs) {
       fireEvent.click(screen.getByTestId(`tf-star-${tf}`));
     }

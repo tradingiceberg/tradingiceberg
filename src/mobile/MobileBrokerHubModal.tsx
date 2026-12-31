@@ -1,5 +1,6 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { getConnectedBrokersSummary } from '../services/byoFeedPolicy';
+import { isLiveBrokerExecutionEnabled } from '../config/featureFlags';
 import { sharedLicenseManager } from '../services/licenseManager';
 import type { LicenseModalHint } from '../services/licensePolicy';
 import {
@@ -9,6 +10,8 @@ import {
   ChevronRight,
   Database,
   ExternalLink,
+  Eye,
+  EyeOff,
   KeyRound,
   Landmark,
   Search,
@@ -66,6 +69,10 @@ import {
   fetchMt5CloudStatus,
   type Mt5CloudStatus,
 } from '../services/mt5BridgeClient';
+import {
+  fetchExnessDirectStatus,
+  type ExnessDirectStatus,
+} from '../services/exnessDirectClient';
 import {
   connectBinanceByoApiKey,
   disconnectBinanceByoApiKey,
@@ -129,6 +136,14 @@ function getMobileBadgeColors(
     };
   }
   if (badge === 'LIVE') {
+    if (!isLiveBrokerExecutionEnabled()) {
+      return {
+        label: 'DATA · LIVE SOON',
+        bg: 'rgba(245,158,11,0.14)',
+        border: 'rgba(245,158,11,0.42)',
+        color: '#F59E0B',
+      };
+    }
     return {
       label: 'LIVE',
       bg: 'rgba(16,185,129,0.14)',
@@ -197,6 +212,8 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
   );
   const [deltaApiKey, setDeltaApiKey] = useState('');
   const [deltaApiSecret, setDeltaApiSecret] = useState('');
+  const [showDeltaApiKey, setShowDeltaApiKey] = useState(false);
+  const [showDeltaApiSecret, setShowDeltaApiSecret] = useState(false);
   const [deltaLeverage, setDeltaLeverage] = useState('5');
   const [deltaBusy, setDeltaBusy] = useState(false);
   const [deltaFeedback, setDeltaFeedback] = useState<{ ok: boolean; text: string } | null>(null);
@@ -219,6 +236,9 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
   const [ctraderFeedback, setCtraderFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [mt5ConnectOpen, setMt5ConnectOpen] = useState(false);
   const [mt5Status, setMt5Status] = useState<Mt5CloudStatus | null>(() => initialCloudSnap?.mt5 ?? null);
+  const [exnessApiStatus, setExnessApiStatus] = useState<ExnessDirectStatus | null>(
+    () => initialCloudSnap?.exnessApi ?? null,
+  );
   const [mt5Purpose, setMt5Purpose] = useState<BrokerConnectionPurpose>(() =>
     getSavedBrokerPurpose('mt5', allowCoinDcxRealTrading ? 'both' : 'data'),
   );
@@ -265,6 +285,8 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
     setDeltaWhereOpen(false);
     setDeltaApiKey('');
     setDeltaApiSecret('');
+    setShowDeltaApiKey(false);
+    setShowDeltaApiSecret(false);
     setDeltaFeedback(null);
     setCtraderConnectOpen(false);
     setCtraderTab('connect');
@@ -293,6 +315,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
       if (allowCoinDcxRealTrading && snap.delta) setDeltaStatus(snap.delta);
       if (snap.ctrader) setCtraderStatus(snap.ctrader);
       if (snap.mt5) setMt5Status(snap.mt5);
+      if (snap.exnessApi) setExnessApiStatus(snap.exnessApi);
       if (snap.binance) setBinanceStatus(snap.binance);
     }
   }, [open, allowCoinDcxRealTrading]);
@@ -330,6 +353,13 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
           const m5Purp = unified.purposes?.mt5 ?? unified.mt5.connectionPurpose;
           if (unified.mt5.connected && m5Purp) {
             setMt5Purpose(allowCoinDcxRealTrading ? m5Purp : 'data');
+          }
+        }
+        if (unified.exnessApi) {
+          setExnessApiStatus(unified.exnessApi);
+          const exPurp = unified.purposes?.mt5 ?? unified.exnessApi.connectionPurpose;
+          if (unified.exnessApi.connected && exPurp) {
+            setMt5Purpose(allowCoinDcxRealTrading ? exPurp : 'data');
           }
         }
         if (unified.binance && binanceMutationEpochRef.current === hydrateBinanceEpoch) {
@@ -431,7 +461,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
       return Boolean(ctraderStatus?.connected);
     }
     if (broker.id === 'mt5') {
-      return Boolean(mt5Status?.connected);
+      return Boolean(mt5Status?.connected || exnessApiStatus?.connected);
     }
     if (broker.cloudIndianBrokerId) {
       return Boolean(brokerConnections.find((c) => c.brokerId === broker.cloudIndianBrokerId)?.connected);
@@ -947,13 +977,13 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <span style={{ fontSize: 10.5, fontWeight: 800, color: P.textStrong }}>Use cTrader for</span>
                     <span style={{ fontSize: 10, fontWeight: 700, color: ctraderMeta.accentColor }}>
-                      {BROKER_PURPOSE_OPTIONS.find((o) => o.id === (allowCoinDcxRealTrading ? ctraderPurpose : 'data'))?.shortLabel}
+                      {BROKER_PURPOSE_OPTIONS.find((o) => o.id === (allowCoinDcxRealTrading && isLiveBrokerExecutionEnabled() ? ctraderPurpose : 'data'))?.shortLabel}
                     </span>
                   </div>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
                     {BROKER_PURPOSE_OPTIONS.map((opt) => {
-                      const lockedByPlay = !allowCoinDcxRealTrading && opt.id !== 'data';
-                      const effective = allowCoinDcxRealTrading ? ctraderPurpose : 'data';
+                      const lockedByPlay = (!allowCoinDcxRealTrading || !isLiveBrokerExecutionEnabled()) && opt.id !== 'data';
+                      const effective = allowCoinDcxRealTrading && isLiveBrokerExecutionEnabled() ? ctraderPurpose : 'data';
                       const active = effective === opt.id;
                       return (
                         <button
@@ -999,6 +1029,11 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                           }}
                         >
                           {opt.label}
+                          {lockedByPlay && (
+                            <span style={{ marginLeft: 3, fontSize: 8.5, fontWeight: 800, color: '#F59E0B' }}>
+                              SOON
+                            </span>
+                          )}
                         </button>
                       );
                     })}
@@ -1436,19 +1471,22 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <span style={{ fontSize: 10.5, fontWeight: 800, color: P.textStrong }}>Use Delta Exchange for</span>
                     <span style={{ fontSize: 10, fontWeight: 700, color: deltaMeta.accentColor }}>
-                      {BROKER_PURPOSE_OPTIONS.find((o) => o.id === deltaPurpose)?.shortLabel}
+                      {BROKER_PURPOSE_OPTIONS.find((o) => o.id === (isLiveBrokerExecutionEnabled() ? deltaPurpose : 'data'))?.shortLabel}
                     </span>
                   </div>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
                     {BROKER_PURPOSE_OPTIONS.map((opt) => {
-                      const active = deltaPurpose === opt.id;
+                      const lockedByFlag = !isLiveBrokerExecutionEnabled() && opt.id !== 'data';
+                      const effectiveDeltaPurpose = isLiveBrokerExecutionEnabled() ? deltaPurpose : 'data';
+                      const active = effectiveDeltaPurpose === opt.id;
                       return (
                         <button
                           key={opt.id}
                           type="button"
                           data-testid={`mobile-delta-purpose-${opt.id}`}
-                          disabled={deltaBusy}
+                          disabled={deltaBusy || lockedByFlag}
                           onClick={() => {
+                            if (lockedByFlag) return;
                             setDeltaPurpose(opt.id);
                             void sharedCloudBrokerSyncManager.syncBrokerPurpose('delta', opt.id, {
                               workerUrl,
@@ -1463,10 +1501,16 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                             color: active ? P.textStrong : P.muted,
                             fontSize: 10.5,
                             fontWeight: active ? 800 : 600,
-                            cursor: 'pointer',
+                            opacity: lockedByFlag ? 0.45 : 1,
+                            cursor: lockedByFlag ? 'not-allowed' : 'pointer',
                           }}
                         >
                           {opt.label}
+                          {lockedByFlag && (
+                            <span style={{ marginLeft: 3, fontSize: 8.5, fontWeight: 800, color: '#F59E0B' }}>
+                              SOON
+                            </span>
+                          )}
                         </button>
                       );
                     })}
@@ -1502,44 +1546,96 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
 
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                   <span style={{ fontSize: 11, fontWeight: 700, color: P.muted }}>Delta API Key</span>
-                  <input
-                    type="text"
-                    autoComplete="off"
-                    spellCheck={false}
-                    data-testid="mobile-delta-api-key"
-                    placeholder="Paste Delta Exchange API Key"
-                    value={deltaApiKey}
-                    onChange={(e) => setDeltaApiKey(e.target.value)}
-                    style={{
-                      padding: '9px 10px',
-                      borderRadius: 9,
-                      border: `1px solid ${P.borderStrong}`,
-                      backgroundColor: P.inputBg,
-                      color: P.textStrong,
-                      fontSize: 12.5,
-                    }}
-                  />
+                  <div style={{ position: 'relative' }}>
+                    <input
+                      type={showDeltaApiKey ? 'text' : 'password'}
+                      autoComplete="off"
+                      spellCheck={false}
+                      data-testid="mobile-delta-api-key"
+                      placeholder="Paste Delta Exchange API Key"
+                      value={deltaApiKey}
+                      onChange={(e) => setDeltaApiKey(e.target.value)}
+                      style={{
+                        width: '100%',
+                        boxSizing: 'border-box',
+                        padding: '9px 36px 9px 10px',
+                        borderRadius: 9,
+                        border: `1px solid ${P.borderStrong}`,
+                        backgroundColor: P.inputBg,
+                        color: P.textStrong,
+                        fontSize: 12.5,
+                      }}
+                    />
+                    <button
+                      type="button"
+                      data-testid="toggle-mobile-delta-api-key-visibility"
+                      aria-label={showDeltaApiKey ? 'Hide Delta API Key' : 'Show Delta API Key'}
+                      onClick={() => setShowDeltaApiKey((v) => !v)}
+                      style={{
+                        position: 'absolute',
+                        right: 8,
+                        top: '50%',
+                        transform: 'translateY(-50%)',
+                        border: 'none',
+                        background: 'transparent',
+                        color: P.muted,
+                        cursor: 'pointer',
+                        padding: 4,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      {showDeltaApiKey ? <EyeOff size={15} /> : <Eye size={15} />}
+                    </button>
+                  </div>
                 </label>
 
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                   <span style={{ fontSize: 11, fontWeight: 700, color: P.muted }}>Delta API Secret</span>
-                  <input
-                    type="password"
-                    autoComplete="off"
-                    spellCheck={false}
-                    data-testid="mobile-delta-api-secret"
-                    placeholder="Paste Delta Exchange API Secret"
-                    value={deltaApiSecret}
-                    onChange={(e) => setDeltaApiSecret(e.target.value)}
-                    style={{
-                      padding: '9px 10px',
-                      borderRadius: 9,
-                      border: `1px solid ${P.borderStrong}`,
-                      backgroundColor: P.inputBg,
-                      color: P.textStrong,
-                      fontSize: 12.5,
-                    }}
-                  />
+                  <div style={{ position: 'relative' }}>
+                    <input
+                      type={showDeltaApiSecret ? 'text' : 'password'}
+                      autoComplete="off"
+                      spellCheck={false}
+                      data-testid="mobile-delta-api-secret"
+                      placeholder="Paste Delta Exchange API Secret"
+                      value={deltaApiSecret}
+                      onChange={(e) => setDeltaApiSecret(e.target.value)}
+                      style={{
+                        width: '100%',
+                        boxSizing: 'border-box',
+                        padding: '9px 36px 9px 10px',
+                        borderRadius: 9,
+                        border: `1px solid ${P.borderStrong}`,
+                        backgroundColor: P.inputBg,
+                        color: P.textStrong,
+                        fontSize: 12.5,
+                      }}
+                    />
+                    <button
+                      type="button"
+                      data-testid="toggle-mobile-delta-api-secret-visibility"
+                      aria-label={showDeltaApiSecret ? 'Hide Delta API Secret' : 'Show Delta API Secret'}
+                      onClick={() => setShowDeltaApiSecret((v) => !v)}
+                      style={{
+                        position: 'absolute',
+                        right: 8,
+                        top: '50%',
+                        transform: 'translateY(-50%)',
+                        border: 'none',
+                        background: 'transparent',
+                        color: P.muted,
+                        cursor: 'pointer',
+                        padding: 4,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      {showDeltaApiSecret ? <EyeOff size={15} /> : <Eye size={15} />}
+                    </button>
+                  </div>
                 </label>
 
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -2259,6 +2355,9 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                     void fetchMt5CloudStatus(baseUrl, token).then((st) => {
                       if (st) setMt5Status(st);
                     });
+                    void fetchExnessDirectStatus(baseUrl, token).then((st) => {
+                      if (st) setExnessApiStatus(st);
+                    });
                   }
                 });
               }}
@@ -2581,9 +2680,11 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                       ? 'Delta Live'
                       : allowCoinDcxRealTrading && ctraderStatus?.connected && ctraderStatus.connectionPurpose !== 'data'
                         ? `cTrader ${ctraderStatus.environment.toUpperCase()}`
-                        : allowCoinDcxRealTrading && mt5Status?.connected && mt5Status.connectionPurpose !== 'data'
-                          ? `MT5 Cloud ${mt5Status.eaOnline ? 'EA' : 'Bridge'}`
-                          : 'Paper / BYO'}
+                        : allowCoinDcxRealTrading && exnessApiStatus?.connected && exnessApiStatus.connectionPurpose !== 'data'
+                          ? `Exness API (${exnessApiStatus.isDemo ? 'Demo' : 'Live'})`
+                          : allowCoinDcxRealTrading && mt5Status?.connected && mt5Status.connectionPurpose !== 'data'
+                            ? `MT5 Cloud ${mt5Status.eaOnline ? 'EA' : 'Bridge'}`
+                            : 'Paper / BYO'}
                 </strong>
               </span>
               <button
@@ -2613,6 +2714,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                       brokerConnections.find((c) => c.connected && c.isPrimary);
                     if (activePrimary) return `${activePrimary.shortName} (NSE)`;
                     if (binanceStatus?.connected) return 'Binance API';
+                    if (exnessApiStatus?.connected) return 'Exness Direct API';
                     if (mt5Status?.connected) return 'MT5 Cloud EA';
                     if (ctraderStatus?.connected) return 'cTrader Open API';
                     if (allowCoinDcxRealTrading && coinDcxLiveStatus?.connected) return 'CoinDCX API';

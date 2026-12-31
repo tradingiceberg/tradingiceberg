@@ -78,8 +78,8 @@ describe('Insiderview Aura UI — Command Palette, Focus Mode & StatusBar Teleme
       </>,
     );
 
-    // Settings and Camera are housed inside the top-right UserProfileMenu dropdown
-    expect(screen.queryByTestId('toolbar-settings-button')).not.toBeInTheDocument();
+    // Chart Settings gear is directly accessible on TopToolbar; legacy standalone camera/focus/ui-style buttons remain omitted
+    expect(screen.getByTestId('toolbar-settings-button')).toBeVisible();
     expect(screen.queryByTestId('toolbar-camera-button')).not.toBeInTheDocument();
     expect(screen.queryByTestId('toolbar-focus-mode-btn')).not.toBeInTheDocument();
     expect(screen.queryByTestId('toolbar-command-palette-btn')).not.toBeInTheDocument();

@@ -998,6 +998,9 @@ export const IndicatorSettingsModal: React.FC = () => {
     >
       <div
         ref={cardRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={modalTitle}
         data-testid="indicator-settings-modal"
         style={{
           position: pos ? 'fixed' : 'relative',

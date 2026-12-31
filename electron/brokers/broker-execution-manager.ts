@@ -428,6 +428,7 @@ export class TradingBrokerExecutionManager {
     workerOrigin: string;
     authToken: string;
     connectionPurpose?: 'data' | 'trading' | 'both';
+    withdrawDisabledConfirmed?: boolean;
     fetchFn?: typeof fetch;
   }): Promise<{ ok: boolean; synced: boolean; message: string }> {
     const lockErr = this.vault.getVaultLockError();
@@ -513,6 +514,7 @@ export class TradingBrokerExecutionManager {
             defaultMarginCurrency: 'INR',
             defaultMarginMode: 'isolated',
             defaultLeverage: 5,
+            withdrawDisabledConfirmed: params.withdrawDisabledConfirmed === true,
           }),
         });
         const json = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string; message?: string };

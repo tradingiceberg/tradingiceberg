@@ -14,10 +14,14 @@
  */
 
 import {
+  ACCESS_TOKEN_TTL_SEC,
+  REFRESH_TOKEN_TTL_SEC,
   generateUserId,
   hashPassword,
   isValidEmail,
   normalizeEmail,
+  sha256Hex,
+  signJwt,
   verifyJwt,
   verifyPassword,
 } from './auth';
@@ -26,6 +30,7 @@ import {
   SECURITY_RESPONSE_HEADERS,
   checkSlidingWindowRateLimit,
   getHashedClientIp,
+  getUserTokenVersion,
   isJwtSessionRevoked,
   isOriginAllowed,
   issueIntegrityChallengeNonce,
@@ -48,6 +53,11 @@ import {
 } from './tier3Security';
 import { fetchTrustedGithubAssetResponse, resolveLatestReleasePayload } from './latestRelease';
 import {
+  SSO_BIND_COOKIE_NAME,
+  SSO_COOKIE_NAME,
+  buildLegacyOAuthBindClearCookieHeader,
+  buildOAuthBindSetCookieHeader,
+  buildSsoSetCookieHeader,
   getAuthProvidersInfo,
   handleEmailOtpRequest,
   handleEmailOtpVerify,
@@ -56,12 +66,16 @@ import {
   handleGoogleOAuthPoll,
   handlePasswordResetWithOtp,
   pruneExpiredAuthArtifacts,
+  sanitizeAllowedNextUrl,
+  verifySsoHandoffCode,
 } from './authOAuthOtp';
 import {
   TOP_NSE_WATCHLIST_SYMBOLS,
   type FetchLike,
 } from './marketProxy';
 import {
+  isCloudArchiveAllowedInstrument,
+  normalizeArchiveTimeframe,
   pruneExpiredTickArchive,
   queryCloudFootprintArchive,
   queryCloudWhaleArchive,
@@ -207,6 +221,24 @@ import {
   updateMt5CloudPurpose,
 } from './mt5Bridge';
 import {
+  amendExnessDirectPositionSlTp,
+  cancelExnessDirectOrder,
+  closeExnessDirectPosition,
+  connectExnessDirectApi,
+  disconnectExnessDirectApi,
+  fetchExnessDirectCandles,
+  fetchExnessDirectInstruments,
+  fetchExnessDirectQuote,
+  fetchExnessDirectSnapshot,
+  fetchPersonalExnessDirectCandlesIfEnabled,
+  fetchPersonalExnessDirectQuoteIfEnabled,
+  getExnessDirectStatus,
+  modifyExnessDirectOrder,
+  placeExnessDirectOrder,
+  updateExnessDirectPurpose,
+  type ExnessConnectionPurpose,
+} from './exnessDirectApi';
+import {
   buildUnifiedBrokerSyncState,
   checkBrokerTradingPurposeAllowed,
   clearUserBrokerPurpose,
@@ -272,6 +304,7 @@ function buildCorsHeaders(env: WorkerEnv, request: Request): Record<string, stri
     headers['Access-Control-Allow-Origin'] = '*';
   } else if (reqOrigin && isOriginAllowed(reqOrigin, configured)) {
     headers['Access-Control-Allow-Origin'] = reqOrigin;
+    headers['Access-Control-Allow-Credentials'] = 'true';
     headers['Vary'] = 'Origin';
   } else if (!reqOrigin) {
     // Non-browser native / curl / Electron backend requests carry no Origin header; omit wildcard reflection
@@ -282,6 +315,110 @@ function buildCorsHeaders(env: WorkerEnv, request: Request): Record<string, stri
   }
 
   return headers;
+}
+
+function parseAllCookieValues(request: Request, cookieName: string): string[] {
+  const rawHeader = request.headers.get('Cookie') || '';
+  if (!rawHeader) return [];
+  const out: string[] = [];
+  const parts = rawHeader.split(';');
+  for (const part of parts) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const k = part.slice(0, eqIdx).trim();
+    if (k === cookieName) {
+      const val = part.slice(eqIdx + 1).trim();
+      if (!val) continue;
+      try {
+        out.push(decodeURIComponent(val));
+      } catch {
+        out.push(val);
+      }
+    }
+  }
+  return out;
+}
+
+function parseCookieValue(request: Request, cookieName: string): string | null {
+  const all = parseAllCookieValues(request, cookieName);
+  return all.length > 0 ? all[0] : null;
+}
+
+function isTrustedOriginForCookieAuth(
+  request: Request,
+  env: WorkerEnv,
+  requireOriginHeader: boolean,
+): boolean {
+  const secFetchSite = (request.headers.get('Sec-Fetch-Site') || '').trim().toLowerCase();
+  if (secFetchSite === 'cross-site') return false;
+  const reqOrigin = (request.headers.get('Origin') || '').trim();
+  if (!reqOrigin) return !requireOriginHeader;
+  const configured = (env.ALLOWED_ORIGINS || DEFAULT_ALLOWED_ORIGINS)
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s && s !== '*')
+    .join(',');
+  return Boolean(configured && isOriginAllowed(reqOrigin, configured));
+}
+
+async function buildSignedSsoCookieHeaders(
+  url: URL,
+  env: WorkerEnv,
+  user: { id: string; email: string; displayName: string },
+  explicitTokenVersion?: number,
+): Promise<Record<string, string>> {
+  const probe = buildSsoSetCookieHeader(url, 'probe', false);
+  if (!probe) return {};
+  try {
+    const tv =
+      typeof explicitTokenVersion === 'number' && Number.isFinite(explicitTokenVersion)
+        ? Math.max(1, Math.floor(explicitTokenVersion))
+        : await getUserTokenVersion(env, user.id);
+    const ssoJwt = await signJwt(
+      {
+        sub: user.id,
+        email: user.email,
+        name: user.displayName,
+        iss: getJwtIssuer(env),
+        tv,
+        use: 'sso_cookie',
+      },
+      getJwtSecret(env),
+      REFRESH_TOKEN_TTL_SEC,
+    );
+    const headerVal = buildSsoSetCookieHeader(url, ssoJwt, false);
+    return headerVal ? { 'Set-Cookie': headerVal } : {};
+  } catch {
+    return {};
+  }
+}
+
+async function resolveUserEffectivePlanSummary(
+  env: WorkerEnv,
+  userId: string,
+  email: string,
+): Promise<{ tier: 'FREE' | 'LITE' | 'PRO'; plan: 'Free' | 'Lite' | 'Pro' }> {
+  if (isCentralHubAdmin(env, { email })) {
+    return { tier: 'PRO', plan: 'Pro' };
+  }
+  try {
+    const row = await env.DB.prepare(
+      'SELECT tier, status, expires_at_ms FROM user_licenses WHERE user_id = ? LIMIT 1',
+    )
+      .bind(userId)
+      .first<{ tier?: string; status?: string; expires_at_ms?: number | null }>();
+    if (row) {
+      const status = String(row.status || 'ACTIVE').toUpperCase();
+      const exp = row.expires_at_ms !== null && row.expires_at_ms !== undefined ? Number(row.expires_at_ms) : null;
+      const active = status === 'ACTIVE' && (exp === null || exp > Date.now());
+      const rawTier = String(row.tier || 'FREE').toUpperCase();
+      if (active && rawTier === 'PRO') return { tier: 'PRO', plan: 'Pro' };
+      if (active && rawTier === 'LITE') return { tier: 'LITE', plan: 'Lite' };
+    }
+  } catch {
+    // Non-fatal fallback to FREE if table not yet initialized
+  }
+  return { tier: 'FREE', plan: 'Free' };
 }
 
 function jsonResponse(
@@ -442,6 +579,8 @@ async function authenticateRequest(request: Request, env: WorkerEnv) {
   if (!rawToken) return null;
   const claims = await verifyJwt(rawToken, getJwtSecret(env), getJwtIssuer(env));
   if (!claims) return null;
+  // Strict scope separation: 30-day HttpOnly SSO cookie JWTs can NEVER be used directly as Bearer API tokens
+  if (claims.use === 'sso_cookie') return null;
   if (await isJwtSessionRevoked(env, claims, rawToken)) {
     return null;
   }
@@ -558,6 +697,12 @@ export async function handleWorkerRequest(
       seedOnly: true,
       waitUntil: waitUntilFn,
     });
+    const ssoCookieHeaders = await buildSignedSsoCookieHeaders(
+      url,
+      env,
+      { id: userId, email, displayName },
+      issued.tokenVersion,
+    );
     return jsonResponse(
       {
         ok: true,
@@ -568,7 +713,7 @@ export async function handleWorkerRequest(
       },
       201,
       cors,
-      { 'Cache-Control': 'no-store' },
+      { 'Cache-Control': 'no-store', ...ssoCookieHeaders },
     );
   }
 
@@ -655,6 +800,12 @@ export async function handleWorkerRequest(
       fetchFn,
       waitUntil: waitUntilFn,
     });
+    const ssoCookieHeaders = await buildSignedSsoCookieHeaders(
+      url,
+      env,
+      { id: user.id, email: user.email, displayName: user.display_name },
+      issued.tokenVersion,
+    );
     return jsonResponse(
       {
         ok: true,
@@ -665,7 +816,7 @@ export async function handleWorkerRequest(
       },
       200,
       cors,
-      { 'Cache-Control': 'no-store' },
+      { 'Cache-Control': 'no-store', ...ssoCookieHeaders },
     );
   }
 
@@ -735,6 +886,23 @@ export async function handleWorkerRequest(
         // Best-effort license seat release on sign-out
       }
     };
+    const rawSsoCookie = parseCookieValue(request, SSO_COOKIE_NAME);
+    const cookieOriginTrusted = isTrustedOriginForCookieAuth(request, env, false);
+    const clearCookieVal = cookieOriginTrusted ? buildSsoSetCookieHeader(url, null, true) : null;
+    const clearCookieHeaders: Record<string, string> = clearCookieVal ? { 'Set-Cookie': clearCookieVal } : {};
+    const revokeSsoCookieBestEffort = async () => {
+      if (!rawSsoCookie || !cookieOriginTrusted) return null;
+      try {
+        const ssoClaims = await verifyJwt(rawSsoCookie, getJwtSecret(env), getJwtIssuer(env));
+        if (ssoClaims && ssoClaims.use === 'sso_cookie') {
+          await revokeSingleSession(env, ssoClaims, null, rawSsoCookie);
+          return ssoClaims;
+        }
+      } catch {
+        // Non-fatal cookie cleanup
+      }
+      return null;
+    };
     const claims = await authenticateRequest(request, env);
     if (!claims) {
       // Allow revoking a valid 30-day refreshToken by proof-of-possession even if 1h Access JWT expired!
@@ -757,17 +925,54 @@ export async function handleWorkerRequest(
             // Only release the device bound to the proven refresh token (never trust arbitrary X-Device-Id)
             await cleanupDeviceSessionArtifacts(res.userId, res.deviceId);
           }
-          return jsonResponse({ ok: true, revoked: 'refresh_token' }, 200, cors, { 'Cache-Control': 'no-store' });
+          await revokeSsoCookieBestEffort();
+          return jsonResponse({ ok: true, revoked: 'refresh_token' }, 200, cors, {
+            'Cache-Control': 'no-store',
+            ...clearCookieHeaders,
+          });
         } catch {
           return jsonResponse({ ok: false, error: 'Unable to revoke session right now.' }, 503, cors, { 'Cache-Control': 'no-store' });
         }
       }
-      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+      if (rawSsoCookie) {
+        // Cookie-only logout MUST present a trusted first-party Origin & non-cross-site Sec-Fetch-Site (prevents Logout CSRF!)
+        if (!isTrustedOriginForCookieAuth(request, env, true)) {
+          return jsonResponse({ ok: false, error: 'Forbidden' }, 403, cors, { 'Cache-Control': 'no-store' });
+        }
+        const ipHash = await getHashedClientIp(request);
+        const rl = await checkSlidingWindowRateLimit(env, {
+          bucketKey: `auth:logout:${ipHash}`,
+          maxAttempts: 30,
+          windowMs: 15 * 60 * 1000,
+          blockMs: 15 * 60 * 1000,
+        });
+        if (!rl.allowed) {
+          return jsonResponse({ ok: false, error: 'Too many logout requests.' }, 429, cors, {
+            'Retry-After': String(rl.retryAfterSec),
+            'Cache-Control': 'no-store',
+          });
+        }
+        const ssoClaims = await revokeSsoCookieBestEffort();
+        if (ssoClaims) {
+          return jsonResponse({ ok: true, revoked: 'sso_cookie' }, 200, cors, {
+            'Cache-Control': 'no-store',
+            ...clearCookieHeaders,
+          });
+        }
+      }
+      // NEVER emit Set-Cookie: Max-Age=0 on unauthenticated 401 responses (blocks cross-site form Logout CSRF!)
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, {
+        'Cache-Control': 'no-store',
+      });
     }
     try {
       await revokeSingleSession(env, claims, rawRefresh || null, rawToken);
+      await revokeSsoCookieBestEffort();
       await cleanupDeviceSessionArtifacts(claims.sub, reqDeviceId);
-      return jsonResponse({ ok: true, revoked: 'current_session' }, 200, cors, { 'Cache-Control': 'no-store' });
+      return jsonResponse({ ok: true, revoked: 'current_session' }, 200, cors, {
+        'Cache-Control': 'no-store',
+        ...clearCookieHeaders,
+      });
     } catch {
       return jsonResponse({ ok: false, error: 'Unable to revoke session right now.' }, 503, cors, { 'Cache-Control': 'no-store' });
     }
@@ -801,7 +1006,12 @@ export async function handleWorkerRequest(
         ipHash,
         deviceId: (request.headers.get('X-Device-Id') || '').trim() || null,
       });
-      return jsonResponse({ ok: true, revoked: 'all_sessions', tokenVersion: nextVersion }, 200, cors, { 'Cache-Control': 'no-store' });
+      const clearCookieVal = buildSsoSetCookieHeader(url, null, true);
+      const clearCookieHeaders: Record<string, string> = clearCookieVal ? { 'Set-Cookie': clearCookieVal } : {};
+      return jsonResponse({ ok: true, revoked: 'all_sessions', tokenVersion: nextVersion }, 200, cors, {
+        'Cache-Control': 'no-store',
+        ...clearCookieHeaders,
+      });
     } catch {
       return jsonResponse({ ok: false, error: 'Unable to revoke all sessions right now.' }, 503, cors, { 'Cache-Control': 'no-store' });
     }
@@ -870,6 +1080,7 @@ export async function handleWorkerRequest(
     const body = await readJsonBody<{ email?: string; code?: string; displayName?: string }>(request);
     const reqDeviceId = (request.headers.get('X-Device-Id') || '').trim() || null;
     const out = await handleEmailOtpVerify(env, body, getJwtSecret(env), getJwtIssuer(env), Date.now(), reqDeviceId);
+    let otpSsoHeaders: Record<string, string> = {};
     if (out.status === 200 && out.payload?.ok && out.payload?.user) {
       const u = out.payload.user as { id?: string; email?: string; displayName?: string };
       if (u.id && u.email) {
@@ -883,9 +1094,14 @@ export async function handleWorkerRequest(
           fetchFn,
           waitUntil: waitUntilFn,
         });
+        otpSsoHeaders = await buildSignedSsoCookieHeaders(url, env, {
+          id: u.id,
+          email: u.email,
+          displayName: u.displayName || 'Trader',
+        });
       }
     }
-    return jsonResponse(out.payload, out.status, cors, { 'Cache-Control': 'no-store' });
+    return jsonResponse(out.payload, out.status, cors, { 'Cache-Control': 'no-store', ...otpSsoHeaders });
   }
 
   if (pathname === '/api/auth/password/reset' && request.method === 'POST') {
@@ -905,6 +1121,7 @@ export async function handleWorkerRequest(
     const body = await readJsonBody<{ email?: string; code?: string; newPassword?: string }>(request);
     const reqDeviceId = (request.headers.get('X-Device-Id') || '').trim() || null;
     const out = await handlePasswordResetWithOtp(env, body, getJwtSecret(env), getJwtIssuer(env), Date.now(), reqDeviceId);
+    let resetSsoHeaders: Record<string, string> = {};
     if (out.status === 200 && out.payload?.ok && out.payload?.user) {
       const u = out.payload.user as { id?: string; email?: string; displayName?: string };
       if (u.id) {
@@ -927,10 +1144,15 @@ export async function handleWorkerRequest(
             fetchFn,
             waitUntil: waitUntilFn,
           });
+          resetSsoHeaders = await buildSignedSsoCookieHeaders(url, env, {
+            id: u.id,
+            email: u.email,
+            displayName: u.displayName || 'Trader',
+          });
         }
       }
     }
-    return jsonResponse(out.payload, out.status, cors, { 'Cache-Control': 'no-store' });
+    return jsonResponse(out.payload, out.status, cors, { 'Cache-Control': 'no-store', ...resetSsoHeaders });
   }
 
   // 4d. Auth: Direct Google OAuth 2.0 + PKCE (Desktop system browser + Web PWA popup + Mobile APK)
@@ -948,10 +1170,100 @@ export async function handleWorkerRequest(
         'Cache-Control': 'no-store',
       });
     }
-    const body = await readJsonBody<{ clientType?: string; returnOrigin?: string }>(request);
+    const body = await readJsonBody<{
+      clientType?: string;
+      returnOrigin?: string;
+      flowMode?: string;
+      nextUrl?: string;
+    }>(request);
     const reqDeviceId = (request.headers.get('X-Device-Id') || '').trim() || null;
-    const out = await handleGoogleOAuthInit(env, url.origin, body, Date.now(), getJwtSecret(env), reqDeviceId);
-    return jsonResponse(out.payload, out.status, cors, { 'Cache-Control': 'no-store' });
+    const existingBindNonce = parseAllCookieValues(request, SSO_BIND_COOKIE_NAME).find((v) =>
+      /^[A-Za-z0-9_-]{24,96}$/.test(v),
+    ) || null;
+    const out = await handleGoogleOAuthInit(
+      env,
+      url.origin,
+      body,
+      Date.now(),
+      getJwtSecret(env),
+      reqDeviceId,
+      existingBindNonce,
+    );
+    const bindCookieVal =
+      out.status === 200 && out.bindNonce
+        ? buildOAuthBindSetCookieHeader(url, out.bindNonce, false)
+        : null;
+    return jsonResponse(out.payload, out.status, cors, {
+      'Cache-Control': 'no-store',
+      ...(bindCookieVal ? { 'Set-Cookie': bindCookieVal } : {}),
+    });
+  }
+
+  // First-Party Top-Level Navigation Google Sign-In Entrypoint (prevents strict mobile browsers / Safari ITP /
+  // Brave / Samsung Internet from dropping cross-origin CORS fetch Set-Cookie on ti_oauth_bind!)
+  if (pathname === '/api/auth/google/start' && request.method === 'GET') {
+    const ipHash = await getHashedClientIp(request);
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `auth:google:init:${ipHash}`,
+      maxAttempts: 30,
+      windowMs: 15 * 60 * 1000,
+      blockMs: 15 * 60 * 1000,
+    });
+    const rawReturnOrigin = (url.searchParams.get('returnOrigin') || '').trim();
+    const rawNextUrl = (url.searchParams.get('nextUrl') || url.searchParams.get('next') || '').trim();
+    const errorBase =
+      rawReturnOrigin && (rawReturnOrigin === 'https://tradingiceberg.com' || rawReturnOrigin === 'https://www.tradingiceberg.com' || rawReturnOrigin === 'https://app.tradingiceberg.com')
+        ? `${rawReturnOrigin}/login`
+        : 'https://tradingiceberg.com/login';
+    if (!rl.allowed) {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: `${errorBase}?oauthError=${encodeURIComponent('Too many Google sign-in attempts. Please try again shortly.')}`,
+          'Cache-Control': 'no-store',
+          ...SECURITY_RESPONSE_HEADERS,
+        },
+      });
+    }
+    const existingBindNonce = parseAllCookieValues(request, SSO_BIND_COOKIE_NAME).find((v) =>
+      /^[A-Za-z0-9_-]{24,96}$/.test(v),
+    ) || null;
+    const out = await handleGoogleOAuthInit(
+      env,
+      url.origin,
+      {
+        clientType: 'web',
+        flowMode: 'redirect',
+        returnOrigin: rawReturnOrigin || 'https://tradingiceberg.com',
+        nextUrl: rawNextUrl || undefined,
+      },
+      Date.now(),
+      getJwtSecret(env),
+      null,
+      existingBindNonce,
+    );
+    const authUrl = typeof out.payload?.authUrl === 'string' ? out.payload.authUrl : '';
+    if (out.status !== 200 || !authUrl) {
+      const errMsg = typeof out.payload?.error === 'string' ? out.payload.error : 'Unable to start Google Sign-In right now.';
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: `${errorBase}?oauthError=${encodeURIComponent(errMsg)}`,
+          'Cache-Control': 'no-store',
+          ...SECURITY_RESPONSE_HEADERS,
+        },
+      });
+    }
+    const respHeaders = new Headers({
+      Location: authUrl,
+      'Cache-Control': 'no-store',
+      ...SECURITY_RESPONSE_HEADERS,
+    });
+    const bindCookieVal = out.bindNonce ? buildOAuthBindSetCookieHeader(url, out.bindNonce, false) : null;
+    const clearLegacyBind = buildLegacyOAuthBindClearCookieHeader(url);
+    if (bindCookieVal) respHeaders.append('Set-Cookie', bindCookieVal);
+    if (clearLegacyBind) respHeaders.append('Set-Cookie', clearLegacyBind);
+    return new Response(null, { status: 302, headers: respHeaders });
   }
 
   if (pathname === '/api/auth/google/callback' && request.method === 'GET') {
@@ -994,6 +1306,180 @@ export async function handleWorkerRequest(
     const state = url.searchParams.get('state') || '';
     const out = await handleGoogleOAuthPoll(env, state, Date.now(), getJwtSecret(env));
     return jsonResponse(out.payload, out.status, cors, { 'Cache-Control': 'no-store' });
+  }
+
+  // 4e. First-Party Cross-Subdomain SSO Handoff (global D1 single-use + browser-binding anti-Login-CSRF + HttpOnly cookie)
+  if (pathname === '/api/auth/sso/complete' && request.method === 'GET') {
+    const ipHash = await getHashedClientIp(request);
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `auth:sso:complete:${ipHash}`,
+      maxAttempts: 30,
+      windowMs: 15 * 60 * 1000,
+      blockMs: 15 * 60 * 1000,
+    });
+    if (!rl.allowed) {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: 'https://tradingiceberg.com/login?oauthError=Too+many+sign-in+attempts.+Please+wait+a+moment.',
+          'Cache-Control': 'no-store',
+          ...SECURITY_RESPONSE_HEADERS,
+        },
+      });
+    }
+    // Verify this host can actually stamp the shared SSO cookie BEFORE consuming the one-time handoff code
+    const canStampCookie = Boolean(buildSsoSetCookieHeader(url, 'probe', false));
+    if (!canStampCookie) {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: 'https://tradingiceberg.com/login?oauthError=Invalid+SSO+host.+Please+try+again.',
+          'Cache-Control': 'no-store',
+          ...SECURITY_RESPONSE_HEADERS,
+        },
+      });
+    }
+    const code = (url.searchParams.get('code') || '').trim();
+    const handoff = await verifySsoHandoffCode(env, code, getJwtSecret(env), Date.now());
+    const clearBindCookie = buildOAuthBindSetCookieHeader(url, null, true);
+    const clearLegacyBindCookie = buildLegacyOAuthBindClearCookieHeader(url);
+    const makeErrorRedirect = (msg: string) => {
+      const h = new Headers({
+        Location: `https://tradingiceberg.com/login?oauthError=${encodeURIComponent(msg)}`,
+        'Cache-Control': 'no-store',
+        ...SECURITY_RESPONSE_HEADERS,
+      });
+      if (clearBindCookie) h.append('Set-Cookie', clearBindCookie);
+      if (clearLegacyBindCookie) h.append('Set-Cookie', clearLegacyBindCookie);
+      return new Response(null, { status: 302, headers: h });
+    };
+    if (!handoff) {
+      return makeErrorRedirect('Sign-in link expired or was already used. Please try again.');
+    }
+    // Anti-Login-CSRF browser binding: require ANY initiating browser HttpOnly ti_oauth_bind cookie to match!
+    // Checking all values handles RFC 6265 cookie shadowing cleanly during legacy Path migration.
+    if (handoff.bn) {
+      const bindCandidates = parseAllCookieValues(request, SSO_BIND_COOKIE_NAME);
+      let matchedBind = false;
+      for (const candidate of bindCandidates) {
+        const h = await sha256Hex(candidate);
+        if (h === handoff.bn) {
+          matchedBind = true;
+          break;
+        }
+      }
+      if (!matchedBind) {
+        return makeErrorRedirect(
+          'Sign-in browser verification failed. If you opened this link inside WhatsApp or Instagram, open tradingiceberg.com directly in Chrome or Safari and try again.',
+        );
+      }
+    }
+    // Verify embedded SSO token is a valid, unrevoked scoped sso_cookie JWT before stamping
+    const stClaims = await verifyJwt(handoff.st, getJwtSecret(env), getJwtIssuer(env));
+    if (!stClaims || stClaims.use !== 'sso_cookie' || (await isJwtSessionRevoked(env, stClaims, handoff.st))) {
+      return makeErrorRedirect('Sign-in session is no longer valid. Please try again.');
+    }
+    const safeTarget =
+      sanitizeAllowedNextUrl(handoff.nu, env) || 'https://tradingiceberg.com/';
+    const cookieVal = buildSsoSetCookieHeader(url, handoff.st, false);
+    const respHeaders = new Headers({
+      Location: safeTarget,
+      'Cache-Control': 'no-store',
+      ...SECURITY_RESPONSE_HEADERS,
+    });
+    if (cookieVal) respHeaders.append('Set-Cookie', cookieVal);
+    if (clearBindCookie) respHeaders.append('Set-Cookie', clearBindCookie);
+    if (clearLegacyBindCookie) respHeaders.append('Set-Cookie', clearLegacyBindCookie);
+    return new Response(null, { status: 302, headers: respHeaders });
+  }
+
+  // 4f. First-Party Shared SSO Session Hydration (tradingiceberg.com <-> app.tradingiceberg.com, fails closed on deleted user)
+  if (pathname === '/api/auth/sso/session' && request.method === 'GET') {
+    if (!isTrustedOriginForCookieAuth(request, env, false)) {
+      return jsonResponse({ ok: false, error: 'Forbidden origin.' }, 403, cors, {
+        'Cache-Control': 'no-store',
+      });
+    }
+    const ipHash = await getHashedClientIp(request);
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `auth:sso:sess:${ipHash}`,
+      maxAttempts: 120,
+      windowMs: 5 * 60 * 1000,
+      blockMs: 5 * 60 * 1000,
+    });
+    if (!rl.allowed) {
+      return jsonResponse({ ok: false, error: 'Too many session checks.' }, 429, cors, {
+        'Retry-After': String(rl.retryAfterSec),
+        'Cache-Control': 'no-store',
+      });
+    }
+    const rawCookie = parseCookieValue(request, SSO_COOKIE_NAME);
+    if (!rawCookie) {
+      return jsonResponse({ ok: true, authenticated: false }, 200, cors, {
+        'Cache-Control': 'no-store',
+      });
+    }
+    const clearCookieVal = buildSsoSetCookieHeader(url, null, true);
+    const clearHeaders: Record<string, string> = clearCookieVal ? { 'Set-Cookie': clearCookieVal } : {};
+    const claims = await verifyJwt(rawCookie, getJwtSecret(env), getJwtIssuer(env));
+    if (!claims || claims.use !== 'sso_cookie' || (await isJwtSessionRevoked(env, claims, rawCookie))) {
+      return jsonResponse({ ok: true, authenticated: false }, 200, cors, {
+        'Cache-Control': 'no-store',
+        ...clearHeaders,
+      });
+    }
+    let userRow: { id: string; email: string; display_name: string } | null = null;
+    try {
+      userRow = await env.DB.prepare('SELECT id, email, display_name FROM users WHERE id = ? LIMIT 1')
+        .bind(claims.sub)
+        .first<{ id: string; email: string; display_name: string }>();
+    } catch {
+      // Transient DB error: fail closed without minting JWT and without erasing the user's cookie
+      return jsonResponse({ ok: false, error: 'Session verification temporarily unavailable.' }, 503, cors, {
+        'Cache-Control': 'no-store',
+      });
+    }
+    if (!userRow) {
+      // User account was permanently deleted -> immediately fail closed and purge SSO cookie
+      return jsonResponse({ ok: true, authenticated: false }, 200, cors, {
+        'Cache-Control': 'no-store',
+        ...clearHeaders,
+      });
+    }
+    const displayName = userRow.display_name || userRow.email.split('@')[0] || 'Trader';
+    const tokenVersion =
+      typeof claims.tv === 'number' && Number.isFinite(claims.tv) ? Math.floor(claims.tv) : 1;
+    const freshToken = await signJwt(
+      {
+        sub: userRow.id,
+        email: userRow.email,
+        name: displayName,
+        iss: getJwtIssuer(env),
+        tv: tokenVersion,
+        use: 'access',
+      },
+      getJwtSecret(env),
+      ACCESS_TOKEN_TTL_SEC,
+    );
+    const planSummary = await resolveUserEffectivePlanSummary(env, userRow.id, userRow.email);
+    return jsonResponse(
+      {
+        ok: true,
+        authenticated: true,
+        token: freshToken,
+        expiresInSec: ACCESS_TOKEN_TTL_SEC,
+        user: {
+          id: userRow.id,
+          email: userRow.email,
+          displayName,
+        },
+        tier: planSummary.tier,
+        plan: planSummary.plan,
+      },
+      200,
+      cors,
+      { 'Cache-Control': 'no-store' },
+    );
   }
 
   // 5. Cloud Sync: Pull (Full or Delta by sinceMs, bounded pagination + rate-limited)
@@ -1296,7 +1782,7 @@ export async function handleWorkerRequest(
     }
 
     try {
-      // Strictly route ONLY to the authenticated user's OWN connected broker (MT5 EA or cTrader Open API)
+      // Strictly route ONLY to the authenticated user's OWN connected broker (Exness Direct API, MT5 EA or cTrader Open API)
       if (
         upperProv === 'EXNESS_API' ||
         upperProv === 'EXNESS' ||
@@ -1306,6 +1792,35 @@ export async function handleWorkerRequest(
         upperProv === 'MT5_BRIDGE'
       ) {
         if (upperProv !== 'CTRADER') {
+          const personalExn = await fetchPersonalExnessDirectCandlesIfEnabled(
+            env,
+            claims.sub,
+            { symbol, timeframe, limit, ...(endTimeMs ? { endTimeMs } : {}) },
+            fetchFn,
+          );
+          if (personalExn && personalExn.candles.length > 0) {
+            return jsonResponse(
+              {
+                ok: true,
+                provider: 'EXNESS_API',
+                symbol: personalExn.symbol.toUpperCase(),
+                timeframe,
+                align: alignMode,
+                window: endTimeMs ? 'history' : 'personal_exness_api',
+                endTimeMs: endTimeMs ?? null,
+                source: personalExn.source,
+                digits: personalExn.digits,
+                count: personalExn.candles.length,
+                candles: personalExn.candles,
+              },
+              200,
+              cors,
+              {
+                'Cache-Control': 'private, no-store, max-age=0',
+                'X-OHLC-Cache': 'PERSONAL_EXNESS_API',
+              },
+            );
+          }
           const personalMt5 = await fetchPersonalMt5CandlesIfEnabled(env, claims.sub, {
             symbol,
             timeframe,
@@ -1648,6 +2163,17 @@ export async function handleWorkerRequest(
         upperProv === 'MT5_BRIDGE'
       ) {
         if (upperProv !== 'CTRADER') {
+          const personalExnQuote = await fetchPersonalExnessDirectQuoteIfEnabled(
+            env,
+            claims.sub,
+            symbol,
+            fetchFn,
+          );
+          if (personalExnQuote) {
+            return jsonResponse(personalExnQuote, 200, cors, {
+              'Cache-Control': 'private, no-store, max-age=0',
+            });
+          }
           const personalMt5Quote = await fetchPersonalMt5QuoteIfEnabled(env, claims.sub, symbol);
           if (personalMt5Quote) {
             return jsonResponse(personalMt5Quote, 200, cors, {
@@ -2319,7 +2845,11 @@ export async function handleWorkerRequest(
       );
     }
     const res = await permanentlyDeleteUserAccount(env, session.sub, session.email);
-    return jsonResponse(res, res.ok ? 200 : 500, cors, { 'Cache-Control': 'no-store' });
+    const clearSso = res.ok ? buildSsoSetCookieHeader(url, null, true) : null;
+    return jsonResponse(res, res.ok ? 200 : 500, cors, {
+      'Cache-Control': 'no-store',
+      ...(clearSso ? { 'Set-Cookie': clearSso } : {}),
+    });
   }
   if (pathname === '/api/auth/account/delete-by-credentials' && request.method === 'POST') {
     const ipHash = await getHashedClientIp(request);
@@ -2347,7 +2877,11 @@ export async function handleWorkerRequest(
       String(body?.email || ''),
       String(body?.password || ''),
     );
-    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+    const clearSso = res.status === 200 ? buildSsoSetCookieHeader(url, null, true) : null;
+    return jsonResponse(res.body, res.status, cors, {
+      'Cache-Control': 'no-store',
+      ...(clearSso ? { 'Set-Cookie': clearSso } : {}),
+    });
   }
 
   // 9c. Public Multi-Broker BYO Direct Connect Vault (Dhan, Upstox, FYERS, Zerodha, Groww, Samco, 5paisa, Sahi, Angel One, Motilal Oswal)
@@ -3646,7 +4180,10 @@ export async function handleWorkerRequest(
     }
     const res = await disconnectMt5CloudBridge(env, session.sub);
     if (res.body.ok) {
-      await clearUserBrokerPurpose(env, session.sub, 'mt5');
+      const exnSt = await getExnessDirectStatus(env, session.sub).catch(() => null);
+      if (!exnSt?.connected) {
+        await clearUserBrokerPurpose(env, session.sub, 'mt5');
+      }
       await appendSecurityAuditEvent(env, {
         userId: session.sub,
         eventType: 'MT5_BRIDGE_DISCONNECTED',
@@ -3872,6 +4409,406 @@ export async function handleWorkerRequest(
         eventType: 'MT5_POSITION_CLOSED',
         severity: 'info',
         summary: `Closed MT5 position #${ticket}`,
+        ipHash: await getHashedClientIp(request),
+        deviceId: (request.headers.get('X-Device-Id') || '').trim() || null,
+      });
+    }
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+
+  // 9c-vi. Exness Direct Trader API v1 (24/7 Cloud Ed25519 Signed REST — Zero Laptop/MT5/VPS)
+  if (pathname === '/api/exness/status' && request.method === 'GET') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const status = await getExnessDirectStatus(env, session.sub);
+    return jsonResponse({ ok: true, status }, 200, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/exness/connect' && request.method === 'POST') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `exness:connect:${session.sub}`,
+      maxAttempts: 10,
+      windowMs: 15 * 60 * 1000,
+      blockMs: 15 * 60 * 1000,
+    });
+    if (!rl.allowed) {
+      return jsonResponse(
+        { ok: false, code: 'RATE_LIMITED', error: 'Too many Exness API connection attempts. Please wait.' },
+        429,
+        cors,
+        { 'Cache-Control': 'no-store', 'Retry-After': String(rl.retryAfterSec) },
+      );
+    }
+    const integrity = await verifyPlayIntegrityRequest(
+      request,
+      env,
+      session.sub,
+      getJwtSecret(env),
+      fetchFn,
+      Date.now(),
+      '/api/exness/connect',
+    );
+    if (!integrity.ok) {
+      return jsonResponse(
+        { ok: false, error: integrity.error || 'Device integrity verification required.' },
+        integrity.status || 403,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+    const exnessSlot = await checkBrokerSlotAvailable(env, {
+      userId: session.sub,
+      isAdmin: isCentralHubAdmin(env, session),
+      targetVaultBrokerId: 'exness_direct_api',
+    });
+    if (!exnessSlot.allowed) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'BROKER_SLOT_LIMIT',
+          error: `Your current plan allows up to ${exnessSlot.maxBrokers} connected broker(s). Upgrade to ${exnessSlot.requiredTier} to connect Exness Direct API.`,
+          currentCount: exnessSlot.currentCount,
+          maxBrokers: exnessSlot.maxBrokers,
+          requiredTier: exnessSlot.requiredTier,
+        },
+        403,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+    const body = await readJsonBody<{
+      accountId?: string;
+      apiKey?: string;
+      privateKey?: string;
+      discoveryBaseUrl?: string;
+      connectionPurpose?: ExnessConnectionPurpose;
+    }>(request);
+    const res = await connectExnessDirectApi(
+      env,
+      session.sub,
+      {
+        accountId: String(body?.accountId || ''),
+        apiKey: String(body?.apiKey || ''),
+        privateKey: String(body?.privateKey || ''),
+        discoveryBaseUrl: String(body?.discoveryBaseUrl || ''),
+        connectionPurpose: body?.connectionPurpose,
+      },
+      fetchFn,
+    );
+    if (res.body.ok) {
+      if (body?.connectionPurpose) {
+        await setUserBrokerPurpose(env, session.sub, 'mt5', body.connectionPurpose, url.origin).catch(() => {});
+      }
+      await appendSecurityAuditEvent(env, {
+        userId: session.sub,
+        eventType: 'EXNESS_DIRECT_API_CONNECTED',
+        severity: 'info',
+        summary: `Connected Exness Direct API (#${res.body.status?.accountId || 'account'})`,
+        ipHash: await getHashedClientIp(request),
+        deviceId: (request.headers.get('X-Device-Id') || '').trim() || null,
+      });
+    }
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/exness/purpose' && request.method === 'POST') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const body = await readJsonBody<{ purpose?: ExnessConnectionPurpose }>(request);
+    const res = await updateExnessDirectPurpose(env, session.sub, body?.purpose);
+    if (res.body.ok && res.body.status?.connectionPurpose) {
+      await setUserBrokerPurpose(env, session.sub, 'mt5', res.body.status.connectionPurpose, url.origin).catch(() => {});
+    }
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/exness/disconnect' && request.method === 'DELETE') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const res = await disconnectExnessDirectApi(env, session.sub);
+    if (res.body.ok) {
+      const mt5St = await getMt5CloudStatus(env, session.sub, url.origin).catch(() => null);
+      if (!mt5St?.connected) {
+        await clearUserBrokerPurpose(env, session.sub, 'mt5');
+      }
+      await appendSecurityAuditEvent(env, {
+        userId: session.sub,
+        eventType: 'EXNESS_DIRECT_API_DISCONNECTED',
+        severity: 'info',
+        summary: 'Disconnected Exness Direct API and wiped encrypted keys',
+        ipHash: await getHashedClientIp(request),
+        deviceId: (request.headers.get('X-Device-Id') || '').trim() || null,
+      });
+    }
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/exness/instruments' && request.method === 'GET') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, instruments: [], error: 'Unauthorized' }, 401, cors, {
+        'Cache-Control': 'no-store',
+      });
+    }
+    const res = await fetchExnessDirectInstruments(env, session.sub, fetchFn);
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/exness/snapshot' && request.method === 'GET') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse(
+        { ok: false, account: null, positions: [], orders: [], error: 'Unauthorized' },
+        401,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+    const res = await fetchExnessDirectSnapshot(env, session.sub, fetchFn);
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/exness/quote' && request.method === 'GET') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const sym = String(url.searchParams.get('symbol') || '').trim();
+    const res = await fetchExnessDirectQuote(env, session.sub, sym, fetchFn);
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/exness/candles' && request.method === 'GET') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, candles: [], error: 'Unauthorized' }, 401, cors, {
+        'Cache-Control': 'no-store',
+      });
+    }
+    const sym = String(url.searchParams.get('symbol') || '').trim();
+    const tf = String(url.searchParams.get('timeframe') || '15m').trim();
+    const lim = Number(url.searchParams.get('limit') || 300);
+    const endRaw = url.searchParams.get('endTimeMs');
+    const endTimeMs = endRaw && Number.isFinite(Number(endRaw)) ? Number(endRaw) : undefined;
+    const res = await fetchExnessDirectCandles(
+      env,
+      session.sub,
+      { symbol: sym, timeframe: tf, limit: lim, endTimeMs },
+      fetchFn,
+    );
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/exness/order' && request.method === 'POST') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `exness:order:${session.sub}`,
+      maxAttempts: 20,
+      windowMs: 60 * 1000,
+      blockMs: 60 * 1000,
+    });
+    if (!rl.allowed) {
+      return jsonResponse(
+        { ok: false, code: 'RATE_LIMITED', error: 'Exness order rate limit reached.' },
+        429,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+    const integrity = await verifyPlayIntegrityRequest(
+      request,
+      env,
+      session.sub,
+      getJwtSecret(env),
+      fetchFn,
+      Date.now(),
+      '/api/exness/order',
+    );
+    if (!integrity.ok) {
+      return jsonResponse(
+        { ok: false, error: integrity.error || 'Device integrity check failed.' },
+        integrity.status || 403,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+    const purposeGuard = await checkBrokerTradingPurposeAllowed(env, session.sub, 'mt5');
+    if (purposeGuard) {
+      return jsonResponse(purposeGuard.body, purposeGuard.status, cors, { 'Cache-Control': 'no-store' });
+    }
+    const body = await readJsonBody<{
+      symbol?: string;
+      side?: 'BUY' | 'SELL';
+      orderType?: 'MARKET' | 'LIMIT' | 'STOP';
+      lots?: number;
+      price?: number;
+      stopLoss?: number | null;
+      takeProfit?: number | null;
+      comment?: string;
+      idempotencyKey?: string;
+    }>(request);
+    const res = await placeExnessDirectOrder(
+      env,
+      session.sub,
+      {
+        symbol: String(body?.symbol || ''),
+        side: body?.side === 'SELL' ? 'SELL' : 'BUY',
+        orderType: body?.orderType === 'LIMIT' ? 'LIMIT' : body?.orderType === 'STOP' ? 'STOP' : 'MARKET',
+        lots: Number(body?.lots || 0),
+        price: body?.price !== undefined ? Number(body.price) : undefined,
+        stopLoss: body?.stopLoss ?? null,
+        takeProfit: body?.takeProfit ?? null,
+        comment: body?.comment,
+        idempotencyKey: body?.idempotencyKey,
+      },
+      fetchFn,
+    );
+    if (res.body.ok) {
+      await appendSecurityAuditEvent(env, {
+        userId: session.sub,
+        eventType: 'EXNESS_DIRECT_ORDER_SUBMITTED',
+        severity: 'info',
+        summary: `Exness Direct API ${body?.side || 'BUY'} ${body?.lots || 0} ${res.body.brokerSymbol || body?.symbol || ''}`,
+        ipHash: await getHashedClientIp(request),
+        deviceId: (request.headers.get('X-Device-Id') || '').trim() || null,
+      });
+    }
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/exness/order' && request.method === 'PATCH') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const purposeGuard = await checkBrokerTradingPurposeAllowed(env, session.sub, 'mt5');
+    if (purposeGuard) {
+      return jsonResponse(purposeGuard.body, purposeGuard.status, cors, { 'Cache-Control': 'no-store' });
+    }
+    const body = await readJsonBody<{
+      orderId?: string;
+      symbol?: string;
+      price?: number;
+      stopLoss?: number | null;
+      takeProfit?: number | null;
+    }>(request);
+    const res = await modifyExnessDirectOrder(
+      env,
+      session.sub,
+      {
+        orderId: String(body?.orderId || ''),
+        symbol: body?.symbol,
+        price: body?.price,
+        ...('stopLoss' in (body || {}) ? { stopLoss: body?.stopLoss ?? null } : {}),
+        ...('takeProfit' in (body || {}) ? { takeProfit: body?.takeProfit ?? null } : {}),
+      },
+      fetchFn,
+    );
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/exness/order' && request.method === 'DELETE') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const purposeGuard = await checkBrokerTradingPurposeAllowed(env, session.sub, 'mt5');
+    if (purposeGuard) {
+      return jsonResponse(purposeGuard.body, purposeGuard.status, cors, { 'Cache-Control': 'no-store' });
+    }
+    const orderId = String(url.searchParams.get('orderId') || '').trim();
+    const res = await cancelExnessDirectOrder(env, session.sub, orderId, fetchFn);
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/exness/position/sltp' && request.method === 'PUT') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const purposeGuard = await checkBrokerTradingPurposeAllowed(env, session.sub, 'mt5');
+    if (purposeGuard) {
+      return jsonResponse(purposeGuard.body, purposeGuard.status, cors, { 'Cache-Control': 'no-store' });
+    }
+    const body = await readJsonBody<{
+      positionId?: string;
+      symbol?: string;
+      sltpOrderId?: string | null;
+      stopLoss?: number | null;
+      takeProfit?: number | null;
+    }>(request);
+    const res = await amendExnessDirectPositionSlTp(
+      env,
+      session.sub,
+      {
+        positionId: String(body?.positionId || ''),
+        symbol: body?.symbol,
+        sltpOrderId: body?.sltpOrderId ?? null,
+        stopLoss: body?.stopLoss ?? null,
+        takeProfit: body?.takeProfit ?? null,
+      },
+      fetchFn,
+    );
+    return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+  if (pathname === '/api/exness/position/close' && request.method === 'POST') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
+    }
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `exness:order:${session.sub}`,
+      maxAttempts: 20,
+      windowMs: 60 * 1000,
+      blockMs: 60 * 1000,
+    });
+    if (!rl.allowed) {
+      return jsonResponse(
+        { ok: false, code: 'RATE_LIMITED', error: 'Exness rate limit reached.' },
+        429,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+    const integrity = await verifyPlayIntegrityRequest(
+      request,
+      env,
+      session.sub,
+      getJwtSecret(env),
+      fetchFn,
+      Date.now(),
+      '/api/exness/position/close',
+    );
+    if (!integrity.ok) {
+      return jsonResponse(
+        { ok: false, error: integrity.error || 'Device integrity check failed.' },
+        integrity.status || 403,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+    const purposeGuard = await checkBrokerTradingPurposeAllowed(env, session.sub, 'mt5');
+    if (purposeGuard) {
+      return jsonResponse(purposeGuard.body, purposeGuard.status, cors, { 'Cache-Control': 'no-store' });
+    }
+    const body = await readJsonBody<{ positionId?: string; volume?: number }>(request);
+    const res = await closeExnessDirectPosition(
+      env,
+      session.sub,
+      {
+        positionId: String(body?.positionId || ''),
+        volume: body?.volume !== undefined ? Number(body.volume) : undefined,
+      },
+      fetchFn,
+    );
+    if (res.body.ok) {
+      await appendSecurityAuditEvent(env, {
+        userId: session.sub,
+        eventType: 'EXNESS_DIRECT_POSITION_CLOSED',
+        severity: 'info',
+        summary: `Closed Exness Direct API position #${body?.positionId || ''}`,
         ipHash: await getHashedClientIp(request),
         deviceId: (request.headers.get('X-Device-Id') || '').trim() || null,
       });
@@ -4738,27 +5675,57 @@ export async function handleWorkerRequest(
     });
   }
 
-  // Per-User Isolated 30-Day Cloud Tick Archive (Whale Prints & Tick-Exact Footprint Bars)
-  const isIndianArchiveInstrument = (rawInst: string): boolean => {
-    const up = String(rawInst || '').trim().toUpperCase();
-    return (
-      up.startsWith('FYERS:') ||
-      up.startsWith('NSE:') ||
-      up.startsWith('NSE_OPT:') ||
-      up.startsWith('BSE:') ||
-      up.startsWith('BSE_OPT:') ||
-      up.startsWith('MCX:') ||
-      up.includes('NIFTY') ||
-      up.includes('SENSEX')
-    );
-  };
+  // Per-User Isolated 30-Day Cloud Tick Archive (Public Global Crypto Venues Only)
+  // Strict compliance: Indian exchange/broker feeds (NSE/BSE/MCX/FYERS/Zerodha/Dhan/Upstox/etc.),
+  // Forex/MT5/Exness/cTrader, and SIM:* feeds are NEVER stored in or served from central cloud D1.
+  const ARCHIVE_NO_STORE_HEADERS = { 'Cache-Control': 'private, no-store, max-age=0' };
+  const ARCHIVE_DISALLOWED_INSTRUMENT_ERROR =
+    'Cloud tick archive is restricted to public global crypto venues; Indian exchange, Forex/MT5, and simulated feeds stay strictly local.';
 
   if (pathname === '/api/archive/whales' && request.method === 'GET') {
     const claims = await authenticateRequest(request, env);
     if (!claims?.sub) {
-      return jsonResponse({ ok: false, error: 'Authentication required to read your whale archive.' }, 401, cors, {
-        'Cache-Control': 'private, no-store, max-age=0',
-      });
+      return jsonResponse(
+        { ok: false, error: 'Authentication required to read your whale archive.' },
+        401,
+        cors,
+        ARCHIVE_NO_STORE_HEADERS,
+      );
+    }
+    const readRl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `archive:whales:get:${claims.sub}`,
+      maxAttempts: 60,
+      windowMs: 60 * 1000,
+      blockMs: 60 * 1000,
+    });
+    if (!readRl.allowed) {
+      return jsonResponse(
+        { ok: false, error: 'Archive read rate limit exceeded.' },
+        429,
+        cors,
+        { ...ARCHIVE_NO_STORE_HEADERS, 'Retry-After': String(readRl.retryAfterSec) },
+      );
+    }
+    const instrumentId = (url.searchParams.get('instrumentId') || '').trim();
+    if (!instrumentId) {
+      return jsonResponse(
+        { ok: false, error: 'Missing instrumentId query parameter.' },
+        400,
+        cors,
+        ARCHIVE_NO_STORE_HEADERS,
+      );
+    }
+    if (!isCloudArchiveAllowedInstrument(instrumentId)) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'ARCHIVE_INSTRUMENT_NOT_ALLOWED',
+          error: ARCHIVE_DISALLOWED_INSTRUMENT_ERROR,
+        },
+        403,
+        cors,
+        ARCHIVE_NO_STORE_HEADERS,
+      );
     }
     const whaleEnt = await getEffectiveUserEntitlement(env, {
       userId: claims.sub,
@@ -4766,15 +5733,16 @@ export async function handleWorkerRequest(
     });
     if (!whaleEnt.features.bigTradeBubbles) {
       return jsonResponse(
-        { ok: false, code: 'LICENSE_REQUIRED', requiredTier: 'PRO', error: 'Big Trade Bubbles archive requires a Pro plan.' },
+        {
+          ok: false,
+          code: 'LICENSE_REQUIRED',
+          requiredTier: 'PRO',
+          error: 'Big Trade Bubbles archive requires a Pro plan.',
+        },
         403,
         cors,
-        { 'Cache-Control': 'no-store' },
+        ARCHIVE_NO_STORE_HEADERS,
       );
-    }
-    const instrumentId = (url.searchParams.get('instrumentId') || '').trim();
-    if (!instrumentId) {
-      return jsonResponse({ ok: false, error: 'Missing instrumentId query parameter.' }, 400, cors);
     }
     const startTimeMsParam = Number(url.searchParams.get('startTimeMs') || '0');
     const endTimeMsParam = Number(url.searchParams.get('endTimeMs') || '0');
@@ -4793,18 +5761,18 @@ export async function handleWorkerRequest(
       limit: Number.isFinite(limitParam) && limitParam > 0 ? limitParam : 200,
     });
 
-    return jsonResponse(
-      { ok: true, ...result },
-      200,
-      cors,
-      { 'Cache-Control': 'private, no-store, max-age=0' },
-    );
+    return jsonResponse({ ok: true, ...result }, 200, cors, ARCHIVE_NO_STORE_HEADERS);
   }
 
   if (pathname === '/api/archive/whales' && request.method === 'POST') {
     const claims = await authenticateRequest(request, env);
-    if (!claims) {
-      return jsonResponse({ ok: false, error: 'Authentication required to archive whale ticks.' }, 401, cors);
+    if (!claims?.sub) {
+      return jsonResponse(
+        { ok: false, error: 'Authentication required to archive whale ticks.' },
+        401,
+        cors,
+        ARCHIVE_NO_STORE_HEADERS,
+      );
     }
     const whalePostEnt = await getEffectiveUserEntitlement(env, {
       userId: claims.sub,
@@ -4812,10 +5780,15 @@ export async function handleWorkerRequest(
     });
     if (!whalePostEnt.features.bigTradeBubbles) {
       return jsonResponse(
-        { ok: false, code: 'LICENSE_REQUIRED', requiredTier: 'PRO', error: 'Big Trade Bubbles archive requires a Pro plan.' },
+        {
+          ok: false,
+          code: 'LICENSE_REQUIRED',
+          requiredTier: 'PRO',
+          error: 'Big Trade Bubbles archive requires a Pro plan.',
+        },
         403,
         cors,
-        { 'Cache-Control': 'no-store' },
+        ARCHIVE_NO_STORE_HEADERS,
       );
     }
     const rl = await checkSlidingWindowRateLimit(env, {
@@ -4823,56 +5796,138 @@ export async function handleWorkerRequest(
       maxAttempts: 30,
       windowMs: 60 * 1000,
       blockMs: 60 * 1000,
+      failClosed: true,
     });
     if (!rl.allowed) {
-      return jsonResponse({ ok: false, error: 'Archive write rate limit exceeded.' }, 429, cors, {
-        'Retry-After': String(rl.retryAfterSec),
-      });
+      return jsonResponse(
+        { ok: false, error: 'Archive write rate limit exceeded.' },
+        429,
+        cors,
+        { ...ARCHIVE_NO_STORE_HEADERS, 'Retry-After': String(rl.retryAfterSec) },
+      );
     }
-    const body = await readJsonBody<{ events?: unknown[] }>(request);
+    const rawWhaleBody = await readBoundedText(request, 48 * 1024);
+    if (rawWhaleBody === null) {
+      return jsonResponse(
+        { ok: false, code: 'PAYLOAD_TOO_LARGE', error: 'Whale archive payload exceeds 48 KB limit.' },
+        413,
+        cors,
+        ARCHIVE_NO_STORE_HEADERS,
+      );
+    }
+    let body: { events?: unknown[] } | null = null;
+    try {
+      body = rawWhaleBody.trim() ? (JSON.parse(rawWhaleBody) as { events?: unknown[] }) : null;
+    } catch {
+      body = null;
+    }
     if (!body || !Array.isArray(body.events)) {
-      return jsonResponse({ ok: false, error: 'Expected JSON body with events array.' }, 400, cors);
+      return jsonResponse(
+        { ok: false, error: 'Expected JSON body with events array.' },
+        400,
+        cors,
+        ARCHIVE_NO_STORE_HEADERS,
+      );
+    }
+    const hasDisallowedWhale = body.events.some((ev) => {
+      if (!ev || typeof ev !== 'object') return false;
+      const rec = ev as Record<string, unknown>;
+      const inst = String(rec.instrumentId || '').trim();
+      const prov = rec.provider !== undefined ? String(rec.provider) : undefined;
+      return !isCloudArchiveAllowedInstrument(inst, prov);
+    });
+    if (hasDisallowedWhale) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'ARCHIVE_INSTRUMENT_NOT_ALLOWED',
+          error: ARCHIVE_DISALLOWED_INSTRUMENT_ERROR,
+        },
+        403,
+        cors,
+        ARCHIVE_NO_STORE_HEADERS,
+      );
     }
     const result = await upsertCloudWhaleArchive(env.DB, body.events, Date.now(), claims.sub);
-    return jsonResponse({ ok: true, ...result, retentionDays: TICK_ARCHIVE_RETENTION_DAYS }, 200, cors, {
-      'Cache-Control': 'private, no-store, max-age=0',
-    });
+    return jsonResponse(
+      { ok: true, ...result, retentionDays: TICK_ARCHIVE_RETENTION_DAYS },
+      200,
+      cors,
+      ARCHIVE_NO_STORE_HEADERS,
+    );
   }
 
   if (pathname === '/api/archive/footprint' && request.method === 'GET') {
     const claims = await authenticateRequest(request, env);
     if (!claims?.sub) {
-      return jsonResponse({ ok: false, error: 'Authentication required to read your footprint archive.' }, 401, cors, {
-        'Cache-Control': 'private, no-store, max-age=0',
-      });
+      return jsonResponse(
+        { ok: false, error: 'Authentication required to read your footprint archive.' },
+        401,
+        cors,
+        ARCHIVE_NO_STORE_HEADERS,
+      );
+    }
+    const readRl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `archive:footprint:get:${claims.sub}`,
+      maxAttempts: 60,
+      windowMs: 60 * 1000,
+      blockMs: 60 * 1000,
+    });
+    if (!readRl.allowed) {
+      return jsonResponse(
+        { ok: false, error: 'Archive read rate limit exceeded.' },
+        429,
+        cors,
+        { ...ARCHIVE_NO_STORE_HEADERS, 'Retry-After': String(readRl.retryAfterSec) },
+      );
     }
     const instrumentId = (url.searchParams.get('instrumentId') || '').trim();
     if (!instrumentId) {
-      return jsonResponse({ ok: false, error: 'Missing instrumentId query parameter.' }, 400, cors);
+      return jsonResponse(
+        { ok: false, error: 'Missing instrumentId query parameter.' },
+        400,
+        cors,
+        ARCHIVE_NO_STORE_HEADERS,
+      );
+    }
+    if (!isCloudArchiveAllowedInstrument(instrumentId)) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'ARCHIVE_INSTRUMENT_NOT_ALLOWED',
+          error: ARCHIVE_DISALLOWED_INSTRUMENT_ERROR,
+        },
+        403,
+        cors,
+        ARCHIVE_NO_STORE_HEADERS,
+      );
     }
     const fpEnt = await getEffectiveUserEntitlement(env, {
       userId: claims.sub,
       isAdmin: isCentralHubAdmin(env, claims),
     });
-    const isIndianInst = isIndianArchiveInstrument(instrumentId);
-    if (!fpEnt.features.footprint || (!isIndianInst && !fpEnt.features.footprintAllMarkets)) {
-      const reqTier = !fpEnt.features.footprint && isIndianInst ? 'LITE' : 'PRO';
+    if (!fpEnt.features.footprint || !fpEnt.features.footprintAllMarkets) {
       return jsonResponse(
         {
           ok: false,
           code: 'LICENSE_REQUIRED',
-          requiredTier: reqTier,
-          error:
-            reqTier === 'LITE'
-              ? 'Indian Market Footprint archive requires a Lite or Pro plan.'
-              : 'Global Forex/Crypto Footprint archive requires a Pro plan.',
+          requiredTier: 'PRO',
+          error: 'Global Crypto Cloud Footprint archive requires a Pro plan.',
         },
         403,
         cors,
-        { 'Cache-Control': 'no-store' },
+        ARCHIVE_NO_STORE_HEADERS,
       );
     }
-    const timeframe = (url.searchParams.get('timeframe') || '1m').trim();
+    const timeframe = normalizeArchiveTimeframe(url.searchParams.get('timeframe') || '1m');
+    if (!timeframe) {
+      return jsonResponse(
+        { ok: false, error: 'Unsupported footprint archive timeframe.' },
+        400,
+        cors,
+        ARCHIVE_NO_STORE_HEADERS,
+      );
+    }
     const startTimeMsParam = Number(url.searchParams.get('startTimeMs') || '0');
     const endTimeMsParam = Number(url.searchParams.get('endTimeMs') || '0');
     const limitParam = Number(url.searchParams.get('limit') || '250');
@@ -4886,29 +5941,34 @@ export async function handleWorkerRequest(
       limit: Number.isFinite(limitParam) && limitParam > 0 ? limitParam : 250,
     });
 
-    return jsonResponse(
-      { ok: true, ...result },
-      200,
-      cors,
-      { 'Cache-Control': 'private, no-store, max-age=0' },
-    );
+    return jsonResponse({ ok: true, ...result }, 200, cors, ARCHIVE_NO_STORE_HEADERS);
   }
 
   if (pathname === '/api/archive/footprint' && request.method === 'POST') {
     const claims = await authenticateRequest(request, env);
-    if (!claims) {
-      return jsonResponse({ ok: false, error: 'Authentication required to archive footprint bars.' }, 401, cors);
+    if (!claims?.sub) {
+      return jsonResponse(
+        { ok: false, error: 'Authentication required to archive footprint bars.' },
+        401,
+        cors,
+        ARCHIVE_NO_STORE_HEADERS,
+      );
     }
     const fpPostEnt = await getEffectiveUserEntitlement(env, {
       userId: claims.sub,
       isAdmin: isCentralHubAdmin(env, claims),
     });
-    if (!fpPostEnt.features.footprint) {
+    if (!fpPostEnt.features.footprint || !fpPostEnt.features.footprintAllMarkets) {
       return jsonResponse(
-        { ok: false, code: 'LICENSE_REQUIRED', requiredTier: 'LITE', error: 'Footprint archive requires a Lite or Pro plan.' },
+        {
+          ok: false,
+          code: 'LICENSE_REQUIRED',
+          requiredTier: 'PRO',
+          error: 'Global Crypto Cloud Footprint archive requires a Pro plan.',
+        },
         403,
         cors,
-        { 'Cache-Control': 'no-store' },
+        ARCHIVE_NO_STORE_HEADERS,
       );
     }
     const rl = await checkSlidingWindowRateLimit(env, {
@@ -4916,34 +5976,65 @@ export async function handleWorkerRequest(
       maxAttempts: 30,
       windowMs: 60 * 1000,
       blockMs: 60 * 1000,
+      failClosed: true,
     });
     if (!rl.allowed) {
-      return jsonResponse({ ok: false, error: 'Archive write rate limit exceeded.' }, 429, cors, {
-        'Retry-After': String(rl.retryAfterSec),
-      });
+      return jsonResponse(
+        { ok: false, error: 'Archive write rate limit exceeded.' },
+        429,
+        cors,
+        { ...ARCHIVE_NO_STORE_HEADERS, 'Retry-After': String(rl.retryAfterSec) },
+      );
     }
-    const body = await readJsonBody<{ bars?: unknown[] }>(request);
+    const rawFpBody = await readBoundedText(request, 220 * 1024);
+    if (rawFpBody === null) {
+      return jsonResponse(
+        { ok: false, code: 'PAYLOAD_TOO_LARGE', error: 'Footprint archive payload exceeds 220 KB limit.' },
+        413,
+        cors,
+        ARCHIVE_NO_STORE_HEADERS,
+      );
+    }
+    let body: { bars?: unknown[] } | null = null;
+    try {
+      body = rawFpBody.trim() ? (JSON.parse(rawFpBody) as { bars?: unknown[] }) : null;
+    } catch {
+      body = null;
+    }
     if (!body || !Array.isArray(body.bars)) {
-      return jsonResponse({ ok: false, error: 'Expected JSON body with bars array.' }, 400, cors);
+      return jsonResponse(
+        { ok: false, error: 'Expected JSON body with bars array.' },
+        400,
+        cors,
+        ARCHIVE_NO_STORE_HEADERS,
+      );
     }
-    if (!fpPostEnt.features.footprintAllMarkets) {
-      const hasNonIndian = body.bars.some((b) => {
-        const inst = b && typeof b === 'object' ? String((b as Record<string, unknown>).instrumentId || '') : '';
-        return Boolean(inst) && !isIndianArchiveInstrument(inst);
-      });
-      if (hasNonIndian) {
-        return jsonResponse(
-          { ok: false, code: 'LICENSE_REQUIRED', requiredTier: 'PRO', error: 'Global Forex/Crypto Footprint archive requires a Pro plan.' },
-          403,
-          cors,
-          { 'Cache-Control': 'no-store' },
-        );
-      }
+    const hasDisallowedBar = body.bars.some((b) => {
+      if (!b || typeof b !== 'object') return false;
+      const rec = b as Record<string, unknown>;
+      const inst = String(rec.instrumentId || '').trim();
+      const prov = rec.provider !== undefined ? String(rec.provider) : undefined;
+      return !isCloudArchiveAllowedInstrument(inst, prov);
+    });
+    if (hasDisallowedBar) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: 'ARCHIVE_INSTRUMENT_NOT_ALLOWED',
+          error: ARCHIVE_DISALLOWED_INSTRUMENT_ERROR,
+        },
+        403,
+        cors,
+        ARCHIVE_NO_STORE_HEADERS,
+      );
     }
     const result = await upsertCloudFootprintArchive(env.DB, body.bars, Date.now(), claims.sub);
-    return jsonResponse({ ok: true, ...result, retentionDays: TICK_ARCHIVE_RETENTION_DAYS }, 200, cors, {
-      'Cache-Control': 'private, no-store, max-age=0',
-    });
+    return jsonResponse(
+      { ok: true, ...result, retentionDays: TICK_ARCHIVE_RETENTION_DAYS },
+      200,
+      cors,
+      ARCHIVE_NO_STORE_HEADERS,
+    );
   }
 
   // =========================================================================

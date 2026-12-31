@@ -29,6 +29,8 @@ export function isChunkLoadError(error: unknown): boolean {
     msg.includes('failed to fetch dynamically imported module') ||
     msg.includes('importing a module script failed') ||
     msg.includes('error loading dynamically imported module') ||
+    msg.includes('unable to preload css') ||
+    msg.includes('mime type') ||
     msg.includes('loading chunk') ||
     msg.includes('chunkloaderror') ||
     msg.includes('outdated optimize dep') ||
@@ -64,6 +66,9 @@ export function lazyWithRetry<T extends ComponentType<any>>(
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
       try {
         const mod = await importer();
+        if (!mod || !mod.default) {
+          throw new Error('Failed to fetch dynamically imported module: empty module export');
+        }
         cachedComponent = mod.default;
         epochLazyMap.clear();
         return mod;

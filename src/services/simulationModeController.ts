@@ -22,6 +22,7 @@ import { sharedIndianCloudChartStream } from './indian/indianCloudChartStream';
 import { liveMarketBus } from './live-market-bus';
 import { enforceLicenseEntitlementsOnWorkspace } from './licenseWorkspaceGuard';
 import { sharedMt5ChartStream } from './mt5/mt5ChartStream';
+import { sharedExnessDirectChartStream } from './exness/exnessDirectChartStream';
 import {
   isSimulationModeActive,
   pickSimulationPracticeInstrument,
@@ -64,6 +65,7 @@ export function enterSimulationMode(options?: {
 
   // Stop any active real personal broker streams BEFORE switching into Simulation Mode
   sharedCTraderChartStream.stopAll?.();
+  sharedExnessDirectChartStream.stopAll?.();
   sharedMt5ChartStream.stopAll?.();
   sharedIndianCloudChartStream.stopAll?.();
 

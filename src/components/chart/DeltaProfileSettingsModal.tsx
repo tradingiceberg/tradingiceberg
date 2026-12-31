@@ -84,6 +84,18 @@ export const DeltaProfileSettingsModal: React.FC = () => {
 
   const { cardRef: modalRef, dragStyle, headerDragProps } = useDraggableModal(isOpen);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeDeltaProfileSettingsModal();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, closeDeltaProfileSettingsModal]);
+
   if (!isOpen) return null;
 
   const handleSave = () => {

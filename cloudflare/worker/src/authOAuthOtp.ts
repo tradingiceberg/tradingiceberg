@@ -1,13 +1,18 @@
 import {
   ACCESS_TOKEN_TTL_SEC,
+  REFRESH_TOKEN_TTL_SEC,
   generateUserId,
   hashPassword,
   isValidEmail,
   normalizeEmail,
+  sha256Hex,
+  signJwt,
 } from './auth';
 import {
   DEFAULT_ALLOWED_ORIGINS,
   SECURITY_RESPONSE_HEADERS,
+  ensureSecuritySchema,
+  getUserTokenVersion,
   isOriginAllowed,
   issueSessionTokens,
   revokeAllUserSessions,
@@ -66,6 +71,76 @@ interface StatelessOAuthStatePayload {
   exp: number;
   n: string;
   did?: string | null;
+  fm?: 'popup' | 'redirect';
+  nu?: string | null;
+  bn?: string | null;
+}
+
+export interface SsoHandoffPayload {
+  st: string;
+  nu: string;
+  exp: number;
+  n: string;
+  bn?: string | null;
+}
+
+export const SSO_COOKIE_NAME = 'ti_sso';
+export const SSO_BIND_COOKIE_NAME = 'ti_oauth_bind';
+export const SSO_COOKIE_MAX_AGE_SEC = REFRESH_TOKEN_TTL_SEC;
+
+export function buildSsoSetCookieHeader(
+  requestUrl: URL,
+  token: string | null,
+  clear = false,
+): string | null {
+  const host = requestUrl.hostname.toLowerCase();
+  const isHttps = requestUrl.protocol === 'https:';
+  const isTiDomain = isHttps && (host === 'tradingiceberg.com' || host.endsWith('.tradingiceberg.com'));
+  const isLocalhost = host === 'localhost' || host === '127.0.0.1';
+  if (!isTiDomain && !isLocalhost) return null;
+
+  const domainAttr = isTiDomain ? '; Domain=.tradingiceberg.com' : '';
+  const secureAttr = isHttps ? '; Secure' : '';
+  if (clear || !token) {
+    return `${SSO_COOKIE_NAME}=${domainAttr}; Path=/; HttpOnly${secureAttr}; SameSite=Lax; Max-Age=0`;
+  }
+  return `${SSO_COOKIE_NAME}=${encodeURIComponent(token)}${domainAttr}; Path=/; HttpOnly${secureAttr}; SameSite=Lax; Max-Age=${SSO_COOKIE_MAX_AGE_SEC}`;
+}
+
+export const SSO_BIND_COOKIE_MAX_AGE_SEC = 900; // 15 min (strictly exceeds 10-min OAuth state TTL for mobile 2FA)
+
+export function buildOAuthBindSetCookieHeader(
+  requestUrl: URL,
+  nonce: string | null,
+  clear = false,
+): string | null {
+  const host = requestUrl.hostname.toLowerCase();
+  const isHttps = requestUrl.protocol === 'https:';
+  const isTiDomain = isHttps && (host === 'tradingiceberg.com' || host.endsWith('.tradingiceberg.com'));
+  const isLocalhost = host === 'localhost' || host === '127.0.0.1';
+  if (!isTiDomain && !isLocalhost) return null;
+
+  const domainAttr = isTiDomain ? '; Domain=.tradingiceberg.com' : '';
+  const secureAttr = isHttps ? '; Secure' : '';
+  if (clear || !nonce) {
+    return `${SSO_BIND_COOKIE_NAME}=${domainAttr}; Path=/; HttpOnly${secureAttr}; SameSite=Lax; Max-Age=0`;
+  }
+  return `${SSO_BIND_COOKIE_NAME}=${encodeURIComponent(nonce)}${domainAttr}; Path=/; HttpOnly${secureAttr}; SameSite=Lax; Max-Age=${SSO_BIND_COOKIE_MAX_AGE_SEC}`;
+}
+
+export function buildLegacyOAuthBindClearCookieHeader(requestUrl: URL): string | null {
+  const host = requestUrl.hostname.toLowerCase();
+  const isHttps = requestUrl.protocol === 'https:';
+  const isTiDomain = isHttps && (host === 'tradingiceberg.com' || host.endsWith('.tradingiceberg.com'));
+  const isLocalhost = host === 'localhost' || host === '127.0.0.1';
+  if (!isTiDomain && !isLocalhost) return null;
+  const secureAttr = isHttps ? '; Secure' : '';
+  return `${SSO_BIND_COOKIE_NAME}=; Path=/api/auth/sso/complete; HttpOnly${secureAttr}; SameSite=Lax; Max-Age=0`;
+}
+
+async function deriveSsoHandoffAesKey(secret: string): Promise<CryptoKey> {
+  const hash = await crypto.subtle.digest('SHA-256', encoder.encode(`iv_sso_handoff_aes_v1:${secret}`));
+  return crypto.subtle.importKey('raw', hash, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
 }
 
 async function deriveOAuthStateAesKey(secret: string): Promise<CryptoKey> {
@@ -136,6 +211,79 @@ async function verifyStatelessOAuthState(
 
 const memoryOAuthPollStore = new Map<string, { exp: number; payload: Record<string, unknown> }>();
 const consumedOAuthStates = new Map<string, number>();
+const consumedSsoHandoffs = new Map<string, number>();
+
+export async function createSsoHandoffCode(
+  payload: SsoHandoffPayload,
+  secret: string,
+): Promise<string> {
+  const key = await deriveSsoHandoffAesKey(secret);
+  const iv = new Uint8Array(new ArrayBuffer(12));
+  crypto.getRandomValues(iv);
+  const plain = encoder.encode(JSON.stringify(payload));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain);
+  return `ivh1.${base64UrlEncode(iv)}.${base64UrlEncode(new Uint8Array(ct))}`;
+}
+
+export async function verifySsoHandoffCode(
+  env: WorkerEnv,
+  code: string,
+  secret: string,
+  nowMs = Date.now(),
+): Promise<SsoHandoffPayload | null> {
+  if (!secret || !code || !code.startsWith('ivh1.')) return null;
+  const parts = code.split('.');
+  if (parts.length !== 3) return null;
+  const [, ivB64, ctB64] = parts;
+  if (!ivB64 || !ctB64) return null;
+  try {
+    const key = await deriveSsoHandoffAesKey(secret);
+    const iv = base64UrlDecodeBytes(ivB64);
+    const ct = base64UrlDecodeBytes(ctB64);
+    if (iv.length !== 12 || ct.length < 16) return null;
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
+    const parsed = JSON.parse(new TextDecoder().decode(plain)) as SsoHandoffPayload;
+    if (
+      !parsed ||
+      typeof parsed.st !== 'string' ||
+      typeof parsed.nu !== 'string' ||
+      typeof parsed.exp !== 'number' ||
+      typeof parsed.n !== 'string' ||
+      parsed.exp <= nowMs
+    ) {
+      return null;
+    }
+    const usedExp = consumedSsoHandoffs.get(parsed.n);
+    if (usedExp && usedExp > nowMs) return null;
+
+    // Global atomic single-use enforcement across all Cloudflare Workers isolates & PoPs via D1 PK
+    await ensureSecuritySchema(env);
+    try {
+      const claimRes = await env.DB.prepare(
+        `INSERT OR IGNORE INTO revoked_jwt_ids (jti, user_id, expires_at_ms) VALUES (?, '_sso_handoff', ?)`,
+      )
+        .bind(`ssoh_${parsed.n}`, parsed.exp)
+        .run();
+      if (claimRes.meta && typeof claimRes.meta.changes === 'number' && claimRes.meta.changes !== 1) {
+        consumedSsoHandoffs.set(parsed.n, parsed.exp);
+        return null;
+      }
+    } catch {
+      // Fail closed if D1 cannot guarantee single-use consumption
+      return null;
+    }
+
+    consumedSsoHandoffs.set(parsed.n, parsed.exp);
+    if (consumedSsoHandoffs.size > 300) {
+      for (const [k, exp] of consumedSsoHandoffs) {
+        if (exp <= nowMs) consumedSsoHandoffs.delete(k);
+      }
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
 
 function markOAuthStateConsumed(state: string, nowMs = Date.now()): void {
   consumedOAuthStates.set(state, nowMs + OAUTH_SESSION_TTL_MS);
@@ -392,11 +540,16 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function isAllowedWebReturnOrigin(rawOrigin: string, env: WorkerEnv): boolean {
+export function isAllowedWebReturnOrigin(rawOrigin: string, env: WorkerEnv): boolean {
   try {
     const u = new URL(rawOrigin);
-    const configured = [env.WEB_APP_ORIGIN || '', env.ALLOWED_ORIGINS || '', DEFAULT_ALLOWED_ORIGINS]
+    if (u.username || u.password) return false;
+    const configured = [env.WEB_APP_ORIGIN || '', env.ALLOWED_ORIGINS || DEFAULT_ALLOWED_ORIGINS]
       .filter(Boolean)
+      .join(',')
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s && s !== '*')
       .join(',');
     if (configured && isOriginAllowed(u.origin, configured)) return true;
     if (
@@ -409,6 +562,58 @@ function isAllowedWebReturnOrigin(rawOrigin: string, env: WorkerEnv): boolean {
     return false;
   }
   return false;
+}
+
+export function sanitizeAllowedNextUrl(rawUrl: string | null | undefined, env: WorkerEnv): string | null {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed || trimmed.length > 1024) return null;
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+    if (u.username || u.password) return null;
+    if (!isAllowedWebReturnOrigin(u.origin, env)) return null;
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+function buildRedirectErrorResponse(
+  errorCode: 'cancelled' | 'expired' | 'failed' | 'unverified_email',
+  returnOrigin: string | null,
+  nextUrl?: string | null,
+): Response {
+  const messages: Record<typeof errorCode, string> = {
+    cancelled: 'Google sign-in was cancelled.',
+    expired: 'Google sign-in link expired or was already used. Please try again.',
+    unverified_email: 'Your Google account must have a verified email address.',
+    failed: 'Google sign-in could not be completed. Please try again.',
+  };
+  let loginOrigin = 'https://tradingiceberg.com';
+  if (returnOrigin) {
+    try {
+      const parsed = new URL(returnOrigin);
+      const host = parsed.hostname.toLowerCase();
+      if (host === 'tradingiceberg.com' || host === 'www.tradingiceberg.com' || host === 'localhost' || host === '127.0.0.1') {
+        loginOrigin = parsed.origin;
+      }
+    } catch {
+      // Keep canonical tradingiceberg.com
+    }
+  }
+  const dest = new URL('/login', loginOrigin);
+  dest.searchParams.set('oauthError', messages[errorCode]);
+  if (nextUrl) {
+    dest.searchParams.set('next', nextUrl);
+  }
+  return new Response(null, {
+    status: 302,
+    headers: {
+      Location: dest.toString(),
+      'Cache-Control': 'no-store',
+      ...SECURITY_RESPONSE_HEADERS,
+    },
+  });
 }
 
 async function sendOtpViaResend(
@@ -474,10 +679,11 @@ export async function handleEmailOtpRequest(
   nowMs = Date.now(),
 ): Promise<{ status: number; payload: Record<string, unknown> }> {
   const email = normalizeEmail(body?.email || '');
+  const rawPurpose = String(body?.purpose || '').trim().toLowerCase();
   const purpose: 'login' | 'register' | 'reset' =
-    body?.purpose === 'reset'
+    rawPurpose === 'reset' || rawPurpose === 'password_reset'
       ? 'reset'
-      : body?.purpose === 'register'
+      : rawPurpose === 'register'
         ? 'register'
         : 'login';
 
@@ -1029,14 +1235,17 @@ export async function handlePasswordResetWithOtp(
 export async function handleGoogleOAuthInit(
   env: WorkerEnv,
   workerOrigin: string,
-  body: { clientType?: string; returnOrigin?: string } | null,
+  body: { clientType?: string; returnOrigin?: string; flowMode?: string; nextUrl?: string } | null,
   nowMs = Date.now(),
   jwtSecret = '',
   deviceId?: string | null,
-): Promise<{ status: number; payload: Record<string, unknown> }> {
+  existingBindNonce?: string | null,
+): Promise<{ status: number; payload: Record<string, unknown>; bindNonce?: string | null }> {
   const clientId = (env.GOOGLE_CLIENT_ID || '').trim();
   const clientSecret = (env.GOOGLE_CLIENT_SECRET || '').trim();
-  const callbackUrl = `${workerOrigin.replace(/\/+$/, '')}/api/auth/google/callback`;
+  const callbackUrl =
+    (env.GOOGLE_REDIRECT_URI || '').trim() ||
+    `${workerOrigin.replace(/\/+$/, '')}/api/auth/google/callback`;
 
   if (!clientId || !clientSecret) {
     return {
@@ -1056,17 +1265,29 @@ export async function handleGoogleOAuthInit(
       : body?.clientType === 'mobile'
         ? 'mobile'
         : 'web';
+  const flowMode: 'popup' | 'redirect' =
+    clientType === 'web' && body?.flowMode === 'redirect' ? 'redirect' : 'popup';
   const rawReturnOrigin = typeof body?.returnOrigin === 'string' ? body.returnOrigin.trim() : '';
   const safeReturnOrigin =
     clientType === 'web' && rawReturnOrigin && isAllowedWebReturnOrigin(rawReturnOrigin, env)
       ? new URL(rawReturnOrigin).origin
       : null;
+  const safeNextUrl =
+    clientType === 'web' ? sanitizeAllowedNextUrl(body?.nextUrl, env) : null;
 
   const codeVerifier = randomBase64Url(32);
   const codeChallenge = base64UrlEncode(await sha256Bytes(codeVerifier));
   const expiresAtMs = nowMs + OAUTH_SESSION_TTL_MS;
   const effectiveSecret = (jwtSecret || env.JWT_SECRET || '').trim();
   const cleanDid = String(deviceId || '').trim().slice(0, 128) || null;
+  // Reuse the same browser's valid HttpOnly ti_oauth_bind nonce if already present so double-taps on slow
+  // mobile 4G or concurrent tabs in the same browser never clobber an in-flight OAuth redirect!
+  const reusableNonce =
+    typeof existingBindNonce === 'string' && /^[A-Za-z0-9_-]{24,96}$/.test(existingBindNonce.trim())
+      ? existingBindNonce.trim()
+      : null;
+  const bindNonce = flowMode === 'redirect' ? reusableNonce || randomBase64Url(24) : null;
+  const bindHash = bindNonce ? await sha256Hex(bindNonce) : null;
   const state = effectiveSecret
     ? await signStatelessOAuthState(
         {
@@ -1076,6 +1297,9 @@ export async function handleGoogleOAuthInit(
           exp: expiresAtMs,
           n: randomBase64Url(12),
           did: cleanDid,
+          fm: flowMode,
+          nu: safeNextUrl,
+          bn: bindHash,
         },
         effectiveSecret,
       )
@@ -1118,6 +1342,7 @@ export async function handleGoogleOAuthInit(
       authUrl: `https://accounts.google.com/o/oauth2/v2/auth?${googleParams.toString()}`,
       expiresAtMs,
     },
+    bindNonce,
   };
 }
 
@@ -1278,8 +1503,12 @@ export async function handleGoogleOAuthCallback(
   } | null = null;
 
   const stateless = await verifyStatelessOAuthState(state, jwtSecret);
+  const isWebRedirect = Boolean(stateless && stateless.ct === 'web' && stateless.fm === 'redirect');
   if (stateless) {
     if (isOAuthStateConsumed(state, nowMs) || memoryOAuthPollStore.has(state)) {
+      if (isWebRedirect) {
+        return buildRedirectErrorResponse('expired', stateless.ro, stateless.nu);
+      }
       return renderOAuthCallbackHtml({
         ok: false,
         title: 'Sign-In Session Expired',
@@ -1299,6 +1528,9 @@ export async function handleGoogleOAuthCallback(
       existingDbStatus = null;
     }
     if (existingDbStatus && existingDbStatus !== 'pending') {
+      if (isWebRedirect) {
+        return buildRedirectErrorResponse('expired', stateless.ro, stateless.nu);
+      }
       return renderOAuthCallbackHtml({
         ok: false,
         title: 'Sign-In Session Expired',
@@ -1336,6 +1568,9 @@ export async function handleGoogleOAuthCallback(
   }
 
   if (!session || session.status !== 'pending' || Number(session.expires_at_ms) <= nowMs) {
+    if (isWebRedirect && stateless) {
+      return buildRedirectErrorResponse('expired', stateless.ro, stateless.nu);
+    }
     return renderOAuthCallbackHtml({
       ok: false,
       title: 'Sign-In Session Expired',
@@ -1347,14 +1582,19 @@ export async function handleGoogleOAuthCallback(
 
   if (oauthError || !code) {
     const errText = oauthError === 'access_denied' ? 'Google sign-in was cancelled.' : `Google OAuth failed (${oauthError || 'missing_code'}).`;
-    await putOAuthPollCache(state, { ok: false, status: 'error', error: errText }, nowMs);
+    if (!isWebRedirect) {
+      await putOAuthPollCache(state, { ok: false, status: 'error', error: errText }, nowMs);
+    } else {
+      markOAuthStateConsumed(state, nowMs);
+    }
     try {
       await env.DB.prepare(
         `INSERT INTO oauth_pending_sessions (state, code_verifier, client_type, return_origin, status, token, user_json, error_message, created_at_ms, expires_at_ms)
          VALUES (?, ?, ?, ?, 'error', NULL, NULL, ?, ?, ?)
          ON CONFLICT(state) DO UPDATE SET
            status = 'error',
-           error_message = excluded.error_message`,
+           error_message = excluded.error_message
+         WHERE oauth_pending_sessions.status = 'pending'`,
       )
         .bind(
           state,
@@ -1369,6 +1609,13 @@ export async function handleGoogleOAuthCallback(
     } catch {
       // Edge cache already stores poll error
     }
+    if (isWebRedirect) {
+      return buildRedirectErrorResponse(
+        oauthError === 'access_denied' ? 'cancelled' : 'failed',
+        session.return_origin,
+        stateless?.nu,
+      );
+    }
     return renderOAuthCallbackHtml({
       ok: false,
       title: 'Google Sign-In Cancelled',
@@ -1380,7 +1627,9 @@ export async function handleGoogleOAuthCallback(
 
   const clientId = (env.GOOGLE_CLIENT_ID || '').trim();
   const clientSecret = (env.GOOGLE_CLIENT_SECRET || '').trim();
-  const callbackUrl = `${url.origin.replace(/\/+$/, '')}/api/auth/google/callback`;
+  const callbackUrl =
+    (env.GOOGLE_REDIRECT_URI || '').trim() ||
+    `${url.origin.replace(/\/+$/, '')}/api/auth/google/callback`;
 
   try {
     const tokenRes = await fetchFn('https://oauth2.googleapis.com/token', {
@@ -1483,6 +1732,102 @@ export async function handleGoogleOAuthCallback(
     }
 
     const callbackDeviceId = stateless?.did || null;
+
+    // Same-tab Web Redirect Flow (GoCharting / TradingView SSO):
+    // NEVER store tokens in `/api/auth/google/poll` cache or D1 `oauth_pending_sessions`, and never mint
+    // an orphaned 30-day refresh token! Mint ONLY a scoped `use: 'sso_cookie'` JWT for the HttpOnly cookie.
+    if (isWebRedirect) {
+      let tokenVersion = 1;
+      try {
+        tokenVersion = await getUserTokenVersion(env, userRow.id);
+      } catch {
+        tokenVersion = 1;
+      }
+      const ssoJwt = await signJwt(
+        {
+          sub: userRow.id,
+          email: userRow.email,
+          name: userRow.display_name,
+          iss: jwtIssuer,
+          tv: tokenVersion,
+          use: 'sso_cookie',
+        },
+        jwtSecret,
+        REFRESH_TOKEN_TTL_SEC,
+      );
+      markOAuthStateConsumed(state, nowMs);
+      try {
+        await env.DB.prepare(
+          `INSERT INTO oauth_pending_sessions (state, code_verifier, client_type, return_origin, status, token, user_json, error_message, created_at_ms, expires_at_ms)
+           VALUES (?, ?, ?, ?, 'completed', NULL, NULL, NULL, ?, ?)
+           ON CONFLICT(state) DO UPDATE SET
+             status = 'completed',
+             token = NULL,
+             user_json = NULL,
+             error_message = NULL`,
+        )
+          .bind(
+            state,
+            session.code_verifier,
+            session.client_type,
+            session.return_origin,
+            nowMs,
+            session.expires_at_ms,
+          )
+          .run();
+      } catch {
+        // Non-fatal state completion marker
+      }
+      if (onAuthCompleted) {
+        await onAuthCompleted({
+          userId: userRow.id,
+          email: userRow.email,
+          displayName: userRow.display_name,
+          deviceId: callbackDeviceId,
+        });
+      }
+      const targetNextUrl =
+        sanitizeAllowedNextUrl(stateless?.nu, env) ||
+        sanitizeAllowedNextUrl(session.return_origin, env) ||
+        'https://tradingiceberg.com/';
+      const ssoApiOrigin = (env.SSO_API_ORIGIN || 'https://api.tradingiceberg.com')
+        .trim()
+        .replace(/\/+$/, '');
+      const directCookie = buildSsoSetCookieHeader(url, ssoJwt, false);
+      if (
+        directCookie &&
+        (url.origin === ssoApiOrigin || url.hostname === 'localhost' || url.hostname === '127.0.0.1')
+      ) {
+        return new Response(null, {
+          status: 302,
+          headers: {
+            Location: targetNextUrl,
+            'Set-Cookie': directCookie,
+            'Cache-Control': 'no-store',
+            ...SECURITY_RESPONSE_HEADERS,
+          },
+        });
+      }
+      const handoffCode = await createSsoHandoffCode(
+        {
+          st: ssoJwt,
+          nu: targetNextUrl,
+          exp: nowMs + 90_000,
+          n: randomBase64Url(12),
+          bn: stateless?.bn || null,
+        },
+        jwtSecret,
+      );
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: `${ssoApiOrigin}/api/auth/sso/complete?code=${encodeURIComponent(handoffCode)}`,
+          'Cache-Control': 'no-store',
+          ...SECURITY_RESPONSE_HEADERS,
+        },
+      });
+    }
+
     const issued = await issueSessionTokens(
       env,
       { id: userRow.id, email: userRow.email, displayName: userRow.display_name },
@@ -1566,14 +1911,19 @@ export async function handleGoogleOAuthCallback(
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Google authentication failed.';
-    await putOAuthPollCache(state, { ok: false, status: 'error', error: msg.slice(0, 240) }, nowMs);
+    if (!isWebRedirect) {
+      await putOAuthPollCache(state, { ok: false, status: 'error', error: msg.slice(0, 240) }, nowMs);
+    } else {
+      markOAuthStateConsumed(state, nowMs);
+    }
     try {
       await env.DB.prepare(
         `INSERT INTO oauth_pending_sessions (state, code_verifier, client_type, return_origin, status, token, user_json, error_message, created_at_ms, expires_at_ms)
          VALUES (?, ?, ?, ?, 'error', NULL, NULL, ?, ?, ?)
          ON CONFLICT(state) DO UPDATE SET
            status = 'error',
-           error_message = excluded.error_message`,
+           error_message = excluded.error_message
+         WHERE oauth_pending_sessions.status = 'pending'`,
       )
         .bind(
           state,
@@ -1587,6 +1937,10 @@ export async function handleGoogleOAuthCallback(
         .run();
     } catch {
       // Never throw Error 1101 inside OAuth catch handler!
+    }
+    if (isWebRedirect) {
+      const codeKind = msg.toLowerCase().includes('verified email') ? 'unverified_email' : 'failed';
+      return buildRedirectErrorResponse(codeKind, session.return_origin, stateless?.nu);
     }
     return renderOAuthCallbackHtml({
       ok: false,
@@ -1607,6 +1961,16 @@ export async function handleGoogleOAuthPoll(
   const cleanState = String(state || '').trim();
   if (!cleanState || cleanState.length < 16 || cleanState.length > 1024) {
     return { status: 400, payload: { ok: false, status: 'invalid', error: 'Invalid OAuth state.' } };
+  }
+
+  // Strictly block polling on redirect-mode OAuth states so state in browser history can never mint tokens
+  const pollSecret = (jwtSecret || env.JWT_SECRET || '').trim();
+  const decodedPollState = pollSecret ? await verifyStatelessOAuthState(cleanState, pollSecret) : null;
+  if (decodedPollState?.fm === 'redirect') {
+    return {
+      status: 400,
+      payload: { ok: false, status: 'invalid', error: 'Redirect OAuth sessions do not support polling.' },
+    };
   }
 
   // 1. Check single-use consumption guard & zero-D1-write Edge Cache / isolate store first

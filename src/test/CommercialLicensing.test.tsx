@@ -23,6 +23,8 @@ import { setSimulationModeActive } from '../services/simulationFeedEngine';
 import { enterSimulationMode, exitSimulationMode } from '../services/simulationModeController';
 import { enforceLicenseEntitlementsOnWorkspace } from '../services/licenseWorkspaceGuard';
 import { LicenseManagerModal } from '../components/settings/LicenseManagerModal';
+import { ScannerWorkspace } from '../components/scanner/ScannerWorkspace';
+import { InsiderPulsePanel } from '../components/pulse/InsiderPulsePanel';
 import { useAppStore } from '../store/useAppStore';
 
 // In-memory D1 mock supporting users, security tables, and all 4 commercial licensing tables
@@ -1523,5 +1525,70 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
     render(<LicenseManagerModal />);
     expect(screen.queryByTestId('tradingview-upgrade-popup')).not.toBeInTheDocument();
     expect(screen.getByTestId('license-manager-modal')).toBeInTheDocument();
+  });
+
+  it('locks Insider Pulse inside Scanner Workspace & InsiderPulsePanel consistently with RightMarketDock on FREE/LITE plans', async () => {
+    sharedLicenseManager.setEnforcementModeForTests('enforced');
+    sharedLicenseManager.setSnapshotForTests({
+      tier: 'FREE',
+      effectiveTier: 'FREE',
+      maxDevices: 1,
+      seatLimitExceeded: false,
+    });
+
+    // 1. Direct store updateScannerPreferences({ activeTool: 'insider-pulse' }) is blocked & opens Upgrade modal
+    useAppStore.setState({
+      activeWorkspace: 'scanner',
+      isLicenseModalOpen: false,
+      licenseModalFeatureHint: null,
+      scannerPreferences: {
+        ...useAppStore.getState().scannerPreferences,
+        activeTool: 'orderflow-funnel',
+      },
+    });
+    useAppStore.getState().updateScannerPreferences({ activeTool: 'insider-pulse' });
+    expect(useAppStore.getState().scannerPreferences.activeTool).toBe('orderflow-funnel');
+    expect(useAppStore.getState().isLicenseModalOpen).toBe(true);
+    expect(useAppStore.getState().licenseModalFeatureHint).toBe('insiderPulse');
+
+    // 2. Workspace guard evicts hydrated activeTool: 'insider-pulse' -> 'orderflow-funnel' on FREE/LITE
+    useAppStore.setState({
+      isLicenseModalOpen: false,
+      licenseModalFeatureHint: null,
+      scannerPreferences: {
+        ...useAppStore.getState().scannerPreferences,
+        activeTool: 'insider-pulse',
+      },
+    });
+    enforceLicenseEntitlementsOnWorkspace();
+    expect(useAppStore.getState().scannerPreferences.activeTool).toBe('orderflow-funnel');
+
+    // 3. ScannerWorkspace shows PRO lock badge on Insider Pulse, renders Orderflow Funnel instead, and clicking opens Upgrade modal
+    useAppStore.setState({
+      isLicenseModalOpen: false,
+      licenseModalFeatureHint: null,
+      scannerPreferences: {
+        ...useAppStore.getState().scannerPreferences,
+        activeTool: 'insider-pulse',
+      },
+    });
+    render(<ScannerWorkspace />);
+    expect(screen.getByTestId('scanner-lock-insider-pulse')).toHaveTextContent('PRO');
+    expect(screen.queryByTestId('insider-pulse-full-panel')).not.toBeInTheDocument();
+    expect(await screen.findByTestId('orderflow-funnel-panel')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('scanner-title-item-insider-pulse'));
+    expect(useAppStore.getState().isLicenseModalOpen).toBe(true);
+    expect(useAppStore.getState().licenseModalFeatureHint).toBe('insiderPulse');
+    cleanup();
+
+    // 4. Direct mount of InsiderPulsePanel on FREE tier renders Pro lock gate instead of live stream
+    useAppStore.getState().closeLicenseModal();
+    render(<InsiderPulsePanel variant="full" />);
+    expect(screen.getByTestId('insider-pulse-locked-panel')).toBeInTheDocument();
+    expect(screen.queryByTestId('insider-pulse-full-panel')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('insider-pulse-upgrade-btn'));
+    expect(useAppStore.getState().isLicenseModalOpen).toBe(true);
+    expect(useAppStore.getState().licenseModalFeatureHint).toBe('insiderPulse');
   });
 });

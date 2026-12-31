@@ -207,6 +207,9 @@ export const VolumeBubbleSettingsModal: React.FC = () => {
     >
       <div
         ref={cardRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Volume Bubble Settings"
         style={{
           position: pos ? 'fixed' : 'relative',
           left: pos ? `${pos.x}px` : undefined,

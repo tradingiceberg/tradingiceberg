@@ -14,6 +14,7 @@ import {
   subscribeSimulationMode,
 } from '../../services/simulationFeedEngine';
 import { useAppStore } from '../../store/useAppStore';
+import { getThemeSurfaces } from '../../utils/themeSurfaces';
 
 const QUICK_BENCHMARKS = [
   { symbol: 'BTCUSDT', label: 'BTC/USDT (Crypto)', familyHint: 'BINANCE:SPOT:BTCUSDT' },
@@ -91,6 +92,18 @@ export const CompareSymbolModal: React.FC = () => {
       .slice(0, 18);
   }, [availableInstruments, query, selectedSymbol]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, setOpen]);
+
   if (!isOpen) return null;
 
   const selectBenchmark = (symbol: string, instrumentId?: string) => {
@@ -107,14 +120,15 @@ export const CompareSymbolModal: React.FC = () => {
     });
   };
 
-  const modalBg = isLight ? '#FFFFFF' : '#131722';
-  const cardBg = isLight ? '#F8FAFC' : '#1B202C';
-  const inputBg = isLight ? '#FFFFFF' : '#1E222D';
-  const inputBgInner = isLight ? '#FFFFFF' : '#131722';
-  const borderCol = isLight ? '#CBD5E1' : '#2A2E39';
-  const primaryText = isLight ? '#0F172A' : '#E0E3EB';
-  const secondaryText = isLight ? '#475569' : '#CBD5E1';
-  const mutedText = isLight ? '#64748B' : '#848E9C';
+  const ts = getThemeSurfaces(appTheme);
+  const modalBg = ts.panel;
+  const cardBg = ts.surface;
+  const inputBg = ts.inputBg;
+  const inputBgInner = ts.canvas;
+  const borderCol = ts.borderStrong;
+  const primaryText = ts.textBright;
+  const secondaryText = ts.textPrimary;
+  const mutedText = ts.textSecondary;
   const accentCyan = isLight ? '#0284C7' : '#22D3EE';
 
   return (
@@ -136,6 +150,9 @@ export const CompareSymbolModal: React.FC = () => {
     >
       <div
         ref={cardRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Compare Symbol"
         data-testid="compare-symbol-modal"
         style={{
           width: 480,

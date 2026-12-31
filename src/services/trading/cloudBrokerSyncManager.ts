@@ -15,8 +15,10 @@ import type { CoinDcxLiveStatus } from '../coindcxLiveClient';
 import type { DeltaLiveStatus } from '../deltaExchangeClient';
 import type { CTraderLiveStatus } from '../ctraderClient';
 import type { Mt5CloudStatus } from '../mt5BridgeClient';
+import type { ExnessDirectStatus } from '../exnessDirectClient';
 import { invalidateCTraderChartFeedCache } from '../ctrader/ctraderChartStream';
 import { invalidateMt5ChartFeedCache } from '../mt5/mt5ChartStream';
+import { invalidateExnessDirectChartFeedCache } from '../exness/exnessDirectChartStream';
 import {
   clearAllSavedBrokerPurposes,
   replaceAllSavedBrokerPurposes,
@@ -67,10 +69,11 @@ export interface UnifiedCloudBrokerSyncState {
   };
   ctrader: CTraderLiveStatus;
   mt5: Mt5CloudStatus;
+  exnessApi?: ExnessDirectStatus;
   connectedBrokerIds: UnifiedBrokerId[];
   activeDataBrokers: {
     indian: string | null;
-    forex: 'mt5' | 'ctrader' | null;
+    forex: 'exness_api' | 'mt5' | 'ctrader' | null;
     binance?: boolean;
   };
 }
@@ -229,6 +232,7 @@ export class CloudBrokerSyncManager {
     clearAllSavedBrokerPurposes();
     invalidateCTraderChartFeedCache();
     invalidateMt5ChartFeedCache();
+    invalidateExnessDirectChartFeedCache();
     notifyStreamResetHooks('clear');
     this.emit();
   }
@@ -425,6 +429,7 @@ export class CloudBrokerSyncManager {
         }
         invalidateCTraderChartFeedCache();
         invalidateMt5ChartFeedCache();
+        invalidateExnessDirectChartFeedCache();
         if (prevIndianDataBroker && json.activeDataBrokers?.indian !== prevIndianDataBroker) {
           notifyStreamResetHooks('purpose_changed', prevIndianDataBroker as UnifiedBrokerId);
         }
@@ -452,7 +457,10 @@ export class CloudBrokerSyncManager {
   ): Promise<{ ok: boolean; syncedToCloud: boolean; message?: string }> {
     saveBrokerPurpose(brokerId, purpose);
     if (brokerId === 'ctrader') invalidateCTraderChartFeedCache();
-    if (brokerId === 'mt5') invalidateMt5ChartFeedCache();
+    if (brokerId === 'mt5') {
+      invalidateMt5ChartFeedCache();
+      invalidateExnessDirectChartFeedCache();
+    }
     if (purpose === 'trading') {
       notifyStreamResetHooks('purpose_changed', brokerId);
     }

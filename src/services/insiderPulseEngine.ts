@@ -21,7 +21,12 @@
  */
 
 import { backendClient } from './backend-client';
-import { isFamilyAuthorizedForData, subscribeByoAuthPolicy } from './byoFeedPolicy';
+import {
+  isCatalogByoFilteringEnforced,
+  isFamilyAuthorizedForData,
+  isInstrumentAuthorizedForData,
+  subscribeByoAuthPolicy,
+} from './byoFeedPolicy';
 import { isSimulationModeActive, subscribeSimulationMode } from './simulationFeedEngine';
 import { useAppStore } from '../store/useAppStore';
 import type { Instrument, InstrumentTickerSnapshot } from '../types/market';
@@ -95,6 +100,7 @@ export interface InsiderPulseSnapshot {
   feedLabel: string;
   paused: boolean;
   trackedCryptoCount: number;
+  byoConnected: boolean;
 }
 
 export const DEFAULT_PULSE_CRYPTO_SYMBOLS: readonly string[] = [
@@ -112,16 +118,8 @@ export const DEFAULT_PULSE_CRYPTO_SYMBOLS: readonly string[] = [
   'NEARUSDT',
 ];
 
-const DEFAULT_PULSE_FX_NSE_SYMBOLS: readonly string[] = [
-  'XAUUSD',
-  'EURUSD',
-  'GBPUSD',
-  'USDJPY',
-  'USOIL',
-  'XAGUSD',
-  'NIFTY50',
-  'BANKNIFTY',
-];
+const DEFAULT_PULSE_NSE_SYMBOLS: readonly string[] = ['NIFTY50', 'BANKNIFTY'];
+const DEFAULT_PULSE_FX_SYMBOLS: readonly string[] = ['EURUSD', 'XAUUSD', 'GBPUSD', 'USDJPY'];
 
 interface WsEndpointTier {
   label: string;
@@ -234,20 +232,47 @@ export function classifyInstrumentMarket(
   if (
     id.startsWith('FYERS:') ||
     id.startsWith('NSE:') ||
+    id.startsWith('NSE_OPT:') ||
     id.startsWith('BSE:') ||
+    id.startsWith('BSE_OPT:') ||
     id.startsWith('MCX:') ||
+    id.startsWith('ZERODHA:') ||
+    id.startsWith('DHAN:') ||
+    id.startsWith('UPSTOX:') ||
+    id.startsWith('ANGELONE:') ||
     prov === 'FYERS' ||
     prov === 'NSE' ||
+    prov === 'ZERODHA' ||
+    prov === 'DHAN' ||
+    prov === 'UPSTOX' ||
+    prov === 'ANGELONE' ||
+    prov === 'MOTILAL' ||
+    prov === 'GROWW' ||
+    prov === 'SAMCO' ||
+    prov === 'FIVEPAISA' ||
+    prov === 'SAHI' ||
     sym === 'NIFTY50' ||
-    sym === 'BANKNIFTY'
+    sym === 'NIFTY 50' ||
+    sym === 'BANKNIFTY' ||
+    sym === 'NIFTY BANK' ||
+    sym === 'NIFTYBANK' ||
+    sym === 'INDIAVIX' ||
+    sym === 'INDIA VIX' ||
+    sym === 'FINNIFTY' ||
+    sym === 'SENSEX'
   ) {
     return 'NSE';
   }
   if (
     id.startsWith('EXNESS:') ||
+    id.startsWith('MT5:') ||
+    id.startsWith('CTRADER:') ||
+    id.startsWith('FOREX:') ||
     id.startsWith('SWISSQUOTE:') ||
     id.startsWith('DUKASCOPY:') ||
     prov.includes('EXNESS') ||
+    prov.includes('MT5') ||
+    prov.includes('CTRADER') ||
     prov.includes('SWISSQUOTE') ||
     prov.includes('DUKASCOPY') ||
     /^(EUR|GBP|USD|AUD|NZD|CAD|CHF|JPY|XAU|XAG|USOIL|UKOIL)/.test(sym)
@@ -385,6 +410,7 @@ class InsiderPulseEngine {
   private idleShutdownTimer: ReturnType<typeof setTimeout> | null = null;
   private notifyTimer: ReturnType<typeof setTimeout> | null = null;
   private quotePollTimer: ReturnType<typeof setInterval> | null = null;
+  private quotePollInFlight = false;
   private reconnectAttempt = 0;
   private eventSeq = 0;
   private storeUnsub: (() => void) | null = null;
@@ -417,6 +443,11 @@ class InsiderPulseEngine {
   public getSnapshot(): InsiderPulseSnapshot {
     if (!this.cachedSnapshot) {
       const tier = WS_ENDPOINT_TIERS[this.activeTierIdx] ?? WS_ENDPOINT_TIERS[0];
+      const byoConnected =
+        !isCatalogByoFilteringEnforced() ||
+        isFamilyAuthorizedForData('BINANCE') ||
+        isFamilyAuthorizedForData('INDIAN') ||
+        isFamilyAuthorizedForData('FOREX');
       this.cachedSnapshot = {
         events: this.events,
         stats: computePulseStats(this.events),
@@ -424,6 +455,7 @@ class InsiderPulseEngine {
         feedLabel: tier.label,
         paused: this.paused,
         trackedCryptoCount: this.trackedSymbols.length,
+        byoConnected,
       };
     }
     return this.cachedSnapshot;
@@ -432,6 +464,18 @@ class InsiderPulseEngine {
   public setPaused(next: boolean): void {
     if (this.paused === next) return;
     this.paused = next;
+    if (next) {
+      this.teardownBinanceSocketOnly();
+    } else if (
+      this.listeners.size > 0 &&
+      !this.isTestEnvironment() &&
+      !isSimulationModeActive() &&
+      isFamilyAuthorizedForData('BINANCE') &&
+      !this.ws &&
+      (typeof document === 'undefined' || !document.hidden)
+    ) {
+      this.connectBinanceWs();
+    }
     this.invalidateAndNotify(true);
   }
 
@@ -540,7 +584,7 @@ class InsiderPulseEngine {
     const absMovePct = Math.abs(movePct);
     const rangePct =
       bucket.firstPrice > 0 ? ((bucket.maxPrice - bucket.minPrice) / bucket.firstPrice) * 100 : 0;
-    const windowElapsedMs = timestampMs - bucket.windowStartMs;
+    const windowElapsedMs = Math.max(0, timestampMs - bucket.windowStartMs);
 
     // 3a. Aggressive Sweep: directional imbalance eating >= 3 price ticks with clear displacement
     if (
@@ -585,7 +629,8 @@ class InsiderPulseEngine {
       const absorberSide: InsiderPulseSide = dominantSide === 'SELL' ? 'BUY' : 'SELL';
       const cdKey = `ABSORPTION:${symbol}:${absorberSide}`;
       if (this.canEmit(cdKey, timestampMs, COOLDOWN_PER_KEY_MS * 1.5)) {
-        const incrementalFlowUsd = Math.max(0, dominantUsd - alreadyCountedUsd);
+        // Absorption tracks passive resting defense against aggressive prints — keep flowCountedUsd 0
+        // so aggressor sell volume is never flipped and added into buyFlowUsd (or vice versa).
         emitted = this.pushEvent({
           timestampMs,
           symbol,
@@ -596,7 +641,7 @@ class InsiderPulseEngine {
           price: bucket.lastPrice,
           quantity: dominantSide === 'BUY' ? bucket.buyQty : bucket.sellQty,
           notionalUsd: dominantUsd,
-          flowCountedUsd: incrementalFlowUsd,
+          flowCountedUsd: 0,
           priceMovePct: Number(movePct.toFixed(3)),
           burstCount: bucket.tradeCount,
           intensity: computePulseIntensity(dominantUsd, whaleThreshold),
@@ -683,9 +728,15 @@ class InsiderPulseEngine {
     snap: InstrumentTickerSnapshot,
     inst?: Instrument | null,
   ): InsiderPulseEvent | null {
-    if (this.paused) return null;
+    if (this.paused || isSimulationModeActive()) return null;
     const price = snap.lastPrice;
     if (!Number.isFinite(price) || price <= 0) return null;
+
+    const rawId = (inst?.id || snap.instrumentId || '').trim().toUpperCase();
+    const rawProv = (inst?.dataProvider || '').trim().toUpperCase();
+    if (rawId.startsWith('SIM:') || rawProv.includes('SIMULATION')) {
+      return null;
+    }
 
     const rawSymFromId = (snap.instrumentId || '').split(':').pop() || '';
     const symbol = (inst?.symbol || rawSymFromId).trim().toUpperCase();
@@ -925,11 +976,12 @@ class InsiderPulseEngine {
       };
 
       this.storeUnsub = useAppStore.subscribe((state) => {
-        if (this.paused) {
+        if (this.paused || isSimulationModeActive()) {
           prevSnaps = state.tickerSnapshots;
           prevLiveCandle = state.latestLiveCandle;
           return;
         }
+        const byoEnforced = isCatalogByoFilteringEnforced();
         if (state.tickerSnapshots !== prevSnaps) {
           const nextSnaps = state.tickerSnapshots;
           const { instById, instBySym } = getInstrumentMaps(state.instruments);
@@ -937,6 +989,12 @@ class InsiderPulseEngine {
             if (prevSnaps[key] === snap) continue;
             const tailSym = (snap.instrumentId || key).split(':').pop()?.toUpperCase() || '';
             const inst = instById.get(snap.instrumentId) ?? instBySym.get(tailSym) ?? null;
+            if (
+              byoEnforced &&
+              !isInstrumentAuthorizedForData(inst?.id || snap.instrumentId || key, inst?.symbol || tailSym, inst?.dataProvider)
+            ) {
+              continue;
+            }
             this.ingestQuoteSnapshot(snap, inst);
           }
           prevSnaps = nextSnaps;
@@ -944,14 +1002,24 @@ class InsiderPulseEngine {
         if (state.latestLiveCandle && state.latestLiveCandle !== prevLiveCandle) {
           const c = state.latestLiveCandle;
           prevLiveCandle = c;
+          if (String(c.source || '').toUpperCase().includes('SIMULATION')) {
+            return;
+          }
           const { instById, instBySym } = getInstrumentMaps(state.instruments);
           const activeInst =
             instById.get(state.selectedInstrumentId) ??
             instBySym.get((c.symbol || '').toUpperCase()) ??
             null;
+          const targetId = c.instrumentId || activeInst?.id || c.symbol;
+          if (
+            byoEnforced &&
+            !isInstrumentAuthorizedForData(targetId, activeInst?.symbol || c.symbol, activeInst?.dataProvider)
+          ) {
+            return;
+          }
           this.ingestQuoteSnapshot(
             {
-              instrumentId: c.instrumentId || activeInst?.id || c.symbol,
+              instrumentId: targetId,
               lastPrice: c.close,
               changePercent: 0,
               volume: c.volume,
@@ -987,9 +1055,13 @@ class InsiderPulseEngine {
     }
     if (typeof document !== 'undefined' && !this.visibilityHandler) {
       this.visibilityHandler = () => {
-        if (document.hidden) return;
+        if (document.hidden) {
+          // Save bandwidth & CPU while tab is hidden
+          this.teardownBinanceSocketOnly();
+          return;
+        }
         this.pruneStaleBuckets(Date.now());
-        if (this.listeners.size > 0 && !this.ws && !this.paused) {
+        if (this.listeners.size > 0 && !this.ws && !this.paused && !isSimulationModeActive()) {
           this.reconnectAttempt = 0;
           if (this.reconnectTimer) {
             clearTimeout(this.reconnectTimer);
@@ -1001,20 +1073,26 @@ class InsiderPulseEngine {
       document.addEventListener('visibilitychange', this.visibilityHandler);
     }
 
-    // 3. Lightweight background quote poller strictly when the user has a connected BYO broker
+    // 3. Lightweight background quote poller strictly for authorized BYO families (concurrency-guarded)
     if (!this.quotePollTimer && typeof backendClient.fetchLiveQuotes === 'function') {
       const pollFxNse = () => {
-        if (this.paused || this.listeners.size === 0 || isSimulationModeActive()) return;
+        if (this.paused || this.listeners.size === 0 || this.quotePollInFlight || isSimulationModeActive()) return;
         if (typeof document !== 'undefined' && document.hidden) return;
         if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-        if (!isFamilyAuthorizedForData('INDIAN') && !isFamilyAuthorizedForData('FOREX')) return;
+        const symbolsToPoll: string[] = [];
+        if (isFamilyAuthorizedForData('INDIAN')) symbolsToPoll.push(...DEFAULT_PULSE_NSE_SYMBOLS);
+        if (isFamilyAuthorizedForData('FOREX')) symbolsToPoll.push(...DEFAULT_PULSE_FX_SYMBOLS);
+        if (symbolsToPoll.length === 0) return;
+
+        this.quotePollInFlight = true;
         void backendClient
-          .fetchLiveQuotes([...DEFAULT_PULSE_FX_NSE_SYMBOLS])
+          .fetchLiveQuotes(symbolsToPoll)
           .then((quotes) => {
-            if (!quotes || this.paused || this.listeners.size === 0) return;
+            if (!quotes || this.paused || this.listeners.size === 0 || isSimulationModeActive()) return;
             const instruments = useAppStore.getState().instruments;
             for (const q of Object.values(quotes)) {
               if (!q || !Number.isFinite(q.lastPrice) || q.lastPrice <= 0) continue;
+              if (String(q.source || '').toUpperCase().includes('SIMULATION')) continue;
               const inst =
                 instruments.find((i) => i.id === q.instrumentId) ??
                 instruments.find((i) => i.symbol.toUpperCase() === (q.symbol || '').toUpperCase()) ??
@@ -1035,6 +1113,9 @@ class InsiderPulseEngine {
           })
           .catch(() => {
             // non-fatal when local backend is offline
+          })
+          .finally(() => {
+            this.quotePollInFlight = false;
           });
       };
       pollFxNse();
@@ -1242,6 +1323,15 @@ class InsiderPulseEngine {
       this.storeUnsub();
       this.storeUnsub = null;
     }
+    if (this.authPolicyUnsub) {
+      this.authPolicyUnsub();
+      this.authPolicyUnsub = null;
+    }
+    if (this.simModeUnsub) {
+      this.simModeUnsub();
+      this.simModeUnsub = null;
+    }
+    this.quotePollInFlight = false;
     this.activeTierIdx = 0;
     this.reconnectAttempt = 0;
     this.status = 'IDLE';

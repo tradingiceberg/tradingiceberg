@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setLiveBrokerExecutionOverrideForTests } from '../config/featureFlags';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { TradingBrokerExecutionManager } from '../../electron/brokers/broker-execution-manager';
 import { LiveTradingDesk } from '../components/layout/LiveTradingDesk';
@@ -24,6 +25,7 @@ describe('Live Trading Desk & Broker Execution Upgrades (Bucket 1)', () => {
   let tmpDir: string;
 
   beforeEach(() => {
+    setLiveBrokerExecutionOverrideForTests(true);
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'iv-live-exec-'));
     vi.restoreAllMocks();
     useAppStore.setState({
@@ -38,6 +40,7 @@ describe('Live Trading Desk & Broker Execution Upgrades (Bucket 1)', () => {
   });
 
   afterEach(() => {
+    setLiveBrokerExecutionOverrideForTests(null);
     cleanup();
     vi.restoreAllMocks();
     if (window.insiderview) {

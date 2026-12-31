@@ -3,7 +3,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GlobalErrorBoundary } from '../App';
 import { OhlcHeader } from '../components/chart/OhlcHeader';
-import { SmartStrikePicker } from '../components/scanner/SmartStrikePicker';
+import { OptionWallScannerPanel } from '../components/scanner/OptionWallScannerPanel';
 import { backendClient } from '../services/backend-client';
 import { useAppStore } from '../store/useAppStore';
 import type { Instrument } from '../types/market';
@@ -86,21 +86,27 @@ describe('Undefined.toFixed() Crash Hardening Suite', () => {
     consoleErr.mockRestore();
   });
 
-  it('SmartStrikePicker renders cleanly when option chain returns minimal stub with undefined pcrRatio/spotPrice', async () => {
-    vi.spyOn(backendClient, 'fetchOptionChain').mockResolvedValue({
-      underlying: 'NIFTY',
-      provider: 'NSE',
-      expiries: [],
-      contracts: [],
-      strikes: [],
+  it('OptionWallScannerPanel renders cleanly when scan response returns minimal stub with undefined numeric fields', async () => {
+    vi.spyOn(backendClient, 'fetchOptionWallScan').mockResolvedValue({
+      market: 'ALL',
+      thresholdPct: 1.0,
+      wallFilter: 'ALL',
+      summary: {
+        scannedCount: 0,
+        matchedCount: 0,
+        atOiSupport: 0,
+        atOiResistance: 0,
+        atGexPutWall: 0,
+        atGexCallWall: 0,
+      },
+      results: [],
+      updatedAtMs: Date.now(),
     } as unknown as any);
 
-    render(<SmartStrikePicker />);
+    render(<OptionWallScannerPanel />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('ssp-active-underlying-badge')).toBeInTheDocument();
+      expect(screen.getByTestId('option-wall-scanner-panel')).toBeInTheDocument();
     });
-
-    expect(screen.getByTestId('ssp-empty-state')).toBeInTheDocument();
   });
 });

@@ -1,16 +1,18 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import {
   DEFAULT_CLOUD_SYNC_URL,
   sharedCloudSyncClient,
   type CloudSyncState,
 } from '../services/cloudSyncClient';
 import { APP_VERSION } from '../utils/appVersion';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
 import { MobileAuthGate, isMobileJwtExpired } from './MobileAuthGate';
 import { MobileErrorBoundary } from './MobileErrorBoundary';
 import { initMobileTelemetry } from './mobileTelemetry';
 
-const LazyMobileApp = lazy(() =>
-  import('./MobileApp').then((m) => ({ default: m.MobileApp })),
+const LazyMobileApp = lazyWithRetry(
+  () => import('./MobileApp').then((m) => ({ default: m.MobileApp })),
+  { name: 'MobileApp' },
 );
 
 const mobileChartFallback = (
@@ -41,15 +43,40 @@ export const MobileWebEntry: React.FC = () => {
   const [cloudState, setCloudState] = useState<CloudSyncState>(() =>
     sharedCloudSyncClient.getState(),
   );
+  const [ssoHydrating, setSsoHydrating] = useState<boolean>(() => {
+    const cs = sharedCloudSyncClient.getState();
+    const hasLocal = Boolean(
+      (cs.token && cs.user && !isMobileJwtExpired(cs.token)) ||
+        (cs.user && cs.refreshToken),
+    );
+    return !hasLocal && sharedCloudSyncClient.isFirstPartySsoHost();
+  });
 
   useEffect(() => {
     initMobileTelemetry({
       serverUrl: DEFAULT_CLOUD_SYNC_URL,
       appVersion: APP_VERSION,
     });
-    return sharedCloudSyncClient.subscribe((next) => {
+    const unsub = sharedCloudSyncClient.subscribe((next) => {
       setCloudState(next);
     });
+    let active = true;
+    if (sharedCloudSyncClient.isFirstPartySsoHost()) {
+      void sharedCloudSyncClient
+        .hydrateFromSsoCookie({ timeoutMs: 3_500 })
+        .catch(() => ({ status: 'error' as const }))
+        .finally(() => {
+          if (!active) return;
+          setCloudState(sharedCloudSyncClient.getState());
+          setSsoHydrating(false);
+        });
+    } else {
+      setSsoHydrating(false);
+    }
+    return () => {
+      active = false;
+      unsub();
+    };
   }, []);
 
   const hasValidJwt = Boolean(
@@ -58,6 +85,10 @@ export const MobileWebEntry: React.FC = () => {
   const isAuthenticated = Boolean(
     hasValidJwt || (cloudState.user && cloudState.refreshToken),
   );
+
+  if (!isAuthenticated && ssoHydrating) {
+    return mobileChartFallback;
+  }
 
   if (!isAuthenticated) {
     return (

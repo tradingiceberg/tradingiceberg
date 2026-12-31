@@ -6,7 +6,7 @@ import { VALID_CHART_TIMEZONES } from '../utils/timezones';
 import {
   parseCustomHtfTimeframes,
   serializeCustomHtfTimeframes,
-} from './htf-candles';
+} from './htf-timeframes';
 import type {
   ChartButtonsVisibility,
   ChartLineStyleId,
@@ -211,6 +211,7 @@ export const DEFAULT_CHART_SETTINGS: Readonly<ChartSettings> = Object.freeze({
   backgroundType: 'solid',
   backgroundGradientTopColor: '#0D111A',
   backgroundGradientBottomColor: '#070A0F',
+  ambientGlow: true,
   watermarkVisible: false,
   watermarkText: '',
   watermarkColor: '#868993',
@@ -371,6 +372,7 @@ const BOOLEAN_KEYS: ReadonlyArray<keyof ChartSettings> = [
   'showCurrentPriceLine',
   'showPreviousCloseLine',
   'crosshairLabelsVisible',
+  'ambientGlow',
   'watermarkVisible',
   'scaleLineVisible',
   'tradingShowBuySellButtons',

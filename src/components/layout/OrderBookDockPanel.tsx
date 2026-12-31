@@ -3,10 +3,15 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Circle,
+  Database,
+  Download,
   Radar,
   RefreshCw,
   ShieldAlert,
   Snowflake,
+  Square,
+  Trash2,
   Zap,
 } from 'lucide-react';
 import {
@@ -21,6 +26,14 @@ import {
   l2MarketFeedHub,
   type AggregatedOrderBookRow,
 } from '../../services/l2MarketFeedHub';
+import {
+  serializeSessionCsv,
+  serializeSessionJson,
+  sharedLocalTickRecorder,
+  triggerRecorderFileDownload,
+  type LocalTickSessionSummary,
+  type TickRecorderLiveStatus,
+} from '../../services/localTickRecorder';
 import { useAppStore } from '../../store/useAppStore';
 import type {
   AppThemeId,
@@ -189,6 +202,62 @@ export const OrderBookDockPanel: React.FC = () => {
   const [wideBook, setWideBook] = useState<WideLiquidityBookSnapshot | null>(null);
   const [trades, setTrades] = useState<TimeSalesTradeRecord[]>([]);
 
+  // Local Tick & L2 Session Recorder state
+  const [recStatus, setRecStatus] = useState<TickRecorderLiveStatus>(() =>
+    sharedLocalTickRecorder.getStatus(),
+  );
+  const [sessionsOpen, setSessionsOpen] = useState(false);
+  const [savedSessions, setSavedSessions] = useState<LocalTickSessionSummary[]>([]);
+
+  useEffect(() => {
+    return sharedLocalTickRecorder.subscribe((st) => {
+      setRecStatus(st);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!sessionsOpen) return;
+    void sharedLocalTickRecorder.listSessions().then(setSavedSessions);
+  }, [sessionsOpen, recStatus.savedSessionCount]);
+
+  const handleToggleRecording = useCallback(async () => {
+    if (recStatus.isRecording) {
+      await sharedLocalTickRecorder.stopRecording();
+      const list = await sharedLocalTickRecorder.listSessions();
+      setSavedSessions(list);
+      setSessionsOpen(true);
+    } else if (instrumentId && instrumentSymbol) {
+      sharedLocalTickRecorder.startRecording({
+        instrumentId,
+        symbol: instrumentSymbol,
+        provider: activeInstrument?.dataProvider || 'BYO_LIVE',
+      });
+    }
+  }, [activeInstrument?.dataProvider, instrumentId, instrumentSymbol, recStatus.isRecording]);
+
+  const handleExportSession = useCallback(async (id: string, format: 'csv' | 'json') => {
+    const sess = await sharedLocalTickRecorder.getSession(id);
+    if (!sess) return;
+    if (format === 'csv') {
+      triggerRecorderFileDownload(
+        `${sess.symbol}_ticks_${sess.startedAtMs}.csv`,
+        serializeSessionCsv(sess),
+        'text/csv;charset=utf-8',
+      );
+    } else {
+      triggerRecorderFileDownload(
+        `${sess.symbol}_l2_session_${sess.startedAtMs}.json`,
+        serializeSessionJson(sess),
+        'application/json;charset=utf-8',
+      );
+    }
+  }, []);
+
+  const handleDeleteSession = useCallback(async (id: string) => {
+    await sharedLocalTickRecorder.deleteSession(id);
+    setSavedSessions((prev) => prev.filter((s) => s.id !== id));
+  }, []);
+
   const handleChangeDisplayMode = useCallback((next: OrderBookDisplayMode) => {
     setDisplayMode(next);
     try {
@@ -233,7 +302,7 @@ export const OrderBookDockPanel: React.FC = () => {
         symbol: instrumentSymbol,
         dataProvider: activeInstrument?.dataProvider,
         needOrderBook: true,
-        needTrades: displayMode === 'dom',
+        needTrades: true,
         needWideBook: displayMode === 'dom',
         radarConfig: {
           sensitivity: liquidityRadarSettings.sensitivity,
@@ -248,9 +317,24 @@ export const OrderBookDockPanel: React.FC = () => {
           if (evt.wideBook) setWideBook(evt.wideBook);
           if (evt.trades) setTrades(evt.trades);
         }
+        // Feed active Local Tick & L2 Session Recorder cleanly with zero chart impact
+        if (sharedLocalTickRecorder.getStatus().isRecording) {
+          if (evt.trades && evt.trades.length > 0) {
+            sharedLocalTickRecorder.recordTrades(instrumentId, instrumentSymbol, evt.trades);
+          }
+          if (evt.orderBook) {
+            sharedLocalTickRecorder.recordOrderBookSnapshot(
+              instrumentId,
+              instrumentSymbol,
+              evt.orderBook,
+              evt.radarFrame,
+            );
+          }
+        }
       },
     );
-    // Config updates handled smoothly by updateRadarConfig above without re-subscribing
+    // Config updates handled smoothly by updateRadarConfig above without re-subscribing;
+    // keep recStatus.isRecording OUT of deps so clicking Rec never clears/resets the live Order Book or SuperDOM.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeInstrument?.dataProvider, displayMode, instrumentId, instrumentSymbol, isReplayActive]);
 
@@ -671,6 +755,61 @@ export const OrderBookDockPanel: React.FC = () => {
               <span>Radar</span>
             </button>
 
+            {/* Local Tick & L2 Recorder Toggle */}
+            <button
+              type="button"
+              data-testid="l2-recorder-toggle"
+              title={
+                recStatus.isRecording
+                  ? `Recording ${recStatus.symbol} (${recStatus.tickCount} ticks · ${recStatus.l2SnapshotCount} L2) — click to stop & save locally`
+                  : 'Record live Tick-by-Tick trades & L2 depth locally for CSV/JSON export & Footprint replay'
+              }
+              disabled={isReplayActive}
+              onClick={() => void handleToggleRecording()}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 3,
+                padding: '2px 6px',
+                borderRadius: 5,
+                fontSize: 9.5,
+                fontWeight: 700,
+                cursor: isReplayActive ? 'not-allowed' : 'pointer',
+                border: `1px solid ${recStatus.isRecording ? '#EF4444' : palette.border}`,
+                backgroundColor: recStatus.isRecording ? 'rgba(239, 68, 68, 0.16)' : 'transparent',
+                color: recStatus.isRecording ? '#F87171' : palette.subText,
+                opacity: isReplayActive ? 0.45 : 1,
+              }}
+            >
+              {recStatus.isRecording ? <Square size={9} fill="currentColor" /> : <Circle size={9} fill="#EF4444" color="#EF4444" />}
+              <span>{recStatus.isRecording ? `${recStatus.tickCount}t` : 'Rec'}</span>
+            </button>
+
+            {(recStatus.savedSessionCount > 0 || sessionsOpen) && (
+              <button
+                type="button"
+                data-testid="l2-recorder-sessions-toggle"
+                title={`Saved local tick & L2 recordings (${recStatus.savedSessionCount})`}
+                onClick={() => setSessionsOpen((v) => !v)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 2,
+                  padding: '2px 5px',
+                  borderRadius: 5,
+                  fontSize: 9.5,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  border: `1px solid ${sessionsOpen ? palette.accent : palette.border}`,
+                  backgroundColor: sessionsOpen ? palette.accentBg : 'transparent',
+                  color: sessionsOpen ? palette.accent : palette.subText,
+                }}
+              >
+                <Database size={10} />
+                <span>{recStatus.savedSessionCount}</span>
+              </button>
+            )}
+
             <button
               type="button"
               data-testid="orderbook-resync-btn"
@@ -693,6 +832,121 @@ export const OrderBookDockPanel: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {/* Expandable Local Tick & L2 Recorded Sessions Drawer */}
+        {sessionsOpen && (
+          <div
+            data-testid="l2-recorder-sessions"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
+              padding: '6px 7px',
+              borderRadius: 6,
+              border: `1px solid ${palette.border}`,
+              backgroundColor: palette.surfaceBg,
+              maxHeight: 150,
+              overflowY: 'auto',
+              fontSize: 10,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontWeight: 700, color: palette.accent }}>
+              <span>Local Tick &amp; L2 Recordings ({savedSessions.length})</span>
+              <button
+                type="button"
+                onClick={() => setSessionsOpen(false)}
+                style={{ background: 'none', border: 'none', color: palette.subText, cursor: 'pointer', fontSize: 10 }}
+              >
+                Hide
+              </button>
+            </div>
+            {savedSessions.length === 0 ? (
+              <div style={{ color: palette.subText, fontSize: 10 }}>
+                Press Rec to record live ticks &amp; L2 depth into IndexedDB.
+              </div>
+            ) : (
+              savedSessions.slice(0, 6).map((s) => (
+                <div
+                  key={s.id}
+                  data-testid="l2-recorder-session-row"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 4,
+                    padding: '3px 4px',
+                    borderRadius: 4,
+                    backgroundColor: palette.bg,
+                    border: `1px solid ${palette.border}`,
+                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+                  }}
+                >
+                  <div style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    <strong style={{ color: palette.text }}>{s.symbol}</strong>{' '}
+                    <span style={{ color: palette.subText }}>
+                      {s.tickCount}t · {s.l2SnapshotCount} L2
+                    </span>
+                  </div>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0 }}>
+                    <button
+                      type="button"
+                      title="Export Tick CSV (for Python Studio / Excel)"
+                      onClick={() => void handleExportSession(s.id, 'csv')}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 2,
+                        padding: '1px 4px',
+                        borderRadius: 3,
+                        border: `1px solid ${palette.border}`,
+                        background: palette.surfaceBg,
+                        color: palette.bidText,
+                        fontSize: 9,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <Download size={8} />
+                      <span>CSV</span>
+                    </button>
+                    <button
+                      type="button"
+                      title="Export Full Tick + L2 Depth JSON"
+                      onClick={() => void handleExportSession(s.id, 'json')}
+                      style={{
+                        padding: '1px 4px',
+                        borderRadius: 3,
+                        border: `1px solid ${palette.border}`,
+                        background: palette.surfaceBg,
+                        color: palette.accent,
+                        fontSize: 9,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      JSON
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Delete recording ${s.symbol}`}
+                      onClick={() => void handleDeleteSession(s.id)}
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        color: palette.askText,
+                        cursor: 'pointer',
+                        padding: 2,
+                        display: 'inline-flex',
+                      }}
+                    >
+                      <Trash2 size={10} />
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
 
         {/* View Mode + Instant Tick Grouping Row (Classic Book Mode only) */}
         {displayMode === 'book' && (
