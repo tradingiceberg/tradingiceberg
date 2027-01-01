@@ -98,7 +98,7 @@ export interface WorkerEnv {
   RAZORPAY_WEBHOOK_SECRET_PREV?: string;
   /** Commercial Billing: Stripe (Global Cards USD) API & Webhook secrets */
   STRIPE_SECRET_KEY?: string;
-  /** Optional HTTPS relay base URL (e.g. Vercel Mumbai bom1 or India static-IP server) for CoinDCX private API */
+  /** Optional HTTPS relay base URL (e.g. India static-IP VPS relay) for CoinDCX private API */
   COINDCX_RELAY_URL?: string;
   /** Shared HMAC-SHA256 secret authenticating Cloudflare Worker requests to COINDCX_RELAY_URL */
   COINDCX_RELAY_SECRET?: string;

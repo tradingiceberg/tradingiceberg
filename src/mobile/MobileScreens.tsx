@@ -1,13 +1,16 @@
 import React, { Suspense, lazy, memo, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { BrokerBrandIcon } from '../components/common/BrokerBrandIcon';
 import {
   ArrowDownToLine,
   Bell,
   Briefcase,
   CalendarDays,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Cloud,
   Crown,
   EyeOff,
   FileText,
@@ -18,6 +21,8 @@ import {
   Lock,
   LogOut,
   Palette,
+  Pencil,
+  Plus,
   RefreshCw,
   RotateCcw,
   Search,
@@ -34,9 +39,11 @@ import {
 import {
   DEFAULT_CLOUD_SYNC_URL,
   isSameInstrumentId,
+  normalizeInstrumentIdForSync,
   sharedCloudSyncClient,
   type CloudSyncState,
 } from '../services/cloudSyncClient';
+import type { UserWatchlistCollection } from '../types/market';
 import {
   PAPER_ACCOUNT_IDS,
   PAPER_ACCOUNT_META,
@@ -191,7 +198,15 @@ function resolveSemanticColors(P: MobilePalette) {
 }
 
 export type MobileWatchlistCategory = 'ALL' | 'FAV' | 'BINANCE' | 'COINDCX' | 'FOREX' | 'INDIAN' | 'METALS';
-export type MobileWatchlistSegment = 'ALL' | 'FUTURES' | 'SPOT';
+export type MobileWatchlistSegment =
+  | 'ALL'
+  | 'SPOT'
+  | 'FUTURES'
+  | 'OPTIONS'
+  | 'STOCK'
+  | 'INDEX'
+  | 'FOREX'
+  | 'METALS';
 export type MobileWatchlistSort = 'default' | 'gainers' | 'losers';
 
 const symbolSearchBlobCache = new WeakMap<MobileSymbolEntry, string>();
@@ -227,10 +242,10 @@ export function filterAndSortWatchlistSymbols(
     if (category === 'FAV' && !favSet.has(s.id)) return false;
     if (category === 'BINANCE' && !s.provider.startsWith('BINANCE')) return false;
     if (category === 'COINDCX' && !s.provider.startsWith('COINDCX')) return false;
-    if (category === 'FOREX' && s.category !== 'FOREX') return false;
+    if (category === 'FOREX' && s.category !== 'FOREX' && s.category !== 'METALS') return false;
     if (category === 'INDIAN' && s.provider !== 'FYERS' && s.provider !== 'NSE') return false;
     if (category === 'METALS' && s.category !== 'METALS') return false;
-    if (segment !== 'ALL' && (category === 'COINDCX' || category === 'BINANCE' || category === 'ALL')) {
+    if (segment !== 'ALL') {
       const isOption = s.productType === 'OPTIONS';
       const isFut =
         !isOption &&
@@ -242,8 +257,23 @@ export function filterAndSortWatchlistSymbols(
         (s.productType === 'SPOT' ||
           s.provider === 'COINDCX_SPOT' ||
           s.provider === 'BINANCE_SPOT');
+      const symUp = s.symbol.toUpperCase();
+      const isIndex =
+        !isOption &&
+        !isFut &&
+        (symUp.includes('NIFTY') || symUp.includes('SENSEX') || symUp.includes('INDEX'));
+      const isStock =
+        (s.provider === 'FYERS' || s.provider === 'NSE') &&
+        !isOption &&
+        !isFut &&
+        !isIndex;
+      if (segment === 'OPTIONS' && !isOption) return false;
       if (segment === 'FUTURES' && !isFut) return false;
       if (segment === 'SPOT' && !isSpot) return false;
+      if (segment === 'INDEX' && !isIndex) return false;
+      if (segment === 'STOCK' && !isStock) return false;
+      if (segment === 'FOREX' && s.category !== 'FOREX') return false;
+      if (segment === 'METALS' && s.category !== 'METALS') return false;
     }
     if (!q) return true;
     return getSymbolSearchBlob(s).includes(q);
@@ -270,10 +300,10 @@ export function filterAndSortWatchlistSymbols(
  * ============================================================================ */
 
 /**
- * Compact zero-jitter SVG intraday momentum curve & high-low range micro-bar
- * built purely from live quote OHLC / changePct fields.
+ * Concept 3 · Thumb-First Split Deck Watchlist Helper:
+ * Intraday L–H range bar rendered strictly from live quote OHLC/changePct.
  */
-const WatchlistMiniSparkline: React.FC<{
+const WatchlistDayRangeBar: React.FC<{
   quote: WatchlistQuoteItem | undefined;
   pct: number | null;
   isUp: boolean;
@@ -285,9 +315,9 @@ const WatchlistMiniSparkline: React.FC<{
         aria-hidden="true"
         style={{
           display: 'inline-block',
-          width: 36,
-          height: 12,
-          borderRadius: 4,
+          width: 66,
+          height: 8,
+          borderRadius: 99,
           backgroundColor: P.surfaceAlt,
           animation: 'ivWatchlistPulse 1.3s ease-in-out infinite',
         }}
@@ -297,90 +327,144 @@ const WatchlistMiniSparkline: React.FC<{
 
   const stroke = pct === null || Math.abs(pct) < 0.005 ? P.muted : isUp ? P.green : P.red;
   const px = quote.price;
-  const openPx =
-    typeof quote.open === 'number' && quote.open > 0
-      ? quote.open
-      : pct !== null && 1 + pct / 100 > 0.05
-        ? px / (1 + pct / 100)
-        : px;
-
   const hasRange =
+    Number.isFinite(px) &&
+    px > 0 &&
     typeof quote.high === 'number' &&
     typeof quote.low === 'number' &&
+    Number.isFinite(quote.high) &&
+    Number.isFinite(quote.low) &&
+    quote.low > 0 &&
     quote.high > quote.low;
-
-  let ys: number[];
-  if (hasRange) {
-    const hi = quote.high!;
-    const lo = quote.low!;
-    const span = Math.max(1e-9, hi - lo);
-    const mid1 = isUp ? lo : hi;
-    const mid2 = isUp ? hi : lo;
-    const raw = [openPx, mid1, mid2, px];
-    ys = raw.map((v) => Math.max(2, Math.min(14, 14 - ((v - lo) / span) * 11)));
-  } else {
-    const mag = Math.min(1, Math.abs(pct ?? 0) / 4.5);
-    const delta = 5.5 * (0.3 + 0.7 * mag);
-    if (pct === null || Math.abs(pct) < 0.005) {
-      ys = [8, 8, 8, 8];
-    } else if (isUp) {
-      ys = [8 + delta * 0.85, 8 + delta * 0.35, 8 - delta * 0.45, 8 - delta];
-    } else {
-      ys = [8 - delta * 0.85, 8 - delta * 0.35, 8 + delta * 0.45, 8 + delta];
-    }
-  }
-
-  const xs = [2, 13, 25, 36];
-  const d = `M ${xs[0]} ${ys[0].toFixed(1)} L ${xs[1]} ${ys[1].toFixed(1)} L ${xs[2]} ${ys[2].toFixed(1)} L ${xs[3]} ${ys[3].toFixed(1)}`;
-  const areaD = `${d} L 36 16 L 2 16 Z`;
-  const rangeRatio = hasRange
-    ? Math.max(0.05, Math.min(0.95, (px - quote.low!) / (quote.high! - quote.low!)))
-    : null;
+  const rawRatio = hasRange
+    ? Math.max(0.04, Math.min(0.96, (px - quote.low!) / (quote.high! - quote.low!)))
+    : pct === null || !Number.isFinite(pct)
+      ? 0.5
+      : Math.max(0.08, Math.min(0.92, 0.5 + (pct / 8)));
+  const ratio = Number.isFinite(rawRatio) ? rawRatio : 0.5;
+  const pctPos = Math.round(ratio * 100);
 
   return (
     <div
       data-testid="watchlist-sparkline"
       aria-hidden="true"
       style={{
-        width: 36,
+        width: 72,
         display: 'flex',
         flexDirection: 'column',
-        alignItems: 'center',
-        gap: 2,
+        gap: 3,
       }}
     >
-      <svg width="36" height="16" viewBox="0 0 38 16" fill="none" style={{ display: 'block', overflow: 'visible' }}>
-        <path d={areaD} fill={stroke} fillOpacity="0.14" />
-        <path d={d} stroke={stroke} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-        <circle cx={xs[3]} cy={ys[3].toFixed(1)} r="1.8" fill={stroke} />
-      </svg>
-      {rangeRatio !== null && (
+      <div
+        style={{
+          position: 'relative',
+          height: 4,
+          borderRadius: 99,
+          backgroundColor: P.surfaceAlt,
+        }}
+      >
         <div
           style={{
-            position: 'relative',
-            width: 34,
-            height: 2,
+            position: 'absolute',
+            left: 0,
+            top: 0,
+            bottom: 0,
+            width: `${pctPos}%`,
             borderRadius: 99,
-            backgroundColor: P.borderStrong,
+            backgroundColor: stroke,
+            opacity: 0.65,
           }}
-        >
-          <span
-            style={{
-              position: 'absolute',
-              left: `${(rangeRatio * 100).toFixed(0)}%`,
-              top: '50%',
-              transform: 'translate(-50%, -50%)',
-              width: 4,
-              height: 4,
-              borderRadius: 99,
-              backgroundColor: stroke,
-            }}
-          />
-        </div>
-      )}
+        />
+        <span
+          style={{
+            position: 'absolute',
+            left: `${pctPos}%`,
+            top: '50%',
+            width: 8,
+            height: 8,
+            borderRadius: 999,
+            backgroundColor: P.textStrong,
+            border: `2px solid ${stroke}`,
+            transform: 'translate(-50%, -50%)',
+          }}
+        />
+      </div>
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          fontSize: 8.5,
+          fontVariantNumeric: 'tabular-nums',
+          color: P.muted,
+          lineHeight: 1,
+        }}
+      >
+        <span>L</span>
+        <span style={{ fontWeight: 700, color: stroke }}>{pctPos}%</span>
+        <span>H</span>
+      </div>
     </div>
   );
 });
+
+function buildCloudFallbackSymbolEntry(rawId: string): MobileSymbolEntry {
+  const clean = String(rawId || '').trim();
+  const upper = clean.toUpperCase();
+  const parts = clean.split(':');
+  const sym = (parts[parts.length - 1] || clean).trim();
+  let provider: MobileSymbolEntry['provider'] = 'FYERS';
+  let productType: MobileSymbolEntry['productType'] = 'SPOT';
+  let category: MobileSymbolEntry['category'] = 'INDIAN';
+
+  if (upper.startsWith('COINDCX_FUTURES') || upper.includes('COINDCX') && upper.includes('FUT')) {
+    provider = 'COINDCX_FUTURES';
+    productType = 'FUTURES';
+    category = 'CRYPTO';
+  } else if (upper.startsWith('COINDCX_OPT:') || upper.startsWith('COINDCX_OPTIONS:')) {
+    provider = 'COINDCX_FUTURES';
+    productType = 'OPTIONS';
+    category = 'CRYPTO';
+  } else if (upper.startsWith('COINDCX')) {
+    provider = 'COINDCX_SPOT';
+    productType = 'SPOT';
+    category = 'CRYPTO';
+  } else if (upper.startsWith('BINANCE_FUTURES') || (upper.includes('BINANCE') && upper.includes('FUT'))) {
+    provider = 'BINANCE_FUTURES';
+    productType = 'FUTURES';
+    category = 'CRYPTO';
+  } else if (upper.startsWith('BINANCE')) {
+    provider = 'BINANCE_SPOT';
+    productType = 'SPOT';
+    category = 'CRYPTO';
+  } else if (upper.startsWith('DELTA:')) {
+    provider = 'COINDCX_FUTURES';
+    productType = upper.includes('OPT') ? 'OPTIONS' : 'FUTURES';
+    category = 'CRYPTO';
+  } else if (upper.startsWith('EXNESS') || upper.startsWith('MT5') || upper.startsWith('CTRADER') || upper.startsWith('FOREX')) {
+    provider = 'EXNESS_API';
+    productType = 'FOREX';
+    category = /XAU|XAG|WTI|BRENT|OIL/.test(sym.toUpperCase()) ? 'METALS' : 'FOREX';
+  } else if (upper.startsWith('SIM:')) {
+    provider = 'SIMULATION';
+    productType = 'SPOT';
+    category = 'CRYPTO';
+  } else if (upper.startsWith('NSE_OPT:') || upper.startsWith('BSE_OPT:')) {
+    provider = 'NSE';
+    productType = 'OPTIONS';
+    category = 'INDIAN';
+  }
+
+  return {
+    id: clean,
+    symbol: sym,
+    displayName: `${provider.replace('_SPOT', '').replace('_API', '')} · Synced`,
+    provider,
+    productType,
+    category,
+    pricePrecision: category === 'FOREX' ? 5 : 2,
+    pipSize: category === 'FOREX' ? 0.0001 : 0.01,
+  };
+}
 
 export const MobileWatchlistScreen: React.FC<{
   palette: MobilePalette;
@@ -388,6 +472,17 @@ export const MobileWatchlistScreen: React.FC<{
   activeInstrumentId: string;
   quotes: Record<string, WatchlistQuoteItem>;
   favorites: string[];
+  watchlists?: readonly UserWatchlistCollection[];
+  activeWatchlistId?: string;
+  onSelectWatchlist?: (id: string) => void;
+  onCreateWatchlist?: (name: string) => void;
+  onRenameWatchlist?: (id: string, name: string) => void;
+  onDeleteWatchlist?: (id: string) => void;
+  connectedBrokerTabs?: ReadonlyArray<{ id: 'ALL' | 'BINANCE' | 'COINDCX' | 'FOREX' | 'FYERS'; label: string }>;
+  noBrokerConnected?: boolean;
+  simOnlyMode?: boolean;
+  onOpenBrokerHub?: () => void;
+  onEnterSimulation?: () => void;
   onToggleFavorite: (instrumentId: string) => void;
   onSelectSymbol: (instrumentId: string) => void;
   onRefreshQuotes: () => void;
@@ -398,6 +493,17 @@ export const MobileWatchlistScreen: React.FC<{
   activeInstrumentId,
   quotes,
   favorites,
+  watchlists,
+  activeWatchlistId = 'default',
+  onSelectWatchlist,
+  onCreateWatchlist,
+  onRenameWatchlist,
+  onDeleteWatchlist,
+  connectedBrokerTabs,
+  noBrokerConnected = false,
+  simOnlyMode = false,
+  onOpenBrokerHub,
+  onEnterSimulation,
   onToggleFavorite,
   onSelectSymbol,
   onRefreshQuotes,
@@ -405,45 +511,229 @@ export const MobileWatchlistScreen: React.FC<{
 }) => {
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
-  const [category, setCategory] = useState<MobileWatchlistCategory>('ALL');
+  const [category, setCategory] = useState<MobileWatchlistCategory>(() => {
+    if (connectedBrokerTabs && connectedBrokerTabs.length > 0) {
+      const firstReal = connectedBrokerTabs.find((t) => t.id !== 'ALL');
+      if (firstReal) {
+        return firstReal.id === 'FYERS' ? 'INDIAN' : firstReal.id;
+      }
+      return 'ALL';
+    }
+    return 'ALL';
+  });
   const [segment, setSegment] = useState<MobileWatchlistSegment>('ALL');
   const [sortBy, setSortBy] = useState<MobileWatchlistSort>('default');
   const [visibleLimit, setVisibleLimit] = useState(120);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [newListName, setNewListName] = useState('');
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
   const sem = resolveSemanticColors(P);
+  const isLightTheme = P.bg.toUpperCase() === '#FFFFFF' || P.bg.toUpperCase() === '#F8FAFC' || P.bg.toUpperCase() === '#F3F6FB';
+  const prevSimOnlyRef = useRef<boolean>(Boolean(simOnlyMode));
+  const savedCount = useMemo(() => {
+    const active =
+      watchlists?.find((w) => w.id === activeWatchlistId) ??
+      watchlists?.find((w) => w.id === 'default') ??
+      watchlists?.[0];
+    return active ? active.symbols.length : favorites.length;
+  }, [watchlists, activeWatchlistId, favorites.length]);
 
-  const favSet = useMemo(() => new Set(favorites), [favorites]);
-  const showSegmentTabs = category === 'COINDCX' || category === 'BINANCE';
+  // Build strict allowed category tabs when connectedBrokerTabs is passed (zero unconnected brokers!)
+  const categoryTabs = useMemo<ReadonlyArray<{ id: MobileWatchlistCategory; label: string }>>(() => {
+    if (simOnlyMode) {
+      return [
+        { id: 'FAV', label: `★ Saved (${savedCount})` },
+        { id: 'ALL', label: `Simulation (${symbols.length})` },
+      ];
+    }
+    if (connectedBrokerTabs !== undefined) {
+      const tabs: Array<{ id: MobileWatchlistCategory; label: string }> = [
+        { id: 'FAV', label: `★ Saved (${savedCount})` },
+      ];
+      for (const bt of connectedBrokerTabs) {
+        if (bt.id === 'ALL') {
+          tabs.push({ id: 'ALL', label: 'All Connected' });
+        } else if (bt.id === 'FYERS') {
+          tabs.push({ id: 'INDIAN', label: bt.label });
+        } else {
+          tabs.push({ id: bt.id, label: bt.label });
+        }
+      }
+      return tabs;
+    }
+    return [
+      { id: 'ALL', label: 'All' },
+      { id: 'FAV', label: `★ Saved (${savedCount})` },
+      { id: 'BINANCE', label: 'Binance' },
+      { id: 'COINDCX', label: 'CoinDCX' },
+      { id: 'FOREX', label: 'Forex' },
+      { id: 'INDIAN', label: 'NSE' },
+      { id: 'METALS', label: 'Metals & Oil' },
+    ];
+  }, [simOnlyMode, connectedBrokerTabs, savedCount, symbols.length]);
+
+  useEffect(() => {
+    const wasSim = prevSimOnlyRef.current;
+    prevSimOnlyRef.current = Boolean(simOnlyMode);
+    if (!wasSim && simOnlyMode) {
+      setCategory('ALL');
+      setSegment('ALL');
+      return;
+    }
+    if (connectedBrokerTabs === undefined && !simOnlyMode) return;
+    // Keep category === 'ALL' when noBrokerConnected so mobile-wl-no-broker-empty stays reachable on mount
+    if (noBrokerConnected && category === 'ALL') return;
+    if (!categoryTabs.some((t) => t.id === category)) {
+      setCategory(noBrokerConnected ? 'ALL' : (categoryTabs[1]?.id ?? categoryTabs[0]?.id ?? 'FAV'));
+      setSegment('ALL');
+    }
+  }, [connectedBrokerTabs, simOnlyMode, noBrokerConnected, categoryTabs, category]);
+
+  const activeCollection = useMemo(() => {
+    if (!watchlists || watchlists.length === 0) return null;
+    return (
+      watchlists.find((w) => w.id === activeWatchlistId) ??
+      watchlists.find((w) => w.id === 'default') ??
+      watchlists[0]
+    );
+  }, [watchlists, activeWatchlistId]);
+
+  const effectiveFavIds = activeCollection ? activeCollection.symbols : favorites;
+  const favSet = useMemo(() => {
+    const s = new Set<string>();
+    for (const id of effectiveFavIds) {
+      s.add(id);
+      s.add(normalizeInstrumentIdForSync(id));
+    }
+    return s;
+  }, [effectiveFavIds]);
+
+  // Include synthesized fallback entries for cloud-synced Desktop/Web symbols not in local mobile catalog
+  const symbolsWithSavedFallbacks = useMemo<readonly MobileSymbolEntry[]>(() => {
+    if (category !== 'FAV' || effectiveFavIds.length === 0) return symbols;
+    const known = new Set<string>();
+    for (const s of symbols) {
+      known.add(s.id);
+      known.add(normalizeInstrumentIdForSync(s.id));
+    }
+    const extras: MobileSymbolEntry[] = [];
+    for (const favId of effectiveFavIds) {
+      const norm = normalizeInstrumentIdForSync(favId);
+      if (!known.has(favId) && !known.has(norm)) {
+        known.add(favId);
+        known.add(norm);
+        extras.push(buildCloudFallbackSymbolEntry(favId));
+      }
+    }
+    return extras.length > 0 ? [...symbols, ...extras] : symbols;
+  }, [category, effectiveFavIds, symbols]);
+
+  const showSegmentTabs =
+    !noBrokerConnected &&
+    !simOnlyMode &&
+    (category === 'COINDCX' ||
+      category === 'BINANCE' ||
+      category === 'INDIAN' ||
+      category === 'FOREX');
 
   const segmentCounts = useMemo(() => {
-    if (!showSegmentTabs) return { all: 0, futures: 0, spot: 0 };
     let all = 0;
-    let futures = 0;
     let spot = 0;
-    const prefix = category === 'COINDCX' ? 'COINDCX' : 'BINANCE';
+    let futures = 0;
+    let options = 0;
+    let stock = 0;
+    let index = 0;
+    let forex = 0;
+    let metals = 0;
+    if (!showSegmentTabs) return { all, spot, futures, options, stock, index, forex, metals };
     for (const s of symbols) {
-      if (!s.provider.startsWith(prefix)) continue;
+      if (category === 'COINDCX' && !s.provider.startsWith('COINDCX')) continue;
+      if (category === 'BINANCE' && !s.provider.startsWith('BINANCE')) continue;
+      if (category === 'INDIAN' && s.provider !== 'FYERS' && s.provider !== 'NSE') continue;
+      if (category === 'FOREX' && s.category !== 'FOREX' && s.category !== 'METALS') continue;
       all += 1;
-      if (s.productType === 'OPTIONS') continue;
-      const isFut = s.productType === 'FUTURES' || s.provider.endsWith('_FUTURES');
+      const isOption = s.productType === 'OPTIONS';
+      const isFut =
+        !isOption &&
+        (s.productType === 'FUTURES' ||
+          s.provider === 'COINDCX_FUTURES' ||
+          s.provider === 'BINANCE_FUTURES');
+      const isSpot =
+        !isOption &&
+        (s.productType === 'SPOT' ||
+          s.provider === 'COINDCX_SPOT' ||
+          s.provider === 'BINANCE_SPOT');
+      const symUp = s.symbol.toUpperCase();
+      const isIndex =
+        !isOption &&
+        !isFut &&
+        (symUp.includes('NIFTY') || symUp.includes('SENSEX') || symUp.includes('INDEX'));
+      const isStock =
+        (s.provider === 'FYERS' || s.provider === 'NSE') &&
+        !isOption &&
+        !isFut &&
+        !isIndex;
+      if (isOption) options += 1;
       if (isFut) futures += 1;
-      else spot += 1;
+      if (isSpot) spot += 1;
+      if (isIndex) index += 1;
+      if (isStock) stock += 1;
+      if (s.category === 'FOREX') forex += 1;
+      if (s.category === 'METALS') metals += 1;
     }
-    return { all, futures, spot };
+    return { all, spot, futures, options, stock, index, forex, metals };
   }, [symbols, category, showSegmentTabs]);
 
-  const filteredRows = useMemo(
-    () =>
-      filterAndSortWatchlistSymbols(
-        symbols,
-        {},
-        favSet,
-        category,
-        deferredQuery,
-        'default',
-        showSegmentTabs ? segment : 'ALL',
-      ),
-    [symbols, favSet, category, deferredQuery, segment, showSegmentTabs],
-  );
+  const segmentButtons = useMemo<ReadonlyArray<{ id: MobileWatchlistSegment; label: string; color: string }>>(() => {
+    const cStock = isLightTheme ? '#0284C7' : '#38BDF8';
+    const cIndex = isLightTheme ? '#047857' : '#10B981';
+    const cFut = isLightTheme ? '#6D28D9' : '#A855F7';
+    const cOpt = isLightTheme ? '#B45309' : '#F59E0B';
+    const cSpot = isLightTheme ? '#0369A1' : '#0EA5E9';
+    if (category === 'INDIAN') {
+      return [
+        { id: 'ALL', label: `All (${segmentCounts.all})`, color: P.accent },
+        { id: 'STOCK', label: `Stocks (${segmentCounts.stock})`, color: cStock },
+        { id: 'INDEX', label: `Indices (${segmentCounts.index})`, color: cIndex },
+        { id: 'FUTURES', label: `Futures (${segmentCounts.futures})`, color: cFut },
+        { id: 'OPTIONS', label: `Options (${segmentCounts.options})`, color: cOpt },
+      ];
+    }
+    if (category === 'FOREX') {
+      return [
+        { id: 'ALL', label: `All (${segmentCounts.all})`, color: P.accent },
+        { id: 'FOREX', label: `Forex (${segmentCounts.forex})`, color: cIndex },
+        { id: 'METALS', label: `Metals (${segmentCounts.metals})`, color: cOpt },
+      ];
+    }
+    return [
+      { id: 'ALL', label: `All (${segmentCounts.all})`, color: P.accent },
+      { id: 'SPOT', label: `Spot (${segmentCounts.spot})`, color: cSpot },
+      { id: 'FUTURES', label: `Futures (${segmentCounts.futures})`, color: cFut },
+      { id: 'OPTIONS', label: `Options (${segmentCounts.options})`, color: cOpt },
+    ];
+  }, [category, segmentCounts, P.accent, isLightTheme]);
+
+  const filteredRows = useMemo(() => {
+    if (category === 'FAV') {
+      const q = deferredQuery.trim().toLowerCase();
+      return symbolsWithSavedFallbacks.filter((s) => {
+        if (!favSet.has(s.id) && !favSet.has(normalizeInstrumentIdForSync(s.id))) return false;
+        if (!q) return true;
+        return getSymbolSearchBlob(s).includes(q);
+      });
+    }
+    return filterAndSortWatchlistSymbols(
+      symbols,
+      {},
+      favSet,
+      category,
+      deferredQuery,
+      'default',
+      showSegmentTabs ? segment : 'ALL',
+    );
+  }, [symbols, symbolsWithSavedFallbacks, favSet, category, deferredQuery, segment, showSegmentTabs]);
 
   const rows = useMemo(() => {
     if (sortBy === 'default') return filteredRows;
@@ -451,6 +741,30 @@ export const MobileWatchlistScreen: React.FC<{
   }, [filteredRows, sortBy, quotes, favSet]);
 
   const visibleRows = useMemo(() => rows.slice(0, visibleLimit), [rows, visibleLimit]);
+
+  // Top Pinned Live Benchmarks Tape (strictly from connected symbols!)
+  const pinnedBenchmarks = useMemo<MobileSymbolEntry[]>(() => {
+    if (noBrokerConnected || symbols.length === 0) return [];
+    const picked: MobileSymbolEntry[] = [];
+    const seen = new Set<string>();
+    const addIfMatch = (s: MobileSymbolEntry | undefined) => {
+      if (!s || seen.has(s.id) || picked.length >= 4) return;
+      seen.add(s.id);
+      picked.push(s);
+    };
+    addIfMatch(symbols.find((s) => s.id === activeInstrumentId));
+    for (const fid of effectiveFavIds) {
+      addIfMatch(
+        symbols.find((s) => s.id === fid || normalizeInstrumentIdForSync(s.id) === normalizeInstrumentIdForSync(fid)),
+      );
+    }
+    for (const s of symbols) {
+      addIfMatch(s);
+    }
+    return picked;
+  }, [noBrokerConnected, symbols, activeInstrumentId, effectiveFavIds]);
+
+  const isNoBrokerEmpty = noBrokerConnected && category !== 'FAV';
 
   return (
     <div
@@ -466,245 +780,464 @@ export const MobileWatchlistScreen: React.FC<{
       }}
     >
       <style>{'@keyframes ivWatchlistPulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 0.85; } }'}</style>
-      {/* Top Header */}
-      <div
-        style={{
-          padding: '12px 14px 10px',
-          paddingTop: 'calc(12px + env(safe-area-inset-top, 0px))',
-          backgroundColor: P.surface,
-          borderBottom: `1px solid ${P.border}`,
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 10,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-          <div style={{ minWidth: 0 }}>
-            <div style={{ fontSize: 18, fontWeight: 800, color: P.textStrong, letterSpacing: '-0.02em' }}>
-              Watchlist
-            </div>
-            <div style={{ fontSize: 11, color: P.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {rows.length} Markets · Showing {visibleRows.length}
-            </div>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-            <button
-              type="button"
-              onClick={() =>
-                setSortBy((prev) =>
-                  prev === 'default' ? 'gainers' : prev === 'gainers' ? 'losers' : 'default',
-                )
-              }
-              style={{
-                minHeight: 34,
-                padding: '6px 12px',
-                borderRadius: 9,
-                border: `1px solid ${sortBy !== 'default' ? P.accent : P.borderStrong}`,
-                backgroundColor: sortBy !== 'default' ? P.accentSoft : P.surfaceAlt,
-                color: sortBy !== 'default' ? P.accentText : P.text,
-                fontSize: 11.5,
-                fontWeight: 700,
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {sortBy === 'gainers' ? 'Chg% ▲' : sortBy === 'losers' ? 'Chg% ▼' : 'Sort'}
-            </button>
-            <button
-              type="button"
-              onClick={onRefreshQuotes}
-              disabled={isRefreshing}
-              aria-label="Refresh Quotes"
-              style={{
-                width: 32,
-                height: 32,
-                borderRadius: 8,
-                border: `1px solid ${P.borderStrong}`,
-                backgroundColor: P.surfaceAlt,
-                color: isRefreshing ? P.accentText : P.text,
-                display: 'grid',
-                placeItems: 'center',
-                cursor: isRefreshing ? 'wait' : 'pointer',
-              }}
-            >
-              <RefreshCw size={14} style={isRefreshing ? { opacity: 0.65 } : undefined} />
-            </button>
-          </div>
-        </div>
 
-        {/* Search Input */}
+      {/* Top Pinned Live Benchmarks Ticker Tape (Concept 3) */}
+      {pinnedBenchmarks.length > 0 && (
         <div
+          data-testid="mobile-wl-pinned-tape"
           style={{
             display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            backgroundColor: P.inputBg,
-            border: `1px solid ${P.borderStrong}`,
-            borderRadius: 10,
-            padding: '8px 10px',
+            gap: 6,
+            overflowX: 'auto',
+            padding: '8px 12px 7px',
+            paddingTop: 'calc(8px + env(safe-area-inset-top, 0px))',
+            backgroundColor: P.surface,
+            borderBottom: `1px solid ${P.border}`,
+            flexShrink: 0,
           }}
         >
-          <Search size={14} color={P.muted} style={{ flexShrink: 0 }} />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setVisibleLimit(120);
-            }}
-            placeholder="Search Binance, CoinDCX, Forex, USDCHF, NSE..."
-            style={{
-              flex: 1,
-              minWidth: 0,
-              background: 'transparent',
-              border: 'none',
-              outline: 'none',
-              color: P.textStrong,
-              fontSize: 13,
-            }}
-          />
-          {query && (
-            <button
-              type="button"
-              aria-label="Clear search"
-              onClick={() => setQuery('')}
-              style={{
-                background: 'transparent',
-                border: 'none',
-                padding: 2,
-                color: P.muted,
-                display: 'grid',
-                placeItems: 'center',
-                cursor: 'pointer',
-                flexShrink: 0,
-              }}
-            >
-              <X size={14} />
-            </button>
-          )}
-        </div>
-
-        {/* Category Pills */}
-        <div style={{ display: 'flex', gap: 6, overflowX: 'auto', paddingBottom: 2 }}>
-          {(
-            [
-              { id: 'ALL', label: 'All' },
-              { id: 'FAV', label: `★ Saved (${favorites.length})` },
-              { id: 'BINANCE', label: 'Binance' },
-              { id: 'COINDCX', label: 'CoinDCX' },
-              { id: 'FOREX', label: 'Forex' },
-              { id: 'INDIAN', label: 'NSE' },
-              { id: 'METALS', label: 'Metals & Oil' },
-            ] as const
-          ).map((tab) => {
-            const active = category === tab.id;
+          {pinnedBenchmarks.map((b) => {
+            const bq = quotes[b.id];
+            const bpct = typeof bq?.changePct === 'number' && Number.isFinite(bq.changePct) ? bq.changePct : null;
+            const bUp = bpct !== null ? bpct >= 0 : true;
+            const bCol = bpct === null ? P.muted : bUp ? P.green : P.red;
+            const bSel = b.id === activeInstrumentId;
             return (
               <button
-                key={tab.id}
+                key={b.id}
                 type="button"
-                onClick={() => {
-                  setCategory(tab.id);
-                  if (tab.id !== 'COINDCX' && tab.id !== 'BINANCE') {
-                    setSegment('ALL');
-                  }
-                  setVisibleLimit(120);
-                }}
+                onClick={() => onSelectSymbol(b.id)}
                 style={{
-                  padding: '5px 11px',
-                  borderRadius: 999,
-                  border: `1px solid ${active ? P.accent : P.border}`,
-                  backgroundColor: active ? P.accent : P.surfaceAlt,
-                  color: active ? '#FFFFFF' : P.text,
-                  fontSize: 11.5,
-                  fontWeight: 700,
-                  whiteSpace: 'nowrap',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'flex-start',
+                  padding: '5px 10px',
+                  borderRadius: 10,
+                  border: `1px solid ${bSel ? P.accent : P.border}`,
+                  backgroundColor: bSel ? P.accentSoft : P.inputBg,
+                  minWidth: 88,
                   flexShrink: 0,
                   cursor: 'pointer',
+                  textAlign: 'left',
                 }}
               >
-                {tab.label}
+                <span
+                  style={{
+                    fontSize: 9.5,
+                    fontWeight: 800,
+                    color: P.muted,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    maxWidth: 82,
+                  }}
+                >
+                  {b.symbol}
+                </span>
+                <span
+                  style={{
+                    fontSize: 11.5,
+                    fontWeight: 800,
+                    color: P.textStrong,
+                    fontVariantNumeric: 'tabular-nums',
+                    marginTop: 1,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {bq ? formatCompactPrice(bq.price, b.pricePrecision) : '—'}
+                </span>
+                <span
+                  style={{
+                    fontSize: 9.5,
+                    fontWeight: 800,
+                    color: bCol,
+                    fontVariantNumeric: 'tabular-nums',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {bpct !== null ? `${bpct >= 0 ? '+' : ''}${bpct.toFixed(2)}%` : b.category}
+                </span>
               </button>
             );
           })}
         </div>
+      )}
 
-        {/* Futures / Spot Sub-Filter when browsing CoinDCX or Binance */}
-        {showSegmentTabs && (
+      {/* Multi-Watchlist Collection Bar (3-Platform Synced Switcher + CRUD) */}
+      <div
+        data-testid="mobile-wl-collection-bar"
+        style={{
+          padding: pinnedBenchmarks.length > 0 ? '7px 12px 6px' : '12px 12px 7px',
+          paddingTop:
+            pinnedBenchmarks.length > 0 ? '7px' : 'calc(12px + env(safe-area-inset-top, 0px))',
+          backgroundColor: P.surface,
+          borderBottom: `1px solid ${P.border}`,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 6,
+          flexShrink: 0,
+          position: 'relative',
+          zIndex: 4,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+            {activeCollection ? (
+              <button
+                type="button"
+                data-testid="mobile-wl-switcher-btn"
+                onClick={() => setSwitcherOpen((o) => !o)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '4px 10px',
+                  borderRadius: 9,
+                  border: `1px solid ${switcherOpen ? P.accent : P.borderStrong}`,
+                  backgroundColor: switcherOpen ? P.accentSoft : P.inputBg,
+                  color: P.textStrong,
+                  fontSize: 13.5,
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  maxWidth: 210,
+                }}
+              >
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {activeCollection.name}
+                </span>
+                <span style={{ fontSize: 11, color: P.muted, fontWeight: 700 }}>
+                  ({effectiveFavIds.length})
+                </span>
+                <ChevronDown size={13} color={P.muted} style={{ flexShrink: 0 }} />
+              </button>
+            ) : (
+              <div style={{ fontSize: 16, fontWeight: 800, color: P.textStrong, letterSpacing: '-0.02em' }}>
+                Watchlist
+              </div>
+            )}
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 3,
+                fontSize: 9.5,
+                fontWeight: 700,
+                color: P.green,
+                padding: '2px 6px',
+                borderRadius: 999,
+                backgroundColor: 'rgba(16, 185, 129, 0.14)',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+              }}
+            >
+              <Cloud size={10} />
+              Synced
+            </span>
+          </div>
+          <span style={{ fontSize: 10.5, color: P.muted, fontWeight: 700, whiteSpace: 'nowrap', flexShrink: 0 }}>
+            {rows.length} Markets
+          </span>
+        </div>
+
+        {/* Inline Multi-Watchlist Switcher Panel */}
+        {switcherOpen && watchlists && (
           <div
-            data-testid="mobile-wl-segment-bar"
-            style={{ display: 'flex', gap: 6, alignItems: 'center' }}
+            data-testid="mobile-wl-switcher-menu"
+            style={{
+              padding: 10,
+              borderRadius: 12,
+              backgroundColor: P.inputBg,
+              border: `1px solid ${P.borderStrong}`,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+            }}
           >
-            {(
-              [
-                { id: 'ALL', label: `All (${segmentCounts.all})` },
-                { id: 'FUTURES', label: `Futures (${segmentCounts.futures})` },
-                { id: 'SPOT', label: `Spot (${segmentCounts.spot})` },
-              ] as const
-            ).map((seg) => {
-              const active = segment === seg.id;
-              const segColor =
-                seg.id === 'FUTURES'
-                  ? '#A855F7'
-                  : seg.id === 'SPOT'
-                    ? '#0EA5E9'
-                    : P.accent;
+            {watchlists.map((wl) => {
+              const isAct = wl.id === activeCollection?.id;
+              const isRenaming = renamingId === wl.id;
               return (
-                <button
-                  key={seg.id}
-                  type="button"
-                  data-testid={`mobile-wl-segment-${seg.id}`}
-                  onClick={() => {
-                    setSegment(seg.id);
-                    setVisibleLimit(120);
-                  }}
+                <div
+                  key={wl.id}
                   style={{
-                    flex: 1,
-                    padding: '5px 8px',
-                    borderRadius: 7,
-                    border: `1px solid ${active ? segColor : P.border}`,
-                    backgroundColor: active ? `${segColor}24` : P.inputBg,
-                    color: active ? segColor : P.muted,
-                    fontSize: 11,
-                    fontWeight: 800,
-                    whiteSpace: 'nowrap',
-                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '6px 8px',
+                    borderRadius: 8,
+                    backgroundColor: isAct ? P.accentSoft : P.surface,
+                    border: `1px solid ${isAct ? P.accent : P.border}`,
                   }}
                 >
-                  {seg.label}
-                </button>
+                  {isRenaming ? (
+                    <>
+                      <input
+                        type="text"
+                        value={renameDraft}
+                        onChange={(e) => setRenameDraft(e.target.value)}
+                        placeholder="Rename watchlist"
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          backgroundColor: P.inputBg,
+                          border: `1px solid ${P.accent}`,
+                          borderRadius: 6,
+                          padding: '4px 7px',
+                          color: P.textStrong,
+                          fontSize: 12,
+                          outline: 'none',
+                        }}
+                      />
+                      <button
+                        type="button"
+                        aria-label="Save watchlist name"
+                        onClick={() => {
+                          if (renameDraft.trim()) onRenameWatchlist?.(wl.id, renameDraft);
+                          setRenamingId(null);
+                        }}
+                        style={{
+                          width: 26,
+                          height: 26,
+                          borderRadius: 6,
+                          border: 'none',
+                          backgroundColor: P.accent,
+                          color: '#FFFFFF',
+                          display: 'grid',
+                          placeItems: 'center',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <Check size={13} />
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        data-testid={`mobile-wl-select-${wl.id}`}
+                        onClick={() => {
+                          onSelectWatchlist?.(wl.id);
+                          setCategory('FAV');
+                          setSwitcherOpen(false);
+                        }}
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          background: 'transparent',
+                          border: 'none',
+                          textAlign: 'left',
+                          color: isAct ? P.accentText : P.textStrong,
+                          fontSize: 12,
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {wl.name}{' '}
+                        <span style={{ color: P.muted, fontWeight: 600 }}>({wl.symbols.length})</span>
+                      </button>
+                      {onRenameWatchlist && (
+                        <button
+                          type="button"
+                          aria-label={`Rename ${wl.name}`}
+                          onClick={() => {
+                            setRenamingId(wl.id);
+                            setRenameDraft(wl.name);
+                          }}
+                          style={{
+                            background: 'transparent',
+                            border: 'none',
+                            color: P.muted,
+                            padding: 4,
+                            cursor: 'pointer',
+                            display: 'grid',
+                            placeItems: 'center',
+                          }}
+                        >
+                          <Pencil size={12} />
+                        </button>
+                      )}
+                      {wl.id !== 'default' && onDeleteWatchlist && (
+                        <button
+                          type="button"
+                          aria-label={`Delete ${wl.name}`}
+                          data-testid={`mobile-wl-delete-${wl.id}`}
+                          onClick={() => onDeleteWatchlist(wl.id)}
+                          style={{
+                            background: 'transparent',
+                            border: 'none',
+                            color: sem.dangerText,
+                            padding: 4,
+                            cursor: 'pointer',
+                            display: 'grid',
+                            placeItems: 'center',
+                          }}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
               );
             })}
+            {onCreateWatchlist && (
+              <div style={{ display: 'flex', gap: 6, marginTop: 2 }}>
+                <input
+                  type="text"
+                  data-testid="mobile-wl-new-input"
+                  value={newListName}
+                  onChange={(e) => setNewListName(e.target.value)}
+                  placeholder="New watchlist name (e.g. Scalp)..."
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    backgroundColor: P.surface,
+                    border: `1px solid ${P.borderStrong}`,
+                    borderRadius: 7,
+                    padding: '6px 9px',
+                    color: P.textStrong,
+                    fontSize: 12,
+                    outline: 'none',
+                  }}
+                />
+                <button
+                  type="button"
+                  data-testid="mobile-wl-create-btn"
+                  onClick={() => {
+                    if (!newListName.trim()) return;
+                    onCreateWatchlist(newListName);
+                    setNewListName('');
+                    setCategory('FAV');
+                    setSwitcherOpen(false);
+                  }}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    padding: '6px 10px',
+                    borderRadius: 7,
+                    border: 'none',
+                    backgroundColor: P.accent,
+                    color: '#FFFFFF',
+                    fontSize: 11.5,
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  <Plus size={13} />
+                  Add
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>
 
       {/* Column Header */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'minmax(0, 1fr) 36px auto 64px',
-          gap: 5,
-          padding: '7px 12px',
-          borderBottom: `1px solid ${P.border}`,
-          fontSize: 10.5,
-          fontWeight: 700,
-          color: P.muted,
-          textTransform: 'uppercase',
-          letterSpacing: '0.04em',
-        }}
-      >
-        <span>Symbol</span>
-        <span style={{ textAlign: 'center' }}>Trend</span>
-        <span style={{ textAlign: 'right' }}>Last</span>
-        <span style={{ textAlign: 'right' }}>Chg %</span>
-      </div>
+      {!isNoBrokerEmpty && (
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'minmax(0, 1fr) 72px 76px',
+            gap: 6,
+            padding: '7px 12px',
+            borderBottom: `1px solid ${P.border}`,
+            fontSize: 9.5,
+            fontWeight: 800,
+            color: P.muted,
+            textTransform: 'uppercase',
+            letterSpacing: '0.05em',
+            flexShrink: 0,
+          }}
+        >
+          <span>Instrument ({rows.length})</span>
+          <span style={{ textAlign: 'center' }}>Day Range</span>
+          <span style={{ textAlign: 'right' }}>Last / Chg</span>
+        </div>
+      )}
 
-      {/* Scrollable Live Watchlist Rows */}
-      <div style={{ flex: 1, overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
-        {visibleRows.length === 0 ? (
+      {/* Middle Scrollable Institutional Rows (Thumb-First Split Deck) */}
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
+        {isNoBrokerEmpty ? (
+          <div
+            data-testid="mobile-wl-no-broker-empty"
+            style={{
+              padding: '44px 22px',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              textAlign: 'center',
+              gap: 12,
+            }}
+          >
+            <div
+              style={{
+                width: 46,
+                height: 46,
+                borderRadius: 14,
+                backgroundColor: 'rgba(41, 98, 255, 0.14)',
+                color: P.accentText,
+                display: 'grid',
+                placeItems: 'center',
+              }}
+            >
+              <Link2 size={22} />
+            </div>
+            <div style={{ fontSize: 15, fontWeight: 800, color: P.textStrong }}>
+              No Broker Connected
+            </div>
+            <div style={{ fontSize: 12.5, color: P.muted, lineHeight: 1.5, maxWidth: 300 }}>
+              Only symbols from your connected broker appear here. Connect CoinDCX, Binance, FYERS, MT5, or Exness — or preview synthetic instruments in Simulation Mode.
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center', marginTop: 4 }}>
+              {onOpenBrokerHub && (
+                <button
+                  type="button"
+                  data-testid="mobile-wl-connect-broker-btn"
+                  onClick={onOpenBrokerHub}
+                  style={{
+                    padding: '9px 16px',
+                    borderRadius: 9,
+                    border: 'none',
+                    backgroundColor: P.accent,
+                    color: '#FFFFFF',
+                    fontSize: 12.5,
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Connect Broker
+                </button>
+              )}
+              {onEnterSimulation && (
+                <button
+                  type="button"
+                  data-testid="mobile-wl-sim-mode-btn"
+                  onClick={onEnterSimulation}
+                  style={{
+                    padding: '9px 16px',
+                    borderRadius: 9,
+                    border: `1px solid ${P.borderStrong}`,
+                    backgroundColor: P.surfaceAlt,
+                    color: P.textStrong,
+                    fontSize: 12.5,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Try Simulation
+                </button>
+              )}
+            </div>
+          </div>
+        ) : visibleRows.length === 0 ? (
           <div style={{ padding: 36, textAlign: 'center', color: P.muted, fontSize: 13 }}>
             {category === 'FAV'
-              ? 'Tap the ★ star on any instrument to save it to your Watchlist.'
+              ? 'Tap the ★ star on any connected instrument to save it to this watchlist.'
               : 'No matching markets found.'}
           </div>
         ) : (
@@ -713,8 +1246,10 @@ export const MobileWatchlistScreen: React.FC<{
               const q = quotes[s.id];
               const pct = typeof q?.changePct === 'number' && Number.isFinite(q.changePct) ? q.changePct : null;
               const isSelected = s.id === activeInstrumentId;
-              const isFav = favSet.has(s.id);
+              const isFav = favSet.has(s.id) || favSet.has(normalizeInstrumentIdForSync(s.id));
               const isUp = pct !== null ? pct >= 0 : true;
+              const strokeCol = pct === null ? P.muted : isUp ? P.green : P.red;
+              const fillW = pct === null ? 0 : Math.min(100, Math.round(Math.abs(pct) * 18));
               return (
                 <div
                   key={s.id}
@@ -727,16 +1262,31 @@ export const MobileWatchlistScreen: React.FC<{
                   }}
                   style={{
                     display: 'grid',
-                    gridTemplateColumns: 'minmax(0, 1fr) 36px auto 64px',
+                    gridTemplateColumns: 'minmax(0, 1fr) 72px 76px',
                     alignItems: 'center',
-                    gap: 5,
+                    gap: 6,
                     padding: '10px 12px',
                     borderBottom: `1px solid ${P.border}`,
                     backgroundColor: isSelected ? P.accentSoft : 'transparent',
                     cursor: 'pointer',
+                    position: 'relative',
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                  {isSelected && (
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        position: 'absolute',
+                        left: 0,
+                        top: 7,
+                        bottom: 7,
+                        width: 3,
+                        borderRadius: '0 3px 3px 0',
+                        backgroundColor: P.accent,
+                      }}
+                    />
+                  )}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
                     <button
                       type="button"
                       aria-label={isFav ? `Remove ${s.symbol} from favorites` : `Save ${s.symbol} to favorites`}
@@ -755,12 +1305,12 @@ export const MobileWatchlistScreen: React.FC<{
                         placeItems: 'center',
                       }}
                     >
-                      <Star size={15} fill={isFav ? '#F59E0B' : 'none'} />
+                      <Star size={14} fill={isFav ? '#F59E0B' : 'none'} />
                     </button>
                     <div style={{ minWidth: 0, flex: 1 }}>
                       <div
                         style={{
-                          fontSize: 13.5,
+                          fontSize: 13,
                           fontWeight: 800,
                           color: P.textStrong,
                           whiteSpace: 'nowrap',
@@ -773,12 +1323,12 @@ export const MobileWatchlistScreen: React.FC<{
                       <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, marginTop: 1 }}>
                         <span
                           style={{
-                            fontSize: 9,
+                            fontSize: 8.5,
                             fontWeight: 800,
-                            padding: '1px 5px',
+                            padding: '1px 4px',
                             borderRadius: 4,
                             backgroundColor: P.surfaceAlt,
-                            color: s.productType === 'FUTURES' ? sem.warningText : P.muted,
+                            color: s.productType === 'FUTURES' ? sem.warningText : P.accentText,
                             whiteSpace: 'nowrap',
                             flexShrink: 0,
                           }}
@@ -787,7 +1337,7 @@ export const MobileWatchlistScreen: React.FC<{
                         </span>
                         <span
                           style={{
-                            fontSize: 10.5,
+                            fontSize: 10,
                             color: P.muted,
                             whiteSpace: 'nowrap',
                             overflow: 'hidden',
@@ -800,62 +1350,87 @@ export const MobileWatchlistScreen: React.FC<{
                     </div>
                   </div>
 
+                  {/* Intraday Day Range Bar (L ━━●━━ H) */}
                   <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', flexShrink: 0 }}>
-                    <WatchlistMiniSparkline quote={q} pct={pct} isUp={isUp} P={P} />
+                    <WatchlistDayRangeBar quote={q} pct={pct} isUp={isUp} P={P} />
                   </div>
 
+                  {/* Tabular Price + Strength-Fill Delta Pill */}
                   <div
                     style={{
                       textAlign: 'right',
                       fontVariantNumeric: 'tabular-nums',
-                      fontSize: 13.5,
-                      fontWeight: 700,
-                      color: P.textStrong,
-                      whiteSpace: 'nowrap',
-                      flexShrink: 0,
                       display: 'flex',
-                      justifyContent: 'flex-end',
+                      flexDirection: 'column',
+                      alignItems: 'flex-end',
+                      gap: 3,
+                      flexShrink: 0,
                     }}
                   >
-                    {q ? (
-                      formatCompactPrice(q.price, s.pricePrecision)
-                    ) : (
-                      <span
-                        data-testid={`watchlist-price-skeleton-${s.id}`}
-                        aria-label="Loading quote"
-                        style={{
-                          display: 'inline-block',
-                          width: 54,
-                          height: 14,
-                          borderRadius: 4,
-                          backgroundColor: P.surfaceAlt,
-                          animation: 'ivWatchlistPulse 1.3s ease-in-out infinite',
-                        }}
-                      />
-                    )}
-                  </div>
-
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', flexShrink: 0 }}>
+                    <div
+                      style={{
+                        fontSize: 12.5,
+                        fontWeight: 700,
+                        color: P.textStrong,
+                        whiteSpace: 'nowrap',
+                        lineHeight: 1.15,
+                      }}
+                    >
+                      {q ? (
+                        formatCompactPrice(q.price, s.pricePrecision)
+                      ) : (
+                        <span
+                          data-testid={`watchlist-price-skeleton-${s.id}`}
+                          aria-label="Loading quote"
+                          style={{
+                            display: 'inline-block',
+                            width: 52,
+                            height: 13,
+                            borderRadius: 4,
+                            backgroundColor: P.surfaceAlt,
+                            animation: 'ivWatchlistPulse 1.3s ease-in-out infinite',
+                          }}
+                        />
+                      )}
+                    </div>
                     <span
                       style={{
-                        minWidth: 68,
-                        textAlign: 'center',
-                        padding: '5px 8px',
-                        borderRadius: 7,
-                        fontSize: pct === null ? 10.5 : 12,
-                        fontWeight: 700,
-                        fontVariantNumeric: 'tabular-nums',
+                        position: 'relative',
+                        display: 'inline-flex',
+                        justifyContent: 'center',
+                        minWidth: 56,
+                        padding: '2px 6px',
+                        borderRadius: 5,
+                        overflow: 'hidden',
+                        fontSize: pct === null ? 9 : 10,
+                        fontWeight: 800,
                         whiteSpace: 'nowrap',
                         backgroundColor:
                           pct === null
                             ? P.surfaceAlt
                             : isUp
-                              ? 'rgba(8, 153, 129, 0.18)'
-                              : 'rgba(242, 54, 69, 0.18)',
-                        color: pct === null ? P.muted : isUp ? P.green : P.red,
+                              ? 'rgba(8, 153, 129, 0.16)'
+                              : 'rgba(242, 54, 69, 0.16)',
+                        color: strokeCol,
                       }}
                     >
-                      {pct !== null ? `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%` : s.category}
+                      {pct !== null && (
+                        <span
+                          aria-hidden="true"
+                          style={{
+                            position: 'absolute',
+                            right: 0,
+                            top: 0,
+                            bottom: 0,
+                            width: `${fillW}%`,
+                            backgroundColor: strokeCol,
+                            opacity: 0.16,
+                          }}
+                        />
+                      )}
+                      <span style={{ position: 'relative' }}>
+                        {pct !== null ? `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%` : s.category}
+                      </span>
                     </span>
                   </div>
                 </div>
@@ -883,6 +1458,196 @@ export const MobileWatchlistScreen: React.FC<{
             )}
           </>
         )}
+      </div>
+
+      {/* Bottom Thumb-Zone Control Dock (Concept 3 — One-Handed Pro) */}
+      <div
+        data-testid="mobile-wl-thumb-dock"
+        style={{
+          padding: '8px 12px 9px',
+          backgroundColor: P.surface,
+          borderTop: `1px solid ${P.borderStrong}`,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 7,
+          flexShrink: 0,
+        }}
+      >
+        {/* Dynamic Broker-Specific Sub-Tabs (Spot / Futures / Options, etc.) */}
+        {showSegmentTabs && (
+          <div
+            data-testid="mobile-wl-segment-bar"
+            style={{ display: 'flex', gap: 5, alignItems: 'center', overflowX: 'auto' }}
+          >
+            {segmentButtons.map((seg) => {
+              const active = segment === seg.id;
+              return (
+                <button
+                  key={seg.id}
+                  type="button"
+                  data-testid={`mobile-wl-segment-${seg.id}`}
+                  onClick={() => {
+                    setSegment(seg.id);
+                    setVisibleLimit(120);
+                  }}
+                  style={{
+                    flex: '1 0 auto',
+                    padding: '5px 8px',
+                    borderRadius: 7,
+                    border: `1px solid ${active ? seg.color : P.border}`,
+                    backgroundColor: active ? `${seg.color}24` : P.inputBg,
+                    color: active ? seg.color : P.muted,
+                    fontSize: 10.5,
+                    fontWeight: 800,
+                    whiteSpace: 'nowrap',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {seg.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Strict Connected-Broker / Saved Pills */}
+        <div style={{ display: 'flex', gap: 6, overflowX: 'auto', paddingBottom: 1 }}>
+          {categoryTabs.map((tab) => {
+            const active = category === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                data-testid={`mobile-wl-cat-${tab.id}`}
+                onClick={() => {
+                  setCategory(tab.id);
+                  setSegment('ALL');
+                  setVisibleLimit(120);
+                }}
+                style={{
+                  padding: '5px 11px',
+                  borderRadius: 999,
+                  border: `1px solid ${active ? P.accent : P.border}`,
+                  backgroundColor: active ? P.accent : P.inputBg,
+                  color: active ? '#FFFFFF' : P.text,
+                  fontSize: 11,
+                  fontWeight: 700,
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
+                  cursor: 'pointer',
+                }}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Thumb Search + Sort + Refresh Row */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <div
+            style={{
+              flex: 1,
+              minWidth: 0,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 7,
+              backgroundColor: P.inputBg,
+              border: `1px solid ${P.borderStrong}`,
+              borderRadius: 11,
+              padding: '7px 10px',
+            }}
+          >
+            <Search size={13.5} color={P.muted} style={{ flexShrink: 0 }} />
+            <input
+              type="text"
+              data-testid="mobile-wl-search-input"
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setVisibleLimit(120);
+              }}
+              placeholder={
+                noBrokerConnected
+                  ? 'Search saved watchlist...'
+                  : 'Thumb search connected symbols...'
+              }
+              style={{
+                flex: 1,
+                minWidth: 0,
+                background: 'transparent',
+                border: 'none',
+                outline: 'none',
+                color: P.textStrong,
+                fontSize: 12.5,
+              }}
+            />
+            {query && (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={() => setQuery('')}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  padding: 2,
+                  color: P.muted,
+                  display: 'grid',
+                  placeItems: 'center',
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                }}
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+          <button
+            type="button"
+            data-testid="mobile-wl-sort-btn"
+            onClick={() =>
+              setSortBy((prev) =>
+                prev === 'default' ? 'gainers' : prev === 'gainers' ? 'losers' : 'default',
+              )
+            }
+            style={{
+              height: 34,
+              padding: '0 10px',
+              borderRadius: 10,
+              border: `1px solid ${sortBy !== 'default' ? P.accent : P.borderStrong}`,
+              backgroundColor: sortBy !== 'default' ? P.accentSoft : P.inputBg,
+              color: sortBy !== 'default' ? P.accentText : P.text,
+              fontSize: 11,
+              fontWeight: 800,
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
+            }}
+          >
+            {sortBy === 'gainers' ? 'Chg ▲' : sortBy === 'losers' ? 'Chg ▼' : 'Sort'}
+          </button>
+          <button
+            type="button"
+            data-testid="mobile-wl-refresh-btn"
+            onClick={onRefreshQuotes}
+            disabled={isRefreshing}
+            aria-label="Refresh Quotes"
+            style={{
+              width: 34,
+              height: 34,
+              borderRadius: 10,
+              border: `1px solid ${P.borderStrong}`,
+              backgroundColor: P.inputBg,
+              color: isRefreshing ? P.accentText : P.text,
+              display: 'grid',
+              placeItems: 'center',
+              cursor: isRefreshing ? 'wait' : 'pointer',
+              flexShrink: 0,
+            }}
+          >
+            <RefreshCw size={14} style={isRefreshing ? { opacity: 0.65 } : undefined} />
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -1456,6 +2221,7 @@ export const MobileTradeAlertsScreen: React.FC<{
   alertsCount: number;
   renderAlertsBody: () => React.ReactNode;
   allowCoinDcxRealTrading?: boolean;
+  visibleBrokerAccountIds?: readonly PaperAccountId[];
   isSignedIn?: boolean;
   coinDcxLiveStatus?: CoinDcxLiveStatus | null;
   coinDcxLiveAccount?: CoinDcxLiveAccount | null;
@@ -1496,6 +2262,7 @@ export const MobileTradeAlertsScreen: React.FC<{
   alertsCount,
   renderAlertsBody,
   allowCoinDcxRealTrading = false,
+  visibleBrokerAccountIds,
   isSignedIn = false,
   coinDcxLiveStatus = null,
   coinDcxLiveAccount = null,
@@ -1513,6 +2280,7 @@ export const MobileTradeAlertsScreen: React.FC<{
   onCoinDcxLiveVisibilityChange,
 }) => {
   const [subTab, setSubTab] = useState<'trade' | 'coindcx_live' | 'alerts'>('trade');
+  const [blotterFilter, setBlotterFilter] = useState<'all' | 'positions' | 'orders' | 'history'>('all');
   const [confirmReset, setConfirmReset] = useState(false);
   const confirmResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [editingBalance, setEditingBalance] = useState(false);
@@ -1563,47 +2331,88 @@ export const MobileTradeAlertsScreen: React.FC<{
   }, [nowMs, subTab, positions]);
 
   const sem = resolveSemanticColors(P);
+  const isLightTheme = P.bg.toUpperCase() === '#FFFFFF' || P.bg.toUpperCase() === '#F8FAFC' || P.bg.toUpperCase() === '#F3F6FB';
+  const isPaperOnlyMode =
+    visibleBrokerAccountIds !== undefined && visibleBrokerAccountIds.length === 0;
+  const brokerTabsToShow: readonly PaperAccountId[] =
+    visibleBrokerAccountIds !== undefined ? visibleBrokerAccountIds : PAPER_ACCOUNT_IDS;
+  const [paperCurrencyTab, setPaperCurrencyTab] = useState<'USD' | 'INR'>(() =>
+    PAPER_ACCOUNT_META[activePaperAccountId].currency,
+  );
+  useEffect(() => {
+    if (brokerTabsToShow.length > 0 && !brokerTabsToShow.includes(activePaperAccountId)) {
+      onSelectPaperAccount(brokerTabsToShow[0]);
+    }
+  }, [brokerTabsToShow, activePaperAccountId, onSelectPaperAccount]);
   const activeMeta = PAPER_ACCOUNT_META[activePaperAccountId];
   const activeWallet = paperWallets[activePaperAccountId];
-  const currency: 'INR' | 'USD' = activeWallet.currency;
+  const currency: 'INR' | 'USD' = isPaperOnlyMode ? paperCurrencyTab : activeWallet.currency;
+  const editFundsAccountId: PaperAccountId = isPaperOnlyMode
+    ? (paperCurrencyTab === 'INR' ? 'nse_inr' : (activeWallet.currency === 'USD' ? activePaperAccountId : 'exness_usd'))
+    : activePaperAccountId;
+  const cardWalletBalance = isPaperOnlyMode
+    ? (paperCurrencyTab === 'INR' ? paperWallets.nse_inr.balance : paperWallets[editFundsAccountId].balance)
+    : activeWallet.balance;
 
   const accountPositions = useMemo(
     () =>
-      positions.filter(
-        (p) =>
-          normalizePaperAccountId(p.accountId, {
-            instrumentId: p.instrumentId,
-            symbol: p.symbol,
-            currency: p.currency,
-          }) === activePaperAccountId,
-      ),
-    [positions, activePaperAccountId],
+      isPaperOnlyMode
+        ? positions
+        : positions.filter(
+            (p) =>
+              normalizePaperAccountId(p.accountId, {
+                instrumentId: p.instrumentId,
+                symbol: p.symbol,
+                currency: p.currency,
+              }) === activePaperAccountId,
+          ),
+    [isPaperOnlyMode, positions, activePaperAccountId],
+  );
+
+  const cardPositions = useMemo(
+    () =>
+      isPaperOnlyMode
+        ? positions.filter((p) => {
+            const pid = normalizePaperAccountId(p.accountId, {
+              instrumentId: p.instrumentId,
+              symbol: p.symbol,
+              currency: p.currency,
+            });
+            const posCurrency: 'INR' | 'USD' = p.currency ?? PAPER_ACCOUNT_META[pid].currency;
+            return posCurrency === paperCurrencyTab;
+          })
+        : accountPositions,
+    [isPaperOnlyMode, positions, paperCurrencyTab, accountPositions],
   );
 
   const accountPendingOrders = useMemo(
     () =>
-      pendingOrders.filter(
-        (o) =>
-          normalizePaperAccountId(o.accountId, {
-            instrumentId: o.instrumentId,
-            symbol: o.symbol,
-            currency: o.currency,
-          }) === activePaperAccountId,
-      ),
-    [pendingOrders, activePaperAccountId],
+      isPaperOnlyMode
+        ? pendingOrders
+        : pendingOrders.filter(
+            (o) =>
+              normalizePaperAccountId(o.accountId, {
+                instrumentId: o.instrumentId,
+                symbol: o.symbol,
+                currency: o.currency,
+              }) === activePaperAccountId,
+          ),
+    [isPaperOnlyMode, pendingOrders, activePaperAccountId],
   );
 
   const accountClosedTrades = useMemo(
     () =>
-      closedTrades.filter(
-        (t) =>
-          normalizePaperAccountId(t.accountId, {
-            instrumentId: t.instrumentId,
-            symbol: t.symbol,
-            currency: t.currency,
-          }) === activePaperAccountId,
-      ),
-    [closedTrades, activePaperAccountId],
+      isPaperOnlyMode
+        ? closedTrades
+        : closedTrades.filter(
+            (t) =>
+              normalizePaperAccountId(t.accountId, {
+                instrumentId: t.instrumentId,
+                symbol: t.symbol,
+                currency: t.currency,
+              }) === activePaperAccountId,
+          ),
+    [isPaperOnlyMode, closedTrades, activePaperAccountId],
   );
 
   const posCountByAccount = useMemo(() => {
@@ -1652,7 +2461,9 @@ export const MobileTradeAlertsScreen: React.FC<{
   const { accountUnrealizedPnl, accountEstFees } = useMemo(() => {
     let netSum = 0;
     let feesSum = 0;
-    for (const val of evaluatedPositions.values()) {
+    const cardIds = new Set(cardPositions.map((p) => p.id));
+    for (const [id, val] of evaluatedPositions.entries()) {
+      if (isPaperOnlyMode && !cardIds.has(id)) continue;
       if (Number.isFinite(val.netPnl)) netSum += val.netPnl;
       if (Number.isFinite(val.totalFees)) feesSum += val.totalFees;
     }
@@ -1660,21 +2471,26 @@ export const MobileTradeAlertsScreen: React.FC<{
       accountUnrealizedPnl: Math.round(netSum * 100) / 100,
       accountEstFees: Math.round(feesSum * 100) / 100,
     };
-  }, [evaluatedPositions]);
+  }, [evaluatedPositions, cardPositions, isPaperOnlyMode]);
 
   const usedMargin = useMemo(
     () =>
-      accountPositions.reduce((acc, p) => {
+      cardPositions.reduce((acc, p) => {
         if (typeof p.marginUsed === 'number' && Number.isFinite(p.marginUsed) && p.marginUsed > 0) {
           return acc + p.marginUsed;
         }
         return acc + p.entryPrice * p.qty;
       }, 0),
-    [accountPositions],
+    [cardPositions],
   );
 
-  const totalEquity = activeWallet.balance + accountUnrealizedPnl;
+  const totalEquity = cardWalletBalance + accountUnrealizedPnl;
   const availableMargin = Math.max(0, totalEquity - usedMargin);
+  const usedMarginPct =
+    totalEquity > 0 ? Math.min(100, Math.max(0, Math.round((usedMargin / totalEquity) * 100))) : 0;
+  const metallicCardBg = isLightTheme
+    ? 'linear-gradient(145deg, #0F172A 0%, #1E293B 62%, #1D4ED8 100%)'
+    : `linear-gradient(145deg, ${P.surface} 0%, ${P.bg} 58%, ${P.accentSoft} 100%)`;
 
   return (
     <div
@@ -1705,9 +2521,30 @@ export const MobileTradeAlertsScreen: React.FC<{
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
             <Briefcase size={18} color={P.accent} style={{ flexShrink: 0 }} />
             <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 17, fontWeight: 800, color: P.textStrong }}>Paper Trade &amp; Alerts</div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span style={{ fontSize: 17, fontWeight: 800, color: P.textStrong }}>Trade Desk</span>
+                {!allowCoinDcxRealTrading && (
+                  <span
+                    data-testid="mobile-trade-live-soon-badge"
+                    style={{
+                      fontSize: 8.5,
+                      fontWeight: 900,
+                      padding: '2px 6px',
+                      borderRadius: 999,
+                      backgroundColor: 'rgba(245, 158, 11, 0.16)',
+                      color: isLightTheme ? '#B45309' : '#F59E0B',
+                      letterSpacing: '0.04em',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    LIVE SOON
+                  </span>
+                )}
+              </div>
               <div style={{ fontSize: 11, color: P.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                Simulated Paper Only · NSE · Exness · CoinDCX · Binance
+                {isPaperOnlyMode
+                  ? 'Paper Trading · Simulated Execution'
+                  : 'Simulated Paper · Trading-Enabled Brokers'}
               </div>
             </div>
           </div>
@@ -1793,9 +2630,9 @@ export const MobileTradeAlertsScreen: React.FC<{
               style={{
                 padding: '7px 8px',
                 borderRadius: 9,
-                border: `1px solid ${subTab === 'coindcx_live' ? '#F59E0B' : P.border}`,
+                border: `1px solid ${subTab === 'coindcx_live' ? (isLightTheme ? '#B45309' : '#F59E0B') : P.border}`,
                 backgroundColor: subTab === 'coindcx_live' ? 'rgba(245,158,11,0.16)' : P.surfaceAlt,
-                color: subTab === 'coindcx_live' ? '#F59E0B' : P.text,
+                color: subTab === 'coindcx_live' ? (isLightTheme ? '#B45309' : '#F59E0B') : P.text,
                 fontSize: 11.5,
                 fontWeight: 800,
                 cursor: 'pointer',
@@ -1843,13 +2680,17 @@ export const MobileTradeAlertsScreen: React.FC<{
           </button>
         </div>
 
-        {/* 4-Broker Isolated Paper Account Switcher: NSE | Exness | CoinDCX | Binance */}
-        {subTab === 'trade' && (
+        {/* Trading-Enabled Broker Switcher (hidden in Paper-Only mode; shows ONLY enabled brokers) */}
+        {subTab === 'trade' && brokerTabsToShow.length > 0 && (
           <div
             data-testid="mobile-paper-account-switcher"
-            style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 5 }}
+            style={{
+              display: 'grid',
+              gridTemplateColumns: `repeat(${brokerTabsToShow.length}, minmax(0, 1fr))`,
+              gap: 5,
+            }}
           >
-            {PAPER_ACCOUNT_IDS.map((acctId) => {
+            {brokerTabsToShow.map((acctId) => {
               const meta = PAPER_ACCOUNT_META[acctId];
               const isSelected = activePaperAccountId === acctId;
               const cnt = posCountByAccount[acctId];
@@ -1926,44 +2767,91 @@ export const MobileTradeAlertsScreen: React.FC<{
           />
         ) : (
           <>
-            {/* Selected Broker Account Equity & Margin Card */}
+            {/* Concept 1 · Prism Metallic Portfolio Card */}
             <div
               data-testid="mobile-paper-equity-card"
               style={{
-                padding: 13,
-                borderRadius: 12,
-                background: `linear-gradient(135deg, ${activeMeta.accentSoft}, rgba(15, 23, 42, 0.14))`,
+                padding: '14px 15px',
+                borderRadius: 18,
+                background: metallicCardBg,
                 border: `1px solid ${P.borderStrong}`,
+                color: '#F8FAFC',
+                boxShadow: '0 14px 28px -12px rgba(0, 0, 0, 0.48)',
                 display: 'flex',
                 flexDirection: 'column',
-                gap: 10,
+                gap: 11,
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                <span style={{ fontSize: 11.5, fontWeight: 800, color: activeMeta.accent }}>
-                  {activeMeta.label}
-                </span>
-                {onSetPaperAccountBalance && !editingBalance && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setBalanceDraft(String(Math.round(activeWallet.balance)));
-                      setEditingBalance(true);
-                    }}
-                    style={{
-                      padding: '2px 8px',
-                      borderRadius: 6,
-                      border: `1px solid ${P.borderStrong}`,
-                      backgroundColor: P.surface,
-                      color: P.text,
-                      fontSize: 10,
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Edit Funds
-                  </button>
-                )}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                  <span style={{ fontSize: 10, fontWeight: 800, color: '#94A3B8', letterSpacing: '0.06em', textTransform: 'uppercase' }}>
+                    {isPaperOnlyMode ? 'Paper Trading Equity' : activeMeta.label}
+                  </span>
+                  <span style={{ fontSize: 9, fontWeight: 800, color: '#34D399', whiteSpace: 'nowrap' }}>
+                    ● SIMULATED
+                  </span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                  {isPaperOnlyMode && (
+                    <div
+                      data-testid="mobile-paper-currency-toggle"
+                      style={{
+                        display: 'inline-flex',
+                        padding: 2,
+                        borderRadius: 999,
+                        backgroundColor: 'rgba(15,23,42,0.55)',
+                        border: '1px solid rgba(148,163,184,0.28)',
+                      }}
+                    >
+                      {(['USD', 'INR'] as const).map((ccy) => {
+                        const active = paperCurrencyTab === ccy;
+                        return (
+                          <button
+                            key={ccy}
+                            type="button"
+                            data-testid={`mobile-paper-currency-${ccy}`}
+                            onClick={() => setPaperCurrencyTab(ccy)}
+                            style={{
+                              padding: '1.5px 7px',
+                              borderRadius: 999,
+                              border: 'none',
+                              backgroundColor: active ? '#2962FF' : 'transparent',
+                              color: active ? '#FFFFFF' : '#CBD5E1',
+                              fontSize: 9.5,
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {ccy === 'INR' ? '₹' : '$'} {ccy}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {onSetPaperAccountBalance && !editingBalance && (
+                    <button
+                      type="button"
+                      data-testid="mobile-paper-edit-funds-btn"
+                      onClick={() => {
+                        setBalanceDraft(String(Math.round(cardWalletBalance)));
+                        setEditingBalance(true);
+                      }}
+                      style={{
+                        padding: '2.5px 9px',
+                        borderRadius: 999,
+                        border: '1px solid rgba(148,163,184,0.34)',
+                        backgroundColor: 'rgba(15,23,42,0.55)',
+                        color: '#E2E8F0',
+                        fontSize: 10,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      Edit Funds
+                    </button>
+                  )}
+                </div>
               </div>
 
               {editingBalance && onSetPaperAccountBalance && (
@@ -1972,7 +2860,7 @@ export const MobileTradeAlertsScreen: React.FC<{
                     e.preventDefault();
                     const v = Number(balanceDraft);
                     if (Number.isFinite(v) && v >= 100) {
-                      onSetPaperAccountBalance(activePaperAccountId, v);
+                      onSetPaperAccountBalance(editFundsAccountId, v);
                     }
                     setEditingBalance(false);
                   }}
@@ -1987,10 +2875,10 @@ export const MobileTradeAlertsScreen: React.FC<{
                     style={{
                       flex: 1,
                       padding: '6px 8px',
-                      borderRadius: 7,
-                      border: `1px solid ${P.borderStrong}`,
-                      backgroundColor: P.inputBg,
-                      color: P.textStrong,
+                      borderRadius: 8,
+                      border: '1px solid rgba(148,163,184,0.38)',
+                      backgroundColor: 'rgba(10,14,23,0.75)',
+                      color: '#F8FAFC',
                       fontSize: 12,
                       fontWeight: 700,
                     }}
@@ -1999,7 +2887,7 @@ export const MobileTradeAlertsScreen: React.FC<{
                     type="submit"
                     style={{
                       padding: '6px 12px',
-                      borderRadius: 7,
+                      borderRadius: 8,
                       border: 'none',
                       backgroundColor: P.accent,
                       color: '#FFFFFF',
@@ -2013,55 +2901,67 @@ export const MobileTradeAlertsScreen: React.FC<{
                 </form>
               )}
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                <div>
-                  <div style={{ fontSize: 10, color: P.muted, fontWeight: 700, textTransform: 'uppercase' }}>
-                    Net Equity
-                  </div>
-                  <div style={{ fontSize: 19, fontWeight: 900, color: P.textStrong, fontVariantNumeric: 'tabular-nums' }}>
-                    {formatPaperCurrency(totalEquity, currency)}
-                  </div>
+              <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }}>
+                <div style={{ fontSize: 24, fontWeight: 900, color: '#FFFFFF', fontVariantNumeric: 'tabular-nums', letterSpacing: '-0.01em' }}>
+                  {formatPaperCurrency(totalEquity, currency)}
                 </div>
-                <div style={{ textAlign: 'right' }}>
-                  <div style={{ fontSize: 10, color: P.muted, fontWeight: 700, textTransform: 'uppercase' }}>
-                    Open MTM P&amp;L
-                  </div>
-                  <div
-                    style={{
-                      fontSize: 18,
-                      fontWeight: 800,
-                      color: accountUnrealizedPnl >= 0 ? P.green : P.red,
-                      fontVariantNumeric: 'tabular-nums',
-                    }}
-                  >
-                    {formatPaperCurrency(accountUnrealizedPnl, currency, true)}
-                  </div>
-                </div>
+                <span
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 800,
+                    padding: '3px 9px',
+                    borderRadius: 999,
+                    backgroundColor: accountUnrealizedPnl >= 0 ? 'rgba(16,185,129,0.22)' : 'rgba(242,54,69,0.22)',
+                    color: accountUnrealizedPnl >= 0 ? '#34D399' : '#FB7185',
+                    fontVariantNumeric: 'tabular-nums',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {formatPaperCurrency(accountUnrealizedPnl, currency, true)}
+                </span>
               </div>
 
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: '1fr 1fr',
-                  gap: 8,
-                  paddingTop: 8,
-                  borderTop: `1px solid ${P.border}`,
-                  fontSize: 11,
-                  fontVariantNumeric: 'tabular-nums',
-                }}
-              >
-                <div>
-                  <span style={{ color: P.muted }}>Available: </span>
-                  <strong style={{ color: P.textStrong }}>{formatPaperCurrency(availableMargin, currency)}</strong>
+              {/* Margin Usage Gauge Bar */}
+              <div data-testid="mobile-paper-margin-bar" style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                <div
+                  style={{
+                    height: 5,
+                    borderRadius: 99,
+                    backgroundColor: 'rgba(255,255,255,0.14)',
+                    overflow: 'hidden',
+                  }}
+                >
+                  <div
+                    style={{
+                      width: `${usedMarginPct}%`,
+                      height: '100%',
+                      borderRadius: 99,
+                      background: 'linear-gradient(90deg, #38BDF8, #2962FF)',
+                      transition: 'width 240ms ease',
+                    }}
+                  />
                 </div>
-                <div style={{ textAlign: 'right' }}>
-                  <span style={{ color: P.muted }}>Used Margin: </span>
-                  <strong style={{ color: P.textStrong }}>{formatPaperCurrency(usedMargin, currency)}</strong>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: '1fr 1fr',
+                    gap: 8,
+                    fontSize: 10.5,
+                    color: 'rgba(226,232,240,0.82)',
+                    fontVariantNumeric: 'tabular-nums',
+                  }}
+                >
+                  <div>
+                    Used Margin: <strong style={{ color: '#FFFFFF' }}>{formatPaperCurrency(usedMargin, currency)} ({usedMarginPct}%)</strong>
+                  </div>
+                  <div style={{ textAlign: 'right' }}>
+                    Available: <strong style={{ color: '#FFFFFF' }}>{formatPaperCurrency(availableMargin, currency)}</strong>
+                  </div>
                 </div>
                 {accountEstFees > 0 && (
-                  <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'space-between', color: P.muted, fontSize: 10.5 }}>
-                    <span>Real Broker Charges &amp; Taxes (Est. RT)</span>
-                    <strong data-testid="mobile-account-est-fees" style={{ color: sem.warningText }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', color: 'rgba(226,232,240,0.72)', fontSize: 10 }}>
+                    <span>Est. Broker Charges &amp; Taxes</span>
+                    <strong data-testid="mobile-account-est-fees" style={{ color: '#FBBF24' }}>
                       -{formatPaperCurrency(accountEstFees, currency)}
                     </strong>
                   </div>
@@ -2069,11 +2969,73 @@ export const MobileTradeAlertsScreen: React.FC<{
               </div>
             </div>
 
-            {/* Pending Limit / Stop Orders (Filtered strictly to Selected Broker!) */}
-            {accountPendingOrders.length > 0 && (
+            {/* Blotter Filter Bar (defaults to 'all' so open positions & pending orders both stay visible) */}
+            <div
+              data-testid="mobile-paper-blotter-tabs"
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(4, 1fr)',
+                gap: 4,
+                padding: 3,
+                borderRadius: 10,
+                backgroundColor: P.inputBg,
+                border: `1px solid ${P.border}`,
+              }}
+            >
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'positions', label: `Pos (${accountPositions.length})` },
+                  { id: 'orders', label: `Ord (${accountPendingOrders.length})` },
+                  { id: 'history', label: `Hist (${accountClosedTrades.length})` },
+                ] as const
+              ).map((tb) => {
+                const active = blotterFilter === tb.id;
+                return (
+                  <button
+                    key={tb.id}
+                    type="button"
+                    data-testid={`mobile-paper-blotter-${tb.id}`}
+                    onClick={() => setBlotterFilter(tb.id)}
+                    style={{
+                      padding: '5px 4px',
+                      borderRadius: 7,
+                      border: 'none',
+                      backgroundColor: active ? P.accent : 'transparent',
+                      color: active ? '#FFFFFF' : P.muted,
+                      fontSize: 10.5,
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {tb.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Pending Limit / Stop Orders */}
+            {blotterFilter === 'orders' && accountPendingOrders.length === 0 && (
+              <div
+                data-testid="mobile-paper-orders-empty"
+                style={{
+                  padding: '24px 16px',
+                  borderRadius: 12,
+                  backgroundColor: P.surface,
+                  border: `1px dashed ${P.borderStrong}`,
+                  textAlign: 'center',
+                  color: P.muted,
+                  fontSize: 12,
+                }}
+              >
+                No pending limit or stop orders.
+              </div>
+            )}
+            {(blotterFilter === 'all' || blotterFilter === 'orders') && accountPendingOrders.length > 0 && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
                 <div style={{ fontSize: 11, fontWeight: 700, color: P.muted, textTransform: 'uppercase' }}>
-                  {activeMeta.label} · Pending Limit Orders ({accountPendingOrders.length})
+                  {isPaperOnlyMode ? 'Paper Trading' : activeMeta.label} · Pending Limit Orders ({accountPendingOrders.length})
                 </div>
                 {accountPendingOrders.map((ord) => (
                   <div
@@ -2175,16 +3137,17 @@ export const MobileTradeAlertsScreen: React.FC<{
               </div>
             )}
 
-            {/* Open Positions List (Filtered strictly to Selected Broker!) */}
+            {/* Open Positions List */}
+            {(blotterFilter === 'all' || blotterFilter === 'positions') && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
               <div style={{ fontSize: 11, fontWeight: 700, color: P.muted, textTransform: 'uppercase' }}>
-                {activeMeta.label} · Open Positions ({accountPositions.length})
+                {isPaperOnlyMode ? 'Paper Trading' : activeMeta.label} · Open Positions ({accountPositions.length})
               </div>
               {accountPositions.length === 0 ? (
                 <div
                   style={{
                     padding: 20,
-                    borderRadius: 10,
+                    borderRadius: 12,
                     backgroundColor: P.surface,
                     border: `1px solid ${P.border}`,
                     textAlign: 'center',
@@ -2192,7 +3155,9 @@ export const MobileTradeAlertsScreen: React.FC<{
                     color: P.muted,
                   }}
                 >
-                  No open positions in {activeMeta.label}. Orders placed on {activeMeta.shortLabel} charts or Option Chain automatically route here.
+                  {isPaperOnlyMode
+                    ? 'No open paper positions yet. Orders placed from any chart or Option Chain route here.'
+                    : `No open positions in ${activeMeta.label}. Orders placed on ${activeMeta.shortLabel} charts or Option Chain automatically route here.`}
                 </div>
               ) : (
                 accountPositions.map((pos) => {
@@ -2407,15 +3372,37 @@ export const MobileTradeAlertsScreen: React.FC<{
                 })
               )}
             </div>
+            )}
 
-            {/* Recent Closed Trades (Filtered to Active Account!) */}
-            {accountClosedTrades.length > 0 && (
+            {/* Recent Closed Trades */}
+            {blotterFilter === 'history' && accountClosedTrades.length === 0 && (
+              <div
+                data-testid="mobile-paper-history-empty"
+                style={{
+                  padding: '24px 16px',
+                  borderRadius: 12,
+                  backgroundColor: P.surface,
+                  border: `1px dashed ${P.borderStrong}`,
+                  textAlign: 'center',
+                  color: P.muted,
+                  fontSize: 12,
+                }}
+              >
+                No closed paper trades yet.
+              </div>
+            )}
+            {(blotterFilter === 'all' || blotterFilter === 'history') && accountClosedTrades.length > 0 && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <div style={{ fontSize: 11, fontWeight: 700, color: P.muted, textTransform: 'uppercase' }}>
                   Recent Closed Trades ({accountClosedTrades.length})
                 </div>
                 {accountClosedTrades.slice(0, 12).map((t) => {
-                  const tradeCcy: 'INR' | 'USD' = t.currency ?? currency;
+                  const tradeAccId = normalizePaperAccountId(t.accountId, {
+                    instrumentId: t.instrumentId,
+                    symbol: t.symbol,
+                    currency: t.currency,
+                  });
+                  const tradeCcy: 'INR' | 'USD' = t.currency ?? PAPER_ACCOUNT_META[tradeAccId].currency;
                   return (
                     <div
                       key={t.id}
@@ -3576,15 +4563,7 @@ export const MobileMenuScreen: React.FC<{
                           >
                             <div style={{ minWidth: 0 }}>
                               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                                <span
-                                  style={{
-                                    width: 7,
-                                    height: 7,
-                                    borderRadius: 99,
-                                    backgroundColor: broker.accentColor,
-                                    flexShrink: 0,
-                                  }}
-                                />
+                                <BrokerBrandIcon brokerId={broker.id} size={20} />
                                 <span
                                   style={{
                                     fontSize: 12,
@@ -3604,7 +4583,7 @@ export const MobileMenuScreen: React.FC<{
                                   color: isLinked ? P.green : P.muted,
                                   fontWeight: isLinked ? 700 : 500,
                                   marginTop: 2,
-                                  paddingLeft: 13,
+                                  paddingLeft: 26,
                                   overflow: 'hidden',
                                   textOverflow: 'ellipsis',
                                   whiteSpace: 'nowrap',

@@ -2,8 +2,8 @@ import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from '
 import {
   Activity,
   AlertCircle,
-  ChevronRight,
   Layers,
+  Link2,
   RefreshCw,
   Search,
   Target,
@@ -530,6 +530,8 @@ export interface MobileOptionChainScreenProps {
   isOnline: boolean;
   hapticsEnabled: boolean;
   favorites?: string[];
+  authorizedProviders?: readonly MobileOptionsProvider[];
+  onOpenBrokerHub?: () => void;
   onOpenUnderlyingChart: (provider: MobileOptionsProvider, underlying: string) => void;
   onOpenOptionStrikeChart?: (params: {
     provider: MobileOptionsProvider;
@@ -564,13 +566,29 @@ export const MobileOptionChainScreen: React.FC<MobileOptionChainScreenProps> = m
   isOnline,
   hapticsEnabled,
   favorites = [],
+  authorizedProviders,
+  onOpenBrokerHub,
   onOpenUnderlyingChart,
   onOpenOptionStrikeChart,
   onPlaceOptionPaperOrder,
   onToggleOptionFavorite,
   onCreateStrikeAlert,
 }) => {
-  const initialCtx = useMemo(() => resolveMobileOptionContext(activeSymbol), []);
+  const effectiveProviders = useMemo<readonly MobileOptionsProvider[]>(
+    () => (authorizedProviders !== undefined ? authorizedProviders : ['NSE', 'COINDCX']),
+    [authorizedProviders],
+  );
+  const noOptionsBrokerConnected = effectiveProviders.length === 0;
+
+  const initialCtx = useMemo(() => {
+    const raw = resolveMobileOptionContext(activeSymbol);
+    if (effectiveProviders.length > 0 && !effectiveProviders.includes(raw.provider)) {
+      const p = effectiveProviders[0];
+      return { provider: p, underlying: p === 'COINDCX' ? 'BTC' : 'NIFTY' };
+    }
+    return raw;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [provider, setProvider] = useState<MobileOptionsProvider>(initialCtx.provider);
   const [underlying, setUnderlying] = useState<string>(initialCtx.underlying);
   const [selectedExpiry, setSelectedExpiry] = useState<string>('');
@@ -583,9 +601,11 @@ export const MobileOptionChainScreen: React.FC<MobileOptionChainScreenProps> = m
   const [nseSearchInput, setNseSearchInput] = useState('');
 
   const [snapshot, setSnapshot] = useState<MobileOptionChainSnapshot | null>(() => {
+    if (noOptionsBrokerConnected) return null;
     const cached = getChainCache(`${initialCtx.provider}:${initialCtx.underlying}:NEAR`, isOnline);
     return cached?.snapshot ?? null;
   });
+  const [baseSnapshotVersion, setBaseSnapshotVersion] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(!snapshot);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -628,6 +648,16 @@ export const MobileOptionChainScreen: React.FC<MobileOptionChainScreenProps> = m
 
   const loadChain = useCallback(
     async (opts?: { force?: boolean; silent?: boolean; forceLive?: boolean }) => {
+      if (noOptionsBrokerConnected) {
+        activeAbortRef.current?.abort();
+        baseChainSnapshotRef.current = null;
+        setSnapshot(null);
+        setDetailTarget(null);
+        setErrorMsg(null);
+        setLoading(false);
+        setIsRefreshing(false);
+        return;
+      }
       const cacheKey = `${provider}:${underlying}:${selectedExpiry || 'NEAR'}`;
       const cached = getChainCache(cacheKey, isOnline);
 
@@ -672,6 +702,7 @@ export const MobileOptionChainScreen: React.FC<MobileOptionChainScreenProps> = m
         const activeCtx = resolveMobileOptionContext(activeSymbolRef.current);
         const liveSpotHint = activeSpotPriceRef.current;
         const spotHint =
+          activeSymbolRef.current?.provider !== 'SIMULATION' &&
           !activeSymbolRef.current?.optionMeta &&
           activeCtx.provider === provider &&
           activeCtx.underlying === underlying &&
@@ -728,6 +759,7 @@ export const MobileOptionChainScreen: React.FC<MobileOptionChainScreenProps> = m
           const canonicalKey = result.selectedExpiry ? `${provider}:${underlying}:${result.selectedExpiry}` : undefined;
           setChainCache(cacheKey, result, canonicalKey);
           baseChainSnapshotRef.current = result;
+          setBaseSnapshotVersion((v) => v + 1);
           setSnapshot(result);
           setErrorMsg(null);
         } else if (result) {
@@ -751,7 +783,7 @@ export const MobileOptionChainScreen: React.FC<MobileOptionChainScreenProps> = m
         }
       }
     },
-    [provider, underlying, selectedExpiry, isOnline, workerBaseUrl],
+    [noOptionsBrokerConnected, provider, underlying, selectedExpiry, isOnline, workerBaseUrl],
   );
 
   // Trigger fetch on provider/underlying/expiry change or reconnect
@@ -764,7 +796,7 @@ export const MobileOptionChainScreen: React.FC<MobileOptionChainScreenProps> = m
 
   // Self-scheduling real-time option chain poller: 3s (NSE live) / 2.5s (Crypto 24/7)
   useEffect(() => {
-    if (!isOnline) return;
+    if (!isOnline || noOptionsBrokerConnected) return;
     let disposed = false;
     let pollTimer: number | null = null;
 
@@ -805,7 +837,7 @@ export const MobileOptionChainScreen: React.FC<MobileOptionChainScreenProps> = m
       unsubAppState();
       if (pollTimer !== null && typeof window !== 'undefined') window.clearTimeout(pollTimer);
     };
-  }, [isOnline, provider, loadChain]);
+  }, [isOnline, noOptionsBrokerConnected, provider, loadChain]);
 
   // Sub-second Spot & BS-delta option premium reaction between REST chain polls
   const applyLiveUnderlyingSpot = useCallback(
@@ -825,7 +857,7 @@ export const MobileOptionChainScreen: React.FC<MobileOptionChainScreenProps> = m
 
   useEffect(() => {
     if (!activeSpotPrice || !Number.isFinite(activeSpotPrice) || activeSpotPrice <= 0) return;
-    if (activeSymbol?.optionMeta) return;
+    if (activeSymbol?.optionMeta || activeSymbol?.provider === 'SIMULATION') return;
     const ctx = resolveMobileOptionContext(activeSymbol);
     if (ctx.provider === provider && ctx.underlying === underlying) {
       applyLiveUnderlyingSpot(activeSpotPrice);
@@ -867,7 +899,17 @@ export const MobileOptionChainScreen: React.FC<MobileOptionChainScreenProps> = m
   }, [chainPane]);
 
   // Top-3 strike highlight sets for High OI / High Vol / High IV bottom filter pills
+  // Keyed on baseSnapshotVersion (not every 300ms BS-delta spot tick!) so 6 Array.sort() passes only run on real fetches/window shifts.
   const highlightSets = useMemo(() => {
+    const base = baseChainSnapshotRef.current;
+    const sourceStrikes =
+      base && base.provider === provider && base.underlying === underlying && base.strikes.length > 0
+        ? sliceStrikesAroundAtm(base.strikes, base.spotPrice, strikeWindow)
+        : visibleStrikes;
+    const filtered = activeOnlyStrikes
+      ? sourceStrikes.filter((r) => r.isAtm || r.call.ltp > 0 || r.put.ltp > 0 || r.call.oi > 0 || r.put.oi > 0)
+      : sourceStrikes;
+    const list = filtered.length > 0 ? filtered : sourceStrikes;
     const topN = (pairs: Array<{ strike: number; value: number }>, n = 3): Set<number> => {
       const sorted = pairs
         .filter((p) => Number.isFinite(p.value) && p.value > 0)
@@ -876,14 +918,15 @@ export const MobileOptionChainScreen: React.FC<MobileOptionChainScreenProps> = m
       return new Set(sorted.map((s) => s.strike));
     };
     return {
-      callOi: topN(visibleStrikes.map((r) => ({ strike: r.strike, value: r.call.oi }))),
-      putOi: topN(visibleStrikes.map((r) => ({ strike: r.strike, value: r.put.oi }))),
-      callVol: topN(visibleStrikes.map((r) => ({ strike: r.strike, value: r.call.volume }))),
-      putVol: topN(visibleStrikes.map((r) => ({ strike: r.strike, value: r.put.volume }))),
-      callIv: topN(visibleStrikes.map((r) => ({ strike: r.strike, value: r.call.iv }))),
-      putIv: topN(visibleStrikes.map((r) => ({ strike: r.strike, value: r.put.iv }))),
+      callOi: topN(list.map((r) => ({ strike: r.strike, value: r.call.oi }))),
+      putOi: topN(list.map((r) => ({ strike: r.strike, value: r.put.oi }))),
+      callVol: topN(list.map((r) => ({ strike: r.strike, value: r.call.volume }))),
+      putVol: topN(list.map((r) => ({ strike: r.strike, value: r.put.volume }))),
+      callIv: topN(list.map((r) => ({ strike: r.strike, value: r.call.iv }))),
+      putIv: topN(list.map((r) => ({ strike: r.strike, value: r.put.iv }))),
     };
-  }, [visibleStrikes]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [baseSnapshotVersion, provider, underlying, strikeWindow, activeOnlyStrikes]);
 
   const formatStrikePcr = (callOi: number, putOi: number): string => {
     const safeCall = Number.isFinite(callOi) ? callOi : 0;
@@ -953,8 +996,8 @@ export const MobileOptionChainScreen: React.FC<MobileOptionChainScreenProps> = m
     return { callPct, putPct: 100 - callPct };
   }, [snapshot?.totalCallOi, snapshot?.totalPutOi]);
 
-  const handleSwitchProvider = (next: MobileOptionsProvider) => {
-    if (next === provider) return;
+  const handleSwitchProvider = useCallback((next: MobileOptionsProvider) => {
+    if (next === provider || !effectiveProviders.includes(next)) return;
     triggerMobileHaptic('light', hapticsEnabled);
     setProvider(next);
     setUnderlying(next === 'NSE' ? 'NIFTY' : 'BTC');
@@ -968,7 +1011,14 @@ export const MobileOptionChainScreen: React.FC<MobileOptionChainScreenProps> = m
     baseChainSnapshotRef.current = cached?.snapshot ?? null;
     setSnapshot(cached?.snapshot ?? null);
     setLoading(!cached);
-  };
+  }, [provider, effectiveProviders, hapticsEnabled, isOnline]);
+
+  useEffect(() => {
+    if (effectiveProviders.length === 0) return;
+    if (!effectiveProviders.includes(provider)) {
+      handleSwitchProvider(effectiveProviders[0]);
+    }
+  }, [effectiveProviders, provider, handleSwitchProvider]);
 
   const handleSelectUnderlying = (sym: string) => {
     const norm = normalizeMobileOptionUnderlying(sym, provider);
@@ -1033,7 +1083,6 @@ export const MobileOptionChainScreen: React.FC<MobileOptionChainScreenProps> = m
     : 1;
   const pcr = Number.isFinite(snapshot?.pcrRatio) && (snapshot?.pcrRatio ?? 0) > 0 ? snapshot!.pcrRatio : 0;
   const pcrColor = pcr >= 1.1 ? P.green : pcr > 0 && pcr <= 0.8 ? P.red : P.textStrong;
-  const pcrTone = pcr >= 1.1 ? 'Bullish' : pcr > 0 && pcr <= 0.8 ? 'Bearish' : 'Neutral';
 
   void marketStatusTick;
   const isNseClosed = isNse && !isNseMarketOpenIst();
@@ -1065,175 +1114,184 @@ export const MobileOptionChainScreen: React.FC<MobileOptionChainScreenProps> = m
         position: 'relative',
       }}
     >
-      {/* ==================== 1. HEADER & PROVIDER SWITCHER (NSE | COINDCX ONLY) ==================== */}
+      {/* ==================== 0. STRICT NO-OPTIONS-BROKER EMPTY STATE ==================== */}
+      {noOptionsBrokerConnected ? (
+        <div
+          data-testid="mobile-options-no-broker-empty"
+          style={{
+            flex: 1,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            textAlign: 'center',
+            padding: '32px 24px',
+            gap: 12,
+          }}
+        >
+          <div
+            style={{
+              width: 50,
+              height: 50,
+              borderRadius: 15,
+              backgroundColor: 'rgba(41, 98, 255, 0.14)',
+              color: P.accentText,
+              display: 'grid',
+              placeItems: 'center',
+            }}
+          >
+            <Link2 size={24} />
+          </div>
+          <div style={{ fontSize: 16, fontWeight: 800, color: P.textStrong }}>
+            No Options Broker Connected
+          </div>
+          <div style={{ fontSize: 12.5, color: P.muted, lineHeight: 1.5, maxWidth: 300 }}>
+            Only connected brokers and their option scripts appear here. Connect CoinDCX (Crypto Options) or FYERS / Indian Broker (NSE F&amp;O) in Broker Hub.
+          </div>
+          {onOpenBrokerHub && (
+            <button
+              type="button"
+              data-testid="mobile-options-connect-broker-btn"
+              onClick={() => {
+                triggerMobileHaptic('light', hapticsEnabled);
+                onOpenBrokerHub();
+              }}
+              style={{
+                marginTop: 4,
+                padding: '10px 20px',
+                borderRadius: 10,
+                border: 'none',
+                backgroundColor: P.accent,
+                color: '#FFFFFF',
+                fontSize: 13,
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              Connect Broker
+            </button>
+          )}
+        </div>
+      ) : (
+        <>
+      {/* ==================== 1. CONCEPT 2 ULTRA-SLIM TOP TELEMETRY BAR (MAX STRIKES!) ==================== */}
       <div
+        data-testid="mobile-options-top-bar"
         style={{
-          padding: '10px 12px 8px',
-          paddingTop: 'calc(10px + env(safe-area-inset-top, 0px))',
+          padding: '7px 10px 6px',
+          paddingTop: 'calc(7px + env(safe-area-inset-top, 0px))',
           backgroundColor: P.surface,
           borderBottom: `1px solid ${P.border}`,
           display: 'flex',
           flexDirection: 'column',
-          gap: 8,
+          gap: 6,
           flexShrink: 0,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-            <Layers size={16} color={P.accentText} style={{ flexShrink: 0 }} />
-            <span style={{ fontSize: 16, fontWeight: 800, color: P.textStrong, letterSpacing: '-0.01em' }}>
-              Options
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, overflow: 'hidden', flex: 1 }}>
+            <Layers size={14} color={P.accentText} style={{ flexShrink: 0 }} />
+            <span style={{ fontSize: 13.5, fontWeight: 900, color: P.textStrong, whiteSpace: 'nowrap' }}>
+              {underlying}
+            </span>
+            <span
+              data-testid="mobile-options-spot-price"
+              style={{
+                fontSize: 13,
+                fontWeight: 800,
+                color: P.textStrong,
+                fontVariantNumeric: 'tabular-nums',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {formatSpotPrice(snapshot?.spotPrice ?? 0, isNse)}
             </span>
             <span
               data-testid="mobile-options-status-badge"
               style={{
-                fontSize: 9.5,
+                fontSize: 8.5,
                 fontWeight: 800,
-                padding: '2px 6px',
+                padding: '1.5px 5px',
                 borderRadius: 999,
                 backgroundColor: statusBadge.bg,
                 color: statusBadge.color,
                 letterSpacing: '0.03em',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
               }}
             >
               {statusBadge.label}
             </span>
           </div>
 
-          {/* NSE / CoinDCX Segmented Toggle */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <div
-              role="tablist"
-              aria-label="Options Exchange"
-              style={{
-                display: 'inline-flex',
-                padding: 2,
-                borderRadius: 8,
-                backgroundColor: P.inputBg,
-                border: `1px solid ${P.borderStrong}`,
-              }}
-            >
-              {(['NSE', 'COINDCX'] as const).map((prov) => {
-                const active = provider === prov;
-                return (
-                  <button
-                    key={prov}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    data-testid={`mobile-options-provider-${prov}`}
-                    onClick={() => handleSwitchProvider(prov)}
-                    style={{
-                      padding: '4px 9px',
-                      borderRadius: 6,
-                      border: 'none',
-                      backgroundColor: active ? P.accent : 'transparent',
-                      color: active ? '#FFFFFF' : P.muted,
-                      fontSize: 11,
-                      fontWeight: 800,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {prov === 'NSE' ? 'NSE' : 'CoinDCX'}
-                  </button>
-                );
-              })}
-            </div>
-
-            <button
-              type="button"
-              aria-label="Refresh Option Chain"
-              data-testid="mobile-options-refresh-btn"
-              disabled={isRefreshing || !isOnline}
-              onClick={() => {
-                triggerMobileHaptic('light', hapticsEnabled);
-                void loadChain({ force: true, silent: false, forceLive: true });
-              }}
-              style={{
-                width: 28,
-                height: 28,
-                borderRadius: 8,
-                border: `1px solid ${P.borderStrong}`,
-                backgroundColor: P.surfaceAlt,
-                color: isOnline ? P.text : P.muted,
-                display: 'grid',
-                placeItems: 'center',
-                cursor: isOnline ? 'pointer' : 'not-allowed',
-                opacity: isOnline ? 1 : 0.55,
-              }}
-            >
-              <RefreshCw size={13} />
-            </button>
-          </div>
-        </div>
-
-        {/* Underlying Quick Pills + Optional NSE Stock Search */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          {isNse && (
-            <button
-              type="button"
-              aria-label="Search NSE F&O Symbol"
-              data-testid="mobile-options-nse-search-toggle"
-              onClick={() => {
-                triggerMobileHaptic('light', hapticsEnabled);
-                setNseSearchOpen((v) => !v);
-              }}
-              style={{
-                width: 28,
-                height: 26,
-                borderRadius: 7,
-                border: `1px solid ${nseSearchOpen ? P.accent : P.borderStrong}`,
-                backgroundColor: nseSearchOpen ? P.accentSoft : P.surfaceAlt,
-                color: nseSearchOpen ? P.accentText : P.muted,
-                display: 'grid',
-                placeItems: 'center',
-                flexShrink: 0,
-                cursor: 'pointer',
-              }}
-            >
-              <Search size={13} />
-            </button>
-          )}
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 5,
-              overflowX: 'auto',
-              scrollbarWidth: 'none',
-              flex: 1,
-              paddingBottom: 1,
-            }}
-          >
-            {underlyingsList.map((sym) => {
-              const active = sym === underlying;
-              return (
-                <button
-                  key={sym}
-                  type="button"
-                  data-testid={`mobile-options-underlying-${sym}`}
-                  onClick={() => handleSelectUnderlying(sym)}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+            {snapshot && snapshot.strikes.length > 0 && (
+              <div
+                data-testid="mobile-options-analytics"
+                title={`CE OI ${formatCompactOi(snapshot.totalCallOi, isNse)} · PE OI ${formatCompactOi(snapshot.totalPutOi, isNse)} · Put Wall ${snapshot.putGammaWallStrike ? formatStrikeLabel(snapshot.putGammaWallStrike) : '—'} · Call Wall ${snapshot.callGammaWallStrike ? formatStrikeLabel(snapshot.callGammaWallStrike) : '—'}`}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+              >
+                <span
                   style={{
-                    padding: '4px 9px',
-                    borderRadius: 7,
-                    border: `1px solid ${active ? P.accent : P.border}`,
-                    backgroundColor: active ? P.accentSoft : P.inputBg,
-                    color: active ? P.accentText : P.text,
-                    fontSize: 11,
-                    fontWeight: active ? 800 : 600,
+                    fontSize: 9.5,
+                    fontWeight: 800,
+                    padding: '2px 5px',
+                    borderRadius: 5,
+                    backgroundColor: P.inputBg,
+                    border: `1px solid ${P.border}`,
+                    color: pcrColor,
+                    fontVariantNumeric: 'tabular-nums',
                     whiteSpace: 'nowrap',
-                    flexShrink: 0,
-                    cursor: 'pointer',
                   }}
                 >
-                  {sym}
-                </button>
-              );
-            })}
+                  PCR {pcr > 0 ? pcr.toFixed(2) : '—'}
+                </span>
+                <span
+                  style={{
+                    fontSize: 9.5,
+                    fontWeight: 800,
+                    padding: '2px 5px',
+                    borderRadius: 5,
+                    backgroundColor: P.inputBg,
+                    border: `1px solid ${P.border}`,
+                    color: isLight ? '#B45309' : '#F59E0B',
+                    fontVariantNumeric: 'tabular-nums',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  MP {snapshot.maxPainStrike ? formatStrikeLabel(snapshot.maxPainStrike) : '—'}
+                </span>
+              </div>
+            )}
+            <button
+              type="button"
+              data-testid="mobile-options-open-chart-btn"
+              onClick={() => {
+                triggerMobileHaptic('light', hapticsEnabled);
+                onOpenUnderlyingChart(provider, underlying);
+              }}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 2,
+                padding: '3px 6px',
+                borderRadius: 6,
+                border: `1px solid ${P.borderStrong}`,
+                backgroundColor: P.surfaceAlt,
+                color: P.accentText,
+                fontSize: 9.5,
+                fontWeight: 800,
+                cursor: 'pointer',
+                flexShrink: 0,
+              }}
+            >
+              <Activity size={11} />
+              <span>Chart</span>
+            </button>
           </div>
         </div>
 
-        {/* Custom NSE F&O Search Input + Instant Suggestions */}
+        {/* Collapsible NSE F&O Search Input + Suggestions */}
         {isNse && nseSearchOpen && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
             <form
@@ -1310,390 +1368,23 @@ export const MobileOptionChainScreen: React.FC<MobileOptionChainScreenProps> = m
             })()}
           </div>
         )}
-
-        {/* Spot Price + Open Chart + Expiry Pills */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, minWidth: 0, flexWrap: 'wrap' }}>
-            <span style={{ fontSize: 11, fontWeight: 700, color: P.muted }}>{underlying} Spot</span>
-            <span
-              data-testid="mobile-options-spot-price"
-              style={{
-                fontSize: 15,
-                fontWeight: 800,
-                color: P.textStrong,
-                fontVariantNumeric: 'tabular-nums',
-              }}
-            >
-              {formatSpotPrice(snapshot?.spotPrice ?? 0, isNse)}
-            </span>
-            {isNse && lotSize > 1 && (
-              <span
-                style={{
-                  fontSize: 10,
-                  fontWeight: 700,
-                  padding: '1px 5px',
-                  borderRadius: 5,
-                  backgroundColor: P.surfaceAlt,
-                  color: P.muted,
-                }}
-              >
-                Lot {lotSize}
-              </span>
-            )}
-            {snapshot && snapshot.dte >= 0 && snapshot.strikes.length > 0 && (
-              <span style={{ fontSize: 10, fontWeight: 700, color: P.muted }}>
-                {snapshot.dte < 1 ? '<1d' : `${Math.round(snapshot.dte)}d`} DTE
-              </span>
-            )}
-          </div>
-
-          <button
-            type="button"
-            data-testid="mobile-options-open-chart-btn"
-            onClick={() => {
-              triggerMobileHaptic('light', hapticsEnabled);
-              onOpenUnderlyingChart(provider, underlying);
-            }}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 3,
-              padding: '4px 8px',
-              borderRadius: 7,
-              border: `1px solid ${P.borderStrong}`,
-              backgroundColor: P.surfaceAlt,
-              color: P.accentText,
-              fontSize: 10.5,
-              fontWeight: 700,
-              cursor: 'pointer',
-              flexShrink: 0,
-            }}
-          >
-            <Activity size={12} />
-            <span>Chart</span>
-            <ChevronRight size={11} />
-          </button>
-        </div>
-
-        {/* Expiry Selector Strip */}
-        {expiriesList.length > 0 && (
-          <div
-            data-testid="mobile-options-expiry-strip"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 5,
-              overflowX: 'auto',
-              scrollbarWidth: 'none',
-            }}
-          >
-            {expiriesList.map((exp) => {
-              const active = exp.code === activeExpiryCode;
-              return (
-                <button
-                  key={exp.code}
-                  type="button"
-                  data-testid={`mobile-options-expiry-${exp.code}`}
-                  onClick={() => handleSelectExpiry(exp.code)}
-                  style={{
-                    padding: '3px 8px',
-                    borderRadius: 6,
-                    border: `1px solid ${active ? P.accent : P.border}`,
-                    backgroundColor: active ? P.accent : P.inputBg,
-                    color: active ? '#FFFFFF' : P.muted,
-                    fontSize: 10.5,
-                    fontWeight: 700,
-                    whiteSpace: 'nowrap',
-                    flexShrink: 0,
-                    cursor: 'pointer',
-                  }}
-                >
-                  {exp.formatted || exp.code}
-                </button>
-              );
-            })}
-          </div>
-        )}
       </div>
 
-      {/* ==================== 2. ANALYTICS SUMMARY STRIP (PCR · MAX PAIN · OI WALLS) ==================== */}
+      {/* Slim Call vs Put OI Tug-of-War Micro-Bar */}
       {snapshot && snapshot.strikes.length > 0 && (
         <div
-          data-testid="mobile-options-analytics"
           style={{
-            padding: '7px 12px',
-            backgroundColor: P.surfaceAlt,
-            borderBottom: `1px solid ${P.border}`,
+            height: 3,
             display: 'flex',
-            flexDirection: 'column',
-            gap: 6,
+            backgroundColor: P.border,
             flexShrink: 0,
           }}
+          title={`CE OI ${formatCompactOi(snapshot.totalCallOi, isNse)} vs PE OI ${formatCompactOi(snapshot.totalPutOi, isNse)}`}
         >
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6 }}>
-            <div
-              style={{
-                padding: '5px 7px',
-                borderRadius: 8,
-                backgroundColor: P.inputBg,
-                border: `1px solid ${P.border}`,
-              }}
-            >
-              <div style={{ fontSize: 9.5, color: P.muted, fontWeight: 700 }}>PCR</div>
-              <div style={{ fontSize: 12.5, fontWeight: 800, color: pcrColor, fontVariantNumeric: 'tabular-nums' }}>
-                {pcr > 0 ? pcr.toFixed(2) : '—'}
-                <span style={{ fontSize: 9, fontWeight: 600, marginLeft: 3, opacity: 0.85 }}>{pcrTone}</span>
-              </div>
-            </div>
-
-            <div
-              style={{
-                padding: '5px 7px',
-                borderRadius: 8,
-                backgroundColor: P.inputBg,
-                border: `1px solid ${P.border}`,
-              }}
-            >
-              <div style={{ fontSize: 9.5, color: P.muted, fontWeight: 700 }}>Max Pain</div>
-              <div style={{ fontSize: 12.5, fontWeight: 800, color: '#F59E0B', fontVariantNumeric: 'tabular-nums' }}>
-                {snapshot.maxPainStrike ? formatStrikeLabel(snapshot.maxPainStrike) : '—'}
-              </div>
-            </div>
-
-            <div
-              style={{
-                padding: '5px 7px',
-                borderRadius: 8,
-                backgroundColor: P.inputBg,
-                border: `1px solid ${P.border}`,
-              }}
-            >
-              <div style={{ fontSize: 9.5, color: P.muted, fontWeight: 700 }}>Put Wall</div>
-              <div style={{ fontSize: 12.5, fontWeight: 800, color: P.green, fontVariantNumeric: 'tabular-nums' }}>
-                {snapshot.putGammaWallStrike ? formatStrikeLabel(snapshot.putGammaWallStrike) : '—'}
-              </div>
-            </div>
-
-            <div
-              style={{
-                padding: '5px 7px',
-                borderRadius: 8,
-                backgroundColor: P.inputBg,
-                border: `1px solid ${P.border}`,
-              }}
-            >
-              <div style={{ fontSize: 9.5, color: P.muted, fontWeight: 700 }}>Call Wall</div>
-              <div style={{ fontSize: 12.5, fontWeight: 800, color: P.red, fontVariantNumeric: 'tabular-nums' }}>
-                {snapshot.callGammaWallStrike ? formatStrikeLabel(snapshot.callGammaWallStrike) : '—'}
-              </div>
-            </div>
-          </div>
-
-          {/* Call vs Put OI Tug-of-War Bar */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 9.5, fontWeight: 700 }}>
-              <span style={{ color: P.red }}>CE OI: {formatCompactOi(snapshot.totalCallOi, isNse)}</span>
-              <span style={{ color: P.green }}>PE OI: {formatCompactOi(snapshot.totalPutOi, isNse)}</span>
-            </div>
-            <div
-              style={{
-                height: 4,
-                borderRadius: 999,
-                overflow: 'hidden',
-                display: 'flex',
-                backgroundColor: P.border,
-              }}
-            >
-              <div style={{ width: `${oiBarSplit.callPct}%`, backgroundColor: P.red }} />
-              <div style={{ width: `${oiBarSplit.putPct}%`, backgroundColor: P.green }} />
-            </div>
-          </div>
+          <div style={{ width: `${oiBarSplit.callPct}%`, backgroundColor: P.red }} />
+          <div style={{ width: `${oiBarSplit.putPct}%`, backgroundColor: P.green }} />
         </div>
       )}
-
-      {/* ==================== 3. SIMPLE 3-TAB MODE BAR (CHAIN · CALLS GREEKS · PUTS GREEKS) ==================== */}
-      <div
-        data-testid="mobile-options-pane-bar"
-        style={{
-          padding: '6px 10px',
-          backgroundColor: P.surface,
-          borderBottom: `1px solid ${P.border}`,
-          display: 'grid',
-          gridTemplateColumns: '1fr 1fr 1fr',
-          gap: 6,
-          flexShrink: 0,
-        }}
-      >
-        {(
-          [
-            { id: 'center', label: 'Option Chain', testId: 'mobile-options-pane-center', accent: P.accent },
-            { id: 'calls', label: 'Calls Greeks', testId: 'mobile-options-pane-calls', accent: '#F59E0B' },
-            { id: 'puts', label: 'Puts Greeks', testId: 'mobile-options-pane-puts', accent: '#10B981' },
-          ] as const
-        ).map((tab) => {
-          const active = chainPane === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              data-testid={tab.testId}
-              onClick={() => {
-                triggerMobileHaptic('light', hapticsEnabled);
-                setChainPane(tab.id);
-              }}
-              style={{
-                padding: '6px 8px',
-                borderRadius: 8,
-                border: `1px solid ${active ? tab.accent : P.borderStrong}`,
-                backgroundColor: active
-                  ? tab.id === 'calls'
-                    ? 'rgba(245, 158, 11, 0.16)'
-                    : tab.id === 'puts'
-                      ? 'rgba(16, 185, 129, 0.16)'
-                      : P.accentSoft
-                  : P.inputBg,
-                color: active
-                  ? tab.id === 'calls'
-                    ? '#F59E0B'
-                    : tab.id === 'puts'
-                      ? P.green
-                      : P.accentText
-                  : P.text,
-                fontSize: 11,
-                fontWeight: 800,
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Sub-Controls: Quick View Toggle + Strike Range + ATM Center */}
-      <div
-        style={{
-          padding: '5px 10px',
-          backgroundColor: P.surface,
-          borderBottom: `1px solid ${P.border}`,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 6,
-          flexShrink: 0,
-        }}
-      >
-        {chainPane === 'center' ? (
-          <div style={{ display: 'inline-flex', gap: 4 }}>
-            <button
-              type="button"
-              data-testid="mobile-options-view-oi"
-              onClick={() => {
-                triggerMobileHaptic('light', hapticsEnabled);
-                setColumnView('oi');
-              }}
-              style={{
-                padding: '3px 8px',
-                borderRadius: 6,
-                border: `1px solid ${columnView === 'oi' ? P.accent : P.border}`,
-                backgroundColor: columnView === 'oi' ? P.accentSoft : 'transparent',
-                color: columnView === 'oi' ? P.accentText : P.muted,
-                fontSize: 10.5,
-                fontWeight: 700,
-                cursor: 'pointer',
-              }}
-            >
-              OI &amp; LTP
-            </button>
-            <button
-              type="button"
-              data-testid="mobile-options-view-greeks"
-              onClick={() => {
-                triggerMobileHaptic('light', hapticsEnabled);
-                setColumnView('greeks');
-              }}
-              style={{
-                padding: '3px 8px',
-                borderRadius: 6,
-                border: `1px solid ${columnView === 'greeks' ? '#F59E0B' : P.border}`,
-                backgroundColor: columnView === 'greeks' ? 'rgba(245, 158, 11, 0.16)' : 'transparent',
-                color: columnView === 'greeks' ? '#F59E0B' : P.muted,
-                fontSize: 10.5,
-                fontWeight: 800,
-                cursor: 'pointer',
-              }}
-            >
-              Greeks (Δ · IV)
-            </button>
-          </div>
-        ) : (
-          <div
-            data-testid={`mobile-options-showing-${chainPane}`}
-            style={{ fontSize: 10.5, fontWeight: 700, color: P.muted, display: 'inline-flex', alignItems: 'center', gap: 5 }}
-          >
-            <span style={{ color: chainPane === 'calls' ? '#F59E0B' : P.green, fontWeight: 800 }}>
-              {chainPane === 'calls' ? 'CE Full Greeks' : 'PE Full Greeks'}
-            </span>
-            <span>· Scroll ↔ for OI/Vol</span>
-          </div>
-        )}
-
-        {/* Strike Window (±10 / ±20 / All) + ATM Center */}
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-          {([10, 20, 'all'] as const).map((win) => {
-            const active = strikeWindow === win;
-            return (
-              <button
-                key={String(win)}
-                type="button"
-                data-testid={`mobile-options-window-${win}`}
-                onClick={() => {
-                  triggerMobileHaptic('light', hapticsEnabled);
-                  setStrikeWindow(win);
-                }}
-                style={{
-                  padding: '3px 6px',
-                  borderRadius: 6,
-                  border: `1px solid ${active ? P.accent : P.border}`,
-                  backgroundColor: active ? P.accentSoft : 'transparent',
-                  color: active ? P.accentText : P.muted,
-                  fontSize: 10,
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                }}
-              >
-                {win === 'all' ? 'All' : `±${win}`}
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            aria-label="Center on ATM Strike"
-            data-testid="mobile-options-atm-btn"
-            onClick={() => {
-              triggerMobileHaptic('light', hapticsEnabled);
-              scrollToAtm(true);
-            }}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 3,
-              padding: '3px 6px',
-              borderRadius: 6,
-              border: `1px solid ${P.borderStrong}`,
-              backgroundColor: P.surfaceAlt,
-              color: P.textStrong,
-              fontSize: 10,
-              fontWeight: 800,
-              cursor: 'pointer',
-            }}
-          >
-            <Target size={11} />
-            <span>ATM</span>
-          </button>
-        </div>
-      </div>
 
       {/* ==================== 4. STICKY COLUMN HEADERS (CENTER T-TABLE MODE) ==================== */}
       {chainPane === 'center' && (
@@ -2373,14 +2064,14 @@ export const MobileOptionChainScreen: React.FC<MobileOptionChainScreenProps> = m
 
                     {/* IV % */}
                     <div style={{ width: 58, flexShrink: 0, padding: '6px 6px', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', backgroundColor: ivHit ? 'rgba(245, 158, 11, 0.16)' : 'transparent' }}>
-                      <span style={{ fontSize: 11.5, fontWeight: 700, color: '#F59E0B' }}>
+                      <span style={{ fontSize: 11.5, fontWeight: 700, color: isLight ? '#B45309' : '#F59E0B' }}>
                         {leg.iv > 0 ? `${leg.iv.toFixed(1)}%` : '—'}
                       </span>
                     </div>
 
                     {/* Delta */}
                     <div style={{ width: 66, flexShrink: 0, padding: '6px 6px', display: 'flex', alignItems: 'center', justifyContent: 'flex-end' }}>
-                      <span style={{ fontSize: 11.5, fontWeight: 800, color: leg.delta >= 0 ? P.green : '#F87171' }}>
+                      <span style={{ fontSize: 11.5, fontWeight: 800, color: leg.delta >= 0 ? P.green : (isLight ? '#DC2626' : '#F87171') }}>
                         {Number.isFinite(leg.delta) ? leg.delta.toFixed(3) : '—'}
                       </span>
                     </div>
@@ -2394,7 +2085,7 @@ export const MobileOptionChainScreen: React.FC<MobileOptionChainScreenProps> = m
 
                     {/* Gamma */}
                     <div style={{ width: 72, flexShrink: 0, padding: '6px 6px', display: 'flex', alignItems: 'center', justifyContent: 'flex-end' }}>
-                      <span style={{ fontSize: 11, fontWeight: 600, color: '#38BDF8' }}>
+                      <span style={{ fontSize: 11, fontWeight: 600, color: isLight ? '#0284C7' : '#38BDF8' }}>
                         {Number.isFinite(leg.gamma) ? leg.gamma.toFixed(5) : '—'}
                       </span>
                     </div>
@@ -2508,8 +2199,352 @@ export const MobileOptionChainScreen: React.FC<MobileOptionChainScreenProps> = m
         </div>
       )}
 
+      {/* ==================== 5C. CONCEPT 2 BOTTOM THUMB-ZONE OPTIONS DOCK ==================== */}
+      <div
+        data-testid="mobile-options-thumb-dock"
+        style={{
+          padding: '7px 10px 8px',
+          backgroundColor: P.surface,
+          borderTop: `1px solid ${P.borderStrong}`,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 6,
+          flexShrink: 0,
+        }}
+      >
+        {/* Row 1: Expiry Pills + OI/Greeks Toggle + Strike Window */}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+          {expiriesList.length > 0 ? (
+            <div
+              data-testid="mobile-options-expiry-strip"
+              style={{ display: 'flex', alignItems: 'center', gap: 4, overflowX: 'auto', scrollbarWidth: 'none', minWidth: 0, flex: 1 }}
+            >
+              {expiriesList.map((exp) => {
+                const active = exp.code === activeExpiryCode;
+                return (
+                  <button
+                    key={exp.code}
+                    type="button"
+                    data-testid={`mobile-options-expiry-${exp.code}`}
+                    onClick={() => handleSelectExpiry(exp.code)}
+                    style={{
+                      padding: '3px 8px',
+                      borderRadius: 999,
+                      border: `1px solid ${active ? P.accent : P.border}`,
+                      backgroundColor: active ? P.accent : P.inputBg,
+                      color: active ? '#FFFFFF' : P.muted,
+                      fontSize: 10,
+                      fontWeight: 800,
+                      whiteSpace: 'nowrap',
+                      flexShrink: 0,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {exp.formatted || exp.code}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div style={{ flex: 1 }} />
+          )}
+
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0 }}>
+            {chainPane === 'center' ? (
+              <>
+                <button
+                  type="button"
+                  data-testid="mobile-options-view-oi"
+                  onClick={() => {
+                    triggerMobileHaptic('light', hapticsEnabled);
+                    setColumnView('oi');
+                  }}
+                  style={{
+                    padding: '3px 7px',
+                    borderRadius: 6,
+                    border: `1px solid ${columnView === 'oi' ? P.accent : P.border}`,
+                    backgroundColor: columnView === 'oi' ? P.accentSoft : P.inputBg,
+                    color: columnView === 'oi' ? P.accentText : P.muted,
+                    fontSize: 9.5,
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  OI
+                </button>
+                <button
+                  type="button"
+                  data-testid="mobile-options-view-greeks"
+                  onClick={() => {
+                    triggerMobileHaptic('light', hapticsEnabled);
+                    setColumnView('greeks');
+                  }}
+                  style={{
+                    padding: '3px 7px',
+                    borderRadius: 6,
+                    border: `1px solid ${columnView === 'greeks' ? (isLight ? '#B45309' : '#F59E0B') : P.border}`,
+                    backgroundColor: columnView === 'greeks' ? 'rgba(245, 158, 11, 0.16)' : P.inputBg,
+                    color: columnView === 'greeks' ? (isLight ? '#B45309' : '#F59E0B') : P.muted,
+                    fontSize: 9.5,
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Greeks
+                </button>
+              </>
+            ) : (
+              <span
+                data-testid={`mobile-options-showing-${chainPane}`}
+                style={{ fontSize: 9.5, fontWeight: 800, color: chainPane === 'calls' ? (isLight ? '#B45309' : '#F59E0B') : P.green, whiteSpace: 'nowrap' }}
+              >
+                {chainPane === 'calls' ? 'CE Full' : 'PE Full'}
+              </span>
+            )}
+            {([10, 20, 'all'] as const).map((win) => {
+              const active = strikeWindow === win;
+              return (
+                <button
+                  key={String(win)}
+                  type="button"
+                  data-testid={`mobile-options-window-${win}`}
+                  onClick={() => {
+                    triggerMobileHaptic('light', hapticsEnabled);
+                    setStrikeWindow(win);
+                  }}
+                  style={{
+                    padding: '3px 5px',
+                    borderRadius: 5,
+                    border: `1px solid ${active ? P.accent : P.border}`,
+                    backgroundColor: active ? P.accentSoft : 'transparent',
+                    color: active ? P.accentText : P.muted,
+                    fontSize: 9,
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {win === 'all' ? 'All' : `±${win}`}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Row 2: Connected Broker Scripts + Authorized Provider Switcher */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+          {isNse && (
+            <button
+              type="button"
+              aria-label="Search NSE F&O Symbol"
+              data-testid="mobile-options-nse-search-toggle"
+              onClick={() => {
+                triggerMobileHaptic('light', hapticsEnabled);
+                setNseSearchOpen((v) => !v);
+              }}
+              style={{
+                width: 26,
+                height: 26,
+                borderRadius: 7,
+                border: `1px solid ${nseSearchOpen ? P.accent : P.borderStrong}`,
+                backgroundColor: nseSearchOpen ? P.accentSoft : P.inputBg,
+                color: nseSearchOpen ? P.accentText : P.muted,
+                display: 'grid',
+                placeItems: 'center',
+                flexShrink: 0,
+                cursor: 'pointer',
+              }}
+            >
+              <Search size={12} />
+            </button>
+          )}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 4,
+              overflowX: 'auto',
+              scrollbarWidth: 'none',
+              flex: 1,
+              minWidth: 0,
+            }}
+          >
+            {underlyingsList.map((sym) => {
+              const active = sym === underlying;
+              return (
+                <button
+                  key={sym}
+                  type="button"
+                  data-testid={`mobile-options-underlying-${sym}`}
+                  onClick={() => handleSelectUnderlying(sym)}
+                  style={{
+                    padding: '4px 8px',
+                    borderRadius: 7,
+                    border: `1px solid ${active ? P.accent : P.border}`,
+                    backgroundColor: active ? P.accentSoft : P.inputBg,
+                    color: active ? P.accentText : P.text,
+                    fontSize: 10.5,
+                    fontWeight: active ? 800 : 600,
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {sym}
+                </button>
+              );
+            })}
+          </div>
+          <div
+            role="tablist"
+            aria-label="Connected Options Exchange"
+            style={{
+              display: 'inline-flex',
+              padding: 2,
+              borderRadius: 8,
+              backgroundColor: P.inputBg,
+              border: `1px solid ${P.borderStrong}`,
+              flexShrink: 0,
+            }}
+          >
+            {effectiveProviders.map((prov) => {
+              const active = provider === prov;
+              return (
+                <button
+                  key={prov}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-testid={`mobile-options-provider-${prov}`}
+                  onClick={() => handleSwitchProvider(prov)}
+                  style={{
+                    padding: '3px 8px',
+                    borderRadius: 6,
+                    border: 'none',
+                    backgroundColor: active ? P.accent : 'transparent',
+                    color: active ? '#FFFFFF' : P.muted,
+                    fontSize: 10,
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {prov === 'NSE' ? 'NSE' : 'CoinDCX'}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Row 3: Calls | Both | Puts Segmented Toggle + ATM Jump + Refresh */}
+        <div
+          data-testid="mobile-options-pane-bar"
+          style={{ display: 'flex', alignItems: 'center', gap: 5 }}
+        >
+          <div
+            style={{
+              flex: 1,
+              display: 'grid',
+              gridTemplateColumns: '1fr 1fr 1fr',
+              gap: 3,
+              padding: 2,
+              borderRadius: 9,
+              backgroundColor: P.inputBg,
+              border: `1px solid ${P.borderStrong}`,
+            }}
+          >
+            {(
+              [
+                { id: 'calls', label: 'Calls', testId: 'mobile-options-pane-calls', activeBg: P.green },
+                { id: 'center', label: 'Both', testId: 'mobile-options-pane-center', activeBg: P.accent },
+                { id: 'puts', label: 'Puts', testId: 'mobile-options-pane-puts', activeBg: P.red },
+              ] as const
+            ).map((tab) => {
+              const active = chainPane === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  data-testid={tab.testId}
+                  onClick={() => {
+                    triggerMobileHaptic('light', hapticsEnabled);
+                    setChainPane(tab.id);
+                  }}
+                  style={{
+                    padding: '5px 6px',
+                    borderRadius: 7,
+                    border: 'none',
+                    backgroundColor: active ? tab.activeBg : 'transparent',
+                    color: active ? '#FFFFFF' : P.muted,
+                    fontSize: 11,
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            aria-label="Center on ATM Strike"
+            data-testid="mobile-options-atm-btn"
+            onClick={() => {
+              triggerMobileHaptic('light', hapticsEnabled);
+              scrollToAtm(true);
+            }}
+            style={{
+              height: 31,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 3,
+              padding: '0 9px',
+              borderRadius: 8,
+              border: `1px solid ${P.borderStrong}`,
+              backgroundColor: P.inputBg,
+              color: P.textStrong,
+              fontSize: 10.5,
+              fontWeight: 800,
+              cursor: 'pointer',
+              flexShrink: 0,
+            }}
+          >
+            <Target size={12} color={P.accentText} />
+            <span>ATM</span>
+          </button>
+          <button
+            type="button"
+            aria-label="Refresh Option Chain"
+            data-testid="mobile-options-refresh-btn"
+            disabled={isRefreshing || !isOnline}
+            onClick={() => {
+              triggerMobileHaptic('light', hapticsEnabled);
+              void loadChain({ force: true, silent: false, forceLive: true });
+            }}
+            style={{
+              width: 31,
+              height: 31,
+              borderRadius: 8,
+              border: `1px solid ${P.borderStrong}`,
+              backgroundColor: P.inputBg,
+              color: isOnline ? P.text : P.muted,
+              display: 'grid',
+              placeItems: 'center',
+              cursor: isOnline ? 'pointer' : 'not-allowed',
+              opacity: isOnline ? 1 : 0.55,
+              flexShrink: 0,
+            }}
+          >
+            <RefreshCw size={13} />
+          </button>
+        </div>
+      </div>
+        </>
+      )}
+
       {/* ==================== 6. DHAN-STYLE OPTION STRIKE SHEET + 5-LEVEL MARKET DEPTH ==================== */}
-      {detailTarget && (() => {
+      {!noOptionsBrokerConnected && detailTarget && (() => {
         const liveRow =
           snapshot?.strikes.find((r) => Math.abs(r.strike - detailTarget.strike) < 0.0001) ?? detailTarget.fallbackRow;
         return (

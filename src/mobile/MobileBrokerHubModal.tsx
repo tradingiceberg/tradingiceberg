@@ -1,5 +1,6 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { getConnectedBrokersSummary } from '../services/byoFeedPolicy';
+import { BrokerBrandIcon } from '../components/common/BrokerBrandIcon';
 import { isLiveBrokerExecutionEnabled } from '../config/featureFlags';
 import { sharedLicenseManager } from '../services/licenseManager';
 import type { LicenseModalHint } from '../services/licensePolicy';
@@ -126,7 +127,7 @@ function getMobileBadgeColors(
   badge: UnifiedBrokerBadge,
   isConnected: boolean,
   P: MobilePalette,
-): { label: string; bg: string; border: string; color: string } {
+): { label: string; bg: string; border: string; color: string } | null {
   if (isConnected) {
     return {
       label: 'CONNECTED',
@@ -137,12 +138,7 @@ function getMobileBadgeColors(
   }
   if (badge === 'LIVE') {
     if (!isLiveBrokerExecutionEnabled()) {
-      return {
-        label: 'DATA · LIVE SOON',
-        bg: 'rgba(245,158,11,0.14)',
-        border: 'rgba(245,158,11,0.42)',
-        color: '#F59E0B',
-      };
+      return null;
     }
     return {
       label: 'LIVE',
@@ -766,22 +762,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                 >
                   <ArrowLeft size={15} />
                 </button>
-                <span
-                  style={{
-                    width: 32,
-                    height: 32,
-                    borderRadius: 9,
-                    backgroundColor: `${ctraderMeta.accentColor}22`,
-                    border: `1px solid ${ctraderMeta.accentColor}66`,
-                    color: ctraderMeta.accentColor,
-                    display: 'grid',
-                    placeItems: 'center',
-                    fontSize: 12,
-                    fontWeight: 900,
-                  }}
-                >
-                  {ctraderMeta.monogram}
-                </span>
+                <BrokerBrandIcon brokerId={ctraderMeta.id} size={34} />
                 <div>
                   <div style={{ fontSize: 14.5, fontWeight: 800, color: P.textStrong }}>{ctraderMeta.name}</div>
                   <div style={{ fontSize: 10.5, color: P.muted }}>{ctraderMeta.apiLabel} · 24/7 Cloud</div>
@@ -1309,22 +1290,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                 >
                   <ArrowLeft size={15} />
                 </button>
-                <span
-                  style={{
-                    width: 32,
-                    height: 32,
-                    borderRadius: 9,
-                    backgroundColor: `${deltaMeta.accentColor}22`,
-                    border: `1px solid ${deltaMeta.accentColor}66`,
-                    color: deltaMeta.accentColor,
-                    display: 'grid',
-                    placeItems: 'center',
-                    fontSize: 12,
-                    fontWeight: 900,
-                  }}
-                >
-                  {deltaMeta.monogram}
-                </span>
+                <BrokerBrandIcon brokerId={deltaMeta.id} size={34} />
                 <div>
                   <div style={{ fontSize: 14.5, fontWeight: 800, color: P.textStrong }}>
                     {deltaMeta.name}
@@ -1822,22 +1788,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                 >
                   <ArrowLeft size={15} />
                 </button>
-                <span
-                  style={{
-                    width: 32,
-                    height: 32,
-                    borderRadius: 9,
-                    backgroundColor: `${binanceMeta.accentColor}22`,
-                    border: `1px solid ${binanceMeta.accentColor}66`,
-                    color: binanceMeta.accentColor,
-                    display: 'grid',
-                    placeItems: 'center',
-                    fontSize: 12,
-                    fontWeight: 900,
-                  }}
-                >
-                  {binanceMeta.monogram}
-                </span>
+                <BrokerBrandIcon brokerId={binanceMeta.id} size={34} />
                 <div>
                   <div style={{ fontSize: 14.5, fontWeight: 800, color: P.textStrong }}>
                     {binanceMeta.name}
@@ -2212,22 +2163,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                 >
                   <ArrowLeft size={15} />
                 </button>
-                <span
-                  style={{
-                    width: 32,
-                    height: 32,
-                    borderRadius: 9,
-                    backgroundColor: `${mt5Meta.accentColor}22`,
-                    border: `1px solid ${mt5Meta.accentColor}66`,
-                    color: mt5Meta.accentColor,
-                    display: 'grid',
-                    placeItems: 'center',
-                    fontSize: 12,
-                    fontWeight: 900,
-                  }}
-                >
-                  {mt5Meta.monogram}
-                </span>
+                <BrokerBrandIcon brokerId={mt5Meta.id} size={34} />
                 <div>
                   <div style={{ fontSize: 14.5, fontWeight: 800, color: P.textStrong }}>
                     {mt5Meta.name}
@@ -2389,22 +2325,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                 >
                   <ArrowLeft size={15} />
                 </button>
-                <span
-                  style={{
-                    width: 32,
-                    height: 32,
-                    borderRadius: 9,
-                    backgroundColor: `${previewBroker.accentColor}22`,
-                    border: `1px solid ${previewBroker.accentColor}66`,
-                    color: previewBroker.accentColor,
-                    display: 'grid',
-                    placeItems: 'center',
-                    fontSize: 12,
-                    fontWeight: 900,
-                  }}
-                >
-                  {previewBroker.monogram}
-                </span>
+                <BrokerBrandIcon brokerId={previewBroker.id} size={34} />
                 <div>
                   <div style={{ fontSize: 14.5, fontWeight: 800, color: P.textStrong }}>{previewBroker.name}</div>
                   <div style={{ fontSize: 10.5, color: P.muted }}>{previewBroker.apiLabel}</div>
@@ -3115,40 +3036,30 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                                 opacity: badge === 'SOON' ? 0.86 : 1,
                               }}
                             >
-                              <span
-                                data-testid={`mobile-hub-badge-${broker.id}`}
-                                style={{
-                                  position: 'absolute',
-                                  top: 7,
-                                  left: 7,
-                                  fontSize: 8.5,
-                                  fontWeight: 800,
-                                  padding: '1px 5px',
-                                  borderRadius: 4,
-                                  backgroundColor: badgeColors.bg,
-                                  border: `1px solid ${badgeColors.border}`,
-                                  color: badgeColors.color,
-                                }}
-                              >
-                                {badgeColors.label}
-                              </span>
-                              <span
-                                style={{
-                                  width: 32,
-                                  height: 32,
-                                  marginTop: 11,
-                                  borderRadius: 9,
-                                  backgroundColor: `${broker.accentColor}22`,
-                                  border: `1px solid ${broker.accentColor}55`,
-                                  color: broker.accentColor,
-                                  display: 'grid',
-                                  placeItems: 'center',
-                                  fontWeight: 900,
-                                  fontSize: 12,
-                                }}
-                              >
-                                {broker.monogram}
-                              </span>
+                              {badgeColors && (
+                                <span
+                                  data-testid={`mobile-hub-badge-${broker.id}`}
+                                  style={{
+                                    position: 'absolute',
+                                    top: 7,
+                                    left: 7,
+                                    fontSize: 8.5,
+                                    fontWeight: 800,
+                                    padding: '1px 5px',
+                                    borderRadius: 4,
+                                    backgroundColor: badgeColors.bg,
+                                    border: `1px solid ${badgeColors.border}`,
+                                    color: badgeColors.color,
+                                  }}
+                                >
+                                  {badgeColors.label}
+                                </span>
+                              )}
+                              <BrokerBrandIcon
+                                brokerId={broker.id}
+                                size={36}
+                                style={{ marginTop: badgeColors ? 12 : 4 }}
+                              />
                               <div style={{ fontSize: 12.5, fontWeight: 800, color: P.textStrong }}>{broker.name}</div>
                               <div style={{ fontSize: 10, color: linked ? P.green : P.muted, fontWeight: linked ? 700 : 500 }}>
                                 {linked ? 'Connected' : broker.apiLabel}

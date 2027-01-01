@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { BrokerBrandIcon } from '../common/BrokerBrandIcon';
 import { sharedCloudSyncClient, DEFAULT_CLOUD_SYNC_URL } from '../../services/cloudSyncClient';
 import { getConnectedBrokersSummary } from '../../services/byoFeedPolicy';
 import { isLiveBrokerExecutionEnabled } from '../../config/featureFlags';
@@ -75,7 +76,7 @@ function getBadgeVisual(
   badge: UnifiedBrokerBadge,
   isConnected: boolean,
   isLight: boolean,
-): { label: string; bg: string; border: string; color: string } {
+): { label: string; bg: string; border: string; color: string } | null {
   if (isConnected) {
     return {
       label: 'CONNECTED',
@@ -86,12 +87,7 @@ function getBadgeVisual(
   }
   if (badge === 'LIVE') {
     if (!isLiveBrokerExecutionEnabled()) {
-      return {
-        label: 'DATA · LIVE SOON',
-        bg: 'rgba(245, 158, 11, 0.14)',
-        border: 'rgba(245, 158, 11, 0.42)',
-        color: isLight ? '#B45309' : '#F59E0B',
-      };
+      return null;
     }
     return {
       label: 'LIVE',
@@ -409,7 +405,7 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
     }
     if (isDesktopRuntime && broker.desktopLiveBrokerId) {
       const summary = vaultSummaries[broker.desktopLiveBrokerId];
-      if (summary?.connected) {
+      if (isLiveBrokerExecutionEnabled() && summary?.connected) {
         connectTradingAccount(broker.desktopLiveBrokerId);
         return;
       }
@@ -543,7 +539,7 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
             flexShrink: 0,
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flexWrap: 'wrap' }}>
             <span
               style={{
                 fontWeight: 800,
@@ -553,7 +549,7 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
                 whiteSpace: 'nowrap',
               }}
             >
-              Trade with your broker
+              {isLiveBrokerExecutionEnabled() ? 'Trade with your broker' : 'Connect your broker'}
             </span>
             {activeAccountLabel && (
               <span
@@ -1220,55 +1216,44 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
                             opacity: badge === 'SOON' ? 0.88 : 1,
                           }}
                         >
-                          {/* Top-left Honest Capability Badge */}
-                          <span
-                            data-testid={`broker-badge-${broker.id}`}
-                            style={{
-                              position: 'absolute',
-                              top: 9,
-                              left: 9,
-                              fontSize: 9,
-                              fontWeight: 800,
-                              padding: '2px 6px',
-                              borderRadius: 5,
-                              background: badgeStyle.bg,
-                              border: `1px solid ${badgeStyle.border}`,
-                              color: badgeStyle.color,
-                              letterSpacing: '0.04em',
-                            }}
-                          >
-                            {linked
-                              ? (broker.id === 'ctrader'
-                                  ? ctraderStatus?.connectionPurpose
-                                  : brokerPurposes[broker.id]) === 'data'
-                                ? 'DATA ONLY'
-                                : (broker.id === 'ctrader'
-                                      ? ctraderStatus?.connectionPurpose
-                                      : brokerPurposes[broker.id]) === 'trading'
-                                  ? 'LIVE ONLY'
-                                  : badgeStyle.label
-                              : badgeStyle.label}
-                          </span>
+                          {/* Top-left Honest Capability Badge (hidden when Live Soon notice lives inside modal) */}
+                          {badgeStyle && (
+                            <span
+                              data-testid={`broker-badge-${broker.id}`}
+                              style={{
+                                position: 'absolute',
+                                top: 9,
+                                left: 9,
+                                fontSize: 9,
+                                fontWeight: 800,
+                                padding: '2px 6px',
+                                borderRadius: 5,
+                                background: badgeStyle.bg,
+                                border: `1px solid ${badgeStyle.border}`,
+                                color: badgeStyle.color,
+                                letterSpacing: '0.04em',
+                              }}
+                            >
+                              {linked
+                                ? (broker.id === 'ctrader'
+                                    ? ctraderStatus?.connectionPurpose
+                                    : brokerPurposes[broker.id]) === 'data'
+                                  ? 'DATA ONLY'
+                                  : (broker.id === 'ctrader'
+                                        ? ctraderStatus?.connectionPurpose
+                                        : brokerPurposes[broker.id]) === 'trading'
+                                    ? 'LIVE ONLY'
+                                    : badgeStyle.label
+                                : badgeStyle.label}
+                            </span>
+                          )}
 
-                          {/* Centered Brand Monogram Tile (Vela / HeatCharting style) */}
-                          <div
-                            style={{
-                              width: 40,
-                              height: 40,
-                              marginTop: 10,
-                              borderRadius: 10,
-                              background: `${broker.accentColor}22`,
-                              border: `1px solid ${broker.accentColor}55`,
-                              color: broker.accentColor,
-                              display: 'grid',
-                              placeItems: 'center',
-                              fontWeight: 900,
-                              fontSize: 14.5,
-                              letterSpacing: '-0.02em',
-                            }}
-                          >
-                            {broker.monogram}
-                          </div>
+                          {/* Centered Brand Vector Icon */}
+                          <BrokerBrandIcon
+                            brokerId={broker.id}
+                            size={42}
+                            style={{ marginTop: badgeStyle ? 10 : 2 }}
+                          />
 
                           <div
                             style={{

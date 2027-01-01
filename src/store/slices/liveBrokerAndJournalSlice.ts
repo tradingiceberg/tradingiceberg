@@ -323,25 +323,34 @@ export const createLiveBrokerAndJournalSlice = (set: StoreSet, get: StoreGet): L
     set((prev) => {
       const isShowingTradingTab =
         prev.isPaperBottomPanelOpen &&
-        (prev.bottomTradingMode === 'paper' ||
-          prev.bottomTradingMode === 'live' ||
-          prev.bottomTradingMode === 'connect');
+        (prev.bottomTradingMode === 'paper' || prev.bottomTradingMode === 'live');
       if (isShowingTradingTab) {
         return {
           isPaperBottomPanelOpen: false,
         };
       }
-      const targetMode: BottomTradingMode =
-        prev.connectedTradingAccount === 'PAPER'
-          ? 'paper'
-          : prev.connectedTradingAccount === 'FYERS' ||
-              prev.connectedTradingAccount === 'EXNESS' ||
-              prev.connectedTradingAccount === 'COINDCX'
-            ? 'live'
-            : 'connect';
+      const isLiveAccount =
+        isLiveBrokerExecutionEnabled() &&
+        (prev.connectedTradingAccount === 'FYERS' ||
+          prev.connectedTradingAccount === 'EXNESS' ||
+          prev.connectedTradingAccount === 'COINDCX');
+      if (isLiveAccount) {
+        return {
+          isPaperBottomPanelOpen: true,
+          bottomTradingMode: 'live' as BottomTradingMode,
+          ...(prev.activeWorkspace === 'journal' ? { activeWorkspace: 'chart' as const } : {}),
+        };
+      }
+      try {
+        window.localStorage.setItem('insiderview_connected_trading_account_v1', 'PAPER');
+      } catch {
+        // Ignore storage failures
+      }
       return {
+        connectedTradingAccount: 'PAPER' as ConnectedTradingAccount,
         isPaperBottomPanelOpen: true,
-        bottomTradingMode: targetMode,
+        bottomTradingMode: 'paper' as BottomTradingMode,
+        isLiveChartOrderArmed: false,
         ...(prev.activeWorkspace === 'journal' ? { activeWorkspace: 'chart' as const } : {}),
       };
     }),
@@ -651,7 +660,7 @@ export const createLiveBrokerAndJournalSlice = (set: StoreSet, get: StoreGet): L
     const state: AppState = get();
     const acct: ConnectedTradingAccount = state.connectedTradingAccount;
 
-    if (acct !== 'PAPER' && !isLiveBrokerExecutionEnabled()) {
+    if (acct !== 'PAPER' && acct !== 'NONE' && !isLiveBrokerExecutionEnabled()) {
       return {
         ok: false,
         routedTo: 'BLOCKED',

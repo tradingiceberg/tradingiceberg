@@ -209,25 +209,30 @@ describe('Unified 13-Broker Hub (Desktop, Web & Mobile) + Security Hardening', (
     expect(screen.getByTestId('mobile-broker-hub-preview')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('mobile-broker-hub-preview-back'));
 
-    // Direct APK build: CoinDCX shows LIVE and launches CoinDCX real connect
-    rerender(
-      <MobileBrokerHubModal
-        open
-        palette={MOBILE_PALETTE}
-        activeSymbol="BTCUSDT"
-        activeProvider="BINANCE"
-        brokerConnections={[]}
-        allowCoinDcxRealTrading={true}
-        coinDcxLiveStatus={null}
-        hapticsEnabled={false}
-        onSelectIndianBroker={onSelectIndianBroker}
-        onOpenCoinDcxConnect={onOpenCoinDcxConnect}
-        onClose={onClose}
-      />,
-    );
-    expect(screen.getByTestId('mobile-hub-badge-coindcx')).toHaveTextContent('LIVE');
-    fireEvent.click(screen.getByTestId('mobile-hub-broker-card-coindcx'));
-    expect(onOpenCoinDcxConnect).toHaveBeenCalledTimes(1);
+    // Direct APK build: CoinDCX shows LIVE (when live execution enabled) and launches CoinDCX real connect
+    setLiveBrokerExecutionOverrideForTests(true);
+    try {
+      rerender(
+        <MobileBrokerHubModal
+          open
+          palette={MOBILE_PALETTE}
+          activeSymbol="BTCUSDT"
+          activeProvider="BINANCE"
+          brokerConnections={[]}
+          allowCoinDcxRealTrading={true}
+          coinDcxLiveStatus={null}
+          hapticsEnabled={false}
+          onSelectIndianBroker={onSelectIndianBroker}
+          onOpenCoinDcxConnect={onOpenCoinDcxConnect}
+          onClose={onClose}
+        />,
+      );
+      expect(screen.getByTestId('mobile-hub-badge-coindcx')).toHaveTextContent('LIVE');
+      fireEvent.click(screen.getByTestId('mobile-hub-broker-card-coindcx'));
+      expect(onOpenCoinDcxConnect).toHaveBeenCalledTimes(1);
+    } finally {
+      setLiveBrokerExecutionOverrideForTests(null);
+    }
 
     // Selecting Zerodha routes to Indian broker connect sheet
     fireEvent.click(screen.getByTestId('mobile-hub-broker-card-zerodha'));

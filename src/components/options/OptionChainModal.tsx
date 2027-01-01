@@ -32,6 +32,11 @@ import {
   recordOptionStrikeMeta,
 } from '../../services/trading/OptionPricingEngine';
 import { resolveOptionLotMeta } from '../../services/trading/ExchangeSpecEngine';
+import {
+  isCatalogByoFilteringEnforced,
+  isFamilyAuthorizedForData,
+  useByoAuthVersion,
+} from '../../services/byoFeedPolicy';
 import { useAppStore } from '../../store/useAppStore';
 import { OptionContractMiniChart } from './OptionContractMiniChart';
 import { OptionPcrChartView } from './OptionPcrChartView';
@@ -270,6 +275,17 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
   const setOptionChainExpiry = useAppStore((s) => s.setOptionChainExpiry);
   const optionChainProvider = useAppStore((s) => s.optionChainProvider);
   const setOptionChainProvider = useAppStore((s) => s.setOptionChainProvider);
+  const byoAuthVersion = useByoAuthVersion();
+  const byoEnforced = isCatalogByoFilteringEnforced();
+  const authorizedOptionProviders = useMemo<Array<'COINDCX' | 'NSE'>>(() => {
+    if (!byoEnforced) return ['COINDCX', 'NSE'];
+    const out: Array<'COINDCX' | 'NSE'> = [];
+    if (isFamilyAuthorizedForData('COINDCX')) out.push('COINDCX');
+    if (isFamilyAuthorizedForData('INDIAN')) out.push('NSE');
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [byoEnforced, byoAuthVersion]);
+  const noOptionsBrokerConnected = byoEnforced && authorizedOptionProviders.length === 0;
   const addChartTab = useAppStore((s) => s.addChartTab);
   const placePaperOrder = useAppStore((s) => s.placePaperOrder);
   const paperDefaultQty = useAppStore((s) => s.paperDefaultQty);
@@ -594,6 +610,15 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
     [optionChainUnderlying, optionChainProvider, handleSelectUnderlying, setOptionChainProvider, setOptionChainExpiry],
   );
 
+  // Strict Connected-Broker enforcement: auto-switch off any unconnected options provider
+  useEffect(() => {
+    if (!byoEnforced || authorizedOptionProviders.length === 0) return;
+    const normCurrent: 'COINDCX' | 'NSE' = isNseProvider(optionChainProvider) ? 'NSE' : 'COINDCX';
+    if (!authorizedOptionProviders.includes(normCurrent)) {
+      handleSwitchProvider(authorizedOptionProviders[0]);
+    }
+  }, [byoEnforced, authorizedOptionProviders, optionChainProvider, handleSwitchProvider]);
+
   // Escape key handler: exit fullscreen first, or close modal if not in fullscreen
   useEffect(() => {
     if (!isOptionChainOpen && !embedded) return;
@@ -750,7 +775,7 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
 
   // Subscribe to live feed for the active option underlying (decoupled from instruments array churn)
   useEffect(() => {
-    if (!isModalActive) return;
+    if (!isModalActive || noOptionsBrokerConnected) return;
 
     if (symbolToSub && window.insiderview?.stream?.subscribe) {
       window.insiderview.stream
@@ -1111,6 +1136,11 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
   const pendingExpiryRef = useRef<string | null>(null);
 
   const loadChain = useCallback(async (isBackground = false) => {
+    if (noOptionsBrokerConnected) {
+      setData(null);
+      setLoading(false);
+      return;
+    }
     // Never let a background poll supersede an in-flight foreground fetch (prevents permanent loading lock)
     if (isBackground && foregroundLoadingRef.current) {
       return;
@@ -1186,7 +1216,7 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
         }
       }
     }
-  }, [optionChainUnderlying, optionChainProvider, optionChainExpiry, recalculateChainWithLiveSpot, setOptionChainExpiry]);
+  }, [noOptionsBrokerConnected, optionChainUnderlying, optionChainProvider, optionChainExpiry, recalculateChainWithLiveSpot, setOptionChainExpiry]);
 
   // Initial load and underlying tab change: immediately clear prior underlying's data
   useEffect(() => {
@@ -1250,7 +1280,7 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
   const isFyersLiveSource = data?.source === 'FYERS_V3_OPTIONS_API';
 
   useEffect(() => {
-    if (!isModalActive) return;
+    if (!isModalActive || noOptionsBrokerConnected) return;
     let active = true;
     let localInFlight = false;
     const pollIntervalMs = isNseProvider(optionChainProvider)
@@ -1268,7 +1298,7 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
       active = false;
       clearInterval(intervalId);
     };
-  }, [isModalActive, optionChainProvider, isFyersLiveSource]);
+  }, [isModalActive, noOptionsBrokerConnected, optionChainProvider, isFyersLiveSource]);
 
   // SUB-SECOND LIVE WEBSOCKET TICK REACTION:
   // When live price moves on chart or ticker stream, recompute the chain IMMEDIATELY (0ms latency!)
@@ -2186,6 +2216,8 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
         >
           {/* Controls: Symbol Search, Popular Chips, Provider, Expiry, Strikes */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            {!noOptionsBrokerConnected && (
+            <>
             {/* Symbol Search Combobox */}
             <div ref={searchWrapRef} style={{ position: 'relative' }}>
               <div
@@ -2398,59 +2430,67 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                 </button>
               ))}
             </div>
+            </>
+            )}
 
-            {/* Provider Switcher (CoinDCX, NSE · FYERS) */}
-            <div
-              style={{
-                display: 'inline-flex',
-                backgroundColor: themeStyles.pillBg,
-                padding: '3px',
-                borderRadius: '8px',
-                border: `1px solid ${themeStyles.pillBorder}`,
-                gap: '2px',
-              }}
-            >
-              <button
-                type="button"
-                data-testid="opt-provider-coindcx"
-                aria-label="CoinDCX"
+            {/* Provider Switcher — strictly shows only connected options brokers */}
+            {!noOptionsBrokerConnected && (
+              <div
                 style={{
-                  padding: '4px 9px',
-                  fontSize: '11px',
-                  fontWeight: 600,
-                  color: !isNseMode ? '#ffffff' : themeStyles.pillText,
-                  backgroundColor: !isNseMode ? '#f59e0b' : 'transparent',
-                  border: 'none',
-                  borderRadius: '6px',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease',
+                  display: 'inline-flex',
+                  backgroundColor: themeStyles.pillBg,
+                  padding: '3px',
+                  borderRadius: '8px',
+                  border: `1px solid ${themeStyles.pillBorder}`,
+                  gap: '2px',
                 }}
-                onClick={() => handleSwitchProvider('COINDCX')}
-                title="CoinDCX: Live Crypto Options Chain (BTC, ETH, SOL, XRP, AVAX)"
               >
-                CoinDCX
-              </button>
-              <button
-                type="button"
-                data-testid="opt-provider-nse"
-                aria-label="NSE India"
-                style={{
-                  padding: '4px 9px',
-                  fontSize: '11px',
-                  fontWeight: 600,
-                  color: isNseMode ? '#ffffff' : themeStyles.pillText,
-                  backgroundColor: isNseMode ? '#10b981' : 'transparent',
-                  border: 'none',
-                  borderRadius: '6px',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease',
-                }}
-                onClick={() => handleSwitchProvider('NSE')}
-                title="NSE · FYERS: Live NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY & NSE F&O Stock Options (₹)"
-              >
-                NSE · FYERS
-              </button>
-            </div>
+                {authorizedOptionProviders.includes('COINDCX') && (
+                  <button
+                    type="button"
+                    data-testid="opt-provider-coindcx"
+                    aria-label="CoinDCX"
+                    style={{
+                      padding: '4px 9px',
+                      fontSize: '11px',
+                      fontWeight: 600,
+                      color: !isNseMode ? '#ffffff' : themeStyles.pillText,
+                      backgroundColor: !isNseMode ? '#f59e0b' : 'transparent',
+                      border: 'none',
+                      borderRadius: '6px',
+                      cursor: 'pointer',
+                      transition: 'all 0.15s ease',
+                    }}
+                    onClick={() => handleSwitchProvider('COINDCX')}
+                    title="CoinDCX: Live Crypto Options Chain (BTC, ETH, SOL, XRP, AVAX)"
+                  >
+                    CoinDCX
+                  </button>
+                )}
+                {authorizedOptionProviders.includes('NSE') && (
+                  <button
+                    type="button"
+                    data-testid="opt-provider-nse"
+                    aria-label="NSE India"
+                    style={{
+                      padding: '4px 9px',
+                      fontSize: '11px',
+                      fontWeight: 600,
+                      color: isNseMode ? '#ffffff' : themeStyles.pillText,
+                      backgroundColor: isNseMode ? '#10b981' : 'transparent',
+                      border: 'none',
+                      borderRadius: '6px',
+                      cursor: 'pointer',
+                      transition: 'all 0.15s ease',
+                    }}
+                    onClick={() => handleSwitchProvider('NSE')}
+                    title="NSE · FYERS: Live NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY & NSE F&O Stock Options (₹)"
+                  >
+                    NSE · FYERS
+                  </button>
+                )}
+              </div>
+            )}
 
             {/* Expiry Selector (Daily / Weekly / Monthly) */}
             <div
@@ -3323,6 +3363,44 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                         <span style={{ fontSize: '13px', fontWeight: 600, color: themeStyles.titleColor }}>
                           Loading option chain for {optionChainUnderlying}…
                         </span>
+                      </div>
+                    </td>
+                  </tr>
+                ) : noOptionsBrokerConnected ? (
+                  <tr>
+                    <td
+                      colSpan={totalTableColSpan}
+                      data-testid="opt-no-broker-empty"
+                      style={{ textAlign: 'center', padding: '64px 20px', color: themeStyles.subtextColor }}
+                    >
+                      <div style={{ maxWidth: '460px', margin: '0 auto', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px' }}>
+                        <div style={{ fontSize: '16px', fontWeight: 700, color: themeStyles.titleColor }}>
+                          No Options Broker Connected
+                        </div>
+                        <div style={{ fontSize: '12.5px', lineHeight: 1.5 }}>
+                          Only connected brokers and their option scripts appear here. Connect CoinDCX (Crypto Options) or FYERS / Indian Broker (NSE F&amp;O) in Broker Hub.
+                        </div>
+                        <button
+                          type="button"
+                          data-testid="opt-connect-broker-btn"
+                          onClick={() => {
+                            if (!embedded) closeOptionChain();
+                            useAppStore.getState().openBrokerConnectPanel();
+                          }}
+                          style={{
+                            marginTop: '4px',
+                            padding: '8px 18px',
+                            borderRadius: '8px',
+                            border: 'none',
+                            backgroundColor: '#2962ff',
+                            color: '#ffffff',
+                            fontSize: '12.5px',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Connect Broker
+                        </button>
                       </div>
                     </td>
                   </tr>

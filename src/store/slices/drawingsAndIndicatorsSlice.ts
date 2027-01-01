@@ -547,18 +547,40 @@ export const createDrawingsAndIndicatorsSlice = (set: StoreSet): DrawingsAndIndi
         if (pa.length === 3 && pb.length === 2) return pa[0] === pb[0] && pa[2] === pb[1];
         return false;
       };
+      const isQualifiedTarget = Boolean(
+        t1 && t1.includes(':') && !/^(SYM|OPTION|SIM):/i.test(t1),
+      );
+      const isSimTarget = Boolean(t1 && t1.startsWith('SIM:'));
+      const stripUnqualified = (val: string): string => val.replace(/^(SYM|OPTION|SIM):/i, '');
       const nextDrawings = t1 || t2
         ? prev.drawings.filter((d) => {
             const dInst = d.instrumentId?.trim().toUpperCase();
             const dSym = (d as any).symbol?.trim().toUpperCase();
-            if (t1 && (dInst === t1 || dSym === t1)) return false;
-            if (t2 && (dInst === t2 || dSym === t2)) return false;
-            if (t1 && dInst && (isSameInstrumentId(dInst, t1) || matchesLegacyTwoPart(dInst, t1))) return false;
-            if (t2 && dInst && (isSameInstrumentId(dInst, t2) || matchesLegacyTwoPart(dInst, t2))) return false;
-            if (t1 && dInst?.replace(/^SYM:/i, '') === t1.replace(/^SYM:/i, '')) return false;
-            if (t2 && dInst?.replace(/^SYM:/i, '') === t2.replace(/^SYM:/i, '')) return false;
-            if (t1 && dInst?.replace(/^OPTION:/i, '') === t1.replace(/^OPTION:/i, '')) return false;
-            if (t2 && dInst?.replace(/^OPTION:/i, '') === t2.replace(/^OPTION:/i, '')) return false;
+            const dIsQualified = Boolean(
+              dInst && dInst.includes(':') && !/^(SYM|OPTION|SIM):/i.test(dInst),
+            );
+            if (isQualifiedTarget && t1) {
+              if (dInst === t1) return false;
+              if (dInst && (isSameInstrumentId(dInst, t1) || matchesLegacyTwoPart(dInst, t1))) return false;
+              if (dInst && matchesInstrumentDrawing(dInst, t1, t2)) return false;
+              if (!dInst && t2 && dSym === t2) return false;
+              return true;
+            }
+            if (isSimTarget && t1) {
+              if (dInst === t1) return false;
+              if (t2 && dInst === `SIM:${t2}`) return false;
+              if (!dIsQualified && t2 && (dInst === `SYM:${t2}` || dInst === t2)) return false;
+              if (!dInst && t2 && dSym === t2) return false;
+              return true;
+            }
+            // Unqualified target (`SYM:`, `OPTION:`, or bare symbol)
+            if (t1 && dInst === t1) return false;
+            if (t2 && dInst === t2) return false;
+            if (!dIsQualified) {
+              if (t1 && dInst && stripUnqualified(dInst) === stripUnqualified(t1)) return false;
+              if (t2 && dInst && stripUnqualified(dInst) === stripUnqualified(t2)) return false;
+              if (!dInst && t2 && dSym === t2) return false;
+            }
             return true;
           })
         : [];

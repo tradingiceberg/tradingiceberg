@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setLiveBrokerExecutionOverrideForTests } from '../config/featureFlags';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { D1DatabaseLike, WorkerEnv } from '../../cloudflare/worker/src/types';
 import { connectUserBroker } from '../../cloudflare/worker/src/userBrokers';
@@ -123,12 +124,17 @@ const MOBILE_PALETTE = {
 describe('Option 1 + Option 2: Dual-Role Broker & Data Hub + All-13 Live Order Execution', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    setLiveBrokerExecutionOverrideForTests(true);
     useAppStore.setState({
       connectedTradingAccount: 'PAPER',
       unifiedBrokerModalId: null,
       tradingBrokerLoginModalBroker: null,
       appTheme: 'nebula',
     });
+  });
+
+  afterEach(() => {
+    setLiveBrokerExecutionOverrideForTests(null);
   });
 
   it('marks all 13 brokers LIVE on Desktop (and all 10 Indian brokers LIVE on Web & Direct Mobile, DATA on Play Mobile)', () => {

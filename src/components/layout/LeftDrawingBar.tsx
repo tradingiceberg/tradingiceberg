@@ -74,6 +74,8 @@ import {
 } from './DrawingToolIcons';
 import type { DrawingToolId } from '../../chart-engine';
 import { useAppStore } from '../../store/useAppStore';
+import { matchesInstrumentDrawing } from '../../services/cloudSyncClient';
+import { resolveActiveInstrument } from '../../utils/live-price';
 import { sharedLicenseManager, useLicenseTierKey } from '../../services/licenseManager';
 import { LICENSE_FEATURE_CATALOG, type LicenseFeatureId } from '../../services/licensePolicy';
 import { ChevronLeft, ChevronRight, Lock, Star } from 'lucide-react';
@@ -191,9 +193,12 @@ export const LeftDrawingBar: React.FC = () => {
   const drawingsHidden = useAppStore((s) => s.drawingsHidden);
   const selectedInstrumentId = useAppStore((s) => s.selectedInstrumentId);
   const selectedSymbol = useAppStore((s) => s.selectedSymbol);
+  const selectedExchange = useAppStore((s) => s.selectedExchange);
+  const instruments = useAppStore((s) => s.instruments);
   const drawings = useAppStore((s) => s.drawings);
   const selectedDrawingId = useAppStore((s) => s.selectedDrawingId);
   const indicators = useAppStore((s) => s.indicators);
+  const depthHeatmapEnabled = useAppStore((s) => s.depthHeatmapEnabled);
   const volumeProfileSettings = useAppStore((s) => s.volumeProfileSettings);
   const svpSettings = useAppStore((s) => s.svpSettings);
   const pvpSettings = useAppStore((s) => s.pvpSettings);
@@ -214,6 +219,7 @@ export const LeftDrawingBar: React.FC = () => {
   const linRegChannelSettings = useAppStore((s) => s.linRegChannelSettings);
   const zigZagSettings = useAppStore((s) => s.zigZagSettings);
   const isMarketProfileActive = useAppStore((s) => s.isMarketProfileActive);
+  const marketProfileEnabled = useAppStore((s) => s.marketProfileSettings.enabled);
   const orderflowMarkersSettings = useAppStore((s) => s.orderflowMarkersSettings);
   const compareEnabled = useAppStore((s) => s.compareOverlayConfig.enabled);
   const hasPythonOverlaysOrMarkers = useAppStore(
@@ -224,27 +230,57 @@ export const LeftDrawingBar: React.FC = () => {
   const showVolume = useAppStore((s) => Boolean(s.chartSettings.showVolume));
   const showBarFootprintOverlay = useAppStore((s) => Boolean(s.chartSettings.orderflowBarFootprintOverlay));
 
-  const currentInstrumentKey = selectedInstrumentId || (selectedSymbol ? `SYM:${selectedSymbol}` : undefined);
+  const activeInstrument = useMemo(
+    () => resolveActiveInstrument(instruments, selectedInstrumentId, selectedSymbol, selectedExchange),
+    [instruments, selectedInstrumentId, selectedSymbol, selectedExchange],
+  );
+  const currentInstrumentKey =
+    activeInstrument?.id || selectedInstrumentId || (selectedSymbol ? `SYM:${selectedSymbol}` : undefined);
 
   const activeChartDrawings = useMemo(() => {
+    const curInst = currentInstrumentKey?.trim().toUpperCase();
+    const selSym = selectedSymbol?.trim().toUpperCase();
+    const selId = selectedInstrumentId?.trim().toUpperCase();
+    const primaryTarget = curInst || selId || '';
+    const isQualifiedTarget = Boolean(
+      primaryTarget && primaryTarget.includes(':') && !/^(SYM|OPTION|SIM):/i.test(primaryTarget),
+    );
+    const isSimTarget = Boolean(primaryTarget && primaryTarget.startsWith('SIM:'));
+    const stripUnqualified = (val: string): string => val.replace(/^(SYM|OPTION|SIM):/i, '');
     return drawings.filter((d) => {
-      const dInst = d.instrumentId?.toUpperCase();
-      const dSym = (d as any).symbol?.toUpperCase();
-      const curInst = currentInstrumentKey?.toUpperCase();
-      const selSym = selectedSymbol?.toUpperCase();
-      const selId = selectedInstrumentId?.toUpperCase();
-
-      if (curInst && (dInst === curInst || dSym === curInst)) return true;
-      if (selSym && (dInst === selSym || dSym === selSym)) return true;
-      if (selId && (dInst === selId || dSym === selId)) return true;
-      if (selSym && dInst?.replace(/^SYM:/i, '') === selSym.replace(/^SYM:/i, '')) return true;
-      if (selId && dInst?.replace(/^SYM:/i, '') === selId.replace(/^SYM:/i, '')) return true;
-      if (selSym && dInst?.replace(/^OPTION:/i, '') === selSym.replace(/^OPTION:/i, '')) return true;
+      const dInst = d.instrumentId?.trim().toUpperCase();
+      const dSym = (d as any).symbol?.trim().toUpperCase();
+      const dIsQualified = Boolean(
+        dInst && dInst.includes(':') && !/^(SYM|OPTION|SIM):/i.test(dInst),
+      );
+      if (isQualifiedTarget) {
+        if (dInst === primaryTarget) return true;
+        if (dInst && matchesInstrumentDrawing(dInst, primaryTarget, selSym)) return true;
+        if (!dInst && selSym && dSym === selSym) return true;
+        return false;
+      }
+      if (isSimTarget) {
+        if (dInst === primaryTarget) return true;
+        if (selSym && dInst === `SIM:${selSym}`) return true;
+        if (!dIsQualified && selSym && (dInst === `SYM:${selSym}` || dInst === selSym)) return true;
+        if (!dInst && selSym && dSym === selSym) return true;
+        return false;
+      }
+      if (curInst && dInst === curInst) return true;
+      if (selId && dInst === selId) return true;
+      if (selSym && dInst === selSym) return true;
+      if (!dIsQualified) {
+        if (selSym && dInst && stripUnqualified(dInst) === stripUnqualified(selSym)) return true;
+        if (selId && dInst && stripUnqualified(dInst) === stripUnqualified(selId)) return true;
+        if (curInst && dInst && stripUnqualified(dInst) === stripUnqualified(curInst)) return true;
+        if (!dInst && selSym && dSym === selSym) return true;
+      }
       return false;
     });
   }, [drawings, currentInstrumentKey, selectedSymbol, selectedInstrumentId]);
 
   const hasAnyOrderflowOrProfileIndicator =
+    depthHeatmapEnabled ||
     volumeProfileSettings.enabled ||
     svpSettings.enabled ||
     pvpSettings.enabled ||
@@ -265,6 +301,7 @@ export const LeftDrawingBar: React.FC = () => {
     linRegChannelSettings.enabled ||
     zigZagSettings.enabled ||
     isMarketProfileActive ||
+    marketProfileEnabled ||
     showOiLevels ||
     showGexLevels ||
     showVolume ||
@@ -280,7 +317,6 @@ export const LeftDrawingBar: React.FC = () => {
 
   const hasDeletableItems =
     activeChartDrawings.length > 0 ||
-    drawings.length > 0 ||
     indicators.length > 0 ||
     hasAnyOrderflowOrProfileIndicator;
 
@@ -334,6 +370,11 @@ export const LeftDrawingBar: React.FC = () => {
     [drawings, selectedDrawingId],
   );
   const isSelectedDrawingLocked = Boolean(drawingsLocked || selectedDrawingObj?.locked);
+  const isSelectedDrawingOnActiveChart = Boolean(
+    selectedDrawingId &&
+      selectedDrawingObj &&
+      activeChartDrawings.some((d) => d.id === selectedDrawingId),
+  );
 
   // 1. Crosshairs
   const crosshairTools: DrawingToolItemMeta[] = [
@@ -1343,7 +1384,7 @@ export const LeftDrawingBar: React.FC = () => {
           title="Delete Drawings or Indicators"
           aria-label="Delete Drawings or Indicators"
           onClick={() => {
-            if (selectedDrawingId && !isSelectedDrawingLocked) {
+            if (isSelectedDrawingOnActiveChart && selectedDrawingId && !isSelectedDrawingLocked) {
               removeDrawing(selectedDrawingId);
               setSelectedDrawingId(null);
               return;
@@ -1375,7 +1416,7 @@ export const LeftDrawingBar: React.FC = () => {
           </svg>
         </button>
 
-        {selectedDrawingId && !isSelectedDrawingLocked && (
+        {isSelectedDrawingOnActiveChart && selectedDrawingId && !isSelectedDrawingLocked && (
           <button
             type="button"
             className="sr-only"
@@ -1391,7 +1432,8 @@ export const LeftDrawingBar: React.FC = () => {
           <div
             className="drawing-flyout-menu"
             data-testid="drawing-delete-menu"
-            style={{ bottom: 0, top: 'auto', width: 240 }}
+            onMouseDown={(e) => e.stopPropagation()}
+            style={{ bottom: 0, top: 'auto', width: 240, zIndex: 130 }}
           >
             <div className="popover-section-title">Delete Options</div>
             <div className="flyout-item-row">
@@ -1400,7 +1442,9 @@ export const LeftDrawingBar: React.FC = () => {
                 className="flyout-item-main"
                 data-testid="drawing-delete-drawings-btn"
                 onClick={() => {
-                  clearDrawings(currentInstrumentKey || selectedInstrumentId, selectedSymbol);
+                  if (activeChartDrawings.length > 0) {
+                    clearDrawings(currentInstrumentKey || selectedInstrumentId, selectedSymbol);
+                  }
                   setSelectedDrawingId(null);
                   setDeleteMenuOpen(false);
                 }}
@@ -1433,7 +1477,9 @@ export const LeftDrawingBar: React.FC = () => {
                 className="flyout-item-main"
                 data-testid="drawing-delete-both-btn"
                 onClick={() => {
-                  clearDrawings(currentInstrumentKey || selectedInstrumentId, selectedSymbol);
+                  if (activeChartDrawings.length > 0) {
+                    clearDrawings(currentInstrumentKey || selectedInstrumentId, selectedSymbol);
+                  }
                   setSelectedDrawingId(null);
                   clearAllIndicators();
                   setSelectedIndicatorId(null);

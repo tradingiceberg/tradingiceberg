@@ -38,6 +38,27 @@ import {
   MOBILE_INDICATOR_TEMPLATES,
 } from './mobileAppConstants';
 
+export type MobileSearchSegmentFilter =
+  | "ALL"
+  | "SPOT"
+  | "FUTURES"
+  | "OPTIONS"
+  | "STOCK"
+  | "INDEX"
+  | "FOREX"
+  | "METALS";
+
+export interface MobileSearchSegmentCounts {
+  all: number;
+  spot: number;
+  futures: number;
+  options: number;
+  stock: number;
+  index: number;
+  forex: number;
+  metals: number;
+}
+
 export interface MobileAppViewContext {
   setSelectedInstrumentId: React.Dispatch<React.SetStateAction<string>>;
   timeframe: Timeframe;
@@ -142,8 +163,8 @@ export interface MobileAppViewContext {
   setSymbolQuery: React.Dispatch<React.SetStateAction<string>>;
   symbolExchangeFilter: "ALL" | "FOREX" | "BINANCE" | "COINDCX" | "FYERS";
   setSymbolExchangeFilter: React.Dispatch<React.SetStateAction<"ALL" | "FOREX" | "BINANCE" | "COINDCX" | "FYERS">>;
-  symbolSegmentFilter: "ALL" | "FUTURES" | "SPOT";
-  setSymbolSegmentFilter: React.Dispatch<React.SetStateAction<"ALL" | "FUTURES" | "SPOT">>;
+  symbolSegmentFilter: MobileSearchSegmentFilter;
+  setSymbolSegmentFilter: React.Dispatch<React.SetStateAction<MobileSearchSegmentFilter>>;
   setSymbolPickerLimit: React.Dispatch<React.SetStateAction<number>>;
   timeframeDropdownOpen: boolean;
   setTimeframeDropdownOpen: React.Dispatch<React.SetStateAction<boolean>>;
@@ -259,7 +280,7 @@ export interface MobileAppViewContext {
   isBullBar: boolean;
   nseCatalogCount: number;
   showSearchSegmentBar: boolean;
-  searchSegmentCounts: { all: number; futures: number; spot: number; };
+  searchSegmentCounts: MobileSearchSegmentCounts;
   filteredSymbolsAll: MobileSymbolEntry[];
   filteredSymbols: MobileSymbolEntry[];
   dockWatchlistSymbols: MobileSymbolEntry[];

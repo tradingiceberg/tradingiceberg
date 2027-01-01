@@ -240,6 +240,10 @@ import {
 import { mergeAndDedupeCandles, saveCachedWebCandles } from './webHistoryCache';
 import { isLiveBrokerExecutionEnabled } from '../config/featureFlags';
 import {
+  brokerPurposeAllowsTrading,
+  getSavedBrokerPurpose,
+} from '../services/trading/brokerConnectionPurpose';
+import {
   getMobileFontPreset,
   loadSavedMobileFontId,
   saveMobileFontId,
@@ -266,7 +270,7 @@ import {
   MobileCandleCountdownBadge,
   MobileScrollToLatestButton,
 } from './app/mobileAppConstants';
-import type { MobileAppViewContext } from './app/mobileAppViewTypes';
+import type { MobileAppViewContext, MobileSearchSegmentFilter } from './app/mobileAppViewTypes';
 import { renderMobileTimeframeMenuBody } from './app/MobileTimeframeMenuBody';
 import { renderMobileCloudSyncBody } from './app/MobileCloudSyncBody';
 import { renderMobileObjectTreeBody } from './app/MobileObjectTreeBody';
@@ -480,6 +484,12 @@ export const MobileApp: React.FC = () => {
   const mobilePrimaryTabRef = useRef<MobilePrimaryTab>(mobilePrimaryTab);
   mobilePrimaryTabRef.current = mobilePrimaryTab;
   const [favorites, setFavorites] = useState<string[]>(initial.favorites);
+  const [watchlists, setWatchlists] = useState<UserWatchlistCollection[]>(initial.watchlists);
+  const [activeWatchlistId, setActiveWatchlistId] = useState<string>(initial.activeWatchlistId);
+  const watchlistsRef = useRef<UserWatchlistCollection[]>(watchlists);
+  watchlistsRef.current = watchlists;
+  const activeWatchlistIdRef = useRef<string>(activeWatchlistId);
+  activeWatchlistIdRef.current = activeWatchlistId;
   const [vpConfig, setVpConfigState] = useState<MobileVolumeProfileConfig>(initial.vpConfig);
   const vpConfigRef = useRef<MobileVolumeProfileConfig>(vpConfig);
   vpConfigRef.current = vpConfig;
@@ -624,7 +634,7 @@ export const MobileApp: React.FC = () => {
   const [symbolPickerOpen, setSymbolPickerOpen] = useState(false);
   const [symbolQuery, setSymbolQuery] = useState('');
   const [symbolExchangeFilter, setSymbolExchangeFilter] = useState<'ALL' | 'BINANCE' | 'COINDCX' | 'FOREX' | 'FYERS'>('ALL');
-  const [symbolSegmentFilter, setSymbolSegmentFilter] = useState<'ALL' | 'FUTURES' | 'SPOT'>('ALL');
+  const [symbolSegmentFilter, setSymbolSegmentFilter] = useState<MobileSearchSegmentFilter>('ALL');
   const [symbolPickerLimit, setSymbolPickerLimit] = useState(150);
   const [timeframeDropdownOpen, setTimeframeDropdownOpen] = useState(false);
   const [sharingChart, setSharingChart] = useState(false);
@@ -1922,6 +1932,8 @@ export const MobileApp: React.FC = () => {
       customOptionSymbols: customOptionSymbols.slice(0, 24),
       favorites,
       favoritesUpdatedAtMs: favoritesUpdatedAtRef.current,
+      watchlists,
+      activeWatchlistId,
       showMobileVolumeProfile,
       vpConfig,
       quickTradeCollapsed,
@@ -1949,6 +1961,8 @@ export const MobileApp: React.FC = () => {
       closedTrades,
       customOptionSymbols,
       favorites,
+      watchlists,
+      activeWatchlistId,
       showMobileVolumeProfile,
       vpConfig,
       quickTradeCollapsed,
@@ -2773,17 +2787,15 @@ export const MobileApp: React.FC = () => {
     }
     lastPrefSigRef.current = prefSig;
 
-    const watchlistsPayload: UserWatchlistCollection[] = [
-      ...remoteWatchlistsRef.current.filter((w) => w.id !== 'default'),
-    ];
-    if (favoritesUpdatedAtRef.current > 0) {
-      watchlistsPayload.unshift({
-        id: 'default',
-        name: 'Default Watchlist',
-        symbols: favoritesRef.current.map((id) => normalizeInstrumentIdForSync(id)),
-        updatedAtMs: favoritesUpdatedAtRef.current,
-      });
-    }
+    const watchlistsPayload: UserWatchlistCollection[] = watchlistsRef.current
+      .filter((w) => w.id !== 'default' || (typeof w.updatedAtMs === 'number' && w.updatedAtMs > 0))
+      .map((w) => ({
+        ...w,
+        symbols: Array.from(
+          new Set((w.symbols || []).map((id) => normalizeInstrumentIdForSync(id)).filter(Boolean)),
+        ),
+        updatedAtMs: typeof w.updatedAtMs === 'number' ? w.updatedAtMs : 0,
+      }));
 
     const paperAccountsPayload: CloudSyncedPaperAccountsSnapshot | undefined =
       paperAccountsUpdatedAtRef.current > 0
@@ -2987,35 +2999,57 @@ export const MobileApp: React.FC = () => {
           const symKey = s.symbol.toUpperCase();
           if (!bySymbol.has(symKey)) bySymbol.set(symKey, s.id);
         }
-        const remoteFavs: string[] = [];
-        let maxRemoteWlUpdatedMs = 0;
-        for (const wl of res.merged.watchlists) {
-          if (typeof wl.updatedAtMs === 'number' && wl.updatedAtMs > maxRemoteWlUpdatedMs) {
-            maxRemoteWlUpdatedMs = wl.updatedAtMs;
+        const resolveCloudSymbolId = (rawEntry: string): string => {
+          const norm = normalizeInstrumentIdForSync(rawEntry);
+          const exact = byNormId.get(norm);
+          if (exact) return exact;
+          const upperRaw = rawEntry.trim().toUpperCase();
+          const hasExplicitProvider =
+            upperRaw.includes(':') && !upperRaw.startsWith('SYM:');
+          if (hasExplicitProvider) {
+            return norm || rawEntry;
           }
-          for (const entry of wl.symbols || []) {
-            const norm = normalizeInstrumentIdForSync(entry);
-            const exact = byNormId.get(norm);
-            if (exact) {
-              remoteFavs.push(exact);
-            } else {
-              const tail = entry.split(':').pop()?.toUpperCase() || '';
-              const matched = bySymbol.get(tail);
-              if (matched) remoteFavs.push(matched);
-            }
-          }
+          const tail = rawEntry.split(':').pop()?.toUpperCase() || '';
+          const matched = bySymbol.get(tail);
+          return matched || norm || rawEntry;
+        };
+
+        const mergedWatchlists: UserWatchlistCollection[] = res.merged.watchlists.map((wl) => ({
+          id: wl.id,
+          name: wl.name || 'Watchlist',
+          symbols: Array.from(new Set((wl.symbols || []).map(resolveCloudSymbolId).filter(Boolean))),
+          updatedAtMs: typeof wl.updatedAtMs === 'number' && Number.isFinite(wl.updatedAtMs) ? wl.updatedAtMs : 0,
+        }));
+
+        if (JSON.stringify(watchlistsRef.current) !== JSON.stringify(mergedWatchlists)) {
+          appliedRemoteState = true;
+          watchlistsRef.current = mergedWatchlists;
+          setWatchlists(mergedWatchlists);
         }
-        if (remoteFavs.length > 0 || maxRemoteWlUpdatedMs > favoritesUpdatedAtRef.current) {
-          const deduped = Array.from(new Set(remoteFavs));
+
+        const currentActiveId = activeWatchlistIdRef.current;
+        const nextActiveWl =
+          mergedWatchlists.find((w) => w.id === currentActiveId) ??
+          mergedWatchlists.find((w) => w.id === 'default') ??
+          mergedWatchlists[0];
+        if (nextActiveWl) {
+          if (nextActiveWl.id !== currentActiveId) {
+            appliedRemoteState = true;
+            activeWatchlistIdRef.current = nextActiveWl.id;
+            setActiveWatchlistId(nextActiveWl.id);
+          }
+          const remoteFavs = nextActiveWl.symbols || [];
+          const maxRemoteWlUpdatedMs = nextActiveWl.updatedAtMs || 0;
           const remoteIsNewer =
             favoritesUpdatedAtRef.current === 0 || maxRemoteWlUpdatedMs >= favoritesUpdatedAtRef.current;
           const mergedFavs = remoteIsNewer
-            ? deduped
-            : Array.from(new Set([...favoritesRef.current, ...deduped]));
+            ? remoteFavs
+            : Array.from(new Set([...favoritesRef.current, ...remoteFavs]));
           if (remoteIsNewer && maxRemoteWlUpdatedMs > favoritesUpdatedAtRef.current) {
             favoritesUpdatedAtRef.current = maxRemoteWlUpdatedMs;
           }
           if (JSON.stringify(favoritesRef.current) !== JSON.stringify(mergedFavs)) {
+            appliedRemoteState = true;
             setFavorites(mergedFavs);
           }
         }
@@ -3227,6 +3261,7 @@ export const MobileApp: React.FC = () => {
     customTimeframes,
     alerts,
     favorites,
+    watchlists,
     paperWallets,
     paperPositions,
     closedTrades,
@@ -3279,6 +3314,18 @@ export const MobileApp: React.FC = () => {
     setActivePaperAccountId('exness_usd');
     setCustomOptionSymbols([]);
     setFavorites([...DEFAULT_MOBILE_FAVORITES]);
+    const resetWls: UserWatchlistCollection[] = [
+      {
+        id: 'default',
+        name: 'Default Watchlist',
+        symbols: [...DEFAULT_MOBILE_FAVORITES],
+        updatedAtMs: 0,
+      },
+    ];
+    watchlistsRef.current = resetWls;
+    setWatchlists(resetWls);
+    activeWatchlistIdRef.current = 'default';
+    setActiveWatchlistId('default');
     setCoinDcxLiveStatus(null);
     setCoinDcxLiveAccount(null);
     setCoinDcxExecutionMode('PAPER');
@@ -4334,22 +4381,110 @@ export const MobileApp: React.FC = () => {
     [resolveOptionUnderlyingInstrument, notificationsEnabled, alertSoundType, showToast],
   );
 
+  const handleSelectWatchlist = useCallback((id: string) => {
+    const target = watchlistsRef.current.find((w) => w.id === id);
+    if (!target) return;
+    triggerMobileHaptic('light', hapticsEnabled);
+    activeWatchlistIdRef.current = target.id;
+    favoritesUpdatedAtRef.current = typeof target.updatedAtMs === 'number' ? target.updatedAtMs : 0;
+    setActiveWatchlistId(target.id);
+    setFavorites([...(target.symbols || [])]);
+  }, [hapticsEnabled]);
+
+  const handleCreateWatchlist = useCallback((nameRaw: string) => {
+    const name = nameRaw.trim().slice(0, 48);
+    if (!name) return;
+    triggerMobileHaptic('light', hapticsEnabled);
+    const nowMs = Date.now();
+    const nextId = `wl-${nowMs.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const nextWl: UserWatchlistCollection = {
+      id: nextId,
+      name,
+      symbols: [],
+      updatedAtMs: nowMs,
+    };
+    const nextList = [...watchlistsRef.current, nextWl];
+    watchlistsRef.current = nextList;
+    setWatchlists(nextList);
+    activeWatchlistIdRef.current = nextId;
+    setActiveWatchlistId(nextId);
+    setFavorites([]);
+    favoritesUpdatedAtRef.current = nowMs;
+  }, [hapticsEnabled]);
+
+  const handleRenameWatchlist = useCallback((id: string, nameRaw: string) => {
+    const name = nameRaw.trim().slice(0, 48);
+    if (!name) return;
+    const nowMs = Date.now();
+    const nextList = watchlistsRef.current.map((w) =>
+      w.id === id ? { ...w, name, updatedAtMs: nowMs } : w,
+    );
+    watchlistsRef.current = nextList;
+    setWatchlists(nextList);
+    if (id === activeWatchlistIdRef.current) {
+      favoritesUpdatedAtRef.current = nowMs;
+    }
+  }, []);
+
+  const handleDeleteWatchlist = useCallback((id: string) => {
+    if (id === 'default') return;
+    triggerMobileHaptic('light', hapticsEnabled);
+    if (sharedCloudSyncClient.hasActiveSession()) {
+      sharedCloudSyncClient.recordLocalDeletion('watchlist', id, Date.now());
+    }
+    const remaining = watchlistsRef.current.filter((w) => w.id !== id);
+    const ensured =
+      remaining.length > 0
+        ? remaining
+        : [{ id: 'default', name: 'Default Watchlist', symbols: [], updatedAtMs: Date.now() }];
+    watchlistsRef.current = ensured;
+    setWatchlists(ensured);
+    if (activeWatchlistIdRef.current === id) {
+      const nextActive = ensured.find((w) => w.id === 'default') ?? ensured[0];
+      activeWatchlistIdRef.current = nextActive.id;
+      favoritesUpdatedAtRef.current = typeof nextActive.updatedAtMs === 'number' ? nextActive.updatedAtMs : 0;
+      setActiveWatchlistId(nextActive.id);
+      setFavorites([...(nextActive.symbols || [])]);
+    }
+  }, [hapticsEnabled]);
+
   // Simulated Paper Trade handlers + Favorites & Fullscreen helpers
   const handleToggleFavorite = useCallback(
     (instrumentId: string) => {
       triggerMobileHaptic('light', hapticsEnabled);
+      const normTarget = normalizeInstrumentIdForSync(instrumentId);
+      const curId = activeWatchlistIdRef.current || 'default';
+      const curList = watchlistsRef.current;
+      const curWl =
+        curList.find((w) => w.id === curId) ??
+        curList.find((w) => w.id === 'default') ??
+        { id: 'default', name: 'Default Watchlist', symbols: [...favoritesRef.current], updatedAtMs: 0 };
+      const existingIdx = curWl.symbols.findIndex(
+        (s) => s === instrumentId || normalizeInstrumentIdForSync(s) === normTarget,
+      );
+      const isAdding = existingIdx < 0;
       // H2: Enforce Watchlist symbol limit (Free 10, Lite 25, Pro 50) when adding a new symbol
-      if (
-        !favoritesRef.current.includes(instrumentId) &&
-        !sharedLicenseManager.checkWatchlistLimit(favoritesRef.current.length).allowed
-      ) {
+      if (isAdding && !sharedLicenseManager.checkWatchlistLimit(curWl.symbols.length).allowed) {
         openLicenseModal('watchlistLimit');
         return;
       }
-      favoritesUpdatedAtRef.current = Date.now();
-      setFavorites((prev) =>
-        prev.includes(instrumentId) ? prev.filter((id) => id !== instrumentId) : [instrumentId, ...prev],
-      );
+      const nowMs = Date.now();
+      const nextSymbols = isAdding
+        ? [instrumentId, ...curWl.symbols]
+        : curWl.symbols.filter((_, idx) => idx !== existingIdx);
+      const updatedWl: UserWatchlistCollection = {
+        ...curWl,
+        symbols: nextSymbols,
+        updatedAtMs: nowMs,
+      };
+      const existsInList = curList.some((w) => w.id === curWl.id);
+      const nextWatchlists = existsInList
+        ? curList.map((w) => (w.id === curWl.id ? updatedWl : w))
+        : [updatedWl, ...curList];
+      watchlistsRef.current = nextWatchlists;
+      setWatchlists(nextWatchlists);
+      favoritesUpdatedAtRef.current = nowMs;
+      setFavorites(nextSymbols);
     },
     [hapticsEnabled, openLicenseModal],
   );
@@ -6069,6 +6204,49 @@ export const MobileApp: React.FC = () => {
   const mobileNoBrokerCatalog = mobileByoEnforced && !mobileHasConnectedBrokers && !simModeActive;
   const mobileSimOnlyCatalog = mobileByoEnforced && !mobileHasConnectedBrokers && simModeActive;
 
+  const mobileAuthorizedOptionProviders = useMemo<MobileOptionsProvider[]>(() => {
+    if (!mobileByoEnforced) return ['NSE', 'COINDCX'];
+    const out: MobileOptionsProvider[] = [];
+    if (isFamilyAuthorizedForData('INDIAN')) out.push('NSE');
+    if (isFamilyAuthorizedForData('COINDCX')) out.push('COINDCX');
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mobileByoEnforced, mobileByoAuthVersion]);
+
+  const mobileVisibleTradeBrokerAccounts = useMemo<PaperAccountId[]>(() => {
+    // Option 1: While live broker execution is disabled, show ONLY Paper Trading (zero broker tabs).
+    if (!isLiveBrokerExecutionEnabled()) return [];
+    const enabled: PaperAccountId[] = [];
+    if (
+      isFamilyAuthorizedForData('INDIAN') &&
+      brokerPurposeAllowsTrading(getSavedBrokerPurpose('fyers', 'both'))
+    ) {
+      enabled.push('nse_inr');
+    }
+    if (
+      isFamilyAuthorizedForData('FOREX') &&
+      (brokerPurposeAllowsTrading(getSavedBrokerPurpose('exness_api', 'both')) ||
+        brokerPurposeAllowsTrading(getSavedBrokerPurpose('mt5', 'both')) ||
+        brokerPurposeAllowsTrading(getSavedBrokerPurpose('ctrader', 'both')))
+    ) {
+      enabled.push('exness_usd');
+    }
+    if (
+      isFamilyAuthorizedForData('COINDCX') &&
+      brokerPurposeAllowsTrading(getSavedBrokerPurpose('coindcx', 'both'))
+    ) {
+      enabled.push('coindcx_usd');
+    }
+    if (
+      isFamilyAuthorizedForData('BINANCE') &&
+      brokerPurposeAllowsTrading(getSavedBrokerPurpose('binance', 'both'))
+    ) {
+      enabled.push('binance_usd');
+    }
+    return enabled;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mobileByoAuthVersion]);
+
   const authorizedMobileCatalog = useMemo<readonly MobileSymbolEntry[]>(() => {
     if (mobileNoBrokerCatalog) return [];
     if (mobileSimOnlyCatalog) return MOBILE_SIMULATION_SYMBOLS;
@@ -6123,30 +6301,55 @@ export const MobileApp: React.FC = () => {
     }
   }, [mobileByoEnforced, mobileAuthorizedExchangePills, symbolExchangeFilter]);
 
-  const showSearchSegmentBar =
-    !mobileNoBrokerCatalog &&
-    !mobileSimOnlyCatalog &&
-    (symbolExchangeFilter === 'ALL' ||
-      symbolExchangeFilter === 'COINDCX' ||
-      symbolExchangeFilter === 'BINANCE');
+  const showSearchSegmentBar = !mobileNoBrokerCatalog && !mobileSimOnlyCatalog;
 
   const searchSegmentCounts = useMemo(() => {
     let all = 0;
-    let futures = 0;
     let spot = 0;
+    let futures = 0;
+    let options = 0;
+    let stock = 0;
+    let index = 0;
+    let forex = 0;
+    let metals = 0;
     for (const s of authorizedMobileCatalog) {
       if (symbolExchangeFilter === 'BINANCE' && !s.provider.startsWith('BINANCE')) continue;
       if (symbolExchangeFilter === 'COINDCX' && !s.provider.startsWith('COINDCX')) continue;
       if (symbolExchangeFilter === 'FOREX' && s.provider !== 'EXNESS_API') continue;
       if (symbolExchangeFilter === 'FYERS' && s.provider !== 'FYERS' && s.provider !== 'NSE') continue;
       all += 1;
-      if (s.productType === 'OPTIONS') continue;
-      const isFut = s.productType === 'FUTURES' || s.provider === 'COINDCX_FUTURES' || s.provider === 'BINANCE_FUTURES';
-      const isSpot = s.productType === 'SPOT' || s.provider === 'COINDCX_SPOT' || s.provider === 'BINANCE_SPOT';
+      const isOption = s.productType === 'OPTIONS';
+      const isFut =
+        !isOption &&
+        (s.productType === 'FUTURES' ||
+          s.provider === 'COINDCX_FUTURES' ||
+          s.provider === 'BINANCE_FUTURES');
+      const isSpot =
+        !isOption &&
+        (s.productType === 'SPOT' ||
+          s.provider === 'COINDCX_SPOT' ||
+          s.provider === 'BINANCE_SPOT');
+      const symUp = s.symbol.toUpperCase();
+      const isIndex =
+        !isOption &&
+        !isFut &&
+        (symUp.includes('NIFTY') ||
+          symUp.includes('SENSEX') ||
+          symUp.includes('INDEX'));
+      const isStock =
+        (s.provider === 'FYERS' || s.provider === 'NSE') &&
+        !isOption &&
+        !isFut &&
+        !isIndex;
+      if (isOption) options += 1;
       if (isFut) futures += 1;
-      else if (isSpot) spot += 1;
+      if (isSpot) spot += 1;
+      if (isIndex) index += 1;
+      if (isStock) stock += 1;
+      if (s.category === 'FOREX') forex += 1;
+      if (s.category === 'METALS') metals += 1;
     }
-    return { all, futures, spot };
+    return { all, spot, futures, options, stock, index, forex, metals };
   }, [authorizedMobileCatalog, symbolExchangeFilter]);
 
   const deferredSymbolQuery = useDeferredValue(symbolQuery);
@@ -6172,8 +6375,25 @@ export const MobileApp: React.FC = () => {
           (s.productType === 'SPOT' ||
             s.provider === 'COINDCX_SPOT' ||
             s.provider === 'BINANCE_SPOT');
+        const symUp = s.symbol.toUpperCase();
+        const isIndex =
+          !isOption &&
+          !isFut &&
+          (symUp.includes('NIFTY') ||
+            symUp.includes('SENSEX') ||
+            symUp.includes('INDEX'));
+        const isStock =
+          (s.provider === 'FYERS' || s.provider === 'NSE') &&
+          !isOption &&
+          !isFut &&
+          !isIndex;
+        if (symbolSegmentFilter === 'OPTIONS' && !isOption) return false;
         if (symbolSegmentFilter === 'FUTURES' && !isFut) return false;
         if (symbolSegmentFilter === 'SPOT' && !isSpot) return false;
+        if (symbolSegmentFilter === 'INDEX' && !isIndex) return false;
+        if (symbolSegmentFilter === 'STOCK' && !isStock) return false;
+        if (symbolSegmentFilter === 'FOREX' && s.category !== 'FOREX') return false;
+        if (symbolSegmentFilter === 'METALS' && s.category !== 'METALS') return false;
       }
       if (!q) return true;
       return (
@@ -7246,6 +7466,27 @@ export const MobileApp: React.FC = () => {
             activeInstrumentId={activeSymbol.id}
             quotes={watchlistQuotes}
             favorites={favorites}
+            watchlists={watchlists}
+            activeWatchlistId={activeWatchlistId}
+            onSelectWatchlist={handleSelectWatchlist}
+            onCreateWatchlist={handleCreateWatchlist}
+            onRenameWatchlist={handleRenameWatchlist}
+            onDeleteWatchlist={handleDeleteWatchlist}
+            connectedBrokerTabs={mobileAuthorizedExchangePills}
+            noBrokerConnected={mobileNoBrokerCatalog}
+            simOnlyMode={mobileSimOnlyCatalog}
+            onOpenBrokerHub={handleOpenMobileBrokerHub}
+            onEnterSimulation={() => {
+              mobileManualSimExitRef.current = false;
+              mobileAutoSimStartedRef.current = false;
+              const curId = String(activeSymbolRef.current?.id || '').toUpperCase();
+              if (!hasAnyConnectedDataBroker() && !curId.startsWith('SIM:')) {
+                const simInst = pickSimulationPracticeInstrument(activeSymbolRef.current?.symbol);
+                setSelectedInstrumentId(simInst.id);
+              }
+              setCoinDcxExecutionMode('PAPER');
+              setSimulationModeActive(true);
+            }}
             onToggleFavorite={handleToggleFavorite}
             onSelectSymbol={(id) => {
               triggerMobileHaptic('light', hapticsEnabled);
@@ -7286,6 +7527,8 @@ export const MobileApp: React.FC = () => {
                 isOnline={isOnline}
                 hapticsEnabled={hapticsEnabled}
                 favorites={favorites}
+                authorizedProviders={mobileAuthorizedOptionProviders}
+                onOpenBrokerHub={handleOpenMobileBrokerHub}
                 onOpenUnderlyingChart={handleOpenOptionUnderlyingChart}
                 onOpenOptionStrikeChart={handleOpenOptionStrikeChart}
                 onPlaceOptionPaperOrder={handlePlaceOptionPaperOrder}
@@ -7360,6 +7603,7 @@ export const MobileApp: React.FC = () => {
             alertsCount={alerts.length}
             renderAlertsBody={renderAlertsBody}
             allowCoinDcxRealTrading={allowCoinDcxRealTrading}
+            visibleBrokerAccountIds={mobileVisibleTradeBrokerAccounts}
             isSignedIn={Boolean(cloudState.token || cloudState.refreshToken)}
             coinDcxLiveStatus={coinDcxLiveStatus}
             coinDcxLiveAccount={coinDcxLiveAccount}

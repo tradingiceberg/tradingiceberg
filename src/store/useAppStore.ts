@@ -4,6 +4,7 @@ import { createLiveBrokerAndJournalSlice } from './slices/liveBrokerAndJournalSl
 import { createPaperTradingSlice } from './slices/paperTradingSlice';
 import { createAlertsWatchlistScannerSlice } from './slices/alertsWatchlistScannerSlice';
 import { createDrawingsAndIndicatorsSlice } from './slices/drawingsAndIndicatorsSlice';
+import { isLiveBrokerExecutionEnabled } from '../config/featureFlags';
 import {
   DEFAULT_ATM_CONFIG,
   DEFAULT_RISK_MANAGER_CONFIG,
@@ -580,8 +581,11 @@ export const useAppStore = create<AppState>((set, get) => {
         typeof window !== 'undefined'
           ? window.localStorage.getItem('insiderview_connected_trading_account_v1')
           : null;
-      if (raw === 'NONE' || raw === 'PAPER' || raw === 'FYERS' || raw === 'EXNESS' || raw === 'COINDCX') {
+      if (raw === 'NONE' || raw === 'PAPER') {
         return raw;
+      }
+      if (raw === 'FYERS' || raw === 'EXNESS' || raw === 'COINDCX') {
+        return isLiveBrokerExecutionEnabled() ? raw : ('PAPER' as ConnectedTradingAccount);
       }
       return 'PAPER' as ConnectedTradingAccount;
     } catch {

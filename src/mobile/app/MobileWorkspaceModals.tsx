@@ -64,7 +64,6 @@ export const MobileWorkspaceModals: React.FC<{ ctx: MobileAppViewContext }> = ({
     P,
     handleAddIndicator,
     resolveOptionUnderlyingInstrument,
-    nseCatalogCount,
     showSearchSegmentBar,
     searchSegmentCounts,
     filteredSymbolsAll,
@@ -522,16 +521,7 @@ export const MobileWorkspaceModals: React.FC<{ ctx: MobileAppViewContext }> = ({
                       Simulation (Synthetic · {mobileCatalog.length})
                     </span>
                   ) : (
-                    (
-                      mobileAuthorizedExchangePills ??
-                      ([
-                        { id: 'ALL', label: `All (${mobileCatalog.length})` },
-                        { id: 'BINANCE', label: 'Binance' },
-                        { id: 'COINDCX', label: 'CoinDCX' },
-                        { id: 'FOREX', label: 'Forex' },
-                        { id: 'FYERS', label: `NSE (${nseCatalogCount})` },
-                      ] as const)
-                    ).map((ex) => {
+                    (mobileAuthorizedExchangePills ?? []).map((ex) => {
                       const active = symbolExchangeFilter === ex.id;
                       return (
                         <button
@@ -540,10 +530,8 @@ export const MobileWorkspaceModals: React.FC<{ ctx: MobileAppViewContext }> = ({
                           data-testid={`mobile-search-exchange-${ex.id}`}
                           onClick={() => {
                             setSymbolExchangeFilter(ex.id);
+                            setSymbolSegmentFilter('ALL');
                             setSymbolPickerLimit(150);
-                            if (ex.id === 'FOREX' || ex.id === 'FYERS') {
-                              setSymbolSegmentFilter('ALL');
-                            }
                           }}
                           style={{
                             padding: '4px 9px',
@@ -567,22 +555,42 @@ export const MobileWorkspaceModals: React.FC<{ ctx: MobileAppViewContext }> = ({
               {!mobileNoBrokerCatalog && !mobileSimOnlyCatalog && showSearchSegmentBar && (
                 <div
                   data-testid="mobile-search-segment-bar"
-                  style={{ display: 'flex', gap: 5, alignItems: 'center' }}
+                  style={{ display: 'flex', gap: 5, alignItems: 'center', overflowX: 'auto' }}
                 >
-                  {(
-                    [
-                      { id: 'ALL', label: `All (${searchSegmentCounts.all})` },
-                      { id: 'FUTURES', label: `Futures (${searchSegmentCounts.futures})` },
-                      { id: 'SPOT', label: `Spot (${searchSegmentCounts.spot})` },
-                    ] as const
+                  {(symbolExchangeFilter === 'FYERS'
+                    ? ([
+                        { id: 'ALL', label: `All (${searchSegmentCounts.all})`, color: P.accent },
+                        { id: 'STOCK', label: `Stocks (${searchSegmentCounts.stock})`, color: '#38BDF8' },
+                        { id: 'INDEX', label: `Indices (${searchSegmentCounts.index})`, color: '#10B981' },
+                        { id: 'FUTURES', label: `Futures (${searchSegmentCounts.futures})`, color: '#A855F7' },
+                        { id: 'OPTIONS', label: `Options (${searchSegmentCounts.options})`, color: '#F59E0B' },
+                      ] as const)
+                    : symbolExchangeFilter === 'FOREX'
+                      ? ([
+                          { id: 'ALL', label: `All (${searchSegmentCounts.all})`, color: P.accent },
+                          { id: 'FOREX', label: `Forex (${searchSegmentCounts.forex})`, color: '#10B981' },
+                          { id: 'METALS', label: `Metals (${searchSegmentCounts.metals})`, color: '#F59E0B' },
+                        ] as const)
+                      : symbolExchangeFilter === 'ALL'
+                        ? ([
+                            { id: 'ALL', label: `All (${searchSegmentCounts.all})`, color: P.accent },
+                            ...(searchSegmentCounts.spot > 0 ? [{ id: 'SPOT' as const, label: `Spot (${searchSegmentCounts.spot})`, color: '#0EA5E9' }] : []),
+                            ...(searchSegmentCounts.stock > 0 ? [{ id: 'STOCK' as const, label: `Stocks (${searchSegmentCounts.stock})`, color: '#38BDF8' }] : []),
+                            ...(searchSegmentCounts.index > 0 ? [{ id: 'INDEX' as const, label: `Indices (${searchSegmentCounts.index})`, color: '#10B981' }] : []),
+                            ...(searchSegmentCounts.forex > 0 ? [{ id: 'FOREX' as const, label: `Forex (${searchSegmentCounts.forex})`, color: '#10B981' }] : []),
+                            ...(searchSegmentCounts.metals > 0 ? [{ id: 'METALS' as const, label: `Metals (${searchSegmentCounts.metals})`, color: '#F59E0B' }] : []),
+                            ...(searchSegmentCounts.futures > 0 ? [{ id: 'FUTURES' as const, label: `Futures (${searchSegmentCounts.futures})`, color: '#A855F7' }] : []),
+                            ...(searchSegmentCounts.options > 0 ? [{ id: 'OPTIONS' as const, label: `Options (${searchSegmentCounts.options})`, color: '#F59E0B' }] : []),
+                          ] as const)
+                        : ([
+                            { id: 'ALL', label: `All (${searchSegmentCounts.all})`, color: P.accent },
+                            { id: 'SPOT', label: `Spot (${searchSegmentCounts.spot})`, color: '#0EA5E9' },
+                            { id: 'FUTURES', label: `Futures (${searchSegmentCounts.futures})`, color: '#A855F7' },
+                            { id: 'OPTIONS', label: `Options (${searchSegmentCounts.options})`, color: '#F59E0B' },
+                          ] as const)
                   ).map((seg) => {
                     const active = symbolSegmentFilter === seg.id;
-                    const segColor =
-                      seg.id === 'FUTURES'
-                        ? '#A855F7'
-                        : seg.id === 'SPOT'
-                          ? '#0EA5E9'
-                          : P.accent;
+                    const segColor = seg.color;
                     return (
                       <button
                         key={seg.id}
@@ -593,7 +601,7 @@ export const MobileWorkspaceModals: React.FC<{ ctx: MobileAppViewContext }> = ({
                           setSymbolPickerLimit(150);
                         }}
                         style={{
-                          flex: 1,
+                          flex: '1 0 auto',
                           padding: '5px 8px',
                           borderRadius: 7,
                           border: `1px solid ${active ? segColor : P.border}`,

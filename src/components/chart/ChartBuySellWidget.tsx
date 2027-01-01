@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, Eye, EyeOff, Lock, ShieldCheck, Sliders } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { isLiveBrokerExecutionEnabled } from '../../config/featureFlags';
 import { getExchangeSpecification } from '../../services/trading/ExchangeSpecEngine';
 import {
   findBestTickerSnapshot,
@@ -98,9 +99,10 @@ const ChartBuySellWidgetComponent: React.FC = () => {
   }, []);
 
   const isLiveAccount =
-    connectedTradingAccount === 'FYERS' ||
-    connectedTradingAccount === 'EXNESS' ||
-    connectedTradingAccount === 'COINDCX';
+    isLiveBrokerExecutionEnabled() &&
+    (connectedTradingAccount === 'FYERS' ||
+      connectedTradingAccount === 'EXNESS' ||
+      connectedTradingAccount === 'COINDCX');
 
   const flashNotice = (msg: string) => {
     if (noticeTimerRef.current) {

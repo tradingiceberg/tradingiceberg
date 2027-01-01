@@ -146,11 +146,11 @@ describe('Search Category Filter Requirements', () => {
   });
 
   describe('Tab Definitions by Exchange', () => {
-    it('under Binance, provides All, Spot, and Futures without Forex or Crypto boxes', () => {
+    it('under Binance, provides All, Spot, Futures, and Options without Forex or Crypto boxes', () => {
       const tabs = getCategoryTabsForExchange('BINANCE');
       const tabIds = tabs.map((t) => t.id);
-      expect(tabIds).toEqual(['ALL', 'SPOT', 'FUTURES']);
-      expect(tabs.map((t) => t.label)).toEqual(['All', 'Spot', 'Futures']);
+      expect(tabIds).toEqual(['ALL', 'SPOT', 'FUTURES', 'OPTIONS']);
+      expect(tabs.map((t) => t.label)).toEqual(['All', 'Spot', 'Futures', 'Options']);
 
       // Forex and Crypto must be absent
       expect(tabIds).not.toContain('FOREX');

@@ -76,12 +76,12 @@ export const MOBILE_FONT_PRESETS: readonly MobileFontPreset[] = [
 ] as const;
 
 export function getMobileFontPreset(id?: string | null): MobileFontPreset {
-  if (!id) return MOBILE_FONT_PRESETS[1];
-  return MOBILE_FONT_PRESETS.find((p) => p.id === id) ?? MOBILE_FONT_PRESETS[1];
+  if (!id) return MOBILE_FONT_PRESETS[0];
+  return MOBILE_FONT_PRESETS.find((p) => p.id === id) ?? MOBILE_FONT_PRESETS[0];
 }
 
 export function loadSavedMobileFontId(): MobileFontId {
-  if (typeof window === 'undefined') return 'fintech';
+  if (typeof window === 'undefined') return 'din';
   try {
     const raw = window.localStorage.getItem(MOBILE_FONT_STORAGE_KEY);
     if (raw && MOBILE_FONT_PRESETS.some((p) => p.id === raw)) {
@@ -90,7 +90,7 @@ export function loadSavedMobileFontId(): MobileFontId {
   } catch {
     // Ignore storage read errors in sandboxed/private WebViews
   }
-  return 'fintech';
+  return 'din';
 }
 
 export function saveMobileFontId(id: MobileFontId): void {

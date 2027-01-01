@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { BrokerBrandIcon } from '../common/BrokerBrandIcon';
 import {
   LIVE_EXECUTION_COMING_SOON_MESSAGE,
   LIVE_EXECUTION_COMING_SOON_TITLE,
@@ -1561,23 +1562,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
             >
               <ArrowLeft size={16} />
             </button>
-            <div
-              style={{
-                width: 32,
-                height: 32,
-                borderRadius: 8,
-                background: `${broker.accentColor}22`,
-                border: `1px solid ${broker.accentColor}55`,
-                color: broker.accentColor,
-                display: 'grid',
-                placeItems: 'center',
-                fontWeight: 900,
-                fontSize: 13,
-                flexShrink: 0,
-              }}
-            >
-              {broker.monogram}
-            </div>
+            <BrokerBrandIcon brokerId={broker.id} size={34} />
             <div style={{ minWidth: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
                 <span style={{ fontSize: 15.5, fontWeight: 800, letterSpacing: '-0.01em' }}>

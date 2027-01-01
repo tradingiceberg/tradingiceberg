@@ -247,7 +247,7 @@ describe('CoinDCX Pure TypeScript HTTP REST Feed & UI Integration', () => {
 
   it('enables CoinDCX across EXCHANGE_PILLS, discovery filtering, metadata badges, and workspace sanitization', () => {
     expect(EXCHANGE_PILLS.map((p) => p.id)).toContain('COINDCX');
-    expect(getCategoryTabsForExchange('COINDCX').map((t) => t.id)).toEqual(['ALL', 'SPOT', 'FUTURES']);
+    expect(getCategoryTabsForExchange('COINDCX').map((t) => t.id)).toEqual(['ALL', 'SPOT', 'FUTURES', 'OPTIONS']);
     expect(deriveExchangeFromInstrumentId('COINDCX_SPOT:BTCUSDT', 'BTCUSDT')).toBe('COINDCX');
     expect(deriveExchangeFromInstrumentId('COINDCX_FUTURES:ETHUSDT', 'ETHUSDT')).toBe('COINDCX');
 

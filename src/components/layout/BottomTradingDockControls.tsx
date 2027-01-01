@@ -11,6 +11,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { isLiveBrokerExecutionEnabled } from '../../config/featureFlags';
 import {
   getConnectedBrokersSummary,
   useByoAuthVersion,
@@ -108,17 +109,17 @@ export const BottomTradingLeftTabs: React.FC<BottomTradingLeftTabsProps> = ({ co
 
   const isTradingTabOpen =
     isPaperBottomPanelOpen &&
-    (bottomTradingMode === 'paper' ||
-      bottomTradingMode === 'live' ||
-      (bottomTradingMode === 'connect' && connectedTradingAccount === 'NONE'));
+    (bottomTradingMode === 'paper' || bottomTradingMode === 'live');
 
   const isScannerActive = activeWorkspace === 'scanner';
   const isOptionsActive = activeWorkspace === 'options';
 
+  const liveExecEnabled = isLiveBrokerExecutionEnabled();
   const isLiveConnected =
-    connectedTradingAccount === 'FYERS' ||
-    connectedTradingAccount === 'EXNESS' ||
-    connectedTradingAccount === 'COINDCX';
+    liveExecEnabled &&
+    (connectedTradingAccount === 'FYERS' ||
+      connectedTradingAccount === 'EXNESS' ||
+      connectedTradingAccount === 'COINDCX');
 
   const fontSize = compact ? '12px' : '13px';
   const padX = compact ? '8px' : '10px';
@@ -143,10 +144,10 @@ export const BottomTradingLeftTabs: React.FC<BottomTradingLeftTabsProps> = ({ co
         data-testid="bottom-panel-toggle-pill"
         title={
           isTradingTabOpen
-            ? 'Minimize Trading Panel'
-            : connectedTradingAccount === 'NONE'
-              ? 'Open Trading Panel & Connect Account'
-              : `Open ${connectedTradingAccount === 'PAPER' ? 'Paper Trading' : `${connectedTradingAccount} Live`} Panel`
+            ? `Minimize ${isLiveConnected ? `${connectedTradingAccount} Live` : 'Paper Trading'} Panel`
+            : isLiveConnected
+              ? `Open ${connectedTradingAccount} Live Panel`
+              : 'Open Paper Trading Panel (Positions, Orders & History)'
         }
         onClick={() => toggleTradingPanelFromDock()}
         style={{
@@ -161,9 +162,7 @@ export const BottomTradingLeftTabs: React.FC<BottomTradingLeftTabsProps> = ({ co
             isTradingTabOpen
               ? isLiveConnected
                 ? '#F59E0B'
-                : connectedTradingAccount === 'PAPER'
-                  ? '#089981'
-                  : 'var(--accent-primary)'
+                : '#089981'
               : 'transparent'
           }`,
           borderRadius: 0,
@@ -176,23 +175,19 @@ export const BottomTradingLeftTabs: React.FC<BottomTradingLeftTabsProps> = ({ co
           whiteSpace: 'nowrap',
         }}
       >
-        {connectedTradingAccount === 'PAPER' ? (
-          <Wallet size={iconSize} color="#089981" />
-        ) : isLiveConnected ? (
+        {isLiveConnected ? (
           <Radio size={iconSize} color="#F59E0B" />
         ) : (
-          <PlugZap size={iconSize} color="var(--text-secondary)" />
+          <Wallet size={iconSize} color="#089981" />
         )}
         <span>
-          {connectedTradingAccount === 'PAPER'
-            ? 'Paper Trading'
-            : connectedTradingAccount === 'FYERS'
+          {isLiveConnected
+            ? connectedTradingAccount === 'FYERS'
               ? 'FYERS Live'
               : connectedTradingAccount === 'COINDCX'
                 ? 'CoinDCX Live'
-                : connectedTradingAccount === 'EXNESS'
-                  ? 'Exness Live'
-                  : 'Trading Panel'}
+                : 'Exness Live'
+            : 'Paper Trading'}
         </span>
         {connectedTradingAccount === 'PAPER' && paperPositions.length > 0 && (
           <span
@@ -232,13 +227,7 @@ export const BottomTradingLeftTabs: React.FC<BottomTradingLeftTabsProps> = ({ co
         {isTradingTabOpen ? (
           <ChevronDown
             size={iconSize}
-            color={
-              isLiveConnected
-                ? '#FBBF24'
-                : connectedTradingAccount === 'PAPER'
-                  ? '#089981'
-                  : 'var(--text-bright)'
-            }
+            color={isLiveConnected ? '#FBBF24' : '#089981'}
           />
         ) : (
           <ChevronUp size={iconSize} color="var(--text-muted)" />
@@ -257,7 +246,9 @@ export const BottomTradingLeftTabs: React.FC<BottomTradingLeftTabsProps> = ({ co
         title={
           connectedBrokers.hasAny
             ? `Connected Brokers: ${connectedBrokers.names.join(' · ')} — Click to manage Broker Hub`
-            : 'Open Broker Hub to connect FYERS, MT5, cTrader, CoinDCX, or other personal brokers'
+            : liveExecEnabled
+              ? 'Open Broker Hub to connect FYERS, MT5, cTrader, CoinDCX, or other personal brokers'
+              : 'Open Broker Hub to connect FYERS, MT5, cTrader, CoinDCX, or other personal brokers for Live Market Data'
         }
         onClick={() => {
           if (isBrokersTabOpen) {
@@ -552,9 +543,10 @@ export const BottomTradingRightControls: React.FC<BottomTradingRightControlsProp
 
   const isDark = appTheme !== 'light';
   const isLiveConnected =
-    connectedTradingAccount === 'FYERS' ||
-    connectedTradingAccount === 'EXNESS' ||
-    connectedTradingAccount === 'COINDCX';
+    isLiveBrokerExecutionEnabled() &&
+    (connectedTradingAccount === 'FYERS' ||
+      connectedTradingAccount === 'EXNESS' ||
+      connectedTradingAccount === 'COINDCX');
 
   useEffect(() => {
     if (liveBrokerSummaryOverride !== undefined) return;

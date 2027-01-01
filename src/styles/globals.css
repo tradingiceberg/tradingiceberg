@@ -346,7 +346,7 @@ textarea {
   gap: 2px;
   flex-shrink: 0;
   position: relative;
-  z-index: 65;
+  z-index: 75;
   overflow: visible;
 }
 
@@ -5764,6 +5764,10 @@ body.iv-reordering-watchlist {
   cursor: pointer;
   padding: 0;
   display: inline-flex;
+}
+
+.tool-corner-arrow.tool-sub-caret {
+  bottom: auto;
 }
 
 .drawing-flyout-menu {

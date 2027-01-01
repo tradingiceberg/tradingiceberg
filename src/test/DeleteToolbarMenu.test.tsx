@@ -409,4 +409,149 @@ describe('Left Toolbar Delete Button 3-Option Menu', () => {
     expect(screen.getByTestId('right-dock-tab-objects')).toBeInTheDocument();
     dockRender.unmount();
   });
+
+  it('deletes SIM:* drawings on active symbol while preserving unrelated symbol drawings', () => {
+    act(() => {
+      useAppStore.setState({
+        selectedInstrumentId: 'SIM:BTCUSDT',
+        selectedSymbol: 'BTCUSDT',
+        selectedDrawingId: null,
+        drawings: [
+          {
+            id: 'd-sim-btc',
+            tool: 'hline',
+            instrumentId: 'SIM:BTCUSDT',
+            points: [{ timeSec: 1000, price: 94000 }],
+            color: '#2962FF',
+            lineWidth: 2,
+            createdAtMs: Date.now(),
+          },
+          {
+            id: 'd-eth-keep',
+            tool: 'hline',
+            instrumentId: 'SIM:ETHUSDT',
+            points: [{ timeSec: 1000, price: 3200 }],
+            color: '#10B981',
+            lineWidth: 2,
+            createdAtMs: Date.now(),
+          },
+        ],
+        indicators: [],
+      });
+    });
+
+    render(<LeftDrawingBar />);
+    fireEvent.click(screen.getByTestId('drawing-action-delete'));
+    expect(screen.getByTestId('drawing-delete-menu')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('drawing-delete-drawings-btn'));
+
+    expect(useAppStore.getState().drawings.map((d) => d.id)).toEqual(['d-eth-keep']);
+  });
+
+  it('never deletes cross-product drawings (SPOT vs FUTURES) and keeps delete disabled when only other symbols have drawings', () => {
+    act(() => {
+      useAppStore.setState({
+        selectedInstrumentId: 'BINANCE:SPOT:BTCUSDT',
+        selectedSymbol: 'BTCUSDT',
+        selectedDrawingId: null,
+        drawings: [
+          {
+            id: 'd-spot-btc',
+            tool: 'hline',
+            instrumentId: 'BINANCE:SPOT:BTCUSDT',
+            points: [{ timeSec: 1000, price: 94000 }],
+            color: '#2962FF',
+            lineWidth: 2,
+            createdAtMs: Date.now(),
+          },
+          {
+            id: 'd-fut-btc',
+            tool: 'hline',
+            instrumentId: 'BINANCE:FUTURES:BTCUSDT',
+            points: [{ timeSec: 1000, price: 94100 }],
+            color: '#F59E0B',
+            lineWidth: 2,
+            createdAtMs: Date.now(),
+          },
+          {
+            id: 'd-eth-other',
+            tool: 'hline',
+            instrumentId: 'BINANCE:SPOT:ETHUSDT',
+            points: [{ timeSec: 1000, price: 3200 }],
+            color: '#10B981',
+            lineWidth: 2,
+            createdAtMs: Date.now(),
+          },
+        ],
+        indicators: [],
+      });
+    });
+
+    const { rerender } = render(<LeftDrawingBar />);
+    fireEvent.click(screen.getByTestId('drawing-action-delete'));
+    fireEvent.click(screen.getByTestId('drawing-delete-drawings-btn'));
+
+    // Futures BTCUSDT & ETHUSDT drawings MUST remain untouched
+    expect(useAppStore.getState().drawings.map((d) => d.id).sort()).toEqual(['d-eth-other', 'd-fut-btc']);
+
+    // On a clean chart with drawings only on other symbols, Delete button MUST stay disabled (never nuke other symbols!)
+    rerender(<LeftDrawingBar />);
+    expect(screen.getByTestId('drawing-action-delete')).toBeDisabled();
+  });
+
+  it('opens delete menu instead of swallowing click when selectedDrawingId belongs to another symbol', () => {
+    act(() => {
+      useAppStore.setState({
+        selectedInstrumentId: 'BINANCE:SPOT:BTCUSDT',
+        selectedSymbol: 'BTCUSDT',
+        selectedDrawingId: 'd-eth-offchart',
+        drawingsLocked: false,
+        drawings: [
+          {
+            id: 'd-btc-1',
+            tool: 'hline',
+            instrumentId: 'BINANCE:SPOT:BTCUSDT',
+            points: [{ timeSec: 1000, price: 94000 }],
+            color: '#2962FF',
+            lineWidth: 2,
+            createdAtMs: Date.now(),
+          },
+          {
+            id: 'd-eth-offchart',
+            tool: 'hline',
+            instrumentId: 'BINANCE:SPOT:ETHUSDT',
+            points: [{ timeSec: 1000, price: 3200 }],
+            color: '#10B981',
+            lineWidth: 2,
+            createdAtMs: Date.now(),
+          },
+        ],
+        indicators: [],
+      });
+    });
+
+    render(<LeftDrawingBar />);
+    fireEvent.click(screen.getByTestId('drawing-action-delete'));
+    expect(screen.getByTestId('drawing-delete-menu')).toBeInTheDocument();
+    expect(useAppStore.getState().drawings.map((d) => d.id)).toEqual(['d-btc-1', 'd-eth-offchart']);
+  });
+
+  it('enables delete button when only depthHeatmapEnabled is active and clears it via option 2', () => {
+    act(() => {
+      useAppStore.setState({
+        drawings: [],
+        indicators: [],
+        selectedDrawingId: null,
+        depthHeatmapEnabled: true,
+      });
+    });
+
+    render(<LeftDrawingBar />);
+    const delBtn = screen.getByTestId('drawing-action-delete');
+    expect(delBtn).not.toBeDisabled();
+
+    fireEvent.click(delBtn);
+    fireEvent.click(screen.getByTestId('drawing-delete-indicators-btn'));
+    expect(useAppStore.getState().depthHeatmapEnabled).toBe(false);
+  });
 });

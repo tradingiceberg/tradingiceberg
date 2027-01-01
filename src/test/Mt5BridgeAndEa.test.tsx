@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setLiveBrokerExecutionOverrideForTests } from '../config/featureFlags';
 import { fireEvent, render, screen } from '@testing-library/react';
 import {
   escapeMql5StringLiteral,
@@ -784,54 +785,59 @@ describe('MetaTrader 5 (MT5) Zero-DLL EA + Local HTTP Bridge + Cloud Relay', () 
   });
 
   it('exposes honest LIVE/DATA badges for MT5 and renders MT5 Bridge Panel across Web & Mobile Hub', () => {
-    const mt5 = getUnifiedBrokerById('mt5')!;
-    expect(getBrokerStatusBadge(mt5, 'desktop')).toBe('LIVE');
-    expect(getBrokerStatusBadge(mt5, 'web')).toBe('LIVE');
-    expect(getBrokerStatusBadge(mt5, 'mobile', { allowCoinDcxRealTrading: true })).toBe('LIVE');
-    expect(getBrokerStatusBadge(mt5, 'mobile', { allowCoinDcxRealTrading: false })).toBe('DATA');
+    setLiveBrokerExecutionOverrideForTests(true);
+    try {
+      const mt5 = getUnifiedBrokerById('mt5')!;
+      expect(getBrokerStatusBadge(mt5, 'desktop')).toBe('LIVE');
+      expect(getBrokerStatusBadge(mt5, 'web')).toBe('LIVE');
+      expect(getBrokerStatusBadge(mt5, 'mobile', { allowCoinDcxRealTrading: true })).toBe('LIVE');
+      expect(getBrokerStatusBadge(mt5, 'mobile', { allowCoinDcxRealTrading: false })).toBe('DATA');
 
-    // Web Mt5BridgePanel in Data-Only mode hides Live Trade tab
-    const { rerender } = render(
-      <Mt5BridgePanel
-        theme={{
-          bg: '#060917',
-          surface: '#090D1F',
-          border: '#1B2342',
-          text: '#E5ECFF',
-          subText: '#7C89AC',
-          inputBg: '#070B1C',
-          inputBorder: '#28335C',
-          accent: '#3B82F6',
-          green: '#36D6B8',
-          red: '#F87185',
-        }}
-        connectionPurpose="data"
-        allowLiveExecution={true}
-      />,
-    );
-    expect(screen.getByTestId('mt5-bridge-panel')).toBeInTheDocument();
-    expect(screen.getByTestId('mt5-download-ea-btn')).toBeInTheDocument();
-    expect(screen.getByTestId('mt5-whitelist-url')).toBeInTheDocument();
-    expect(screen.queryByTestId('mt5-subtab-trade')).not.toBeInTheDocument();
+      // Web Mt5BridgePanel in Data-Only mode hides Live Trade tab
+      const { rerender } = render(
+        <Mt5BridgePanel
+          theme={{
+            bg: '#060917',
+            surface: '#090D1F',
+            border: '#1B2342',
+            text: '#E5ECFF',
+            subText: '#7C89AC',
+            inputBg: '#070B1C',
+            inputBorder: '#28335C',
+            accent: '#3B82F6',
+            green: '#36D6B8',
+            red: '#F87185',
+          }}
+          connectionPurpose="data"
+          allowLiveExecution={true}
+        />,
+      );
+      expect(screen.getByTestId('mt5-bridge-panel')).toBeInTheDocument();
+      expect(screen.getByTestId('mt5-download-ea-btn')).toBeInTheDocument();
+      expect(screen.getByTestId('mt5-whitelist-url')).toBeInTheDocument();
+      expect(screen.queryByTestId('mt5-subtab-trade')).not.toBeInTheDocument();
 
-    rerender(
-      <MobileBrokerHubModal
-        open
-        palette={MOBILE_PALETTE}
-        activeSymbol="XAUUSD"
-        activeProvider="EXNESS_API"
-        brokerConnections={[]}
-        allowCoinDcxRealTrading={true}
-        coinDcxLiveStatus={null}
-        hapticsEnabled={false}
-        onSelectIndianBroker={vi.fn()}
-        onClose={vi.fn()}
-      />,
-    );
-    expect(screen.getByTestId('mobile-hub-badge-mt5')).toHaveTextContent('LIVE');
-    fireEvent.click(screen.getByTestId('mobile-hub-broker-card-mt5'));
-    expect(screen.getByTestId('mobile-mt5-connect-sheet')).toBeInTheDocument();
-    expect(screen.getByTestId('mobile-mt5-purpose-selector')).toBeInTheDocument();
-    expect(screen.getByTestId('mt5-bridge-panel')).toBeInTheDocument();
+      rerender(
+        <MobileBrokerHubModal
+          open
+          palette={MOBILE_PALETTE}
+          activeSymbol="XAUUSD"
+          activeProvider="EXNESS_API"
+          brokerConnections={[]}
+          allowCoinDcxRealTrading={true}
+          coinDcxLiveStatus={null}
+          hapticsEnabled={false}
+          onSelectIndianBroker={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+      expect(screen.getByTestId('mobile-hub-badge-mt5')).toHaveTextContent('LIVE');
+      fireEvent.click(screen.getByTestId('mobile-hub-broker-card-mt5'));
+      expect(screen.getByTestId('mobile-mt5-connect-sheet')).toBeInTheDocument();
+      expect(screen.getByTestId('mobile-mt5-purpose-selector')).toBeInTheDocument();
+      expect(screen.getByTestId('mt5-bridge-panel')).toBeInTheDocument();
+    } finally {
+      setLiveBrokerExecutionOverrideForTests(null);
+    }
   });
 });

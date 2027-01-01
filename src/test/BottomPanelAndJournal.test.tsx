@@ -428,4 +428,53 @@ describe('Allrounder-Style Separate Bottom Panel, Live Trading Desk & Trading Jo
     expect(screen.getByTestId('broker-connect-panel')).toBeInTheDocument();
     expect(screen.queryByTestId('trading-account-dropdown-menu')).not.toBeInTheDocument();
   });
+
+  it('keeps Paper Trading dock pill and Brokers Hub pill strictly separate even when connectedTradingAccount is NONE under Option 1', () => {
+    setLiveBrokerExecutionOverrideForTests(null);
+    useAppStore.setState({
+      connectedTradingAccount: 'NONE',
+      isPaperBottomPanelOpen: false,
+      bottomTradingMode: 'connect',
+      isLiveChartOrderArmed: false,
+    });
+
+    render(<BottomTradingPanel />);
+
+    const tradingPill = screen.getByTestId('bottom-panel-toggle-pill');
+    const brokersPill = screen.getByTestId('bottom-panel-brokers-pill');
+    expect(tradingPill).toHaveTextContent('Paper Trading');
+    expect(brokersPill).toHaveTextContent('Brokers');
+
+    // 1. Click Paper Trading while account is NONE -> opens Paper Trading desk directly (NOT Broker Hub)
+    fireEvent.click(tradingPill);
+    expect(useAppStore.getState().connectedTradingAccount).toBe('PAPER');
+    expect(useAppStore.getState().bottomTradingMode).toBe('paper');
+    expect(useAppStore.getState().isPaperBottomPanelOpen).toBe(true);
+    expect(screen.getByTestId('bottom-panel-nav')).toBeInTheDocument();
+    expect(screen.queryByTestId('broker-connect-panel')).not.toBeInTheDocument();
+    expect(screen.getByTestId('bottom-panel-toggle-pill')).toHaveClass('active');
+    expect(screen.getByTestId('bottom-panel-brokers-pill')).not.toHaveClass('active');
+
+    // 2. Click Brokers -> switches to Broker Hub with clean heading, real brand icons & NO front yellow DATA · LIVE SOON badge
+    fireEvent.click(screen.getByTestId('bottom-panel-brokers-pill'));
+    expect(useAppStore.getState().bottomTradingMode).toBe('connect');
+    expect(useAppStore.getState().isPaperBottomPanelOpen).toBe(true);
+    expect(screen.getByTestId('broker-connect-panel')).toBeInTheDocument();
+    expect(screen.getByText('Connect your broker')).toBeInTheDocument();
+    expect(screen.queryByTestId('broker-hub-data-mode-badge')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('broker-badge-fyers')).not.toBeInTheDocument();
+    expect(screen.queryByText('DATA · LIVE SOON')).not.toBeInTheDocument();
+    expect(screen.getByTestId('broker-brand-icon-fyers')).toBeInTheDocument();
+    expect(screen.getByTestId('broker-brand-icon-zerodha')).toBeInTheDocument();
+    expect(screen.getByTestId('broker-brand-icon-binance')).toBeInTheDocument();
+    expect(screen.getByTestId('bottom-panel-brokers-pill')).toHaveClass('active');
+    expect(screen.getByTestId('bottom-panel-toggle-pill')).not.toHaveClass('active');
+
+    // 3. Click Paper Trading while Broker Hub is open -> switches directly back to Paper Trading desk
+    fireEvent.click(screen.getByTestId('bottom-panel-toggle-pill'));
+    expect(useAppStore.getState().bottomTradingMode).toBe('paper');
+    expect(useAppStore.getState().isPaperBottomPanelOpen).toBe(true);
+    expect(screen.queryByTestId('broker-connect-panel')).not.toBeInTheDocument();
+    expect(screen.getByTestId('bottom-panel-nav')).toBeInTheDocument();
+  });
 });

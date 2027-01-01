@@ -25,12 +25,14 @@ export const BINANCE_CATEGORY_TABS: ReadonlyArray<{ id: CategoryFilter; label: s
   { id: 'ALL', label: 'All' },
   { id: 'SPOT', label: 'Spot' },
   { id: 'FUTURES', label: 'Futures' },
+  { id: 'OPTIONS', label: 'Options' },
 ];
 
 export const COINDCX_CATEGORY_TABS: ReadonlyArray<{ id: CategoryFilter; label: string }> = [
   { id: 'ALL', label: 'All' },
   { id: 'SPOT', label: 'Spot' },
   { id: 'FUTURES', label: 'Futures' },
+  { id: 'OPTIONS', label: 'Options' },
 ];
 
 export const EXNESS_CATEGORY_TABS: ReadonlyArray<{ id: CategoryFilter; label: string }> = [
@@ -195,6 +197,16 @@ export function formatInstrumentFeedMeta(
     };
   }
   if (inst.dataProvider?.toUpperCase().startsWith('COINDCX')) {
+    const isOpt = inst.assetCategory === 'OPTIONS' || (inst.productType as string) === 'OPTIONS';
+    if (isOpt) {
+      return {
+        provider: 'CoinDCX',
+        product: 'Options',
+        badgeText: 'CoinDCX Options',
+        chipClass: 'options',
+        isLiveSupported: true,
+      };
+    }
     const isFut = inst.productType === 'FUTURES' || inst.dataProvider.toUpperCase() === 'COINDCX_FUTURES';
     return {
       provider: 'CoinDCX',
@@ -205,6 +217,16 @@ export function formatInstrumentFeedMeta(
     };
   }
   if (inst.dataProvider?.toUpperCase().startsWith('BINANCE')) {
+    const isOpt = inst.assetCategory === 'OPTIONS' || (inst.productType as string) === 'OPTIONS';
+    if (isOpt) {
+      return {
+        provider: 'Binance',
+        product: 'Options',
+        badgeText: 'Binance Options',
+        chipClass: 'options',
+        isLiveSupported: true,
+      };
+    }
     const isFut = inst.productType === 'FUTURES' || inst.dataProvider.toUpperCase() === 'BINANCE_FUTURES';
     return {
       provider: 'Binance',

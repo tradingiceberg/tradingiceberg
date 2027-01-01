@@ -14,6 +14,7 @@ import {
   sanitizeVolumeBubbleSettings,
 } from '../../store/sanitizers';
 import { formatMobileCandleCountdown, loadSavedMobileCustomTimeframes } from '../mobileTimeframeAlign';
+import type { UserWatchlistCollection } from '../../types/market';
 import {
   AnchoredTextToolIcon,
   ArcToolIcon,
@@ -349,6 +350,8 @@ export interface LocalMobileWorkspace {
   customOptionSymbols: MobileSymbolEntry[];
   favorites: string[];
   favoritesUpdatedAtMs: number;
+  watchlists: UserWatchlistCollection[];
+  activeWatchlistId: string;
   showMobileVolumeProfile: boolean;
   vpConfig: MobileVolumeProfileConfig;
   quickTradeCollapsed?: boolean;
@@ -410,6 +413,15 @@ export function loadLocalMobileWorkspace(): LocalMobileWorkspace {
     customOptionSymbols: [],
     favorites: [...DEFAULT_MOBILE_FAVORITES],
     favoritesUpdatedAtMs: 0,
+    watchlists: [
+      {
+        id: 'default',
+        name: 'Default Watchlist',
+        symbols: [...DEFAULT_MOBILE_FAVORITES],
+        updatedAtMs: 0,
+      },
+    ],
+    activeWatchlistId: 'default',
     showMobileVolumeProfile: false,
     vpConfig: { ...DEFAULT_MOBILE_VP_CONFIG },
     quickTradeCollapsed: false,
@@ -519,11 +531,73 @@ export function loadLocalMobileWorkspace(): LocalMobileWorkspace {
         : [],
       closedTrades: normalizedClosedTrades,
       customOptionSymbols: Array.isArray(parsed.customOptionSymbols) ? parsed.customOptionSymbols.slice(0, 24) : [],
-      favorites: Array.isArray(parsed.favorites) ? parsed.favorites : fallback.favorites,
-      favoritesUpdatedAtMs:
-        typeof parsed.favoritesUpdatedAtMs === 'number' && Number.isFinite(parsed.favoritesUpdatedAtMs)
-          ? parsed.favoritesUpdatedAtMs
-          : 0,
+      ...(() => {
+        const legacyFavs = Array.isArray(parsed.favorites) ? parsed.favorites : fallback.favorites;
+        const legacyTs =
+          typeof parsed.favoritesUpdatedAtMs === 'number' && Number.isFinite(parsed.favoritesUpdatedAtMs)
+            ? parsed.favoritesUpdatedAtMs
+            : 0;
+        let resolvedWatchlists: UserWatchlistCollection[];
+        if (Array.isArray(parsed.watchlists) && parsed.watchlists.length > 0) {
+          const valid = parsed.watchlists
+            .filter(
+              (w: unknown): w is UserWatchlistCollection =>
+                Boolean(w) &&
+                typeof w === 'object' &&
+                typeof (w as UserWatchlistCollection).id === 'string' &&
+                Boolean((w as UserWatchlistCollection).id.trim()) &&
+                typeof (w as UserWatchlistCollection).name === 'string',
+            )
+            .map((w: UserWatchlistCollection) => ({
+              id: w.id.trim(),
+              name: w.name.trim() || 'Watchlist',
+              symbols: Array.isArray(w.symbols)
+                ? Array.from(new Set(w.symbols.filter((s: unknown): s is string => typeof s === 'string' && Boolean(s.trim()))))
+                : [],
+              updatedAtMs:
+                typeof w.updatedAtMs === 'number' && Number.isFinite(w.updatedAtMs)
+                  ? w.updatedAtMs
+                  : 0,
+            }));
+          resolvedWatchlists =
+            valid.length > 0
+              ? valid
+              : [
+                  {
+                    id: 'default',
+                    name: 'Default Watchlist',
+                    symbols: legacyFavs,
+                    updatedAtMs: legacyTs,
+                  },
+                ];
+        } else {
+          resolvedWatchlists = [
+            {
+              id: 'default',
+              name: 'Default Watchlist',
+              symbols: legacyFavs,
+              updatedAtMs: legacyTs,
+            },
+          ];
+        }
+        const rawActiveId =
+          typeof parsed.activeWatchlistId === 'string' && parsed.activeWatchlistId.trim()
+            ? parsed.activeWatchlistId.trim()
+            : 'default';
+        const activeMatch =
+          resolvedWatchlists.find((w) => w.id === rawActiveId) ??
+          resolvedWatchlists.find((w) => w.id === 'default') ??
+          resolvedWatchlists[0];
+        return {
+          favorites: activeMatch && activeMatch.symbols.length > 0 ? activeMatch.symbols : legacyFavs,
+          favoritesUpdatedAtMs:
+            typeof activeMatch.updatedAtMs === 'number' && activeMatch.updatedAtMs > 0
+              ? activeMatch.updatedAtMs
+              : legacyTs,
+          watchlists: resolvedWatchlists,
+          activeWatchlistId: activeMatch.id,
+        };
+      })(),
       showMobileVolumeProfile: vpConfig.vrvp,
       vpConfig,
       quickTradeCollapsed: Boolean(parsed.quickTradeCollapsed),
