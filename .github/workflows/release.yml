@@ -439,7 +439,7 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Publish Unified Release to tradingiceberg/tradingiceberg
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.verify.outputs.tag }}
           target_commitish: ${{ github.sha }}
@@ -473,7 +473,7 @@ jobs:
         if: env.RELEASES_REPO_TOKEN != ''
         env:
           RELEASES_REPO_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           repository: ibsvishal16/insiderview-releases
           token: ${{ secrets.RELEASES_REPO_TOKEN }}
