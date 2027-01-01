@@ -1862,12 +1862,18 @@ export class InsiderviewChart implements IChartApi {
       const modeScale = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 120 : 1;
       const dy = e.deltaY * modeScale;
       const factor =
-        e.deltaMode === 0 && Math.abs(dy) < 60
-          ? Math.exp(-dy * 0.0022)
+        e.deltaMode === 0 && Math.abs(dy) < 85
+          ? Math.exp(Math.max(-0.075, Math.min(0.075, -dy * 0.0016)))
           : dy < 0
-            ? Math.pow(1.12, Math.min(2.5, Math.abs(dy) / 100))
-            : 1 / Math.pow(1.12, Math.min(2.5, Math.abs(dy) / 100));
-      this.timeScaleModel.zoomAroundCoordinate(factor, this.resolveZoomAnchorX(plotX));
+            ? Math.pow(1.09, Math.min(1.25, Math.abs(dy) / 120))
+            : 1 / Math.pow(1.09, Math.min(1.25, Math.abs(dy) / 120));
+      const curSpacing = this.timeScaleModel.options().barSpacing;
+      const configuredMax = this.timeScaleModel.options().maxBarSpacing;
+      const minInteractive = 0.55;
+      const maxInteractive = configuredMax < 150 ? configuredMax : (curSpacing > 54 ? 130 : 54);
+      const targetSpacing = Math.max(minInteractive, Math.min(maxInteractive, curSpacing * factor));
+      const clampedFactor = targetSpacing / Math.max(0.05, curSpacing);
+      this.timeScaleModel.zoomAroundCoordinate(clampedFactor, this.resolveZoomAnchorX(plotX));
     } else if (allowScroll && e.deltaX !== 0) {
       this.timeScaleModel.panByPixels(-e.deltaX);
     }
@@ -1931,15 +1937,28 @@ export class InsiderviewChart implements IChartApi {
       const dy = e.touches[0].clientY - e.touches[1].clientY;
       const nextDist = Math.hypot(dx, dy);
       if (nextDist > 5) {
-        const factor = nextDist / this.activePinchDist;
+        const rawFactor = nextDist / this.activePinchDist;
         this.activePinchDist = nextDist;
+        // Damped TradingView mobile pinch physics with practical min/max candle width bounds
+        const dampedFactor = Math.max(0.8, Math.min(1.25, Math.pow(rawFactor, 0.86)));
+        const curSpacing = this.timeScaleModel.options().barSpacing;
+        const configuredMax = this.timeScaleModel.options().maxBarSpacing;
+        const minInteractive = 0.55;
+        const maxInteractive = configuredMax < 150 ? configuredMax : (curSpacing > 54 ? 130 : 54);
+        const targetSpacing = Math.max(minInteractive, Math.min(maxInteractive, curSpacing * dampedFactor));
+        const effectiveFactor = targetSpacing / Math.max(0.05, curSpacing);
         const midX = (e.touches[0].clientX + e.touches[1].clientX) * 0.5;
         const rect = this.rootEl.getBoundingClientRect();
         const { plotLeft } = this.getAxisMetrics();
-        this.timeScaleModel.zoomAroundCoordinate(
-          factor,
-          this.resolveZoomAnchorX(midX - rect.left - plotLeft),
-        );
+        const plotWidth = this.timeScaleModel.width();
+        let anchorX = this.resolveZoomAnchorX(midX - rect.left - plotLeft);
+        const reliefThresholdX = plotWidth * 0.82;
+        if (effectiveFactor < 1 && plotWidth > 0 && anchorX < reliefThresholdX) {
+          const idealRightX = plotWidth * 0.885;
+          const ramp = Math.min(1, (reliefThresholdX - anchorX) / Math.max(1, plotWidth * 0.18));
+          anchorX = anchorX + (idealRightX - anchorX) * ramp;
+        }
+        this.timeScaleModel.zoomAroundCoordinate(effectiveFactor, anchorX);
       }
     } else if (e.touches.length === 1 && this.dragMode === 'pan' && this.isHorzTouchDragEnabled()) {
       let touch = e.touches[0];

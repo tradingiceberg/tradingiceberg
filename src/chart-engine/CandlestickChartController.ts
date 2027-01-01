@@ -337,7 +337,7 @@ export function resolveEffectiveThemeCandleColors(
 }
 
 export const DEFAULT_VISIBLE_BARS = 210;
-export const DEFAULT_RIGHT_OFFSET_BARS = 43;
+export const DEFAULT_RIGHT_OFFSET_BARS = 24;
 
 const WEEKDAYS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 
@@ -757,6 +757,10 @@ export class CandlestickChartController {
   private pendingTouchPanDy = 0;
   private pendingAxisZoomRafId = 0;
   private pendingAxisZoomDy = 0;
+  private smoothZoomRafId = 0;
+  private smoothZoomTargetSpacing: number | null = null;
+  private smoothZoomAnchorX: number | undefined = undefined;
+  private smoothZoomLastMs = 0;
   private priceAxisAutoScaleDisabledOnDrag = false;
   private isDisposed = false;
   private emittedRenkoLockSignatures = new Set<string>();
@@ -1018,6 +1022,7 @@ export class CandlestickChartController {
         rightOffset: DEFAULT_RIGHT_OFFSET_BARS,
         barSpacing: 6,
         minBarSpacing: 0.05,
+        maxBarSpacing: this.getInteractiveZoomBounds().maxSpacing,
         shiftVisibleRangeOnNewBar: false,
         tickMarkFormatter: (time: Time, tickMarkType: TickMarkType) =>
           formatBottomAxisTick(
@@ -1279,6 +1284,7 @@ export class CandlestickChartController {
     }
     const prevType = this.activeChartType;
     this.activeChartType = chartType;
+    this.chart?.timeScale().applyOptions({ maxBarSpacing: this.getInteractiveZoomBounds().maxSpacing });
     (this as { _lastCandlePriceLineColor?: string })._lastCandlePriceLineColor = undefined;
     const isLogicalTimeTransition =
       usesLogicalOrderflowTimeMap(prevType) || usesLogicalOrderflowTimeMap(chartType);
@@ -1350,6 +1356,7 @@ export class CandlestickChartController {
     if (this.isDisposed || !this.chart) {
       return { renderedCount: 0, rejectedCount: 0 };
     }
+    this.cancelSmoothZoom();
     this.invalidateCoordinateCache();
 
     if (formatOptions?.initialLogicalRange !== undefined) {
@@ -1368,6 +1375,7 @@ export class CandlestickChartController {
     }
     if (formatOptions?.chartType !== undefined) {
       this.activeChartType = formatOptions.chartType;
+      this.chart.timeScale().applyOptions({ maxBarSpacing: this.getInteractiveZoomBounds().maxSpacing });
     }
 
     const { validCandles, rejectedCount } = extractValidSortedCandles(rawCandles);
@@ -4028,6 +4036,7 @@ export class CandlestickChartController {
   }
 
   public zoomToBarSpacing(targetBarSpacing: number): void {
+    this.cancelSmoothZoom();
     if (
       this.isDisposed ||
       !this.chart ||
@@ -4839,6 +4848,7 @@ export class CandlestickChartController {
   }
 
   private handlePointerDown(event: MouseEvent): void {
+    this.cancelSmoothZoom();
     if (
       this.isDisposed ||
       !this.chart ||
@@ -5158,6 +5168,7 @@ export class CandlestickChartController {
   }
 
   private handleTouchStart(event: TouchEvent): void {
+    this.cancelSmoothZoom();
     if (this.isDisposed || !this.chart || this.isScrollAndPanDisabled || this.currentSettings.lockPriceScale) {
       return;
     }
@@ -5738,27 +5749,40 @@ export class CandlestickChartController {
     this.notifyVisibleRangeListeners();
   }
 
-  public zoomByFactor(factor: number, anchorX?: number): void {
-    if (this.isDisposed || !this.chart || !Number.isFinite(factor) || factor <= 0) {
-      return;
-    }
-    this.chart.cancelKineticPan?.();
-    this.activeResetWatchId = null;
-    this.suppressCrosshairActive = false;
-    this.suppressCrosshairPoint = null;
-    this.lastCrosshairState = null;
+  private getInteractiveZoomBounds(): { minSpacing: number; maxSpacing: number } {
+    const hasFootprintClusters =
+      this.activeChartType === 'footprint' ||
+      (supportsOrderflowFootprintOverlay(this.activeChartType) &&
+        Boolean(this.currentSettings.orderflowBarFootprintOverlay));
+    return {
+      minSpacing: 0.55,
+      maxSpacing: hasFootprintClusters ? 130 : 54,
+    };
+  }
 
+  private cancelSmoothZoom(): void {
+    if (
+      this.smoothZoomRafId !== 0 &&
+      typeof window !== 'undefined' &&
+      typeof window.cancelAnimationFrame === 'function'
+    ) {
+      window.cancelAnimationFrame(this.smoothZoomRafId);
+    }
+    this.smoothZoomRafId = 0;
+    this.smoothZoomTargetSpacing = null;
+    this.smoothZoomAnchorX = undefined;
+    this.smoothZoomLastMs = 0;
+  }
+
+  private applyHorizontalZoomStep(targetBarSpacing: number, anchorX?: number): void {
+    if (this.isDisposed || !this.chart) return;
     const ts = this.chart.timeScale();
     const range = ts.getVisibleLogicalRange();
-    if (!range) {
-      return;
-    }
+    if (!range) return;
 
     const bounds = this.getPlotAreaBounds();
     const plotWidth = bounds.width > 0 ? bounds.width : Math.max(1, ts.width());
-
     const currentBarSpacing = this.getBarSpacing();
-    const targetBarSpacing = Math.max(0.05, Math.min(150, currentBarSpacing * factor));
     if (Math.abs(targetBarSpacing - currentBarSpacing) < 1e-4) {
       return;
     }
@@ -5779,16 +5803,17 @@ export class CandlestickChartController {
       series?.priceScale().applyOptions({ autoScale: false });
     }
 
-    // TradingView-exact zoom anchoring:
-    // 1. Whenever the latest candle is visible on screen, ALWAYS anchor zoom at the latest candle's X position
-    //    so price stays rock-solid in place and never flies off the right/left edge regardless of cursor position.
-    // 2. When the user has deliberately scrolled far back into history (latest candle off-screen right),
-    //    anchor around the cursor X clamped inside the visible candle span so empty whitespace never pushes bars off-screen.
+    // TradingView-exact zoom anchoring with dead-whitespace relief:
+    // 1. When live candle is comfortably near the right side (>=78% plotWidth), keep it rock-solid in place.
+    // 2. If user panned far left leaving >22% dead blank space on the right and zooms OUT, gently relax
+    //    the anchor toward ~87% plotWidth so excess whitespace collapses smoothly into usable chart canvas.
+    // 3. When user scrolled far back into history (live candle off-screen right), anchor around cursor X.
     let zoomPoint: number;
     const lastCandleIdx = this.renderedTimeSecs.length > 0 ? this.renderedTimeSecs.length - 1 : null;
     const lastCandleCoord = lastCandleIdx !== null ? ts.logicalToCoordinate(lastCandleIdx as never) : null;
     const firstCandleCoord = this.renderedTimeSecs.length > 0 ? ts.logicalToCoordinate(0 as never) : null;
     const edgeGracePx = Math.max(currentBarSpacing * 2, 18);
+    const isZoomingOut = targetBarSpacing < currentBarSpacing;
 
     if (
       lastCandleCoord !== null &&
@@ -5796,7 +5821,15 @@ export class CandlestickChartController {
       lastCandleCoord >= -edgeGracePx &&
       lastCandleCoord <= plotWidth + edgeGracePx
     ) {
-      zoomPoint = Math.max(0, Math.min(plotWidth, lastCandleCoord));
+      const clampedLast = Math.max(0, Math.min(plotWidth, lastCandleCoord));
+      const reliefThresholdX = plotWidth * 0.82;
+      if (isZoomingOut && clampedLast < reliefThresholdX) {
+        const idealRightX = plotWidth * 0.885;
+        const ramp = Math.min(1, (reliefThresholdX - clampedLast) / Math.max(1, plotWidth * 0.18));
+        zoomPoint = clampedLast + (idealRightX - clampedLast) * ramp;
+      } else {
+        zoomPoint = clampedLast;
+      }
     } else if (lastCandleCoord !== null && Number.isFinite(lastCandleCoord) && lastCandleCoord < -edgeGracePx) {
       zoomPoint = 0;
     } else if (anchorX !== undefined && Number.isFinite(anchorX)) {
@@ -5845,12 +5878,87 @@ export class CandlestickChartController {
     });
   }
 
+  public zoomByFactor(factor: number, anchorX?: number, options?: { smooth?: boolean }): void {
+    if (this.isDisposed || !this.chart || !Number.isFinite(factor) || factor <= 0) {
+      return;
+    }
+    this.chart.cancelKineticPan?.();
+    this.activeResetWatchId = null;
+    this.suppressCrosshairActive = false;
+    this.suppressCrosshairPoint = null;
+    this.lastCrosshairState = null;
+
+    const { minSpacing, maxSpacing } = this.getInteractiveZoomBounds();
+    const isTestEnv =
+      typeof process !== 'undefined' &&
+      (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test');
+    const useSmoothGlide =
+      Boolean(options?.smooth) &&
+      !isTestEnv &&
+      typeof window !== 'undefined' &&
+      typeof window.requestAnimationFrame === 'function';
+
+    if (useSmoothGlide) {
+      const currentSpacing = this.getBarSpacing();
+      const isReversing =
+        this.smoothZoomTargetSpacing !== null &&
+        ((factor > 1 && this.smoothZoomTargetSpacing < currentSpacing) ||
+          (factor < 1 && this.smoothZoomTargetSpacing > currentSpacing));
+      const baseSpacing = isReversing
+        ? currentSpacing
+        : (this.smoothZoomTargetSpacing ?? currentSpacing);
+      const nextTarget = Math.max(minSpacing, Math.min(maxSpacing, baseSpacing * factor));
+      if (Math.abs(nextTarget - currentSpacing) < 1e-4) {
+        this.cancelSmoothZoom();
+        return;
+      }
+      this.smoothZoomTargetSpacing = nextTarget;
+      this.smoothZoomAnchorX = anchorX;
+
+      // Apply immediate 32% lead-in step on input frame for zero perceived latency
+      const immediateSpacing = currentSpacing * Math.pow(nextTarget / currentSpacing, 0.32);
+      this.applyHorizontalZoomStep(immediateSpacing, anchorX);
+      this.smoothZoomLastMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+      if (this.smoothZoomRafId === 0) {
+        const tickSmoothZoom = (frameNow: number) => {
+          this.smoothZoomRafId = 0;
+          if (this.isDisposed || !this.chart || this.smoothZoomTargetSpacing === null) {
+            this.smoothZoomTargetSpacing = null;
+            return;
+          }
+          const cur = this.getBarSpacing();
+          const tgt = this.smoothZoomTargetSpacing;
+          const relDiff = Math.abs(tgt - cur) / Math.max(0.05, cur);
+          if (relDiff < 0.002) {
+            this.smoothZoomTargetSpacing = null;
+            this.applyHorizontalZoomStep(tgt, this.smoothZoomAnchorX);
+            return;
+          }
+          const dt = Math.max(4, Math.min(48, frameNow - this.smoothZoomLastMs));
+          this.smoothZoomLastMs = frameNow;
+          const alpha = 1 - Math.exp(-dt / 32);
+          const next = cur * Math.pow(tgt / cur, alpha);
+          this.applyHorizontalZoomStep(next, this.smoothZoomAnchorX);
+          this.smoothZoomRafId = window.requestAnimationFrame(tickSmoothZoom);
+        };
+        this.smoothZoomRafId = window.requestAnimationFrame(tickSmoothZoom);
+      }
+      return;
+    }
+
+    this.cancelSmoothZoom();
+    const currentBarSpacing = this.getBarSpacing();
+    const targetBarSpacing = Math.max(minSpacing, Math.min(maxSpacing, currentBarSpacing * factor));
+    this.applyHorizontalZoomStep(targetBarSpacing, anchorX);
+  }
+
   public zoomIn(anchorX?: number): void {
-    this.zoomByFactor(1.22, anchorX);
+    this.zoomByFactor(1.16, anchorX);
   }
 
   public zoomOut(anchorX?: number): void {
-    this.zoomByFactor(1 / 1.22, anchorX);
+    this.zoomByFactor(1 / 1.16, anchorX);
   }
 
   public zoomPriceByFactor(factor: number, _anchorY?: number): void {
@@ -6051,6 +6159,7 @@ export class CandlestickChartController {
     if (this.isDisposed || !this.chart || this.renderedTimeSecs.length <= 0) {
       return Promise.resolve(null);
     }
+    this.cancelSmoothZoom();
     this.chart.cancelKineticPan?.();
     if (this.pendingResetPromise) {
       return this.pendingResetPromise;
@@ -6288,6 +6397,7 @@ export class CandlestickChartController {
     if (this.isDisposed || !this.chart || !Number.isFinite(deltaPx) || deltaPx === 0) {
       return;
     }
+    this.cancelSmoothZoom();
     this.chart.cancelKineticPan?.();
     this.activeResetWatchId = null;
     this.suppressCrosshairActive = false;
@@ -6404,13 +6514,12 @@ export class CandlestickChartController {
         Math.abs(rawDeltaX) >= 100;
 
       if (!isDiscreteMouseWheel) {
-        // Trackpad pinch-to-zoom over chart plot: zoom horizontal time scale around anchorX smoothly
+        // Trackpad pinch-to-zoom over chart plot: continuous log-smooth zoom around anchorX
         if (rawDeltaY === 0 && rawDeltaX === 0) {
           return;
         }
         const effectiveDelta = rawDeltaY !== 0 ? rawDeltaY : rawDeltaX;
-        const clampedSteps = Math.max(-1.5, Math.min(1.5, -effectiveDelta / 150));
-        const zoomFactor = Math.pow(1.12, clampedSteps);
+        const zoomFactor = Math.exp(Math.max(-0.08, Math.min(0.08, -effectiveDelta * 0.0018)));
         this.zoomByFactor(zoomFactor, anchorX);
         return;
       }
@@ -6441,11 +6550,19 @@ export class CandlestickChartController {
       return;
     }
 
-    // Over the chart plot area: vertical wheel/scroll zooms horizontal time scale around anchorX
-    const stepDivider = Math.abs(rawDeltaY) < 30 ? 250 : 100;
-    const clampedSteps = Math.max(-2.0, Math.min(2.0, -rawDeltaY / stepDivider));
-    const zoomFactor = Math.pow(1.12, clampedSteps);
-    this.zoomByFactor(zoomFactor, anchorX);
+    // Over the chart plot area: TradingView-calibrated smooth zoom curve
+    // - Discrete mouse wheel notches: gentle ~9% per click with 60fps smooth glide (no explosive 15x jumps)
+    // - Precision trackpad pixel ticks: continuous exponential log-curve with zero jump discontinuity
+    const isDiscreteMouse =
+      event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL || Math.abs(rawDeltaY) >= 85;
+    if (isDiscreteMouse) {
+      const clampedSteps = Math.max(-1.25, Math.min(1.25, -rawDeltaY / 120));
+      const zoomFactor = Math.pow(1.09, clampedSteps);
+      this.zoomByFactor(zoomFactor, anchorX, { smooth: true });
+    } else {
+      const zoomFactor = Math.exp(Math.max(-0.075, Math.min(0.075, -rawDeltaY * 0.0016)));
+      this.zoomByFactor(zoomFactor, anchorX);
+    }
   }
   public getTimeScaleDiagnostics(): {
     from: number | null;
@@ -7484,6 +7601,10 @@ export class CandlestickChartController {
           prevSettings.pnfReversalBoxes !== this.currentSettings.pnfReversalBoxes ||
           prevSettings.pnfSource !== this.currentSettings.pnfSource));
 
+    if (prevSettings.orderflowBarFootprintOverlay !== this.currentSettings.orderflowBarFootprintOverlay) {
+      this.chart.timeScale().applyOptions({ maxBarSpacing: this.getInteractiveZoomBounds().maxSpacing });
+    }
+
     const scaleTransformChanged =
       prevSettings.priceScaleMode !== this.currentSettings.priceScaleMode ||
       prevSettings.logScale !== this.currentSettings.logScale ||
@@ -7784,6 +7905,7 @@ export class CandlestickChartController {
       return;
     }
     this.isDisposed = true;
+    this.cancelSmoothZoom();
     this.activeResetGen += 1;
     this.pendingResetPromise = null;
     if (typeof window !== 'undefined') {

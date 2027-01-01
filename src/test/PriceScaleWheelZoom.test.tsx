@@ -537,4 +537,141 @@ describe('Price Scale Wheel Vertical Zoom & Price/Time Separation', () => {
     expect(afterRightWhitespaceZoomIn).not.toBeNull();
     expect(Math.abs(afterRightWhitespaceZoomIn.x - initialPt.x)).toBeLessThan(1.5);
   });
+
+  it('enforces TradingView interactive zoom bounds (0.55px..54px standard, up to 130px footprint)', async () => {
+    const baseMs = Date.UTC(2026, 11, 23, 4, 0, 0);
+    const candles: CanonicalCandle[] = Array.from({ length: 400 }, (_, i) => ({
+      symbol: 'BTCUSD',
+      timeframe: '15m',
+      openTimeMs: baseMs + i * 900_000,
+      open: 49000 + Math.sin(i / 12) * 150,
+      high: 49120 + Math.sin(i / 12) * 150,
+      low: 48880 + Math.sin(i / 12) * 150,
+      close: 49040 + Math.sin(i / 12) * 150,
+      volume: 250,
+      isComplete: true,
+      source: 'TEST_FIXTURE',
+      ingestedAt: new Date(baseMs + i * 900_000).toISOString(),
+    }));
+
+    controller.setCandles(candles);
+    await controller.resetView(undefined, 'test');
+
+    // Aggressive zoom-in on standard candlestick must stop cleanly at 54px (no giant bricks)
+    for (let i = 0; i < 40; i += 1) {
+      controller.zoomIn();
+    }
+    const maxStandardSpacing = controller.getTimeScaleDiagnostics()!.barSpacing;
+    expect(maxStandardSpacing).toBeLessThanOrEqual(54.01);
+    expect(maxStandardSpacing).toBeGreaterThanOrEqual(53.5);
+
+    // Aggressive zoom-out must stop cleanly at 0.55px (no unreadable 0.05px hairlines)
+    for (let i = 0; i < 60; i += 1) {
+      controller.zoomOut();
+    }
+    const minStandardSpacing = controller.getTimeScaleDiagnostics()!.barSpacing;
+    expect(minStandardSpacing).toBeGreaterThanOrEqual(0.549);
+    expect(minStandardSpacing).toBeLessThanOrEqual(0.56);
+
+    // Footprint mode must still allow deep cluster zoom up to 130px
+    controller.setChartType('footprint');
+    for (let i = 0; i < 50; i += 1) {
+      controller.zoomIn();
+    }
+    const maxFootprintSpacing = controller.getTimeScaleDiagnostics()!.barSpacing;
+    expect(maxFootprintSpacing).toBeGreaterThan(80);
+    expect(maxFootprintSpacing).toBeLessThanOrEqual(130.01);
+  });
+
+  it('uses a smooth continuous trackpad wheel curve with no 30px jump discontinuity', async () => {
+    const baseMs = Date.UTC(2026, 11, 23, 4, 0, 0);
+    const candles: CanonicalCandle[] = Array.from({ length: 250 }, (_, i) => ({
+      symbol: 'BTCUSD',
+      timeframe: '15m',
+      openTimeMs: baseMs + i * 900_000,
+      open: 49000 + i,
+      high: 49080 + i,
+      low: 48950 + i,
+      close: 49020 + i,
+      volume: 150,
+      isComplete: true,
+      source: 'TEST_FIXTURE',
+      ingestedAt: new Date(baseMs + i * 900_000).toISOString(),
+    }));
+
+    controller.setCandles(candles);
+    await controller.resetView(undefined, 'test');
+
+    const bounds = controller.getPlotAreaBounds();
+    const chartPlotX = bounds.left + bounds.width * 0.5;
+    const zoomSpy = vi.spyOn(controller, 'zoomByFactor');
+
+    container.dispatchEvent(
+      new WheelEvent('wheel', {
+        clientX: chartPlotX,
+        clientY: 300,
+        deltaY: -25,
+        deltaMode: WheelEvent.DOM_DELTA_PIXEL,
+        cancelable: true,
+        bubbles: true,
+      }),
+    );
+    container.dispatchEvent(
+      new WheelEvent('wheel', {
+        clientX: chartPlotX,
+        clientY: 300,
+        deltaY: -35,
+        deltaMode: WheelEvent.DOM_DELTA_PIXEL,
+        cancelable: true,
+        bubbles: true,
+      }),
+    );
+
+    expect(zoomSpy).toHaveBeenCalledTimes(2);
+    const factor25 = zoomSpy.mock.calls[0][0];
+    const factor35 = zoomSpy.mock.calls[1][0];
+    expect(factor25).toBeGreaterThan(1.02);
+    expect(factor35).toBeGreaterThan(factor25);
+    // Ratio of log-zoom gains (35/25 = 1.4x) must stay smooth and proportional — NEVER a 2.5x jump!
+    const gainRatio = Math.log(factor35) / Math.log(factor25);
+    expect(gainRatio).toBeGreaterThan(1.3);
+    expect(gainRatio).toBeLessThan(1.5);
+  });
+
+  it('smoothly relieves excessive right-side dead whitespace when zooming out after panning left', async () => {
+    const baseMs = Date.UTC(2026, 11, 23, 4, 0, 0);
+    const candles: CanonicalCandle[] = Array.from({ length: 400 }, (_, i) => ({
+      symbol: 'BTCUSD',
+      timeframe: '15m',
+      openTimeMs: baseMs + i * 900_000,
+      open: 49000 + Math.sin(i / 18) * 120,
+      high: 49100 + Math.sin(i / 18) * 120,
+      low: 48900 + Math.sin(i / 18) * 120,
+      close: 49030 + Math.sin(i / 18) * 120,
+      volume: 120,
+      isComplete: true,
+      source: 'TEST_FIXTURE',
+      ingestedAt: new Date(baseMs + i * 900_000).toISOString(),
+    }));
+
+    controller.setCandles(candles);
+    await controller.resetView(undefined, 'test');
+
+    const bounds = controller.getPlotAreaBounds();
+    const lastCandle = candles[candles.length - 1];
+    const lastSec = Math.floor(lastCandle.openTimeMs / 1000);
+
+    // Pan chart left so ~35% of the right canvas is empty whitespace
+    controller.panByPixels(-bounds.width * 0.24);
+    const beforePt = controller.pointToCoordinate(lastSec, lastCandle.close)!;
+    expect(beforePt.x).toBeLessThan(bounds.width * 0.72);
+
+    // Zoom out 8 clicks: excess right blank space should smoothly shrink as live candle drifts back toward right margin
+    for (let i = 0; i < 8; i += 1) {
+      controller.zoomOut(bounds.left + bounds.width * 0.5);
+    }
+    const afterPt = controller.pointToCoordinate(lastSec, lastCandle.close)!;
+    expect(afterPt.x).toBeGreaterThan(beforePt.x + 25);
+    expect(afterPt.x).toBeLessThan(bounds.width * 0.92);
+  });
 });
