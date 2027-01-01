@@ -9,6 +9,10 @@ const DUKASCOPY_ONLY_COMMODITIES = new Set(['USOIL']);
 const METALS_SYMBOLS = new Set(['XAUUSD', 'XAGUSD', 'XPTUSD', 'XPDUSD']);
 const COMMODITY_SYMBOLS = new Set(['USOIL', 'UKOIL', 'WTI', 'BRENT', 'NGAS', 'XTIUSD', 'XBRUSD']);
 const CRYPTO_USD_CFDS = new Set(['BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD', 'BNBUSD', 'DOGEUSD', 'ADAUSD', 'LTCUSD']);
+const INDEX_CFD_SYMBOLS = new Set([
+  'US30', 'USTEC', 'NAS100', 'US500', 'SPX500', 'DE30', 'DE40', 'GER40',
+  'UK100', 'JP225', 'AUS200', 'FR40', 'HK50', 'STOXX50', 'DXY',
+]);
 
 function normalizeSym(symbol?: string | null): string {
   return String(symbol ?? '').trim().toUpperCase();
@@ -53,6 +57,9 @@ export function resolveChartMarketTypeLabel(params: {
   if (COMMODITY_SYMBOLS.has(sym)) {
     return 'COMMODITY';
   }
+  if (INDEX_CFD_SYMBOLS.has(sym)) {
+    return 'INDEX';
+  }
 
   if (
     cat === 'FOREX' ||
@@ -75,20 +82,25 @@ function isLegacyExnessProvider(provider?: string | null): boolean {
 
 /**
  * Compact uppercase label for the chart OHLC header subtitle (e.g. `SIMULATION`,
- * `MT5 LOCAL`, `CTRADER`, `CUSTOM GATEWAY`, `BYO BROKER`, `BINANCE_FUTURES`, `FYERS`).
- * Leaves non-Exness providers untouched unless an explicit simulation/personal-broker
- * candle source overrides them.
+ * `EXNESS`, `MT5 LOCAL`, `CTRADER`, `FYERS`, `ZERODHA`, `DHAN`, `COINDCX`, `BINANCE`).
+ * Always surfaces the actual connected broker name whenever available, falling back to
+ * `BYO BROKER` only when no personal broker is connected for legacy Forex/CFD symbols.
  */
 export function resolveChartDataSourceLabel(params: {
   provider?: string | null;
   symbol?: string | null;
   candleSource?: string | null;
+  connectedBrokerLabel?: string | null;
 }): string {
   const rawProvider = String(params.provider ?? '').trim();
   const src = String(params.candleSource ?? '').trim().toLowerCase();
+  const connectedLabel = String(params.connectedBrokerLabel ?? '').trim().toUpperCase();
 
   if (src.includes('simulation')) {
     return 'SIMULATION';
+  }
+  if (src.includes('exness_direct')) {
+    return 'EXNESS';
   }
   if (src.includes('mt5_local')) {
     return 'MT5 LOCAL';
@@ -100,18 +112,29 @@ export function resolveChartDataSourceLabel(params: {
     return 'CTRADER';
   }
   if (src.includes('cloud_broker')) {
-    return 'PERSONAL BROKER';
+    return connectedLabel || 'PERSONAL BROKER';
   }
   if (src.includes('exness_rest_gateway') || src.includes('gateway')) {
     return 'CUSTOM GATEWAY';
   }
 
   if (!isLegacyExnessProvider(rawProvider)) {
+    // If an Indian symbol catalog entry uses default `FYERS` provider key while the user's
+    // connected primary Indian broker is e.g. Zerodha/Dhan/Upstox, display their real broker name!
+    if (rawProvider.toUpperCase() === 'FYERS' && connectedLabel) {
+      return connectedLabel;
+    }
+    if (/^BYO\b/i.test(rawProvider) && connectedLabel) {
+      return connectedLabel;
+    }
     return rawProvider;
   }
 
   if (src.includes('binance')) {
     return 'BINANCE_SPOT';
+  }
+  if (connectedLabel) {
+    return connectedLabel;
   }
 
   return 'BYO BROKER';

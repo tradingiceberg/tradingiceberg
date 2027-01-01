@@ -946,6 +946,9 @@ describe('Deep Audit Regression Lockdowns', () => {
     // 4. Non-Exness providers remain untouched & personal broker/simulation sources resolve truthfully
     expect(resolveChartDataSourceLabel({ provider: 'BINANCE_FUTURES', symbol: 'BTCUSDT' })).toBe('BINANCE_FUTURES');
     expect(resolveChartDataSourceLabel({ provider: 'FYERS', symbol: 'NIFTY50' })).toBe('FYERS');
+    expect(resolveChartDataSourceLabel({ provider: 'FYERS', symbol: 'NIFTY50', connectedBrokerLabel: 'ZERODHA' })).toBe('ZERODHA');
+    expect(resolveChartDataSourceLabel({ provider: 'EXNESS_API', symbol: 'BTCUSD', candleSource: 'exness_direct_api' })).toBe('EXNESS');
+    expect(resolveChartDataSourceLabel({ provider: 'EXNESS_API', symbol: 'USTEC', connectedBrokerLabel: 'EXNESS' })).toBe('EXNESS');
     expect(resolveChartDataSourceLabel({ provider: 'EXNESS_API', symbol: 'AUDUSD', candleSource: 'simulation_synthetic' })).toBe('SIMULATION');
     expect(resolveChartDataSourceLabel({ provider: 'EXNESS_API', symbol: 'AUDUSD', candleSource: 'ctrader_live' })).toBe('CTRADER');
     expect(resolveChartDataSourceLabel({ provider: 'EXNESS_API', symbol: 'AUDUSD', candleSource: 'mt5_local' })).toBe('MT5 LOCAL');

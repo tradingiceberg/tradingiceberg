@@ -14,6 +14,10 @@ import {
   subscribeSimulationMode,
 } from '../../services/simulationFeedEngine';
 import {
+  resolveConnectedBrokerLabelForInstrument,
+  useByoAuthVersion,
+} from '../../services/byoFeedPolicy';
+import {
   resolveChartDataSourceLabel,
   resolveChartMarketTypeLabel,
 } from '../../utils/liveDataSource';
@@ -376,6 +380,7 @@ export const OhlcHeader: React.FC<OhlcHeaderProps> = React.memo(({
       : '';
 
   const [simModeActive, setSimModeActive] = useState<boolean>(() => isSimulationModeActive());
+  const byoAuthVersion = useByoAuthVersion();
   useEffect(() => {
     setSimModeActive(isSimulationModeActive());
     return subscribeSimulationMode((next) => setSimModeActive(next));
@@ -389,12 +394,30 @@ export const OhlcHeader: React.FC<OhlcHeaderProps> = React.memo(({
     providerParts.length >= 2
       ? providerParts[1]
       : providerParts[0] ?? '';
+  const connectedBrokerLabel = useMemo(
+    () =>
+      resolveConnectedBrokerLabelForInstrument(
+        currentInstrument?.id || storeSelectedInstrumentId,
+        symbol,
+        currentInstrument?.dataProvider || rawBrokerName,
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      currentInstrument?.id,
+      currentInstrument?.dataProvider,
+      storeSelectedInstrumentId,
+      symbol,
+      rawBrokerName,
+      byoAuthVersion,
+    ],
+  );
   const brokerName = simModeActive
     ? 'SIMULATION'
     : resolveChartDataSourceLabel({
         provider: rawBrokerName,
         symbol,
         candleSource: activeSourceCandle?.source,
+        connectedBrokerLabel,
       });
 
   const marketTypeLabel = useMemo(
@@ -457,6 +480,7 @@ export const OhlcHeader: React.FC<OhlcHeaderProps> = React.memo(({
       activeReadout.volume <= 0 &&
       (marketTypeLabel === 'FOREX' ||
         rawBrokerName.toUpperCase().includes('EXNESS') ||
+        brokerName.toUpperCase().includes('EXNESS') ||
         brokerName.toUpperCase().includes('MT5') ||
         brokerName.toUpperCase().includes('CTRADER') ||
         brokerName.toUpperCase().includes('BYO')),

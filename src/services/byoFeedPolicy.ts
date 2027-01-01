@@ -316,6 +316,96 @@ export function getConnectedDataBrokerLabel(): string {
   return active.length > 0 ? active.join(' · ') : 'Not Connected (Connect Broker)';
 }
 
+/**
+ * Resolves the exact connected broker name (e.g. `EXNESS`, `MT5`, `CTRADER`, `FYERS`,
+ * `ZERODHA`, `DHAN`, `COINDCX`, `DELTA EXCHANGE`, `BINANCE`) powering an instrument's chart
+ * data feed, or `null` when no personal broker is connected for that market family.
+ */
+export function resolveConnectedBrokerLabelForInstrument(
+  instrumentId?: string | null,
+  symbol?: string | null,
+  provider?: string | null,
+): string | null {
+  const family = classifyMarketFeedFamily(instrumentId, symbol, provider);
+  const cloud = sharedCloudBrokerSyncManager.getSnapshot();
+
+  switch (family) {
+    case 'FOREX': {
+      if (
+        cloud?.activeDataBrokers?.forex === 'exness_api' ||
+        (cloud?.exnessApi?.connected && brokerPurposeAllowsData(getSavedBrokerPurpose('exness', 'both')))
+      ) {
+        return 'EXNESS';
+      }
+      if (
+        desktopBrokerAuth.mt5Local &&
+        brokerPurposeAllowsData(getSavedBrokerPurpose('mt5', 'both'))
+      ) {
+        return 'MT5';
+      }
+      if (
+        cloud?.activeDataBrokers?.forex === 'mt5' ||
+        (cloud?.mt5?.connected && brokerPurposeAllowsData(getSavedBrokerPurpose('mt5', 'both')))
+      ) {
+        return 'MT5';
+      }
+      if (
+        cloud?.activeDataBrokers?.forex === 'ctrader' ||
+        (cloud?.ctrader?.connected && brokerPurposeAllowsData(getSavedBrokerPurpose('ctrader', 'both')))
+      ) {
+        return 'CTRADER';
+      }
+      if (desktopBrokerAuth.exnessGateway) {
+        return 'CUSTOM GATEWAY';
+      }
+      return null;
+    }
+
+    case 'INDIAN': {
+      const activeIndianId = (
+        cloud?.activeDataBrokers?.indian ||
+        cloud?.indian?.find(
+          (b) => b.connected && brokerPurposeAllowsData(getSavedBrokerPurpose(b.brokerId, 'both')),
+        )?.brokerId ||
+        (desktopBrokerAuth.fyers && brokerPurposeAllowsData(getSavedBrokerPurpose('fyers', 'both'))
+          ? 'fyers'
+          : '')
+      )
+        .trim()
+        .toLowerCase();
+      if (!activeIndianId) return null;
+      return (INDIAN_BROKER_DISPLAY_NAMES[activeIndianId] || activeIndianId).toUpperCase();
+    }
+
+    case 'COINDCX': {
+      if (
+        (desktopBrokerAuth.coindcx || cloud?.coindcx?.connected) &&
+        brokerPurposeAllowsData(getSavedBrokerPurpose('coindcx', 'both'))
+      ) {
+        return 'COINDCX';
+      }
+      return null;
+    }
+
+    case 'DELTA': {
+      if (cloud?.delta?.connected && brokerPurposeAllowsData(getSavedBrokerPurpose('delta', 'both'))) {
+        return 'DELTA EXCHANGE';
+      }
+      return null;
+    }
+
+    case 'BINANCE': {
+      if (desktopBrokerAuth.binance || cloud?.binance?.connected) {
+        return 'BINANCE';
+      }
+      return null;
+    }
+
+    default:
+      return null;
+  }
+}
+
 export interface ConnectedBrokersSummary {
   count: number;
   ids: string[];
