@@ -46,6 +46,10 @@ import {
 import { useAppStore } from '../../store/useAppStore';
 import { sharedLicenseManager } from '../../services/licenseManager';
 import { enforceLicenseEntitlementsOnWorkspace } from '../../services/licenseWorkspaceGuard';
+import {
+  ensureAuthorizedInstrumentForConnectedBroker,
+  isAutoBrokerSymbolSwitchInProgress,
+} from '../../services/simulationModeController';
 import { buildQrSvgPath } from '../../utils/qrCodeSvg';
 
 export const WEB_COMPANION_URL = 'https://insiderview-web.pages.dev';
@@ -67,7 +71,7 @@ export function isApplyingRemoteCloudSync(): boolean {
 export function buildDesktopSyncSnapshot(): CloudSyncLocalSnapshot {
   const st = useAppStore.getState();
   const sig = `${st.selectedInstrumentId}|${st.selectedSymbol}|${st.activeTimeframe}|${st.activeChartType}`;
-  if (lastPreferenceSignature && sig !== lastPreferenceSignature) {
+  if (lastPreferenceSignature && sig !== lastPreferenceSignature && !isAutoBrokerSymbolSwitchInProgress()) {
     lastPreferenceChangeMs = Date.now();
   }
   lastPreferenceSignature = sig;
@@ -530,6 +534,21 @@ export function applyMergedCloudSnapshotToDesktopStore(merged: CloudSyncLocalSna
       ...paperPatch,
     };
   });
+    // Cross-device broker/script alignment: if another device synced an active script (or watchlist)
+    // and this device is still sitting on an unauthorized default (e.g. `BINANCE:SPOT:BTCUSDT`) or
+    // an auto-picked fallback while a personal broker is connected, switch straight to the synced script.
+    const remotePrefId = merged.preferences?.selectedInstrumentId?.trim() || null;
+    const remotePrefSym = merged.preferences?.selectedSymbol?.trim() || null;
+    const remotePrefUpdatedAtMs = Number(merged.preferences?.updatedAtMs || 0);
+    if (
+      ensureAuthorizedInstrumentForConnectedBroker({
+        preferredInstrumentIds: remotePrefId ? [remotePrefId] : [],
+        preferredSymbolHint: remotePrefSym,
+        allowReplaceAutoDefault: Boolean(remotePrefId && remotePrefUpdatedAtMs > 1),
+      })
+    ) {
+      didMutate = true;
+    }
   } finally {
     applyingRemoteCloudSyncDepth = Math.max(0, applyingRemoteCloudSyncDepth - 1);
   }

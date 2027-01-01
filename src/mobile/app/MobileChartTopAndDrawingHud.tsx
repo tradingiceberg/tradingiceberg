@@ -22,7 +22,11 @@ import {
   X,
 } from 'lucide-react';
 import { isSameInstrumentId } from '../../services/cloudSyncClient';
-import { BYO_BROKER_REQUIRED_MESSAGE } from '../../services/byoFeedPolicy';
+import {
+  BYO_BROKER_REQUIRED_MESSAGE,
+  getConnectedBrokersSummary,
+  hasAnyConnectedDataBroker,
+} from '../../services/byoFeedPolicy';
 import {
   isSimulationModeActive,
   setSimulationModeActive,
@@ -91,6 +95,7 @@ export const MobileChartTopAndDrawingHud: React.FC<{
     handleDeleteIndicator,
     handleToggleIndicatorVisible,
     handleOpenMobileBrokerHub,
+    onSwitchToConnectedBrokerChart,
     handlePlacePaperTrade,
     activeCoinDcxLiveMarket,
     isCoinDcxLiveActiveOnChart,
@@ -956,7 +961,11 @@ export const MobileChartTopAndDrawingHud: React.FC<{
             {!simActive &&
               feedError === BYO_BROKER_REQUIRED_MESSAGE &&
               candles.length === 0 &&
-              !loadingCandles && (
+              !loadingCandles && (() => {
+                const anyBrokerConnected = hasAnyConnectedDataBroker();
+                const connectedSummary = anyBrokerConnected ? getConnectedBrokersSummary() : null;
+                const primaryBrokerName = connectedSummary?.names[0] || 'Connected Broker';
+                return (
                 <div
                   data-testid="mobile-byo-onboarding-card"
                   style={{
@@ -992,7 +1001,9 @@ export const MobileChartTopAndDrawingHud: React.FC<{
                         color: P.textStrong,
                       }}
                     >
-                      Connect Your Broker to Stream Live Data
+                      {anyBrokerConnected
+                        ? `${activeSymbol.symbol || 'This chart'} uses another broker`
+                        : 'Connect Your Broker to Stream Live Data'}
                     </div>
                     <div
                       style={{
@@ -1001,71 +1012,129 @@ export const MobileChartTopAndDrawingHud: React.FC<{
                         color: P.muted,
                       }}
                     >
-                      TradingIceberg streams live prices strictly from your own connected broker (MT5 EA, cTrader Open API, Indian Brokers, or Crypto API Keys).
+                      {anyBrokerConnected
+                        ? `Your ${connectedSummary?.names.join(', ') || 'personal broker'} account is connected. Open a chart from your connected broker or link another broker for ${activeSymbol.symbol || 'this script'}.`
+                        : 'TradingIceberg streams live prices strictly from your own connected broker (MT5 EA, cTrader Open API, Indian Brokers, or Crypto API Keys).'}
                     </div>
                     <div style={{ display: 'flex', gap: 8, marginTop: 2 }}>
-                      <button
-                        type="button"
-                        data-testid="mobile-cta-connect-broker"
-                        onClick={() => handleOpenMobileBrokerHub()}
-                        style={{
-                          flex: 1,
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          gap: 6,
-                          height: 38,
-                          borderRadius: 8,
-                          border: 'none',
-                          backgroundColor: P.accent,
-                          color: '#FFFFFF',
-                          fontSize: 12,
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        <Plug size={13} aria-hidden="true" />
-                        <span>Connect Broker</span>
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="mobile-cta-try-simulation"
-                        onClick={() => {
-                          triggerMobileHaptic('medium', hapticsEnabled);
-                          setCoinDcxExecutionMode('PAPER');
-                          setSimulationModeActive(true);
-                          showToast('Simulation Mode started (synthetic local data — not real prices).', 3_000);
-                        }}
-                        style={{
-                          flex: 1,
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          gap: 6,
-                          height: 38,
-                          borderRadius: 8,
-                          border: isLight
-                            ? '1px solid rgba(180, 83, 9, 0.55)'
-                            : '1px solid rgba(245, 158, 11, 0.55)',
-                          backgroundColor: isLight
-                            ? 'rgba(245, 158, 11, 0.16)'
-                            : 'rgba(245, 158, 11, 0.14)',
-                          color: isLight ? '#92400E' : '#FCD34D',
-                          fontSize: 12,
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        <Play size={12} aria-hidden="true" />
-                        <span>Try Simulation</span>
-                      </button>
+                      {anyBrokerConnected ? (
+                        <>
+                          <button
+                            type="button"
+                            data-testid="mobile-cta-open-connected-broker"
+                            onClick={() => onSwitchToConnectedBrokerChart?.()}
+                            style={{
+                              flex: 1,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: 6,
+                              height: 38,
+                              borderRadius: 8,
+                              border: 'none',
+                              backgroundColor: P.accent,
+                              color: '#FFFFFF',
+                              fontSize: 12,
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <Play size={12} aria-hidden="true" />
+                            <span>Open {primaryBrokerName} Chart</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="mobile-cta-connect-broker"
+                            onClick={() => handleOpenMobileBrokerHub()}
+                            style={{
+                              flex: 1,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: 6,
+                              height: 38,
+                              borderRadius: 8,
+                              border: `1px solid ${P.borderStrong}`,
+                              backgroundColor: 'transparent',
+                              color: P.textStrong,
+                              fontSize: 12,
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <Plug size={13} aria-hidden="true" />
+                            <span>Brokers</span>
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            data-testid="mobile-cta-connect-broker"
+                            onClick={() => handleOpenMobileBrokerHub()}
+                            style={{
+                              flex: 1,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: 6,
+                              height: 38,
+                              borderRadius: 8,
+                              border: 'none',
+                              backgroundColor: P.accent,
+                              color: '#FFFFFF',
+                              fontSize: 12,
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <Plug size={13} aria-hidden="true" />
+                            <span>Connect Broker</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="mobile-cta-try-simulation"
+                            onClick={() => {
+                              triggerMobileHaptic('medium', hapticsEnabled);
+                              setCoinDcxExecutionMode('PAPER');
+                              setSimulationModeActive(true);
+                              showToast('Simulation Mode started (synthetic local data — not real prices).', 3_000);
+                            }}
+                            style={{
+                              flex: 1,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: 6,
+                              height: 38,
+                              borderRadius: 8,
+                              border: isLight
+                                ? '1px solid rgba(180, 83, 9, 0.55)'
+                                : '1px solid rgba(245, 158, 11, 0.55)',
+                              backgroundColor: isLight
+                                ? 'rgba(245, 158, 11, 0.16)'
+                                : 'rgba(245, 158, 11, 0.14)',
+                              color: isLight ? '#92400E' : '#FCD34D',
+                              fontSize: 12,
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <Play size={12} aria-hidden="true" />
+                            <span>Try Simulation</span>
+                          </button>
+                        </>
+                      )}
                     </div>
-                    <div style={{ fontSize: 10, color: P.muted, lineHeight: 1.4 }}>
-                      Simulation uses 100% synthetic local data (not real exchange prices) so you can preview charts &amp; Paper Trading immediately.
-                    </div>
+                    {!anyBrokerConnected && (
+                      <div style={{ fontSize: 10, color: P.muted, lineHeight: 1.4 }}>
+                        Simulation uses 100% synthetic local data (not real exchange prices) so you can preview charts &amp; Paper Trading immediately.
+                      </div>
+                    )}
                   </div>
                 </div>
-              )}
+                );
+              })()}
 
             {feedError && feedError !== BYO_BROKER_REQUIRED_MESSAGE && isOnline && (
               <div

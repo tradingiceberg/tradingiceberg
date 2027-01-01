@@ -19,6 +19,8 @@ import type {
 } from '../../../types/market';
 import { isSecondsTimeframe } from '../../../utils/timeframe';
 import {
+  getConnectedBrokersSummary,
+  hasAnyConnectedDataBroker,
   isInstrumentAuthorizedForData,
   subscribeByoAuthPolicy,
 } from '../../../services/byoFeedPolicy';
@@ -27,6 +29,7 @@ import {
   subscribeSimulationMode,
 } from '../../../services/simulationFeedEngine';
 import {
+  ensureAuthorizedInstrumentForConnectedBroker,
   enterSimulationMode,
   exitSimulationMode,
 } from '../../../services/simulationModeController';
@@ -89,6 +92,9 @@ export const ChartEmptyStateAndNav: React.FC<ChartEmptyStateAndNavProps> = ({
     activeInstrument?.dataProvider,
   );
   const showByoOnboardingCtas = !simActive && !isAuthorized && !isLoadingCandles;
+  const anyBrokerConnected = !simActive && !isAuthorized && hasAnyConnectedDataBroker();
+  const connectedBrokerSummary = anyBrokerConnected ? getConnectedBrokersSummary() : null;
+  const primaryConnectedBrokerName = connectedBrokerSummary?.names[0] || 'Connected Broker';
 
   return (
     <>
@@ -199,7 +205,9 @@ export const ChartEmptyStateAndNav: React.FC<ChartEmptyStateAndNavProps> = ({
               {isLoadingCandles
                 ? `Loading ${selectedSymbol} (${activeTimeframe})…`
                 : !simActive && !isAuthorized
-                  ? 'Connect Your Broker to Stream Live Data'
+                  ? anyBrokerConnected
+                    ? `${selectedSymbol || 'This chart'} uses another broker`
+                    : 'Connect Your Broker to Stream Live Data'
                   : isSecondsTimeframe(activeTimeframe)
                     ? `Waiting for Live ${activeTimeframe} Trades`
                     : candleLoadError && /rate-limit cooldown|cooling down|429/i.test(candleLoadError)
@@ -210,7 +218,9 @@ export const ChartEmptyStateAndNav: React.FC<ChartEmptyStateAndNavProps> = ({
               {isLoadingCandles
                 ? `Hydrating local DuckDB & Parquet storage for ${selectedSymbol} (${activeTimeframe})…`
                 : !simActive && !isAuthorized
-                  ? `TradingIceberg streams market data strictly from your own connected broker (MT5 EA, cTrader Open API, Indian Brokers, or Crypto Exchange API Key). Open Broker Hub to connect a data feed for ${selectedSymbol || 'this chart'}.`
+                  ? anyBrokerConnected
+                    ? `Your ${connectedBrokerSummary?.names.join(', ') || 'personal broker'} account is connected. Open a chart from your connected broker or link an additional broker for ${selectedSymbol || 'this symbol'}.`
+                    : `TradingIceberg streams market data strictly from your own connected broker (MT5 EA, cTrader Open API, Indian Brokers, or Crypto Exchange API Key). Open Broker Hub to connect a data feed for ${selectedSymbol || 'this chart'}.`
                   : isSecondsTimeframe(activeTimeframe)
                     ? `Connected live broker stream for ${selectedSymbol} builds ${activeTimeframe} candles in real time as trades execute.`
                     : `No cached OHLCV candles yet for ${selectedSymbol} (${activeTimeframe}). Candles stream directly from your connected broker — zero unauthorized public feeds are used.`}
@@ -234,69 +244,126 @@ export const ChartEmptyStateAndNav: React.FC<ChartEmptyStateAndNavProps> = ({
                     alignItems: 'center',
                   }}
                 >
-                  <button
-                    type="button"
-                    data-testid="empty-cta-connect-broker"
-                    onClick={() => useAppStore.getState().openBrokerConnectPanel()}
+                  {anyBrokerConnected ? (
+                    <>
+                      <button
+                        type="button"
+                        data-testid="empty-cta-open-connected-broker"
+                        onClick={() => ensureAuthorizedInstrumentForConnectedBroker()}
+                        style={{
+                          flex: '1 1 180px',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: 7,
+                          height: 36,
+                          padding: '0 14px',
+                          borderRadius: 6,
+                          border: 'none',
+                          background: 'var(--accent-primary, #2962FF)',
+                          color: '#FFFFFF',
+                          fontSize: 12.5,
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <Play size={13} aria-hidden="true" />
+                        <span>Open {primaryConnectedBrokerName} Chart</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="empty-cta-connect-broker"
+                        onClick={() => useAppStore.getState().openBrokerConnectPanel()}
+                        style={{
+                          flex: '1 1 175px',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: 7,
+                          height: 36,
+                          padding: '0 14px',
+                          borderRadius: 6,
+                          border: '1px solid var(--border-primary)',
+                          background: 'transparent',
+                          color: 'var(--text-primary)',
+                          fontSize: 12.5,
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <Plug size={14} aria-hidden="true" />
+                        <span>Connect Another Broker</span>
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        data-testid="empty-cta-connect-broker"
+                        onClick={() => useAppStore.getState().openBrokerConnectPanel()}
+                        style={{
+                          flex: '1 1 180px',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: 7,
+                          height: 36,
+                          padding: '0 14px',
+                          borderRadius: 6,
+                          border: 'none',
+                          background: 'var(--accent-primary, #2962FF)',
+                          color: '#FFFFFF',
+                          fontSize: 12.5,
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <Plug size={14} aria-hidden="true" />
+                        <span>Connect Your Broker</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="empty-cta-try-simulation"
+                        onClick={() => enterSimulationMode()}
+                        style={{
+                          flex: '1 1 175px',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: 7,
+                          height: 36,
+                          padding: '0 14px',
+                          borderRadius: 6,
+                          border: isLightTheme
+                            ? '1px solid rgba(180, 83, 9, 0.55)'
+                            : '1px solid rgba(245, 158, 11, 0.55)',
+                          background: isLightTheme
+                            ? 'rgba(245, 158, 11, 0.16)'
+                            : 'rgba(245, 158, 11, 0.14)',
+                          color: isLightTheme ? '#92400E' : '#FCD34D',
+                          fontSize: 12.5,
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <Play size={13} aria-hidden="true" />
+                        <span>Try Simulation Mode</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+                {!anyBrokerConnected && (
+                  <div
                     style={{
-                      flex: '1 1 180px',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: 7,
-                      height: 36,
-                      padding: '0 14px',
-                      borderRadius: 6,
-                      border: 'none',
-                      background: 'var(--accent-primary, #2962FF)',
-                      color: '#FFFFFF',
-                      fontSize: 12.5,
-                      fontWeight: 700,
-                      cursor: 'pointer',
+                      fontSize: 10.5,
+                      lineHeight: 1.45,
+                      color: 'var(--text-secondary)',
+                      opacity: 0.9,
                     }}
                   >
-                    <Plug size={14} aria-hidden="true" />
-                    <span>Connect Your Broker</span>
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="empty-cta-try-simulation"
-                    onClick={() => enterSimulationMode()}
-                    style={{
-                      flex: '1 1 175px',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: 7,
-                      height: 36,
-                      padding: '0 14px',
-                      borderRadius: 6,
-                      border: isLightTheme
-                        ? '1px solid rgba(180, 83, 9, 0.55)'
-                        : '1px solid rgba(245, 158, 11, 0.55)',
-                      background: isLightTheme
-                        ? 'rgba(245, 158, 11, 0.16)'
-                        : 'rgba(245, 158, 11, 0.14)',
-                      color: isLightTheme ? '#92400E' : '#FCD34D',
-                      fontSize: 12.5,
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <Play size={13} aria-hidden="true" />
-                    <span>Try Simulation Mode</span>
-                  </button>
-                </div>
-                <div
-                  style={{
-                    fontSize: 10.5,
-                    lineHeight: 1.45,
-                    color: 'var(--text-secondary)',
-                    opacity: 0.9,
-                  }}
-                >
-                  Simulation Mode uses 100% synthetic local data (not real exchange prices) so you can test live candles, Footprint, DOM, Liquidity Radar &amp; Paper Trading right away.
-                </div>
+                    Simulation Mode uses 100% synthetic local data (not real exchange prices) so you can test live candles, Footprint, DOM, Liquidity Radar &amp; Paper Trading right away.
+                  </div>
+                )}
               </div>
             )}
 

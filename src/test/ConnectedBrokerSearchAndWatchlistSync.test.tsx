@@ -134,10 +134,12 @@ describe('Strict Connected-Broker Search, Sub-Tabs, Watchlist Concept 3 & 3-Plat
       />,
     );
 
-    // Concept 3 structural regions
-    expect(screen.getByTestId('mobile-wl-pinned-tape')).toBeInTheDocument();
+    // Flagship Obsidian Matte Watchlist structural regions
     expect(screen.getByTestId('mobile-wl-collection-bar')).toBeInTheDocument();
-    expect(screen.getByTestId('mobile-wl-thumb-dock')).toBeInTheDocument();
+    expect(screen.getByTestId('mobile-wl-broker-strip')).toBeInTheDocument();
+    expect(screen.getByTestId('mobile-wl-add-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('mobile-wl-more-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('mobile-wl-info-COINDCX_SPOT:BTCUSDT')).toBeInTheDocument();
 
     // Only Saved + CoinDCX tabs shown — zero Binance, Forex, NSE, or Metals tabs
     expect(screen.getByTestId('mobile-wl-cat-FAV')).toBeInTheDocument();

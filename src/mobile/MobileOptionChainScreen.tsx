@@ -2203,7 +2203,7 @@ export const MobileOptionChainScreen: React.FC<MobileOptionChainScreenProps> = m
       <div
         data-testid="mobile-options-thumb-dock"
         style={{
-          padding: '7px 10px 8px',
+          padding: '7px 10px calc(78px + env(safe-area-inset-bottom, 0px))',
           backgroundColor: P.surface,
           borderTop: `1px solid ${P.borderStrong}`,
           display: 'flex',

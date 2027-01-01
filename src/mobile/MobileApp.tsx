@@ -47,6 +47,7 @@ import {
   isCatalogByoFilteringEnforced,
   isFamilyAuthorizedForData,
   isInstrumentAuthorizedForData,
+  pickPreferredAuthorizedInstrument,
   useByoAuthVersion,
 } from '../services/byoFeedPolicy';
 import {
@@ -661,9 +662,13 @@ export const MobileApp: React.FC = () => {
           typeof parsed.savedAtMs === 'number' &&
           Date.now() - parsed.savedAtMs < MOBILE_CATALOG_CACHE_TTL_MS &&
           Array.isArray(parsed.items) &&
-          parsed.items.length > MOBILE_DEFAULT_SYMBOLS.length
+          parsed.items.length > 0
         ) {
-          return parsed.items;
+          const seen = new Set(parsed.items.map((item) => item.id.toUpperCase()));
+          const missingDefaults = MOBILE_DEFAULT_SYMBOLS.filter(
+            (def) => !seen.has(def.id.toUpperCase()),
+          );
+          return missingDefaults.length > 0 ? [...parsed.items, ...missingDefaults] : parsed.items;
         }
       }
     } catch {
@@ -1465,6 +1470,22 @@ export const MobileApp: React.FC = () => {
     [cloudState.serverUrl],
   );
 
+  const mobileByoAuthVersion = useByoAuthVersion();
+  const userManuallyPickedSymbolRef = useRef<boolean>(Boolean(initial.hasSavedInstrumentId));
+  const isAutoMobileSymbolSwitchRef = useRef<boolean>(false);
+  const autoSwitchedTargetIdRef = useRef<string | null>(null);
+  const [manualSymbolSyncTick, setManualSymbolSyncTick] = useState(0);
+  const hasMountedSymbolTrackRef = useRef<boolean>(false);
+  const lastCloudPreferredInstrumentIdRef = useRef<string | null>(null);
+  const lastCloudPreferredSymbolRef = useRef<string | null>(null);
+  const selectAuthorizedMobileSymbolRef = useRef<
+    (opts?: {
+      extraPreferredIds?: ReadonlyArray<string | null | undefined>;
+      symbolHint?: string | null;
+      allowReplaceAutoDefault?: boolean;
+    }) => boolean
+  >(() => false);
+
   const loadFullMobileCatalog = useCallback(
     async (forceRefresh = false) => {
       // Strict BYO-Broker Mode: public /api/market/instruments scraper is retired.
@@ -1493,6 +1514,9 @@ export const MobileApp: React.FC = () => {
             }
             return next;
           });
+          selectAuthorizedMobileSymbolRef.current({
+            allowReplaceAutoDefault: Boolean(lastCloudPreferredInstrumentIdRef.current),
+          });
         }
       } catch {
         // Retain cached/default mobile catalog on transient error
@@ -1504,6 +1528,7 @@ export const MobileApp: React.FC = () => {
   );
 
   useEffect(() => {
+    if (!isFamilyAuthorizedForData('FOREX')) return undefined;
     // When cached catalog is already loaded from localStorage, defer the full 600-symbol
     // background catalog refresh so the initial chart OHLC paint wins 100% of startup CPU/network.
     if (mobileCatalogRef.current.length > MOBILE_DEFAULT_SYMBOLS.length) {
@@ -1514,7 +1539,7 @@ export const MobileApp: React.FC = () => {
     }
     void loadFullMobileCatalog(false);
     return undefined;
-  }, [loadFullMobileCatalog]);
+  }, [loadFullMobileCatalog, mobileByoAuthVersion]);
 
   const activeSymbol: MobileSymbolEntry = useMemo(() => {
     const simMatch = MOBILE_SIMULATION_SYMBOLS.find(
@@ -1565,6 +1590,25 @@ export const MobileApp: React.FC = () => {
     setCoinDcxLeveragePickerOpen(false);
     if (!coinDcxSubmittingRef.current) {
       setPendingCoinDcxConfirm(null);
+    }
+    if (!hasMountedSymbolTrackRef.current) {
+      hasMountedSymbolTrackRef.current = true;
+      return;
+    }
+    if (isAutoMobileSymbolSwitchRef.current) {
+      isAutoMobileSymbolSwitchRef.current = false;
+      return;
+    }
+    autoSwitchedTargetIdRef.current = null;
+    userManuallyPickedSymbolRef.current = true;
+    const curSym = activeSymbolRef.current;
+    if (
+      !isSimulationModeActive() &&
+      !String(selectedInstrumentId || '').toUpperCase().startsWith('SIM:') &&
+      isInstrumentAuthorizedForData(curSym.id, curSym.symbol, curSym.provider)
+    ) {
+      lastPrefChangeMsRef.current = Date.now();
+      setManualSymbolSyncTick((n) => n + 1);
     }
   }, [selectedInstrumentId]);
 
@@ -1653,9 +1697,49 @@ export const MobileApp: React.FC = () => {
     });
   }, [licenseSnapshot, simModeActive, cloudState.token, chartType, timeframe, activeTool, chartDepthSheetOpen, mobilePrimaryTab, selectedInstrumentId]);
 
-  const mobileByoAuthVersion = useByoAuthVersion();
   const mobileAutoSimStartedRef = useRef(false);
   const mobileManualSimExitRef = useRef(false);
+
+  const selectAuthorizedMobileSymbol = useCallback(
+    (opts?: {
+      extraPreferredIds?: ReadonlyArray<string | null | undefined>;
+      symbolHint?: string | null;
+      allowReplaceAutoDefault?: boolean;
+    }): boolean => {
+      if (!isAuthenticated || !vaultReady || isSimulationModeActive() || !hasAnyConnectedDataBroker()) {
+        return false;
+      }
+      const cur = activeSymbolRef.current;
+      const curId = String(cur?.id || '').trim();
+      const curIsSim = curId.toUpperCase().startsWith('SIM:');
+      const curAuthorized =
+        !curIsSim && isInstrumentAuthorizedForData(cur.id, cur.symbol, cur.provider);
+      const canReplaceAutoDefault = Boolean(
+        opts?.allowReplaceAutoDefault && !userManuallyPickedSymbolRef.current,
+      );
+      if (curAuthorized && !canReplaceAutoDefault) {
+        return false;
+      }
+      const target = pickPreferredAuthorizedInstrument(mobileCatalogRef.current, {
+        preferredInstrumentIds: [
+          ...(opts?.extraPreferredIds ?? []),
+          lastCloudPreferredInstrumentIdRef.current,
+          ...favoritesRef.current,
+        ],
+        preferredSymbolHint: opts?.symbolHint ?? lastCloudPreferredSymbolRef.current,
+      });
+      if (!target || (target.id === curId && !curIsSim)) {
+        return false;
+      }
+      isAutoMobileSymbolSwitchRef.current = true;
+      autoSwitchedTargetIdRef.current = target.id;
+      setSelectedInstrumentId(target.id);
+      setFeedError(null);
+      return true;
+    },
+    [isAuthenticated, vaultReady],
+  );
+  selectAuthorizedMobileSymbolRef.current = selectAuthorizedMobileSymbol;
 
   useEffect(() => {
     const isTestEnv =
@@ -1669,6 +1753,9 @@ export const MobileApp: React.FC = () => {
     if (isTestEnv) return;
     let cancelled = false;
     sharedCloudBrokerSyncManager.hydrateFromLocalCache();
+    if (hasAnyConnectedDataBroker()) {
+      selectAuthorizedMobileSymbol();
+    }
     const cloudRefreshPromise = Promise.race([
       sharedCloudBrokerSyncManager.refresh({ force: true }).catch(() => null),
       new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 900)),
@@ -1680,12 +1767,15 @@ export const MobileApp: React.FC = () => {
           mobileAutoSimStartedRef.current = false;
           setSimulationModeActive(false);
         }
+        selectAuthorizedMobileSymbol();
         return;
       }
       if (!mobileManualSimExitRef.current && !isSimulationModeActive()) {
         const curId = String(activeSymbolRef.current?.id || '').toUpperCase();
         if (!curId.startsWith('SIM:')) {
           const simInst = pickSimulationPracticeInstrument(activeSymbolRef.current?.symbol);
+          isAutoMobileSymbolSwitchRef.current = true;
+          autoSwitchedTargetIdRef.current = simInst.id;
           setSelectedInstrumentId(simInst.id);
         }
         setCoinDcxExecutionMode('PAPER');
@@ -1696,15 +1786,20 @@ export const MobileApp: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [isAuthenticated, vaultReady]);
+  }, [isAuthenticated, vaultReady, selectAuthorizedMobileSymbol]);
 
-  // Auto-exit auto-started Mobile Simulation Mode the moment a live broker connects
+  // Auto-exit auto-started Mobile Simulation Mode and switch straight to the connected broker's
+  // script the moment any live broker connects locally or syncs from another device
   useEffect(() => {
-    if (mobileAutoSimStartedRef.current && isSimulationModeActive() && hasAnyConnectedDataBroker()) {
+    if (!hasAnyConnectedDataBroker()) return;
+    if (mobileAutoSimStartedRef.current && isSimulationModeActive()) {
       mobileAutoSimStartedRef.current = false;
       setSimulationModeActive(false);
     }
-  }, [mobileByoAuthVersion]);
+    if (!isSimulationModeActive()) {
+      selectAuthorizedMobileSymbol();
+    }
+  }, [mobileByoAuthVersion, selectAuthorizedMobileSymbol]);
 
   const isMarketOpen = useMemo(
     () => simModeActive || isMobileMarketOpen(activeSymbol),
@@ -1741,37 +1836,37 @@ export const MobileApp: React.FC = () => {
     setSymbolPickerLimit(symbolExchangeFilter === 'FOREX' ? 1000 : 150);
   }, [symbolQuery, symbolExchangeFilter, symbolPickerOpen]);
 
-  // Theme palette tokens (exact Insiderview Dark, Light, Midnight OLED, Pure Black & Nebula Cosmic Indigo themes)
+  // Theme palette tokens (TV Pure OLED / Matte Obsidian default + Light, Midnight, Pure Black & Nebula)
   const isLight = appTheme === 'light';
   const isMidnight = appTheme === 'midnight';
   const isBlack = appTheme === 'black';
   const isNebula = appTheme === 'nebula';
   const P = useMemo(
     () => ({
-      bg: isLight ? '#FFFFFF' : isNebula ? '#060917' : isBlack ? '#000000' : isMidnight ? '#05070C' : '#0B1326',
-      surface: isLight ? '#FFFFFF' : isNebula ? '#090D1F' : isBlack ? '#000000' : isMidnight ? '#080B11' : '#0E1830',
-      surfaceAlt: isLight ? '#F2F2F2' : isNebula ? '#10162E' : isBlack ? '#0F0F0F' : isMidnight ? '#101520' : '#132142',
-      inputBg: isLight ? '#FFFFFF' : isNebula ? '#070B1C' : isBlack ? '#0A0A0A' : isMidnight ? '#080B11' : '#0E1830',
-      border: isLight ? '#EBEBEB' : isNebula ? '#1B2342' : isBlack ? '#1F1F1F' : isMidnight ? '#171D2B' : '#1D2F5C',
-      borderStrong: isLight ? '#D6D6D6' : isNebula ? '#28335C' : isBlack ? '#2E2E2E' : isMidnight ? '#242D40' : '#2A427D',
-      text: isLight ? '#0F0F0F' : isNebula ? '#BAC5E2' : isBlack ? '#D1D4DC' : isMidnight ? '#B6C0D2' : '#DCE6FA',
-      textStrong: isLight ? '#000000' : isNebula ? '#E5ECFF' : isBlack ? '#FFFFFF' : isMidnight ? '#E5EBF5' : '#FFFFFF',
-      muted: isLight ? '#787B86' : isNebula ? '#7C89AC' : isBlack ? '#868993' : isMidnight ? '#7A869E' : '#8FA6D4',
+      bg: isLight ? '#F7F8FA' : isNebula ? '#060917' : isBlack ? '#000000' : isMidnight ? '#05070C' : '#000000',
+      surface: isLight ? '#FFFFFF' : isNebula ? '#090D1F' : isBlack ? '#000000' : isMidnight ? '#080B11' : '#0B0C0F',
+      surfaceAlt: isLight ? '#ECEEF3' : isNebula ? '#10162E' : isBlack ? '#121419' : isMidnight ? '#101520' : '#16181F',
+      inputBg: isLight ? '#F1F3F7' : isNebula ? '#070B1C' : isBlack ? '#0B0C10' : isMidnight ? '#080B11' : '#13151B',
+      border: isLight ? 'rgba(15, 23, 42, 0.08)' : isNebula ? '#1B2342' : isBlack ? 'rgba(255, 255, 255, 0.065)' : isMidnight ? 'rgba(255, 255, 255, 0.07)' : 'rgba(255, 255, 255, 0.065)',
+      borderStrong: isLight ? 'rgba(15, 23, 42, 0.14)' : isNebula ? '#28335C' : isBlack ? 'rgba(255, 255, 255, 0.11)' : isMidnight ? 'rgba(255, 255, 255, 0.12)' : 'rgba(255, 255, 255, 0.10)',
+      text: isLight ? '#0F172A' : isNebula ? '#BAC5E2' : isBlack ? '#D4D9E2' : isMidnight ? '#B6C0D2' : '#D4D9E2',
+      textStrong: isLight ? '#0F172A' : isNebula ? '#E5ECFF' : isBlack ? '#FFFFFF' : isMidnight ? '#F1F5F9' : '#F8FAFC',
+      muted: isLight ? '#64748B' : isNebula ? '#7C89AC' : isBlack ? '#747A87' : isMidnight ? '#7A869E' : '#737986',
       accent: isNebula ? '#7C5CFF' : '#2962FF',
-      accentSoft: isLight ? '#E3EFFD' : isNebula ? 'rgba(124, 92, 255, 0.24)' : 'rgba(41, 98, 255, 0.24)',
-      accentText: isLight ? '#2962FF' : isNebula ? '#A78BFA' : '#60A5FA',
+      accentSoft: isLight ? 'rgba(41, 98, 255, 0.11)' : isNebula ? 'rgba(124, 92, 255, 0.22)' : 'rgba(41, 98, 255, 0.18)',
+      accentText: isLight ? '#2962FF' : isNebula ? '#A78BFA' : '#38BDF8',
       green: isNebula ? '#36D6B8' : '#089981',
       red: isNebula ? '#F87185' : '#F23645',
       legendBg: isLight
-        ? 'rgba(255, 255, 255, 0.94)'
+        ? 'rgba(247, 248, 250, 0.94)'
         : isNebula
           ? 'rgba(6, 9, 23, 0.90)'
           : isBlack
             ? 'rgba(0, 0, 0, 0.88)'
             : isMidnight
               ? 'rgba(5, 7, 12, 0.88)'
-              : 'rgba(11, 19, 38, 0.90)',
-      dangerText: isLight ? '#F23645' : isNebula ? '#F87185' : '#FCA5A5',
+              : 'rgba(0, 0, 0, 0.88)',
+      dangerText: isLight ? '#E11D48' : isNebula ? '#F87185' : '#F87171',
       warningText: isLight ? '#D97706' : '#F59E0B',
       infoIcon: isLight ? '#0284C7' : isNebula ? '#22D3EE' : '#38BDF8',
     }),
@@ -2816,7 +2911,11 @@ export const MobileApp: React.FC = () => {
     const curTf = timeframeRef.current;
     const curChartType = chartTypeRef.current;
     const prefSig = `${curInstrumentId}|${curSymbol}|${curTf}|${curChartType}`;
-    if (lastPrefSigRef.current && lastPrefSigRef.current !== prefSig) {
+    if (
+      lastPrefSigRef.current &&
+      lastPrefSigRef.current !== prefSig &&
+      userManuallyPickedSymbolRef.current
+    ) {
       lastPrefChangeMsRef.current = Date.now();
     }
     lastPrefSigRef.current = prefSig;
@@ -3208,6 +3307,23 @@ export const MobileApp: React.FC = () => {
           setCustomTimeframes(nextCustom);
         }
       }
+
+      const remotePrefId = res.merged.preferences?.selectedInstrumentId?.trim() || null;
+      const remotePrefSym = res.merged.preferences?.selectedSymbol?.trim() || null;
+      const remotePrefUpdatedAtMs = Number(res.merged.preferences?.updatedAtMs || 0);
+      if (remotePrefId && !remotePrefId.toUpperCase().startsWith('SIM:')) {
+        lastCloudPreferredInstrumentIdRef.current = remotePrefId;
+        lastCloudPreferredSymbolRef.current = remotePrefSym;
+      }
+      if (
+        selectAuthorizedMobileSymbolRef.current({
+          extraPreferredIds: remotePrefId ? [remotePrefId] : [],
+          symbolHint: remotePrefSym,
+          allowReplaceAutoDefault: Boolean(remotePrefId && remotePrefUpdatedAtMs > 1),
+        })
+      ) {
+        appliedRemoteState = true;
+      }
     } finally {
       if (remoteApplySeqRef.current === seq) {
         if (!appliedRemoteState) {
@@ -3245,6 +3361,7 @@ export const MobileApp: React.FC = () => {
       void coordinateForegroundAuthRefresh().then(() => {
         if (typeof document !== 'undefined' && document.hidden) return;
         if (!mobileAppIsActiveRef.current) return;
+        void sharedCloudBrokerSyncManager.refresh().catch(() => {});
         void runCloudSync({ fullPull: true }).catch(() => {});
       });
     };
@@ -3257,6 +3374,7 @@ export const MobileApp: React.FC = () => {
     });
     const id = window.setInterval(() => {
       if (document.hidden || !mobileAppIsActiveRef.current) return;
+      void sharedCloudBrokerSyncManager.refresh().catch(() => {});
       void runCloudSync().catch(() => {});
     }, 15_000);
     return () => {
@@ -3299,6 +3417,7 @@ export const MobileApp: React.FC = () => {
     paperWallets,
     paperPositions,
     closedTrades,
+    manualSymbolSyncTick,
     runCloudSync,
   ]);
 
@@ -3323,6 +3442,10 @@ export const MobileApp: React.FC = () => {
     indicatorTemplateDeletedIdsRef.current = {};
     chartOverlaysUpdatedAtRef.current = 0;
     customTimeframesUpdatedAtRef.current = 0;
+    userManuallyPickedSymbolRef.current = false;
+    autoSwitchedTargetIdRef.current = null;
+    lastCloudPreferredInstrumentIdRef.current = null;
+    lastCloudPreferredSymbolRef.current = null;
     remoteWatchlistsRef.current = [];
     lastTriggeredAlertBarRef.current.clear();
     prevQuotePricesRef.current = {};
@@ -7143,6 +7266,12 @@ export const MobileApp: React.FC = () => {
       mobileAutoSimStartedRef.current = false;
       mobileManualSimExitRef.current = true;
       setSimulationModeActive(false);
+      if (hasAnyConnectedDataBroker()) {
+        selectAuthorizedMobileSymbol();
+      }
+    },
+    onSwitchToConnectedBrokerChart: () => {
+      selectAuthorizedMobileSymbol({ allowReplaceAutoDefault: true });
     },
     activeTool,
     setActiveTool,
@@ -7531,6 +7660,21 @@ export const MobileApp: React.FC = () => {
               triggerMobileHaptic('light', hapticsEnabled);
               setSelectedInstrumentId(id);
               setMobilePrimaryTab('chart');
+            }}
+            onOpenSymbolSearch={() => {
+              triggerMobileHaptic('light', hapticsEnabled);
+              setSymbolPickerOpen(true);
+            }}
+            onOpenSymbolAlerts={(id) => {
+              triggerMobileHaptic('light', hapticsEnabled);
+              setSelectedInstrumentId(id);
+              setMobilePrimaryTab('chart');
+              setActiveSheet('alerts');
+            }}
+            onOpenPaperTrade={(id) => {
+              triggerMobileHaptic('light', hapticsEnabled);
+              setSelectedInstrumentId(id);
+              setMobilePrimaryTab('trade');
             }}
             onRefreshQuotes={() => {
               void loadFullMobileCatalog(true);

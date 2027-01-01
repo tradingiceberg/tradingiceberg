@@ -15,6 +15,8 @@ import { backendClient } from './backend-client';
 import {
   hasAnyConnectedDataBroker,
   isCatalogByoFilteringEnforced,
+  isInstrumentAuthorizedForData,
+  pickPreferredAuthorizedInstrument,
 } from './byoFeedPolicy';
 import { sharedCTraderChartStream } from './ctrader/ctraderChartStream';
 import { historicalDataManager } from './historical-data-manager';
@@ -36,6 +38,22 @@ setSimulationPausePredicate(() => Boolean(useAppStore.getState().isReplayActive)
 
 let simulationStartedAutomatically = false;
 let userManuallyExitedSimulation = false;
+let autoBrokerSwitchDepth = 0;
+let autoSwitchedFromUnauthorizedDefault = false;
+
+export function isAutoBrokerSymbolSwitchInProgress(): boolean {
+  return autoBrokerSwitchDepth > 0;
+}
+
+export function markUserSelectedDesktopInstrument(): void {
+  if (autoBrokerSwitchDepth === 0) {
+    autoSwitchedFromUnauthorizedDefault = false;
+  }
+}
+
+export function wasAutoSwitchedFromUnauthorizedDefault(): boolean {
+  return autoSwitchedFromUnauthorizedDefault;
+}
 
 export function wasSimulationStartedAutomatically(): boolean {
   return simulationStartedAutomatically;
@@ -44,6 +62,68 @@ export function wasSimulationStartedAutomatically(): boolean {
 export function resetSimulationAutoStartState(): void {
   simulationStartedAutomatically = false;
   userManuallyExitedSimulation = false;
+  autoSwitchedFromUnauthorizedDefault = false;
+}
+
+/**
+ * Ensures the active Desktop/Web chart is on a script authorized by the user's connected
+ * broker(s). When the user signs in on a fresh device (defaulting to `BINANCE:SPOT:BTCUSDT`)
+ * or exits auto-started Simulation (`SIM:*`) after connecting Exness, MT5, cTrader, CoinDCX,
+ * Delta, or an Indian broker on ANY device, this switches directly to the connected broker's
+ * synced/flagship chart instead of showing a "Connect Your Broker" gate.
+ */
+export function ensureAuthorizedInstrumentForConnectedBroker(options?: {
+  preferredInstrumentIds?: ReadonlyArray<string | null | undefined>;
+  preferredSymbolHint?: string | null;
+  allowReplaceAutoDefault?: boolean;
+}): boolean {
+  if (isSimulationModeActive() || !hasAnyConnectedDataBroker()) {
+    return false;
+  }
+
+  const store = useAppStore.getState();
+  const currentId = String(store.selectedInstrumentId || '').trim();
+  const currentIsSim = currentId.toUpperCase().startsWith('SIM:');
+  const currentInst = store.instruments.find(
+    (i) => i.id === currentId || i.symbol === store.selectedSymbol,
+  );
+  const currentAuthorized =
+    !currentIsSim &&
+    isInstrumentAuthorizedForData(currentId, store.selectedSymbol, currentInst?.dataProvider);
+
+  const canReplaceAutoDefault = Boolean(
+    options?.allowReplaceAutoDefault && autoSwitchedFromUnauthorizedDefault,
+  );
+  if (currentAuthorized && !canReplaceAutoDefault) {
+    return false;
+  }
+
+  const activeWatchlist =
+    store.watchlists.find((w) => w.id === store.activeWatchlistId) ?? store.watchlists[0];
+  const preferredInstrumentIds: Array<string | null | undefined> = [
+    ...(options?.preferredInstrumentIds ?? []),
+    ...(activeWatchlist?.symbols ?? []),
+  ];
+
+  const target = pickPreferredAuthorizedInstrument(store.instruments, {
+    preferredInstrumentIds,
+    preferredSymbolHint: options?.preferredSymbolHint,
+  });
+  if (!target) return false;
+  if (target.id === currentId && !currentIsSim) return false;
+
+  autoBrokerSwitchDepth += 1;
+  try {
+    store.setSelectedInstrument(target);
+    if (!currentAuthorized) {
+      autoSwitchedFromUnauthorizedDefault = true;
+    } else if (canReplaceAutoDefault) {
+      autoSwitchedFromUnauthorizedDefault = false;
+    }
+  } finally {
+    autoBrokerSwitchDepth = Math.max(0, autoBrokerSwitchDepth - 1);
+  }
+  return true;
 }
 
 export function enterSimulationMode(options?: {
@@ -136,6 +216,11 @@ export function exitSimulationMode(options?: { manual?: boolean }): void {
   });
   // Disable any Pro/Institutional tools previewed in Simulation Mode if current live tier doesn't authorize them
   enforceLicenseEntitlementsOnWorkspace();
+  // When exiting Simulation Mode with a connected live broker (e.g. Exness, CoinDCX, FYERS),
+  // immediately switch off `SIM:*` or an unconnected default symbol onto the connected broker's chart.
+  if (hasAnyConnectedDataBroker()) {
+    ensureAuthorizedInstrumentForConnectedBroker();
+  }
   store.bumpProviderConfigVersion();
 }
 

@@ -20,6 +20,13 @@ import {
   isApplyingRemoteCloudSync,
 } from '../settings/CloudSyncModal';
 import { sharedCloudSyncClient, type CloudSyncState } from '../../services/cloudSyncClient';
+import { sharedCloudBrokerSyncManager } from '../../services/trading/cloudBrokerSyncManager';
+import { isInstrumentAuthorizedForData } from '../../services/byoFeedPolicy';
+import { isSimulationModeActive } from '../../services/simulationFeedEngine';
+import {
+  isAutoBrokerSymbolSwitchInProgress,
+  markUserSelectedDesktopInstrument,
+} from '../../services/simulationModeController';
 import { getGpuRendererTelemetry } from '../../utils/gpuTelemetry';
 import { orderflowWorkerClient } from '../../workers/orderflowWorkerClient';
 import { BottomTradingLeftTabs } from './BottomTradingDockControls';
@@ -482,7 +489,22 @@ export const StatusBar: React.FC = () => {
       if (state.authState !== 'AUTHENTICATED' || prev.authState !== 'AUTHENTICATED') return;
       if (state.currentUser?.id !== prev.currentUser?.id) return;
 
+      let symbolChangedByUser = false;
+      if (state.selectedInstrumentId !== prev.selectedInstrumentId) {
+        if (!isAutoBrokerSymbolSwitchInProgress()) {
+          markUserSelectedDesktopInstrument();
+          if (
+            !isSimulationModeActive() &&
+            !String(state.selectedInstrumentId || '').toUpperCase().startsWith('SIM:') &&
+            isInstrumentAuthorizedForData(state.selectedInstrumentId, state.selectedSymbol)
+          ) {
+            symbolChangedByUser = true;
+          }
+        }
+      }
+
       const changed =
+        symbolChangedByUser ||
         state.drawings !== prev.drawings ||
         state.indicators !== prev.indicators ||
         state.alerts !== prev.alerts ||
@@ -508,6 +530,7 @@ export const StatusBar: React.FC = () => {
     const handleReturnFocusSync = () => {
       if (typeof document !== 'undefined' && document.hidden) return;
       if (Date.now() - lastAutoSyncAttemptMs < 4_000) return;
+      void sharedCloudBrokerSyncManager.refresh().catch(() => {});
       void runAutoSync();
     };
     window.addEventListener('focus', handleReturnFocusSync);
@@ -516,6 +539,7 @@ export const StatusBar: React.FC = () => {
 
     const intervalId = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
+      void sharedCloudBrokerSyncManager.refresh().catch(() => {});
       void runAutoSync();
     }, 60_000);
 

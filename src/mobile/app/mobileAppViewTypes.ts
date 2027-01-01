@@ -182,6 +182,7 @@ export interface MobileAppViewContext {
   mobileAuthorizedExchangePills?: ReadonlyArray<{ id: "ALL" | "BINANCE" | "COINDCX" | "FOREX" | "FYERS"; label: string }>;
   onEnterMobileSimulationMode?: () => void;
   onExitMobileSimulationMode?: () => void;
+  onSwitchToConnectedBrokerChart?: () => void;
   activeTool: DrawingToolId;
   setActiveTool: React.Dispatch<React.SetStateAction<DrawingToolId>>;
   selectedDrawingId: string | null;

@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 import { clearFailedQuoteCache } from '../mobileMarketFeed';
 import { triggerMobileHaptic } from '../mobileNativeBridge';
+import { SymbolBrandIcon } from '../../components/common/SymbolBrandIcon';
+import { resolveConnectedBrokerLabelForInstrument } from '../../services/byoFeedPolicy';
 import { ChartTypeGlyph, MOBILE_CHART_TYPES } from './mobileAppConstants';
 import type { MobileAppViewContext } from './mobileAppViewTypes';
 
@@ -74,13 +76,13 @@ export const MobileTopHeaderBar: React.FC<{ ctx: MobileAppViewContext }> = ({ ct
           display: 'flex',
           alignItems: 'center',
           gap: isDesktopWeb ? 8 : 6,
-          padding: isDesktopWeb ? '0 10px' : '7px 8px',
-          paddingTop: isDesktopWeb ? 0 : 'calc(7px + env(safe-area-inset-top, 0px))',
+          padding: isDesktopWeb ? '0 10px' : '4px 10px',
+          paddingTop: isDesktopWeb ? 0 : 'calc(4px + env(safe-area-inset-top, 0px))',
           height: isDesktopWeb ? 44 : 'auto',
-          minHeight: 44,
-          backgroundColor: P.surface,
+          minHeight: isDesktopWeb ? 44 : 40,
+          backgroundColor: isDesktopWeb ? P.surface : P.bg,
           borderBottom: `1px solid ${P.border}`,
-          flexWrap: isDesktopWeb ? 'nowrap' : 'wrap',
+          flexWrap: 'nowrap',
           zIndex: 30,
         }}
       >
@@ -464,14 +466,252 @@ export const MobileTopHeaderBar: React.FC<{ ctx: MobileAppViewContext }> = ({ ct
           </div>
         )}
 
-        {/* Right Side: Live Price (shifted left on Mobile!) + Alerts/Share/Fullscreen circular orbs */}
+        {/* Mobile TV Pure OLED Compact Ticker + Broker + Price Strip */}
+        {!isDesktopWeb && (() => {
+          const connectedBrokerName = resolveConnectedBrokerLabelForInstrument(
+            activeSymbol.id,
+            activeSymbol.symbol,
+            activeSymbol.provider,
+          );
+          const showLivePriceColor = isOnline && isMarketOpen;
+          const headerPriceColor = !showLivePriceColor ? P.muted : isBullBar ? P.green : P.red;
+          return (
+            <div
+              style={{
+                flex: 1,
+                minWidth: 0,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  triggerMobileHaptic('light', hapticsEnabled);
+                  setSymbolPickerOpen(true);
+                }}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 7,
+                  background: 'transparent',
+                  border: 'none',
+                  padding: 0,
+                  cursor: 'pointer',
+                  minWidth: 0,
+                  textAlign: 'left',
+                }}
+              >
+                <SymbolBrandIcon
+                  symbol={activeSymbol.symbol}
+                  instrumentId={activeSymbol.id}
+                  category={activeSymbol.category}
+                  provider={activeSymbol.provider}
+                  size={22}
+                  ringColor={P.bg}
+                />
+                <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 0.5 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                    <span
+                      style={{
+                        fontSize: 13.5,
+                        fontWeight: 800,
+                        color: P.textStrong,
+                        letterSpacing: '-0.02em',
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      {activeSymbol.symbol}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: 10,
+                        fontWeight: 700,
+                        color: P.muted,
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      · {timeframe}
+                      {connectedBrokerName ? ` · ${connectedBrokerName}` : ''}
+                    </span>
+                  </div>
+                  {displayPrice !== null && (
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                      <span
+                        ref={liveTickDotRef}
+                        data-testid="mobile-header-price-dot"
+                        aria-hidden="true"
+                        style={{
+                          width: 6,
+                          height: 6,
+                          borderRadius: 999,
+                          backgroundColor: !showLivePriceColor ? '#64748B' : isBullBar ? P.green : P.red,
+                          transition: 'background-color 120ms ease',
+                          flexShrink: 0,
+                        }}
+                      />
+                      <span
+                        ref={livePriceSpanRef}
+                        data-testid="mobile-header-price"
+                        style={{
+                          fontSize: 12.5,
+                          fontWeight: 700,
+                          color: headerPriceColor,
+                          fontVariantNumeric: 'tabular-nums',
+                          lineHeight: 1.15,
+                        }}
+                      >
+                        {displayPrice.toFixed(activeSymbol.pricePrecision)}
+                      </span>
+                      {!isMarketOpen && (
+                        <span
+                          data-testid="mobile-market-closed-badge"
+                          style={{
+                            fontSize: 8.5,
+                            fontWeight: 800,
+                            letterSpacing: '0.03em',
+                            padding: '1px 4px',
+                            borderRadius: 4,
+                            backgroundColor: isLight ? '#E2E8F0' : 'rgba(100, 116, 139, 0.22)',
+                            color: isLight ? '#475569' : '#94A3B8',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          CLOSED
+                        </span>
+                      )}
+                      {barDeltaPct !== null && (
+                        <span
+                          style={{
+                            fontSize: 10.5,
+                            fontWeight: 700,
+                            color: headerPriceColor,
+                            fontVariantNumeric: 'tabular-nums',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {barDeltaPct >= 0 ? '+' : ''}
+                          {barDeltaPct.toFixed(2)}%
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </button>
+
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+                {mobilePrimaryTab === 'chart' && (
+                  <button
+                    type="button"
+                    data-testid="mobile-nav-alerts"
+                    title="Price Alerts"
+                    aria-label="Price Alerts"
+                    onClick={() => {
+                      triggerMobileHaptic('light', hapticsEnabled);
+                      setIndicatorsDropdownOpen(false);
+                      setTimeframeDropdownOpen(false);
+                      setChartTypeDropdownOpen(false);
+                      setActiveSheet((prev) => (prev === 'alerts' ? 'none' : 'alerts'));
+                    }}
+                    style={{
+                      position: 'relative',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      width: 30,
+                      height: 30,
+                      borderRadius: 999,
+                      border: 'none',
+                      backgroundColor: activeSheet === 'alerts' ? P.accentSoft : 'transparent',
+                      color: activeSheet === 'alerts' ? P.accentText : activeAlertsForSymbol.length > 0 ? '#F59E0B' : P.muted,
+                      cursor: 'pointer',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Bell size={15} />
+                    {activeAlertsForSymbol.length > 0 && (
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          position: 'absolute',
+                          top: 5,
+                          right: 5,
+                          width: 5.5,
+                          height: 5.5,
+                          borderRadius: 999,
+                          backgroundColor: '#F59E0B',
+                        }}
+                      />
+                    )}
+                  </button>
+                )}
+
+                {mobilePrimaryTab === 'chart' && (
+                  <button
+                    type="button"
+                    data-testid="mobile-header-share-btn"
+                    title="Share Chart with Levels"
+                    aria-label="Share Chart"
+                    disabled={sharingChart}
+                    onClick={() => void handleShareChart()}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      width: 30,
+                      height: 30,
+                      borderRadius: 999,
+                      border: 'none',
+                      backgroundColor: 'transparent',
+                      color: P.muted,
+                      cursor: sharingChart ? 'wait' : 'pointer',
+                      opacity: sharingChart ? 0.6 : 1,
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Share2 size={15} />
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  data-testid="mobile-header-fullscreen-btn"
+                  title="Landscape Fullscreen Chart"
+                  aria-label="Landscape Fullscreen Chart"
+                  onClick={handleToggleMobileFullscreen}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    width: 30,
+                    height: 30,
+                    borderRadius: 999,
+                    border: 'none',
+                    backgroundColor: 'transparent',
+                    color: P.muted,
+                    cursor: 'pointer',
+                    flexShrink: 0,
+                  }}
+                >
+                  <Maximize2 size={15} />
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Right Side (Desktop Web Only) */}
+        {isDesktopWeb && (
         <div
           style={{
-            marginLeft: isDesktopWeb ? 'auto' : 0,
-            flex: isDesktopWeb ? undefined : 1,
+            marginLeft: 'auto',
             display: 'flex',
             alignItems: 'center',
-            justifyContent: isDesktopWeb ? 'flex-end' : 'space-between',
+            justifyContent: 'flex-end',
             gap: 7,
             flexShrink: 0,
             minWidth: 0,
@@ -504,7 +744,7 @@ export const MobileTopHeaderBar: React.FC<{ ctx: MobileAppViewContext }> = ({ ct
                   ref={livePriceSpanRef}
                   data-testid="mobile-header-price"
                   style={{
-                    fontSize: isDesktopWeb ? 13 : 14.5,
+                    fontSize: 13,
                     fontWeight: 800,
                     color: headerPriceColor,
                     textShadow: 'none',
@@ -534,20 +774,9 @@ export const MobileTopHeaderBar: React.FC<{ ctx: MobileAppViewContext }> = ({ ct
                 {barDeltaPct !== null && (
                   <span
                     style={{
-                      fontSize: isDesktopWeb ? 11 : 10.5,
+                      fontSize: 11,
                       fontWeight: 700,
                       color: headerPriceColor,
-                      padding: isDesktopWeb ? undefined : '2px 6px',
-                      borderRadius: isDesktopWeb ? undefined : 999,
-                      backgroundColor: isDesktopWeb
-                        ? undefined
-                        : !showLivePriceColor
-                          ? isLight
-                            ? '#E2E8F0'
-                            : 'rgba(100, 116, 139, 0.2)'
-                          : isBullBar
-                            ? 'rgba(16, 185, 129, 0.14)'
-                            : 'rgba(239, 68, 68, 0.14)',
                       fontVariantNumeric: 'tabular-nums',
                       whiteSpace: 'nowrap',
                     }}
@@ -561,54 +790,6 @@ export const MobileTopHeaderBar: React.FC<{ ctx: MobileAppViewContext }> = ({ ct
           })()}
 
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0, marginLeft: 'auto' }}>
-          {!isDesktopWeb && mobilePrimaryTab === 'chart' && (
-            <button
-              type="button"
-              data-testid="mobile-nav-alerts"
-              title="Price Alerts"
-              aria-label="Price Alerts"
-              onClick={() => {
-                triggerMobileHaptic('light', hapticsEnabled);
-                setIndicatorsDropdownOpen(false);
-                setTimeframeDropdownOpen(false);
-                setChartTypeDropdownOpen(false);
-                setActiveSheet((prev) => (prev === 'alerts' ? 'none' : 'alerts'));
-              }}
-              style={{
-                position: 'relative',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                width: 34,
-                height: 34,
-                borderRadius: 999,
-                border: `1px solid ${activeSheet === 'alerts' ? P.accent : P.borderStrong}`,
-                backgroundColor: activeSheet === 'alerts' ? P.accentSoft : P.surfaceAlt,
-                color: activeSheet === 'alerts' ? P.accentText : activeAlertsForSymbol.length > 0 ? '#F59E0B' : P.text,
-                cursor: 'pointer',
-                flexShrink: 0,
-              }}
-            >
-              <Bell size={14} />
-              {activeAlertsForSymbol.length > 0 && (
-                <span
-                  aria-hidden="true"
-                  style={{
-                    position: 'absolute',
-                    top: 6,
-                    right: 6,
-                    width: 6,
-                    height: 6,
-                    borderRadius: 999,
-                    backgroundColor: '#F59E0B',
-                    boxShadow: '0 0 6px rgba(245, 158, 11, 0.8)',
-                  }}
-                />
-              )}
-            </button>
-          )}
-
-          {isDesktopWeb && (
             <button
               type="button"
               data-testid="mobile-cloud-badge"
@@ -638,61 +819,7 @@ export const MobileTopHeaderBar: React.FC<{ ctx: MobileAppViewContext }> = ({ ct
                   : 'Sign In · Sync'}
               </span>
             </button>
-          )}
 
-          {!isDesktopWeb && mobilePrimaryTab === 'chart' && (
-            <button
-              type="button"
-              data-testid="mobile-header-share-btn"
-              title="Share Chart with Levels"
-              aria-label="Share Chart"
-              disabled={sharingChart}
-              onClick={() => void handleShareChart()}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                width: 34,
-                height: 34,
-                borderRadius: 999,
-                border: `1px solid ${P.borderStrong}`,
-                backgroundColor: P.surfaceAlt,
-                color: P.infoIcon,
-                cursor: sharingChart ? 'wait' : 'pointer',
-                opacity: sharingChart ? 0.6 : 1,
-                flexShrink: 0,
-              }}
-            >
-              <Share2 size={14} />
-            </button>
-          )}
-
-          {!isDesktopWeb && (
-            <button
-              type="button"
-              data-testid="mobile-header-fullscreen-btn"
-              title="Landscape Fullscreen Chart"
-              aria-label="Landscape Fullscreen Chart"
-              onClick={handleToggleMobileFullscreen}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                width: 34,
-                height: 34,
-                borderRadius: 999,
-                border: `1px solid ${P.borderStrong}`,
-                backgroundColor: P.surfaceAlt,
-                color: P.text,
-                cursor: 'pointer',
-                flexShrink: 0,
-              }}
-            >
-              <Maximize2 size={14} />
-            </button>
-          )}
-
-          {isDesktopWeb && (
             <button
               type="button"
               data-testid="web-toggle-dock-btn"
@@ -713,9 +840,9 @@ export const MobileTopHeaderBar: React.FC<{ ctx: MobileAppViewContext }> = ({ ct
             >
               <PanelRight size={14} />
             </button>
-          )}
           </div>
         </div>
+        )}
       </header>
       )}
 

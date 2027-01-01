@@ -224,7 +224,8 @@ describe('Mobile UI Polish Audit — Swipe Physics, Sparklines & Theme Contrast'
     expect(screen.queryByTestId('watchlist-price-skeleton-BINANCE:SPOT:BTCUSDT')).not.toBeInTheDocument();
     expect(screen.getByTestId('watchlist-sparkline')).toBeInTheDocument();
     expect(screen.getAllByText('94250.00').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText('+2.33%').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('2.33%').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('▲').length).toBeGreaterThanOrEqual(1);
   });
 
   it('uses high-contrast Light-theme semantic colors on Pending Orders in MobileTradeAlertsScreen', () => {

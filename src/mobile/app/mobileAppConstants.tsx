@@ -327,6 +327,7 @@ export const MAX_LOADED_CANDLES = 8_000;
 
 export interface LocalMobileWorkspace {
   instrumentId: string;
+  hasSavedInstrumentId?: boolean;
   timeframe: Timeframe;
   customTimeframes?: Timeframe[];
   customTimeframesUpdatedAtMs?: number;
@@ -385,6 +386,7 @@ export function normalizeAlertSourceKind(rawKind: unknown): AlertSourceKind {
 export function loadLocalMobileWorkspace(): LocalMobileWorkspace {
   const fallback: LocalMobileWorkspace = {
     instrumentId: MOBILE_DEFAULT_SYMBOLS[0].id,
+    hasSavedInstrumentId: false,
     timeframe: '15m',
     customTimeframes: loadSavedMobileCustomTimeframes(),
     chartType: 'candlestick',
@@ -499,6 +501,9 @@ export function loadLocalMobileWorkspace(): LocalMobileWorkspace {
       : [];
     return {
       instrumentId: parsed.instrumentId || fallback.instrumentId,
+      hasSavedInstrumentId: Boolean(
+        typeof parsed.instrumentId === 'string' && parsed.instrumentId.trim().length > 0,
+      ),
       timeframe: parsed.timeframe || fallback.timeframe,
       customTimeframes: loadSavedMobileCustomTimeframes(parsed.customTimeframes),
       customTimeframesUpdatedAtMs:

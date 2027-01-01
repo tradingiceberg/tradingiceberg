@@ -25,6 +25,7 @@ import { shouldShowFirstLaunchLegalGate } from './services/legalCompliance';
 import { isSimulationModeActive } from './services/simulationFeedEngine';
 import {
   autoStartSimulationIfNoBrokerConnected,
+  ensureAuthorizedInstrumentForConnectedBroker,
   enterSimulationMode,
   exitSimulationMode,
   resetSimulationAutoStartState,
@@ -733,6 +734,9 @@ const AppContent: React.FC = () => {
     void Promise.allSettled([syncDesktopAuth(), cloudRefreshPromise]).then(() => {
       if (cancelled || isTestEnv) return;
       autoStartSimulationIfNoBrokerConnected();
+      if (hasAnyConnectedDataBroker()) {
+        ensureAuthorizedInstrumentForConnectedBroker();
+      }
     });
 
     if (!isDesktopElectron || !bridge) {
@@ -800,6 +804,7 @@ const AppContent: React.FC = () => {
           const next = mergeExnessInstrumentsIfChanged(current, live.desktopInstruments);
           if (next) {
             useAppStore.getState().setInstruments(next);
+            ensureAuthorizedInstrumentForConnectedBroker();
           }
         })
         .catch(() => {});
@@ -837,6 +842,9 @@ const AppContent: React.FC = () => {
         return;
       }
       prevByoDataAuthSignature = nextSig;
+      if (hasAnyConnectedDataBroker()) {
+        ensureAuthorizedInstrumentForConnectedBroker();
+      }
       if (bumpTimer) clearTimeout(bumpTimer);
       bumpTimer = setTimeout(() => {
         bumpTimer = null;

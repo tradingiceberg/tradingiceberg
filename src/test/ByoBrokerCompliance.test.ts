@@ -34,8 +34,19 @@ import {
   classifyMarketFeedFamily,
   hasAnyConnectedDataBroker,
   isInstrumentAuthorizedForData,
+  pickPreferredAuthorizedInstrument,
+  setCatalogByoEnforcementForTests,
   setDesktopBrokerAuthSnapshot,
 } from '../services/byoFeedPolicy';
+import {
+  ensureAuthorizedInstrumentForConnectedBroker,
+  enterSimulationMode,
+  exitSimulationMode,
+  markUserSelectedDesktopInstrument,
+  resetSimulationAutoStartState,
+} from '../services/simulationModeController';
+import { useAppStore } from '../store/useAppStore';
+import { applyMergedCloudSnapshotToDesktopStore } from '../components/settings/CloudSyncModal';
 import { fetchMultiVenueWideBook } from '../services/multiVenueDepthClient';
 import {
   MOBILE_DEFAULT_SYMBOLS,
@@ -703,6 +714,135 @@ describe('Strict BYO-Broker + User-Entered API Key Commercial Compliance (Option
       expect(bookRes.asks).toEqual([]);
     } finally {
       mgr.stop();
+    }
+  });
+
+  it('auto-switches fresh/cross-device charts from unauthorized default or SIM:* directly to the connected broker script', () => {
+    resetSimulationAutoStartState();
+    try {
+      // 1. Disconnected -> resolver returns null (honest fail-closed)
+      expect(pickPreferredAuthorizedInstrument(MOBILE_DEFAULT_SYMBOLS)).toBeNull();
+
+      // 2. Exness/Forex connected on another device -> Mobile catalog auto-picks Exness flagship (XAUUSD)
+      //    and prioritizes cloud-synced script (BTCUSD) over generic flagship when present
+      setDesktopBrokerAuthSnapshot({ exnessGateway: true });
+      const autoExness = pickPreferredAuthorizedInstrument(MOBILE_DEFAULT_SYMBOLS);
+      expect(autoExness?.id).toBe('EXNESS:FOREX:XAUUSD');
+
+      const syncedExness = pickPreferredAuthorizedInstrument(MOBILE_DEFAULT_SYMBOLS, {
+        preferredInstrumentIds: ['EXNESS:FOREX:BTCUSD'],
+      });
+      expect(syncedExness?.id).toBe('EXNESS:FOREX:BTCUSD');
+
+      // 3. Indian broker connected -> picks NIFTY 50 from Mobile default catalog immediately
+      setDesktopBrokerAuthSnapshot({ exnessGateway: false, fyers: true });
+      const autoIndian = pickPreferredAuthorizedInstrument(MOBILE_DEFAULT_SYMBOLS);
+      expect(autoIndian?.id).toBe('FYERS:INDEX:NIFTY50');
+
+      // 4. CoinDCX connected -> picks CoinDCX BTCUSDT even when synced ID uses Desktop `COINDCX:FUTURES:` format
+      setDesktopBrokerAuthSnapshot({ fyers: false, coindcx: true });
+      const syncedCdx = pickPreferredAuthorizedInstrument(MOBILE_DEFAULT_SYMBOLS, {
+        preferredInstrumentIds: ['COINDCX:FUTURES:ETHUSDT'],
+      });
+      expect(syncedCdx?.id).toBe('COINDCX_FUTURES:ETHUSDT');
+
+      // 5. Desktop/Web store: fresh install on BINANCE:SPOT:BTCUSDT + Exness connected -> auto-switches to Exness
+      setDesktopBrokerAuthSnapshot({ coindcx: false, exnessGateway: true });
+      const store = useAppStore.getState();
+      const origInstruments = store.instruments;
+      const testInstruments = [
+        ...origInstruments.filter((i) => !i.id.startsWith('EXNESS:FOREX:BTCUSD') && !i.id.startsWith('EXNESS:FOREX:XAUUSD')),
+        {
+          id: 'EXNESS:FOREX:XAUUSD',
+          symbol: 'XAUUSD',
+          displayName: 'Gold / US Dollar',
+          assetCategory: 'FOREX' as const,
+          baseCurrency: 'XAU',
+          quoteCurrency: 'USD',
+          dataProvider: 'EXNESS_API' as const,
+          productType: 'FOREX' as const,
+          pipSize: 0.01,
+          pricePrecision: 2,
+          quantityPrecision: 2,
+          isActive: true,
+          feedStatus: 'CONNECTED' as const,
+        },
+        {
+          id: 'EXNESS:FOREX:BTCUSD',
+          symbol: 'BTCUSD',
+          displayName: 'Bitcoin / US Dollar (Crypto CFD)',
+          assetCategory: 'FOREX' as const,
+          baseCurrency: 'BTC',
+          quoteCurrency: 'USD',
+          dataProvider: 'EXNESS_API' as const,
+          productType: 'FOREX' as const,
+          pipSize: 0.01,
+          pricePrecision: 2,
+          quantityPrecision: 2,
+          isActive: true,
+          feedStatus: 'CONNECTED' as const,
+        },
+      ];
+      useAppStore.setState({
+        instruments: testInstruments,
+        selectedInstrumentId: 'BINANCE:SPOT:BTCUSDT',
+        selectedSymbol: 'BTCUSDT',
+      });
+      expect(ensureAuthorizedInstrumentForConnectedBroker()).toBe(true);
+      expect(useAppStore.getState().selectedInstrumentId).toBe('EXNESS:FOREX:XAUUSD');
+
+      // 6. Cloud sync pulls Device A's active script (`EXNESS:FOREX:BTCUSD`) -> upgrades Device B from auto-default
+      applyMergedCloudSnapshotToDesktopStore({
+        drawings: useAppStore.getState().drawings,
+        indicators: useAppStore.getState().indicators,
+        alerts: useAppStore.getState().alerts,
+        watchlists: useAppStore.getState().watchlists,
+        preferences: {
+          selectedInstrumentId: 'EXNESS:FOREX:BTCUSD',
+          selectedSymbol: 'BTCUSD',
+          activeTimeframe: '15m',
+          activeChartType: 'candlestick',
+          updatedAtMs: Date.now(),
+        },
+      });
+      expect(useAppStore.getState().selectedInstrumentId).toBe('EXNESS:FOREX:BTCUSD');
+
+      // 7. Once user manually selects a valid chart, remote preferences must NOT hijack it
+      markUserSelectedDesktopInstrument();
+      applyMergedCloudSnapshotToDesktopStore({
+        drawings: useAppStore.getState().drawings,
+        indicators: useAppStore.getState().indicators,
+        alerts: useAppStore.getState().alerts,
+        watchlists: useAppStore.getState().watchlists,
+        preferences: {
+          selectedInstrumentId: 'EXNESS:FOREX:XAUUSD',
+          selectedSymbol: 'XAUUSD',
+          activeTimeframe: '15m',
+          activeChartType: 'candlestick',
+          updatedAtMs: Date.now() + 5000,
+        },
+      });
+      expect(useAppStore.getState().selectedInstrumentId).toBe('EXNESS:FOREX:BTCUSD');
+
+      // 8. Exiting auto-started Simulation Mode when Exness connects switches straight off SIM:* to Exness
+      setCatalogByoEnforcementForTests('enforced');
+      setDesktopBrokerAuthSnapshot({ exnessGateway: false });
+      enterSimulationMode({ autoStarted: true });
+      expect(useAppStore.getState().selectedInstrumentId.startsWith('SIM:')).toBe(true);
+      setDesktopBrokerAuthSnapshot({ exnessGateway: true });
+      exitSimulationMode();
+      expect(useAppStore.getState().selectedInstrumentId.startsWith('EXNESS:')).toBe(true);
+    } finally {
+      setCatalogByoEnforcementForTests(null);
+      exitSimulationMode();
+      resetSimulationAutoStartState();
+      setDesktopBrokerAuthSnapshot({
+        fyers: false,
+        coindcx: false,
+        binance: false,
+        mt5Local: false,
+        exnessGateway: false,
+      });
     }
   });
 });

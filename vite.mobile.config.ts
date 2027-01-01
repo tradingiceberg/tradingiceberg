@@ -11,7 +11,7 @@ import path from 'node:path';
 const pkgJson = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8')) as {
   version?: string;
 };
-const appVersion = String(pkgJson.version || '0.2.0-beta.4').trim();
+const appVersion = String(process.env.RELEASE_VERSION || pkgJson.version || '0.2.0-beta.4').trim();
 
 export default defineConfig(({ command }) => ({
   define: {

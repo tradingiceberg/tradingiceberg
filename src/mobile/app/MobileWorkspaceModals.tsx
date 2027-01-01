@@ -14,6 +14,7 @@ import { isFamilyAuthorizedForData, isCatalogByoFilteringEnforced } from '../../
 import { buildMobileOptionInstrumentId } from '../../services/trading/DualPaperAccounts';
 import { resolveOptionUnderlyingSpot } from '../../services/trading/MobilePaperBrokerEngine';
 import { MobileOptionStrikeSheet } from '../MobileOptionStrikeSheet';
+import { SymbolBrandIcon } from '../../components/common/SymbolBrandIcon';
 import type { MobileOptionsProvider } from '../MobileOptionChainScreen';
 import type { MobileAppViewContext } from './mobileAppViewTypes';
 import { MobileOverlaysPanel, MobileTemplatesPanel } from './MobileOverlaysAndTemplatesPanel';
@@ -751,9 +752,19 @@ export const MobileWorkspaceModals: React.FC<{ ctx: MobileAppViewContext }> = ({
                     cursor: 'pointer',
                   }}
                 >
-                  <div>
-                    <div style={{ fontSize: 13, fontWeight: 700 }}>{s.symbol}</div>
-                    <div style={{ fontSize: 11, color: P.muted }}>{s.displayName}</div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                    <SymbolBrandIcon
+                      symbol={s.symbol}
+                      instrumentId={s.id}
+                      category={s.category}
+                      provider={s.provider}
+                      size={30}
+                      ringColor={P.inputBg}
+                    />
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 13, fontWeight: 700 }}>{s.symbol}</div>
+                      <div style={{ fontSize: 11, color: P.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.displayName}</div>
+                    </div>
                   </div>
                   <span
                     style={{

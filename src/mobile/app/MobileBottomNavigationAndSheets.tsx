@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { HideDrawingsToolIcon } from '../../components/layout/DrawingToolIcons';
+import { SymbolBrandIcon } from '../../components/common/SymbolBrandIcon';
 import { formatPaperCurrency, getPaperAccountCurrency } from '../../services/trading/DualPaperAccounts';
 import { triggerMobileHaptic } from '../mobileNativeBridge';
 import { sharedLicenseManager, useLicenseTierKey } from '../../services/licenseManager';
@@ -1166,7 +1167,7 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
             </>
           )}
 
-          {/* Prism Glass 5-Item Chart Tools Strip: Symbol Search · Timeframe · Chart Type · Draw · Indicators */}
+          {/* TV Pure OLED Ultra-Clean 5-Item Chart Tools Strip: Symbol · Timeframe · Chart Type · Draw · Indicators */}
           {!mobileFullscreen && !mobileKeyboardOpen && mobilePrimaryTab === 'chart' && (
             <div
               data-testid="mobile-chart-tools-strip"
@@ -1175,14 +1176,15 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
-                gap: 6,
-                padding: '6px 8px',
-                backgroundColor: P.surface,
+                gap: 4,
+                height: 40,
+                padding: '0 10px',
+                backgroundColor: P.bg,
                 borderTop: `1px solid ${P.border}`,
                 zIndex: 39,
               }}
             >
-              {/* 1. Bottom-Left Symbol Search Pill (moved from Top Bar for 1-thumb reach!) */}
+              {/* 1. TV-Style Minimal Bottom-Left Symbol Search Trigger */}
               <button
                 type="button"
                 data-testid="mobile-symbol-btn"
@@ -1199,33 +1201,43 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: 6,
-                  minHeight: 36,
-                  padding: '0 10px',
-                  borderRadius: 12,
-                  border: `1px solid ${P.borderStrong}`,
-                  backgroundColor: P.surfaceAlt,
+                  minHeight: 34,
+                  padding: '0 6px 0 2px',
+                  borderRadius: 9,
+                  border: 'none',
+                  backgroundColor: 'transparent',
                   color: P.textStrong,
                   fontSize: 12.5,
                   fontWeight: 800,
                   cursor: 'pointer',
-                  flex: '1 1 auto',
-                  minWidth: 96,
-                  maxWidth: 148,
+                  flex: '0 1 auto',
+                  minWidth: 84,
+                  maxWidth: 152,
                   overflow: 'hidden',
                 }}
               >
-                <Search size={13} color={P.infoIcon} style={{ flexShrink: 0 }} />
+                <SymbolBrandIcon
+                  symbol={activeSymbol.symbol}
+                  instrumentId={activeSymbol.id}
+                  category={activeSymbol.category}
+                  provider={activeSymbol.provider}
+                  size={18}
+                  ringColor={P.bg}
+                />
                 <span
                   style={{
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
+                    letterSpacing: '-0.01em',
                   }}
                 >
                   {activeSymbol.symbol}
                 </span>
+                <span style={{ fontSize: 9, color: P.muted }}>▾</span>
               </button>
 
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
               {/* 2. Timeframe Selector */}
               <button
                 type="button"
@@ -1242,13 +1254,13 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                   display: 'inline-flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  gap: 3,
-                  minHeight: 36,
-                  padding: '0 9px',
-                  borderRadius: 11,
-                  border: `1px solid ${timeframeDropdownOpen ? P.accent : 'transparent'}`,
+                  gap: 2,
+                  minHeight: 34,
+                  padding: '0 8px',
+                  borderRadius: 8,
+                  border: 'none',
                   backgroundColor: timeframeDropdownOpen ? P.accentSoft : 'transparent',
-                  color: timeframeDropdownOpen ? P.accentText : P.textStrong,
+                  color: timeframeDropdownOpen ? P.accentText : P.accentText,
                   fontSize: 12.5,
                   fontWeight: 800,
                   cursor: 'pointer',
@@ -1256,7 +1268,6 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                 }}
               >
                 <span>{timeframe}</span>
-                <span style={{ fontSize: 8.5, opacity: 0.72 }}>▴</span>
               </button>
 
               {/* 3. Chart / Candle Type Selector */}
@@ -1277,18 +1288,16 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                     display: 'inline-flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    gap: 3,
-                    minHeight: 36,
-                    padding: '0 9px',
-                    borderRadius: 11,
-                    border: `1px solid ${chartTypeDropdownOpen ? P.accent : 'transparent'}`,
+                    width: 34,
+                    height: 34,
+                    borderRadius: 8,
+                    border: 'none',
                     backgroundColor: chartTypeDropdownOpen ? P.accentSoft : 'transparent',
-                    color: chartTypeDropdownOpen ? P.accentText : P.textStrong,
+                    color: chartTypeDropdownOpen ? P.accentText : P.text,
                     cursor: 'pointer',
                   }}
                 >
-                  <ChartTypeGlyph type={chartType} size={16} color={chartTypeDropdownOpen ? P.accentText : P.textStrong} />
-                  <span style={{ fontSize: 8.5, opacity: 0.72 }}>▴</span>
+                  <ChartTypeGlyph type={chartType} size={16} color={chartTypeDropdownOpen ? P.accentText : P.text} />
                 </button>
 
                 {chartTypeDropdownOpen && (
@@ -1401,13 +1410,12 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                   display: 'inline-flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  minWidth: 40,
-                  minHeight: 36,
-                  padding: '0 10px',
-                  borderRadius: 11,
-                  border: `1px solid ${activeSheet === 'draw' ? P.accent : P.border}`,
-                  backgroundColor: activeSheet === 'draw' ? P.accentSoft : P.surfaceAlt,
-                  color: activeSheet === 'draw' ? P.accentText : P.textStrong,
+                  width: 34,
+                  height: 34,
+                  borderRadius: 8,
+                  border: 'none',
+                  backgroundColor: activeSheet === 'draw' ? P.accentSoft : 'transparent',
+                  color: activeSheet === 'draw' ? P.accentText : P.text,
                   cursor: 'pointer',
                   flexShrink: 0,
                 }}
@@ -1418,10 +1426,10 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                     aria-hidden="true"
                     style={{
                       position: 'absolute',
-                      top: 3,
-                      right: 3,
-                      width: 6,
-                      height: 6,
+                      top: 4,
+                      right: 4,
+                      width: 5.5,
+                      height: 5.5,
                       borderRadius: 999,
                       backgroundColor: P.accent,
                     }}
@@ -1447,42 +1455,69 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                   display: 'inline-flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  gap: 4,
-                  minWidth: 42,
-                  minHeight: 36,
-                  padding: '0 10px',
-                  borderRadius: 11,
-                  border: `1px solid ${indicatorsDropdownOpen || enabledIndicatorCount > 0 ? P.accent : P.border}`,
-                  backgroundColor: indicatorsDropdownOpen || enabledIndicatorCount > 0 ? P.accentSoft : P.surfaceAlt,
-                  color: indicatorsDropdownOpen || enabledIndicatorCount > 0 ? P.accentText : P.infoIcon,
+                  gap: 3,
+                  minWidth: 34,
+                  height: 34,
+                  padding: '0 7px',
+                  borderRadius: 8,
+                  border: 'none',
+                  backgroundColor: indicatorsDropdownOpen || enabledIndicatorCount > 0 ? P.accentSoft : 'transparent',
+                  color: indicatorsDropdownOpen || enabledIndicatorCount > 0 ? P.accentText : P.text,
                   fontSize: 12,
                   fontWeight: 800,
                   cursor: 'pointer',
                   flexShrink: 0,
                 }}
               >
-                <SlidersHorizontal size={15} color={indicatorsDropdownOpen || enabledIndicatorCount > 0 ? P.accentText : P.infoIcon} />
+                <SlidersHorizontal size={15} color={indicatorsDropdownOpen || enabledIndicatorCount > 0 ? P.accentText : P.text} />
                 {enabledIndicatorCount > 0 && (
                   <span style={{ lineHeight: 1, fontVariantNumeric: 'tabular-nums' }}>{enabledIndicatorCount}</span>
                 )}
               </button>
+              </div>
             </div>
           )}
 
-          {/* Prism Glass 6-Tab Primary Bottom Navigation Bar (auto-hides while soft keyboard is open) */}
-          {!mobileFullscreen && !mobileKeyboardOpen && (
+          {/* Primary Bottom Navigation: TV Pure OLED Minimal Bar on Chart · Floating Glass Capsule Dock on Watchlist/Tabs */}
+          {!mobileFullscreen && !mobileKeyboardOpen && (() => {
+            const isFloatingCapsule = mobilePrimaryTab !== 'chart';
+            return (
             <nav
               data-testid="mobile-tv-tabbar"
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(6, 1fr)',
-                gap: 2,
-                padding: '4px 6px',
-                backgroundColor: P.surface,
-                borderTop: `1px solid ${P.border}`,
-                paddingBottom: 'calc(4px + env(safe-area-inset-bottom, 0px))',
-                zIndex: 40,
-              }}
+              style={
+                isFloatingCapsule
+                  ? {
+                      position: 'fixed',
+                      left: 10,
+                      right: 10,
+                      bottom: 'calc(10px + env(safe-area-inset-bottom, 0px))',
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(6, 1fr)',
+                      gap: 2,
+                      padding: 4,
+                      borderRadius: 28,
+                      backgroundColor: isLight
+                        ? 'rgba(255, 255, 255, 0.92)'
+                        : 'rgba(20, 22, 28, 0.92)',
+                      backdropFilter: 'blur(20px)',
+                      WebkitBackdropFilter: 'blur(20px)',
+                      border: `1px solid ${P.borderStrong}`,
+                      boxShadow: isLight
+                        ? '0 10px 28px rgba(15, 23, 42, 0.14)'
+                        : '0 14px 36px rgba(0, 0, 0, 0.56)',
+                      zIndex: 40,
+                    }
+                  : {
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(6, 1fr)',
+                      gap: 2,
+                      padding: '2px 4px',
+                      backgroundColor: P.bg,
+                      borderTop: `1px solid ${P.border}`,
+                      paddingBottom: 'calc(3px + env(safe-area-inset-bottom, 0px))',
+                      zIndex: 40,
+                    }
+              }
             >
               {(
                 [
@@ -1496,6 +1531,7 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
               ).map((tab) => {
                 const Icon = tab.icon;
                 const active = mobilePrimaryTab === tab.id;
+                const activeCapsuleBg = isLight ? 'rgba(15, 23, 42, 0.08)' : 'rgba(255, 255, 255, 0.10)';
                 return (
                   <button
                     key={tab.id}
@@ -1516,27 +1552,35 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                       flexDirection: 'column',
                       alignItems: 'center',
                       justifyContent: 'center',
-                      gap: 3,
-                      minHeight: 48,
-                      padding: '6px 2px',
+                      gap: 2.5,
+                      minHeight: isFloatingCapsule ? 48 : 44,
+                      padding: '5px 2px',
                       border: 'none',
-                      borderRadius: 14,
-                      backgroundColor: active ? P.accentSoft : 'transparent',
-                      color: active ? P.accentText : P.muted,
-                      fontSize: 10,
-                      fontWeight: active ? 800 : 600,
+                      borderRadius: isFloatingCapsule ? 23 : 10,
+                      backgroundColor: active
+                        ? isFloatingCapsule
+                          ? activeCapsuleBg
+                          : 'transparent'
+                        : 'transparent',
+                      color: active ? (isFloatingCapsule ? P.textStrong : P.textStrong) : P.muted,
+                      fontSize: 9.5,
+                      fontWeight: active ? 700 : 500,
                       transition: 'background-color 140ms ease, color 140ms ease',
                       cursor: 'pointer',
                     }}
                   >
-                    <Icon size={17} />
-                    <span>{tab.label}</span>
+                    <Icon
+                      size={17}
+                      color={active ? (isFloatingCapsule ? P.textStrong : P.accentText) : P.muted}
+                      strokeWidth={active ? 2.2 : 1.85}
+                    />
+                    <span style={{ letterSpacing: '0.01em' }}>{tab.label}</span>
                     {tab.badge > 0 && (
                       <span
                         style={{
                           position: 'absolute',
                           top: 3,
-                          right: '18%',
+                          right: '16%',
                           minWidth: 15,
                           height: 15,
                           padding: '0 4px',
@@ -1556,7 +1600,8 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                 );
               })}
             </nav>
-          )}
+            );
+          })()}
         </>
       )}
     </>

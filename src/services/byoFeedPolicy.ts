@@ -16,6 +16,7 @@ import {
   getSavedBrokerPurpose,
 } from './trading/brokerConnectionPurpose';
 import { isSimulationModeActive } from './simulationFeedEngine';
+import { isSameInstrumentId } from './cloudSyncClient';
 import type { ExchangeFilter, Instrument } from '../types/market';
 import { EXCHANGE_PILLS } from '../utils/instrument-discovery';
 
@@ -578,4 +579,108 @@ export function filterAuthorizedInstruments(
   return instruments.filter((inst) =>
     isInstrumentAuthorizedForData(inst.id, inst.symbol, inst.dataProvider),
   );
+}
+
+export interface AuthorizableInstrumentLike {
+  id: string;
+  symbol: string;
+  provider?: string | null;
+  dataProvider?: string | null;
+}
+
+const FLAGSHIP_SYMBOLS_BY_FAMILY: Readonly<
+  Record<Exclude<MarketFeedFamily, 'UNKNOWN'>, readonly string[]>
+> = {
+  FOREX: ['XAUUSD', 'BTCUSD', 'EURUSD', 'USTEC', 'GBPUSD', 'USDJPY', 'XAGUSD'],
+  INDIAN: ['NIFTY 50', 'NIFTY50', 'NIFTY', 'NIFTY BANK', 'BANKNIFTY', 'SENSEX', 'RELIANCE'],
+  COINDCX: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'],
+  DELTA: ['BTCUSD', 'ETHUSD', 'BTCUSDT'],
+  BINANCE: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'],
+};
+
+const FAMILY_SELECTION_ORDER: readonly Exclude<MarketFeedFamily, 'UNKNOWN'>[] = [
+  'FOREX',
+  'INDIAN',
+  'COINDCX',
+  'DELTA',
+  'BINANCE',
+];
+
+function normalizeSymbolLookupKey(raw?: string | null): string {
+  return String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/-EQ$|-INDEX$/i, '')
+    .replace(/\s+/g, '');
+}
+
+/**
+ * Picks the best live instrument authorized by the user's currently connected broker(s).
+ *
+ * Resolution priority (cross-device consistent across Desktop, Web, and Android Mobile):
+ *  1. First authorized match in `preferredInstrumentIds` (cloud-synced active script -> active watchlist)
+ *  2. First authorized match for `preferredSymbolHint` (e.g. `BTCUSD`, `XAUUSD`, `NIFTY 50`)
+ *  3. Flagship default script for the connected broker family (Exness/MT5/cTrader -> `XAUUSD`/`BTCUSD`,
+ *     Indian brokers -> `NIFTY 50`, CoinDCX/Binance -> `BTCUSDT`, Delta -> `BTCUSD`)
+ *  4. First authorized instrument in the catalog.
+ */
+export function pickPreferredAuthorizedInstrument<T extends AuthorizableInstrumentLike>(
+  catalog: readonly T[],
+  options?: {
+    preferredInstrumentIds?: ReadonlyArray<string | null | undefined>;
+    preferredSymbolHint?: string | null;
+  },
+): T | null {
+  if (!hasAnyConnectedDataBroker() || catalog.length === 0) return null;
+
+  const authorized = catalog.filter((item) => {
+    const idUpper = String(item.id || '').trim().toUpperCase();
+    if (!idUpper || idUpper.startsWith('SIM:')) return false;
+    return isInstrumentAuthorizedForData(item.id, item.symbol, item.dataProvider ?? item.provider);
+  });
+  if (authorized.length === 0) return null;
+
+  // 1. Exact or canonicalized ID match from cloud-synced script / synced watchlist
+  const preferredIds = options?.preferredInstrumentIds ?? [];
+  for (const rawCandidate of preferredIds) {
+    const candidate = String(rawCandidate || '').trim();
+    if (!candidate || candidate.toUpperCase().startsWith('SIM:')) continue;
+    const candidateUpper = candidate.toUpperCase();
+    const match = authorized.find(
+      (item) =>
+        item.id.toUpperCase() === candidateUpper || isSameInstrumentId(item.id, candidate),
+    );
+    if (match) return match;
+  }
+
+  // 2. Symbol hint match (e.g. when cross-platform ID prefix differs for the same connected broker)
+  const hintKey = normalizeSymbolLookupKey(options?.preferredSymbolHint);
+  if (hintKey) {
+    const hintMatch = authorized.find(
+      (item) => normalizeSymbolLookupKey(item.symbol) === hintKey,
+    );
+    if (hintMatch) return hintMatch;
+  }
+
+  // 3. Flagship symbol for the connected broker family
+  for (const family of FAMILY_SELECTION_ORDER) {
+    if (!isFamilyAuthorizedForData(family)) continue;
+    const familyItems = authorized.filter(
+      (item) =>
+        classifyMarketFeedFamily(item.id, item.symbol, item.dataProvider ?? item.provider) ===
+        family,
+    );
+    if (familyItems.length === 0) continue;
+
+    for (const flagship of FLAGSHIP_SYMBOLS_BY_FAMILY[family]) {
+      const targetKey = normalizeSymbolLookupKey(flagship);
+      const hit = familyItems.find(
+        (item) => normalizeSymbolLookupKey(item.symbol) === targetKey,
+      );
+      if (hit) return hit;
+    }
+    return familyItems[0];
+  }
+
+  return authorized[0];
 }

@@ -1,5 +1,7 @@
-import React, { Suspense, lazy, memo, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, memo, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { BrokerBrandIcon } from '../components/common/BrokerBrandIcon';
+import { SymbolBrandIcon } from '../components/common/SymbolBrandIcon';
+import { isMobileMarketOpen } from './mobileTimeframeAlign';
 import {
   ArrowDownToLine,
   Bell,
@@ -20,6 +22,7 @@ import {
   Link2,
   Lock,
   LogOut,
+  MoreHorizontal,
   Palette,
   Pencil,
   Plus,
@@ -300,24 +303,28 @@ export function filterAndSortWatchlistSymbols(
  * ============================================================================ */
 
 /**
- * Concept 3 · Thumb-First Split Deck Watchlist Helper:
- * Intraday L–H range bar rendered strictly from live quote OHLC/changePct.
+ * Flagship Obsidian Matte Watchlist Mini Area Sparkline:
+ * Builds a crisp intraday SVG sparkline + translucent vertical area gradient from live tick
+ * history (falling back to a smooth deterministic curve anchored by quote open/low/high/price).
  */
-const WatchlistDayRangeBar: React.FC<{
+const WatchlistMiniSparkline: React.FC<{
+  symbolKey: string;
   quote: WatchlistQuoteItem | undefined;
+  history: readonly number[] | undefined;
   pct: number | null;
   isUp: boolean;
   P: MobilePalette;
-}> = memo(({ quote, pct, isUp, P }) => {
+}> = memo(({ symbolKey, quote, history, pct, isUp, P }) => {
+  const uid = useId().replace(/:/g, '');
   if (!quote) {
     return (
       <span
         aria-hidden="true"
         style={{
           display: 'inline-block',
-          width: 66,
-          height: 8,
-          borderRadius: 99,
+          width: 58,
+          height: 22,
+          borderRadius: 6,
           backgroundColor: P.surfaceAlt,
           animation: 'ivWatchlistPulse 1.3s ease-in-out infinite',
         }}
@@ -325,87 +332,100 @@ const WatchlistDayRangeBar: React.FC<{
     );
   }
 
-  const stroke = pct === null || Math.abs(pct) < 0.005 ? P.muted : isUp ? P.green : P.red;
-  const px = quote.price;
-  const hasRange =
-    Number.isFinite(px) &&
-    px > 0 &&
-    typeof quote.high === 'number' &&
-    typeof quote.low === 'number' &&
-    Number.isFinite(quote.high) &&
-    Number.isFinite(quote.low) &&
-    quote.low > 0 &&
-    quote.high > quote.low;
-  const rawRatio = hasRange
-    ? Math.max(0.04, Math.min(0.96, (px - quote.low!) / (quote.high! - quote.low!)))
-    : pct === null || !Number.isFinite(pct)
-      ? 0.5
-      : Math.max(0.08, Math.min(0.92, 0.5 + (pct / 8)));
-  const ratio = Number.isFinite(rawRatio) ? rawRatio : 0.5;
-  const pctPos = Math.round(ratio * 100);
+  const w = 60;
+  const h = 25;
+  const stroke = pct === null || Math.abs(pct) < 0.005 ? P.muted : isUp ? '#2CC990' : '#E5484D';
+
+  let pts: number[];
+  if (history && history.length >= 4) {
+    pts = [...history];
+  } else {
+    // Deterministic smooth intraday path anchored strictly to live open/low/high/price/changePct
+    let seed = 0;
+    for (let i = 0; i < symbolKey.length; i += 1) {
+      seed = (seed * 31 + symbolKey.charCodeAt(i)) | 0;
+    }
+    const px = quote.price;
+    const open =
+      typeof quote.open === 'number' && Number.isFinite(quote.open) && quote.open > 0
+        ? quote.open
+        : pct !== null && Number.isFinite(pct)
+          ? px / (1 + pct / 100)
+          : px;
+    const low =
+      typeof quote.low === 'number' && Number.isFinite(quote.low) && quote.low > 0
+        ? quote.low
+        : Math.min(open, px) * 0.996;
+    const high =
+      typeof quote.high === 'number' && Number.isFinite(quote.high) && quote.high > 0
+        ? quote.high
+        : Math.max(open, px) * 1.004;
+    const amp = Math.max(Math.abs(high - low) * 0.28, Math.abs(px - open) * 0.4, px * 0.0012);
+    const n = 13;
+    pts = [];
+    for (let i = 0; i < n; i += 1) {
+      if (i === 0) {
+        pts.push(open);
+      } else if (i === n - 1) {
+        pts.push(px);
+      } else {
+        const frac = i / (n - 1);
+        const trend = open + (px - open) * frac;
+        const wave =
+          Math.sin(frac * Math.PI * 2.4 + (seed % 7)) * amp * 0.65 +
+          Math.cos(frac * Math.PI * 4.2 + (seed % 11)) * amp * 0.35;
+        pts.push(Math.max(low, Math.min(high, trend + wave)));
+      }
+    }
+  }
+
+  const minV = Math.min(...pts);
+  const maxV = Math.max(...pts);
+  const span = Math.max(1e-9, maxV - minV);
+  const coords = pts.map((v, i) => {
+    const x = (i / Math.max(1, pts.length - 1)) * w;
+    const y = h - 3 - ((v - minV) / span) * (h - 6);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  const linePts = coords.join(' ');
+  const areaPts = `0,${h} ${linePts} ${w},${h}`;
 
   return (
-    <div
+    <svg
       data-testid="watchlist-sparkline"
       aria-hidden="true"
-      style={{
-        width: 72,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 3,
-      }}
+      width={w}
+      height={h}
+      viewBox={`0 0 ${w} ${h}`}
+      style={{ flexShrink: 0, overflow: 'visible', display: 'block' }}
     >
-      <div
-        style={{
-          position: 'relative',
-          height: 4,
-          borderRadius: 99,
-          backgroundColor: P.surfaceAlt,
-        }}
-      >
-        <div
-          style={{
-            position: 'absolute',
-            left: 0,
-            top: 0,
-            bottom: 0,
-            width: `${pctPos}%`,
-            borderRadius: 99,
-            backgroundColor: stroke,
-            opacity: 0.65,
-          }}
-        />
-        <span
-          style={{
-            position: 'absolute',
-            left: `${pctPos}%`,
-            top: '50%',
-            width: 8,
-            height: 8,
-            borderRadius: 999,
-            backgroundColor: P.textStrong,
-            border: `2px solid ${stroke}`,
-            transform: 'translate(-50%, -50%)',
-          }}
-        />
-      </div>
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          fontSize: 8.5,
-          fontVariantNumeric: 'tabular-nums',
-          color: P.muted,
-          lineHeight: 1,
-        }}
-      >
-        <span>L</span>
-        <span style={{ fontWeight: 700, color: stroke }}>{pctPos}%</span>
-        <span>H</span>
-      </div>
-    </div>
+      <defs>
+        <linearGradient id={`wls-${uid}`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={stroke} stopOpacity="0.24" />
+          <stop offset="100%" stopColor={stroke} stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <polygon points={areaPts} fill={`url(#wls-${uid})`} />
+      <polyline
+        points={linePts}
+        fill="none"
+        stroke={stroke}
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
   );
 });
+
+function getBrokerDotColor(catOrProvider: string): string {
+  const up = catOrProvider.toUpperCase();
+  if (up.includes('EXNESS') || up === 'FOREX' || up === 'METALS') return '#FACC15';
+  if (up.includes('FYERS') || up.includes('NSE') || up === 'INDIAN') return '#38BDF8';
+  if (up.includes('COINDCX')) return '#818CF8';
+  if (up.includes('BINANCE')) return '#F3BA2F';
+  return '#10B981';
+}
 
 function buildCloudFallbackSymbolEntry(rawId: string): MobileSymbolEntry {
   const clean = String(rawId || '').trim();
@@ -483,6 +503,9 @@ export const MobileWatchlistScreen: React.FC<{
   simOnlyMode?: boolean;
   onOpenBrokerHub?: () => void;
   onEnterSimulation?: () => void;
+  onOpenSymbolSearch?: () => void;
+  onOpenSymbolAlerts?: (instrumentId: string) => void;
+  onOpenPaperTrade?: (instrumentId: string) => void;
   onToggleFavorite: (instrumentId: string) => void;
   onSelectSymbol: (instrumentId: string) => void;
   onRefreshQuotes: () => void;
@@ -504,6 +527,9 @@ export const MobileWatchlistScreen: React.FC<{
   simOnlyMode = false,
   onOpenBrokerHub,
   onEnterSimulation,
+  onOpenSymbolSearch,
+  onOpenSymbolAlerts,
+  onOpenPaperTrade,
   onToggleFavorite,
   onSelectSymbol,
   onRefreshQuotes,
@@ -511,8 +537,13 @@ export const MobileWatchlistScreen: React.FC<{
 }) => {
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
+  const [searchBarOpen, setSearchBarOpen] = useState(false);
+  const [moreSheetOpen, setMoreSheetOpen] = useState(false);
+  const [infoSymbol, setInfoSymbol] = useState<MobileSymbolEntry | null>(null);
   const [category, setCategory] = useState<MobileWatchlistCategory>(() => {
     if (connectedBrokerTabs && connectedBrokerTabs.length > 0) {
+      const hasAllMulti = connectedBrokerTabs.some((t) => t.id === 'ALL');
+      if (hasAllMulti) return 'ALL';
       const firstReal = connectedBrokerTabs.find((t) => t.id !== 'ALL');
       if (firstReal) {
         return firstReal.id === 'FYERS' ? 'INDIAN' : firstReal.id;
@@ -528,9 +559,58 @@ export const MobileWatchlistScreen: React.FC<{
   const [newListName, setNewListName] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  const [tickFlashes, setTickFlashes] = useState<Record<string, 'up' | 'down'>>({});
+  const prevPricesRef = useRef<Record<string, number>>({});
+  const priceHistoryRef = useRef<Record<string, number[]>>({});
+  const flashClearTimerRef = useRef<number | null>(null);
   const sem = resolveSemanticColors(P);
-  const isLightTheme = P.bg.toUpperCase() === '#FFFFFF' || P.bg.toUpperCase() === '#F8FAFC' || P.bg.toUpperCase() === '#F3F6FB';
+  const isLightTheme =
+    P.bg.toUpperCase() === '#FFFFFF' ||
+    P.bg.toUpperCase() === '#F7F8FA' ||
+    P.bg.toUpperCase() === '#F8FAFC' ||
+    P.bg.toUpperCase() === '#F3F6FB';
   const prevSimOnlyRef = useRef<boolean>(Boolean(simOnlyMode));
+
+  // Track live quote ticks for subtle emerald/rose price flash + real mini sparkline updates
+  useEffect(() => {
+    const nextFlashes: Record<string, 'up' | 'down'> = {};
+    let hasNewFlash = false;
+    for (const [id, q] of Object.entries(quotes)) {
+      if (!q || !Number.isFinite(q.price) || q.price <= 0) continue;
+      const prev = prevPricesRef.current[id];
+      if (typeof prev === 'number' && prev !== q.price) {
+        nextFlashes[id] = q.price > prev ? 'up' : 'down';
+        hasNewFlash = true;
+      }
+      prevPricesRef.current[id] = q.price;
+      const hist = priceHistoryRef.current[id] ?? [];
+      if (hist.length === 0 || hist[hist.length - 1] !== q.price) {
+        const updated = [...hist, q.price];
+        priceHistoryRef.current[id] = updated.length > 16 ? updated.slice(-16) : updated;
+      }
+    }
+    if (hasNewFlash) {
+      setTickFlashes(nextFlashes);
+      if (flashClearTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(flashClearTimerRef.current);
+      }
+      if (typeof window !== 'undefined') {
+        flashClearTimerRef.current = window.setTimeout(() => {
+          flashClearTimerRef.current = null;
+          setTickFlashes({});
+        }, 420);
+      }
+    }
+  }, [quotes]);
+
+  useEffect(() => {
+    return () => {
+      if (flashClearTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(flashClearTimerRef.current);
+      }
+    };
+  }, []);
+
   const savedCount = useMemo(() => {
     const active =
       watchlists?.find((w) => w.id === activeWatchlistId) ??
@@ -540,38 +620,46 @@ export const MobileWatchlistScreen: React.FC<{
   }, [watchlists, activeWatchlistId, favorites.length]);
 
   // Build strict allowed category tabs when connectedBrokerTabs is passed (zero unconnected brokers!)
-  const categoryTabs = useMemo<ReadonlyArray<{ id: MobileWatchlistCategory; label: string }>>(() => {
+  const categoryTabs = useMemo<ReadonlyArray<{ id: MobileWatchlistCategory; label: string; dot?: string }>>(() => {
     if (simOnlyMode) {
       return [
-        { id: 'FAV', label: `★ Saved (${savedCount})` },
-        { id: 'ALL', label: `Simulation (${symbols.length})` },
+        { id: 'ALL', label: `Simulation (${symbols.length})`, dot: '#F59E0B' },
+        { id: 'FAV', label: `Saved (${savedCount})`, dot: '#F59E0B' },
       ];
     }
     if (connectedBrokerTabs !== undefined) {
-      const tabs: Array<{ id: MobileWatchlistCategory; label: string }> = [
-        { id: 'FAV', label: `★ Saved (${savedCount})` },
-      ];
+      const tabs: Array<{ id: MobileWatchlistCategory; label: string; dot?: string }> = [];
       for (const bt of connectedBrokerTabs) {
         if (bt.id === 'ALL') {
-          tabs.push({ id: 'ALL', label: 'All Connected' });
+          tabs.push({ id: 'ALL', label: 'All' });
         } else if (bt.id === 'FYERS') {
-          tabs.push({ id: 'INDIAN', label: bt.label });
+          tabs.push({ id: 'INDIAN', label: bt.label.replace(/\s*\(.*?\)/g, ''), dot: '#38BDF8' });
         } else {
-          tabs.push({ id: bt.id, label: bt.label });
+          tabs.push({
+            id: bt.id,
+            label: bt.label.replace(/\s*\(.*?\)/g, ''),
+            dot: getBrokerDotColor(bt.id),
+          });
         }
       }
+      tabs.push({ id: 'FAV', label: `★ Saved${savedCount > 0 ? ` (${savedCount})` : ''}` });
       return tabs;
     }
     return [
       { id: 'ALL', label: 'All' },
-      { id: 'FAV', label: `★ Saved (${savedCount})` },
-      { id: 'BINANCE', label: 'Binance' },
-      { id: 'COINDCX', label: 'CoinDCX' },
-      { id: 'FOREX', label: 'Forex' },
-      { id: 'INDIAN', label: 'NSE' },
-      { id: 'METALS', label: 'Metals & Oil' },
+      { id: 'FAV', label: `★ Saved${savedCount > 0 ? ` (${savedCount})` : ''}` },
+      { id: 'BINANCE', label: 'Binance', dot: '#F3BA2F' },
+      { id: 'COINDCX', label: 'CoinDCX', dot: '#818CF8' },
+      { id: 'FOREX', label: 'Exness', dot: '#FACC15' },
+      { id: 'INDIAN', label: 'NSE', dot: '#38BDF8' },
+      { id: 'METALS', label: 'Metals', dot: '#F59E0B' },
     ];
   }, [simOnlyMode, connectedBrokerTabs, savedCount, symbols.length]);
+
+  const realBrokerCount = useMemo(() => {
+    if (connectedBrokerTabs === undefined) return 4;
+    return connectedBrokerTabs.filter((t) => t.id !== 'ALL').length;
+  }, [connectedBrokerTabs]);
 
   useEffect(() => {
     const wasSim = prevSimOnlyRef.current;
@@ -582,10 +670,9 @@ export const MobileWatchlistScreen: React.FC<{
       return;
     }
     if (connectedBrokerTabs === undefined && !simOnlyMode) return;
-    // Keep category === 'ALL' when noBrokerConnected so mobile-wl-no-broker-empty stays reachable on mount
     if (noBrokerConnected && category === 'ALL') return;
     if (!categoryTabs.some((t) => t.id === category)) {
-      setCategory(noBrokerConnected ? 'ALL' : (categoryTabs[1]?.id ?? categoryTabs[0]?.id ?? 'FAV'));
+      setCategory(noBrokerConnected ? 'ALL' : (categoryTabs[0]?.id ?? 'FAV'));
       setSegment('ALL');
     }
   }, [connectedBrokerTabs, simOnlyMode, noBrokerConnected, categoryTabs, category]);
@@ -609,7 +696,6 @@ export const MobileWatchlistScreen: React.FC<{
     return s;
   }, [effectiveFavIds]);
 
-  // Include synthesized fallback entries for cloud-synced Desktop/Web symbols not in local mobile catalog
   const symbolsWithSavedFallbacks = useMemo<readonly MobileSymbolEntry[]>(() => {
     if (category !== 'FAV' || effectiveFavIds.length === 0) return symbols;
     const known = new Set<string>();
@@ -741,30 +827,15 @@ export const MobileWatchlistScreen: React.FC<{
   }, [filteredRows, sortBy, quotes, favSet]);
 
   const visibleRows = useMemo(() => rows.slice(0, visibleLimit), [rows, visibleLimit]);
-
-  // Top Pinned Live Benchmarks Tape (strictly from connected symbols!)
-  const pinnedBenchmarks = useMemo<MobileSymbolEntry[]>(() => {
-    if (noBrokerConnected || symbols.length === 0) return [];
-    const picked: MobileSymbolEntry[] = [];
-    const seen = new Set<string>();
-    const addIfMatch = (s: MobileSymbolEntry | undefined) => {
-      if (!s || seen.has(s.id) || picked.length >= 4) return;
-      seen.add(s.id);
-      picked.push(s);
-    };
-    addIfMatch(symbols.find((s) => s.id === activeInstrumentId));
-    for (const fid of effectiveFavIds) {
-      addIfMatch(
-        symbols.find((s) => s.id === fid || normalizeInstrumentIdForSync(s.id) === normalizeInstrumentIdForSync(fid)),
-      );
-    }
-    for (const s of symbols) {
-      addIfMatch(s);
-    }
-    return picked;
-  }, [noBrokerConnected, symbols, activeInstrumentId, effectiveFavIds]);
-
   const isNoBrokerEmpty = noBrokerConnected && category !== 'FAV';
+  const showBrokerTagInRows = realBrokerCount >= 2 && (category === 'ALL' || category === 'FAV');
+  const obsidianBg = P.surface;
+  const activePillBg = isLightTheme ? '#0F172A' : '#F8FAFC';
+  const activePillText = isLightTheme ? '#FFFFFF' : '#0B0C0F';
+  const titleLabel =
+    activeCollection && activeCollection.name && activeCollection.name !== 'Default Watchlist'
+      ? activeCollection.name
+      : 'Watchlist';
 
   return (
     <div
@@ -775,184 +846,344 @@ export const MobileWatchlistScreen: React.FC<{
         display: 'flex',
         flexDirection: 'column',
         minHeight: 0,
-        backgroundColor: P.bg,
+        backgroundColor: obsidianBg,
         overflow: 'hidden',
+        position: 'relative',
       }}
     >
-      <style>{'@keyframes ivWatchlistPulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 0.85; } }'}</style>
+      <style>{'@keyframes ivWatchlistPulse { 0%, 100% { opacity: 0.32; } 50% { opacity: 0.78; } }'}</style>
 
-      {/* Top Pinned Live Benchmarks Ticker Tape (Concept 3) */}
-      {pinnedBenchmarks.length > 0 && (
-        <div
-          data-testid="mobile-wl-pinned-tape"
-          style={{
-            display: 'flex',
-            gap: 6,
-            overflowX: 'auto',
-            padding: '8px 12px 7px',
-            paddingTop: 'calc(8px + env(safe-area-inset-top, 0px))',
-            backgroundColor: P.surface,
-            borderBottom: `1px solid ${P.border}`,
-            flexShrink: 0,
-          }}
-        >
-          {pinnedBenchmarks.map((b) => {
-            const bq = quotes[b.id];
-            const bpct = typeof bq?.changePct === 'number' && Number.isFinite(bq.changePct) ? bq.changePct : null;
-            const bUp = bpct !== null ? bpct >= 0 : true;
-            const bCol = bpct === null ? P.muted : bUp ? P.green : P.red;
-            const bSel = b.id === activeInstrumentId;
-            return (
-              <button
-                key={b.id}
-                type="button"
-                onClick={() => onSelectSymbol(b.id)}
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: 'flex-start',
-                  padding: '5px 10px',
-                  borderRadius: 10,
-                  border: `1px solid ${bSel ? P.accent : P.border}`,
-                  backgroundColor: bSel ? P.accentSoft : P.inputBg,
-                  minWidth: 88,
-                  flexShrink: 0,
-                  cursor: 'pointer',
-                  textAlign: 'left',
-                }}
-              >
-                <span
-                  style={{
-                    fontSize: 9.5,
-                    fontWeight: 800,
-                    color: P.muted,
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    maxWidth: 82,
-                  }}
-                >
-                  {b.symbol}
-                </span>
-                <span
-                  style={{
-                    fontSize: 11.5,
-                    fontWeight: 800,
-                    color: P.textStrong,
-                    fontVariantNumeric: 'tabular-nums',
-                    marginTop: 1,
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {bq ? formatCompactPrice(bq.price, b.pricePrecision) : '—'}
-                </span>
-                <span
-                  style={{
-                    fontSize: 9.5,
-                    fontWeight: 800,
-                    color: bCol,
-                    fontVariantNumeric: 'tabular-nums',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {bpct !== null ? `${bpct >= 0 ? '+' : ''}${bpct.toFixed(2)}%` : b.category}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Multi-Watchlist Collection Bar (3-Platform Synced Switcher + CRUD) */}
+      {/* Editorial Watchlist Header: Bold "Watchlist ⌄" + Circular "+" & "···" Buttons */}
       <div
         data-testid="mobile-wl-collection-bar"
         style={{
-          padding: pinnedBenchmarks.length > 0 ? '7px 12px 6px' : '12px 12px 7px',
-          paddingTop:
-            pinnedBenchmarks.length > 0 ? '7px' : 'calc(12px + env(safe-area-inset-top, 0px))',
-          backgroundColor: P.surface,
-          borderBottom: `1px solid ${P.border}`,
+          padding: '12px 16px 8px',
+          paddingTop: 'calc(12px + env(safe-area-inset-top, 0px))',
+          backgroundColor: obsidianBg,
           display: 'flex',
           flexDirection: 'column',
-          gap: 6,
+          gap: 9,
           flexShrink: 0,
           position: 'relative',
-          zIndex: 4,
+          zIndex: 6,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-            {activeCollection ? (
-              <button
-                type="button"
-                data-testid="mobile-wl-switcher-btn"
-                onClick={() => setSwitcherOpen((o) => !o)}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  padding: '4px 10px',
-                  borderRadius: 9,
-                  border: `1px solid ${switcherOpen ? P.accent : P.borderStrong}`,
-                  backgroundColor: switcherOpen ? P.accentSoft : P.inputBg,
-                  color: P.textStrong,
-                  fontSize: 13.5,
-                  fontWeight: 800,
-                  cursor: 'pointer',
-                  maxWidth: 210,
-                }}
-              >
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {activeCollection.name}
-                </span>
-                <span style={{ fontSize: 11, color: P.muted, fontWeight: 700 }}>
-                  ({effectiveFavIds.length})
-                </span>
-                <ChevronDown size={13} color={P.muted} style={{ flexShrink: 0 }} />
-              </button>
-            ) : (
-              <div style={{ fontSize: 16, fontWeight: 800, color: P.textStrong, letterSpacing: '-0.02em' }}>
-                Watchlist
-              </div>
-            )}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+          <button
+            type="button"
+            data-testid="mobile-wl-switcher-btn"
+            onClick={() => {
+              if (watchlists && watchlists.length > 0) {
+                setSwitcherOpen((o) => !o);
+              }
+            }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: 0,
+              border: 'none',
+              background: 'transparent',
+              color: P.textStrong,
+              cursor: watchlists && watchlists.length > 0 ? 'pointer' : 'default',
+              minWidth: 0,
+            }}
+          >
             <span
               style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 3,
-                fontSize: 9.5,
-                fontWeight: 700,
-                color: P.green,
-                padding: '2px 6px',
-                borderRadius: 999,
-                backgroundColor: 'rgba(16, 185, 129, 0.14)',
+                fontSize: 26,
+                fontWeight: 800,
+                letterSpacing: '-0.03em',
+                lineHeight: 1.05,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
-                flexShrink: 0,
+                maxWidth: 220,
               }}
             >
-              <Cloud size={10} />
-              Synced
+              {titleLabel}
             </span>
+            <ChevronDown
+              size={17}
+              color={P.muted}
+              strokeWidth={2.4}
+              style={{
+                marginTop: 2,
+                flexShrink: 0,
+                transform: switcherOpen ? 'rotate(180deg)' : 'none',
+                transition: 'transform 150ms ease',
+              }}
+            />
+          </button>
+
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+            <button
+              type="button"
+              data-testid="mobile-wl-add-btn"
+              aria-label="Search or Add Symbol"
+              onClick={() => {
+                setMoreSheetOpen(false);
+                setSwitcherOpen(false);
+                if (onOpenSymbolSearch && !searchBarOpen) {
+                  setSearchBarOpen(true);
+                } else {
+                  setSearchBarOpen((o) => !o);
+                }
+              }}
+              style={{
+                width: 34,
+                height: 34,
+                borderRadius: 999,
+                border: `1px solid ${searchBarOpen ? P.accent : P.borderStrong}`,
+                backgroundColor: searchBarOpen ? P.accentSoft : P.surfaceAlt,
+                color: searchBarOpen ? P.accentText : P.textStrong,
+                display: 'grid',
+                placeItems: 'center',
+                cursor: 'pointer',
+              }}
+            >
+              <Plus size={16} strokeWidth={2.2} />
+            </button>
+
+            <button
+              type="button"
+              data-testid="mobile-wl-more-btn"
+              aria-label="Watchlist Sort and Options"
+              onClick={() => {
+                setSwitcherOpen(false);
+                setMoreSheetOpen((o) => !o);
+              }}
+              style={{
+                width: 34,
+                height: 34,
+                borderRadius: 999,
+                border: `1px solid ${moreSheetOpen || sortBy !== 'default' ? P.accent : P.borderStrong}`,
+                backgroundColor: moreSheetOpen || sortBy !== 'default' ? P.accentSoft : P.surfaceAlt,
+                color: moreSheetOpen || sortBy !== 'default' ? P.accentText : P.textStrong,
+                display: 'grid',
+                placeItems: 'center',
+                cursor: 'pointer',
+              }}
+            >
+              <MoreHorizontal size={16} strokeWidth={2.2} />
+            </button>
           </div>
-          <span style={{ fontSize: 10.5, color: P.muted, fontWeight: 700, whiteSpace: 'nowrap', flexShrink: 0 }}>
-            {rows.length} Markets
-          </span>
         </div>
 
-        {/* Inline Multi-Watchlist Switcher Panel */}
+        {/* Inline Expandable Search Input (Cleanly hidden by default; opens on "+" tap) */}
+        {searchBarOpen && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div
+              style={{
+                flex: 1,
+                minWidth: 0,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 7,
+                backgroundColor: P.inputBg,
+                border: `1px solid ${P.borderStrong}`,
+                borderRadius: 12,
+                padding: '7px 11px',
+              }}
+            >
+              <Search size={14} color={P.muted} style={{ flexShrink: 0 }} />
+              <input
+                type="text"
+                data-testid="mobile-wl-search-input"
+                autoFocus
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setVisibleLimit(120);
+                }}
+                placeholder={
+                  noBrokerConnected
+                    ? 'Search saved watchlist...'
+                    : 'Filter connected symbols...'
+                }
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  background: 'transparent',
+                  border: 'none',
+                  outline: 'none',
+                  color: P.textStrong,
+                  fontSize: 13,
+                }}
+              />
+              {query && (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => setQuery('')}
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    padding: 2,
+                    color: P.muted,
+                    display: 'grid',
+                    placeItems: 'center',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+            {onOpenSymbolSearch && !noBrokerConnected && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchBarOpen(false);
+                  onOpenSymbolSearch();
+                }}
+                style={{
+                  height: 35,
+                  padding: '0 11px',
+                  borderRadius: 11,
+                  border: 'none',
+                  backgroundColor: P.accent,
+                  color: '#FFFFFF',
+                  fontSize: 11.5,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
+                }}
+              >
+                All Scripts
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Ultra-Slim Connected Broker Pill Strip (All · Exness · FYERS · CoinDCX · Binance · ★ Saved) */}
+        {!noBrokerConnected && categoryTabs.length > 0 && (
+          <div
+            data-testid="mobile-wl-broker-strip"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              overflowX: 'auto',
+              paddingBottom: 1,
+            }}
+          >
+            {categoryTabs.map((tab) => {
+              const active = category === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  data-testid={`mobile-wl-cat-${tab.id}`}
+                  onClick={() => {
+                    setCategory(tab.id);
+                    setSegment('ALL');
+                    setVisibleLimit(120);
+                  }}
+                  style={{
+                    flexShrink: 0,
+                    height: 28,
+                    padding: '0 11px',
+                    borderRadius: 999,
+                    border: `1px solid ${active ? activePillBg : P.borderStrong}`,
+                    backgroundColor: active ? activePillBg : P.surfaceAlt,
+                    color: active ? activePillText : P.text,
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    whiteSpace: 'nowrap',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {tab.dot && (
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        width: 6,
+                        height: 6,
+                        borderRadius: 999,
+                        backgroundColor: tab.dot,
+                        flexShrink: 0,
+                      }}
+                    />
+                  )}
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Ultra-Thin Segment Sub-Tabs (All · Spot · Futures · Options / Forex · Metals / Stocks · Indices) */}
+        {showSegmentTabs && (
+          <div
+            data-testid="mobile-wl-segment-bar"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 4,
+              overflowX: 'auto',
+              paddingTop: 1,
+            }}
+          >
+            {segmentButtons.map((seg) => {
+              const active = segment === seg.id;
+              return (
+                <button
+                  key={seg.id}
+                  type="button"
+                  data-testid={`mobile-wl-segment-${seg.id}`}
+                  onClick={() => {
+                    setSegment(seg.id);
+                    setVisibleLimit(120);
+                  }}
+                  style={{
+                    flexShrink: 0,
+                    padding: '3.5px 9px',
+                    borderRadius: 8,
+                    border: `1px solid ${active ? `${seg.color}66` : 'transparent'}`,
+                    backgroundColor: active ? `${seg.color}1E` : 'transparent',
+                    color: active ? seg.color : P.muted,
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    whiteSpace: 'nowrap',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {seg.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Multi-Watchlist Switcher Panel (3-Platform Cloud Synced CRUD) */}
         {switcherOpen && watchlists && (
           <div
             data-testid="mobile-wl-switcher-menu"
             style={{
-              padding: 10,
-              borderRadius: 12,
+              padding: 11,
+              borderRadius: 16,
               backgroundColor: P.inputBg,
               border: `1px solid ${P.borderStrong}`,
               display: 'flex',
               flexDirection: 'column',
-              gap: 6,
+              gap: 7,
+              boxShadow: isLightTheme
+                ? '0 14px 32px rgba(15, 23, 42, 0.14)'
+                : '0 16px 40px rgba(0, 0, 0, 0.55)',
             }}
           >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 2px' }}>
+              <span style={{ fontSize: 11.5, fontWeight: 800, color: P.textStrong }}>Your Watchlists</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10, fontWeight: 700, color: P.green }}>
+                <Cloud size={11} />
+                Cloud Synced
+              </span>
+            </div>
             {watchlists.map((wl) => {
               const isAct = wl.id === activeCollection?.id;
               const isRenaming = renamingId === wl.id;
@@ -963,9 +1194,9 @@ export const MobileWatchlistScreen: React.FC<{
                     display: 'flex',
                     alignItems: 'center',
                     gap: 6,
-                    padding: '6px 8px',
-                    borderRadius: 8,
-                    backgroundColor: isAct ? P.accentSoft : P.surface,
+                    padding: '7px 10px',
+                    borderRadius: 11,
+                    backgroundColor: isAct ? P.accentSoft : P.surfaceAlt,
                     border: `1px solid ${isAct ? P.accent : P.border}`,
                   }}
                 >
@@ -981,8 +1212,8 @@ export const MobileWatchlistScreen: React.FC<{
                           minWidth: 0,
                           backgroundColor: P.inputBg,
                           border: `1px solid ${P.accent}`,
-                          borderRadius: 6,
-                          padding: '4px 7px',
+                          borderRadius: 7,
+                          padding: '4px 8px',
                           color: P.textStrong,
                           fontSize: 12,
                           outline: 'none',
@@ -996,9 +1227,9 @@ export const MobileWatchlistScreen: React.FC<{
                           setRenamingId(null);
                         }}
                         style={{
-                          width: 26,
-                          height: 26,
-                          borderRadius: 6,
+                          width: 28,
+                          height: 28,
+                          borderRadius: 7,
                           border: 'none',
                           backgroundColor: P.accent,
                           color: '#FFFFFF',
@@ -1027,8 +1258,8 @@ export const MobileWatchlistScreen: React.FC<{
                           border: 'none',
                           textAlign: 'left',
                           color: isAct ? P.accentText : P.textStrong,
-                          fontSize: 12,
-                          fontWeight: 800,
+                          fontSize: 12.5,
+                          fontWeight: 700,
                           cursor: 'pointer',
                           overflow: 'hidden',
                           textOverflow: 'ellipsis',
@@ -1090,14 +1321,14 @@ export const MobileWatchlistScreen: React.FC<{
                   data-testid="mobile-wl-new-input"
                   value={newListName}
                   onChange={(e) => setNewListName(e.target.value)}
-                  placeholder="New watchlist name (e.g. Scalp)..."
+                  placeholder="New watchlist name..."
                   style={{
                     flex: 1,
                     minWidth: 0,
-                    backgroundColor: P.surface,
+                    backgroundColor: P.surfaceAlt,
                     border: `1px solid ${P.borderStrong}`,
-                    borderRadius: 7,
-                    padding: '6px 9px',
+                    borderRadius: 9,
+                    padding: '7px 10px',
                     color: P.textStrong,
                     fontSize: 12,
                     outline: 'none',
@@ -1117,13 +1348,13 @@ export const MobileWatchlistScreen: React.FC<{
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: 4,
-                    padding: '6px 10px',
-                    borderRadius: 7,
+                    padding: '7px 11px',
+                    borderRadius: 9,
                     border: 'none',
                     backgroundColor: P.accent,
                     color: '#FFFFFF',
-                    fontSize: 11.5,
-                    fontWeight: 800,
+                    fontSize: 12,
+                    fontWeight: 700,
                     cursor: 'pointer',
                     whiteSpace: 'nowrap',
                   }}
@@ -1137,36 +1368,42 @@ export const MobileWatchlistScreen: React.FC<{
         )}
       </div>
 
-      {/* Column Header */}
+      {/* Minimal Column Headers: SYMBOL  |  LAST · CHG% */}
       {!isNoBrokerEmpty && (
         <div
           style={{
-            display: 'grid',
-            gridTemplateColumns: 'minmax(0, 1fr) 72px 76px',
-            gap: 6,
-            padding: '7px 12px',
-            borderBottom: `1px solid ${P.border}`,
-            fontSize: 9.5,
-            fontWeight: 800,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '2px 44px 7px 16px',
+            fontSize: 10,
+            fontWeight: 700,
             color: P.muted,
             textTransform: 'uppercase',
-            letterSpacing: '0.05em',
+            letterSpacing: '0.08em',
             flexShrink: 0,
           }}
         >
-          <span>Instrument ({rows.length})</span>
-          <span style={{ textAlign: 'center' }}>Day Range</span>
-          <span style={{ textAlign: 'right' }}>Last / Chg</span>
+          <span>SYMBOL</span>
+          <span>LAST &nbsp;·&nbsp; CHG%</span>
         </div>
       )}
 
-      {/* Middle Scrollable Institutional Rows (Thumb-First Split Deck) */}
-      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
+      {/* Full-Height Obsidian Matte Watchlist Rows */}
+      <div
+        style={{
+          flex: 1,
+          minHeight: 0,
+          overflowY: 'auto',
+          WebkitOverflowScrolling: 'touch',
+          paddingBottom: 'calc(88px + env(safe-area-inset-bottom, 0px))',
+        }}
+      >
         {isNoBrokerEmpty ? (
           <div
             data-testid="mobile-wl-no-broker-empty"
             style={{
-              padding: '44px 22px',
+              padding: '54px 24px',
               display: 'flex',
               flexDirection: 'column',
               alignItems: 'center',
@@ -1176,9 +1413,9 @@ export const MobileWatchlistScreen: React.FC<{
           >
             <div
               style={{
-                width: 46,
-                height: 46,
-                borderRadius: 14,
+                width: 48,
+                height: 48,
+                borderRadius: 16,
                 backgroundColor: 'rgba(41, 98, 255, 0.14)',
                 color: P.accentText,
                 display: 'grid',
@@ -1187,11 +1424,11 @@ export const MobileWatchlistScreen: React.FC<{
             >
               <Link2 size={22} />
             </div>
-            <div style={{ fontSize: 15, fontWeight: 800, color: P.textStrong }}>
+            <div style={{ fontSize: 16, fontWeight: 800, color: P.textStrong }}>
               No Broker Connected
             </div>
             <div style={{ fontSize: 12.5, color: P.muted, lineHeight: 1.5, maxWidth: 300 }}>
-              Only symbols from your connected broker appear here. Connect CoinDCX, Binance, FYERS, MT5, or Exness — or preview synthetic instruments in Simulation Mode.
+              Only symbols from your connected broker appear here. Connect Exness, MT5, cTrader, CoinDCX, Binance, or your Indian broker — or preview Simulation Mode.
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center', marginTop: 4 }}>
               {onOpenBrokerHub && (
@@ -1200,13 +1437,13 @@ export const MobileWatchlistScreen: React.FC<{
                   data-testid="mobile-wl-connect-broker-btn"
                   onClick={onOpenBrokerHub}
                   style={{
-                    padding: '9px 16px',
-                    borderRadius: 9,
+                    padding: '10px 18px',
+                    borderRadius: 12,
                     border: 'none',
                     backgroundColor: P.accent,
                     color: '#FFFFFF',
                     fontSize: 12.5,
-                    fontWeight: 800,
+                    fontWeight: 700,
                     cursor: 'pointer',
                   }}
                 >
@@ -1219,8 +1456,8 @@ export const MobileWatchlistScreen: React.FC<{
                   data-testid="mobile-wl-sim-mode-btn"
                   onClick={onEnterSimulation}
                   style={{
-                    padding: '9px 16px',
-                    borderRadius: 9,
+                    padding: '10px 18px',
+                    borderRadius: 12,
                     border: `1px solid ${P.borderStrong}`,
                     backgroundColor: P.surfaceAlt,
                     color: P.textStrong,
@@ -1235,9 +1472,9 @@ export const MobileWatchlistScreen: React.FC<{
             </div>
           </div>
         ) : visibleRows.length === 0 ? (
-          <div style={{ padding: 36, textAlign: 'center', color: P.muted, fontSize: 13 }}>
+          <div style={{ padding: 40, textAlign: 'center', color: P.muted, fontSize: 13 }}>
             {category === 'FAV'
-              ? 'Tap the ★ star on any connected instrument to save it to this watchlist.'
+              ? 'Tap ⓘ on any connected instrument to save it to your Watchlist.'
               : 'No matching markets found.'}
           </div>
         ) : (
@@ -1246,10 +1483,32 @@ export const MobileWatchlistScreen: React.FC<{
               const q = quotes[s.id];
               const pct = typeof q?.changePct === 'number' && Number.isFinite(q.changePct) ? q.changePct : null;
               const isSelected = s.id === activeInstrumentId;
-              const isFav = favSet.has(s.id) || favSet.has(normalizeInstrumentIdForSync(s.id));
               const isUp = pct !== null ? pct >= 0 : true;
-              const strokeCol = pct === null ? P.muted : isUp ? P.green : P.red;
-              const fillW = pct === null ? 0 : Math.min(100, Math.round(Math.abs(pct) * 18));
+              const isLiveOpen = simOnlyMode || isMobileMarketOpen(s);
+              const flashDir = tickFlashes[s.id] ?? null;
+              const brokerTag = formatMobileProviderBadge(s);
+              const brokerDot = getBrokerDotColor(s.provider);
+              const badgeBg =
+                pct === null
+                  ? P.surfaceAlt
+                  : isUp
+                    ? isLightTheme
+                      ? 'rgba(16, 185, 129, 0.13)'
+                      : 'rgba(16, 185, 129, 0.14)'
+                    : isLightTheme
+                      ? 'rgba(239, 68, 68, 0.12)'
+                      : 'rgba(239, 68, 68, 0.15)';
+              const badgeColor =
+                pct === null
+                  ? P.muted
+                  : isUp
+                    ? isLightTheme
+                      ? '#059669'
+                      : '#34D399'
+                    : isLightTheme
+                      ? '#DC2626'
+                      : '#F87171';
+
               return (
                 <div
                   key={s.id}
@@ -1261,84 +1520,74 @@ export const MobileWatchlistScreen: React.FC<{
                     if (e.key === 'Enter' || e.key === ' ') onSelectSymbol(s.id);
                   }}
                   style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'minmax(0, 1fr) 72px 76px',
+                    display: 'flex',
                     alignItems: 'center',
-                    gap: 6,
-                    padding: '10px 12px',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    padding: '10px 14px 10px 16px',
                     borderBottom: `1px solid ${P.border}`,
-                    backgroundColor: isSelected ? P.accentSoft : 'transparent',
+                    backgroundColor: isSelected
+                      ? isLightTheme
+                        ? 'rgba(41, 98, 255, 0.06)'
+                        : 'rgba(255, 255, 255, 0.035)'
+                      : 'transparent',
                     cursor: 'pointer',
                     position: 'relative',
                   }}
                 >
-                  {isSelected && (
-                    <span
-                      aria-hidden="true"
-                      style={{
-                        position: 'absolute',
-                        left: 0,
-                        top: 7,
-                        bottom: 7,
-                        width: 3,
-                        borderRadius: '0 3px 3px 0',
-                        backgroundColor: P.accent,
-                      }}
+                  {/* 1. Left: Original SymbolBrandIcon + Bold Symbol + Closed Ring + Clean Subtitle */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0, flex: 1.15 }}>
+                    <SymbolBrandIcon
+                      symbol={s.symbol}
+                      instrumentId={s.id}
+                      category={s.category}
+                      provider={s.provider}
+                      size={36}
+                      ringColor={obsidianBg}
                     />
-                  )}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-                    <button
-                      type="button"
-                      aria-label={isFav ? `Remove ${s.symbol} from favorites` : `Save ${s.symbol} to favorites`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onToggleFavorite(s.id);
-                      }}
-                      style={{
-                        background: 'transparent',
-                        border: 'none',
-                        padding: 2,
-                        color: isFav ? '#F59E0B' : P.muted,
-                        cursor: 'pointer',
-                        flexShrink: 0,
-                        display: 'grid',
-                        placeItems: 'center',
-                      }}
-                    >
-                      <Star size={14} fill={isFav ? '#F59E0B' : 'none'} />
-                    </button>
                     <div style={{ minWidth: 0, flex: 1 }}>
-                      <div
-                        style={{
-                          fontSize: 13,
-                          fontWeight: 800,
-                          color: P.textStrong,
-                          whiteSpace: 'nowrap',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                        }}
-                      >
-                        {s.symbol}
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, marginTop: 1 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
                         <span
                           style={{
-                            fontSize: 8.5,
-                            fontWeight: 800,
-                            padding: '1px 4px',
-                            borderRadius: 4,
-                            backgroundColor: P.surfaceAlt,
-                            color: s.productType === 'FUTURES' ? sem.warningText : P.accentText,
+                            fontSize: 14,
+                            fontWeight: 700,
+                            letterSpacing: '-0.01em',
+                            color: P.textStrong,
                             whiteSpace: 'nowrap',
-                            flexShrink: 0,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
                           }}
                         >
-                          {formatMobileProviderBadge(s)}
+                          {s.symbol}
                         </span>
+                        {!isLiveOpen && (
+                          <span
+                            title="Market Closed"
+                            aria-hidden="true"
+                            style={{
+                              width: 5.5,
+                              height: 5.5,
+                              borderRadius: 999,
+                              border: `1.2px solid ${P.muted}`,
+                              flexShrink: 0,
+                              display: 'inline-block',
+                            }}
+                          />
+                        )}
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 11,
+                          color: P.muted,
+                          marginTop: 1.5,
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 4,
+                          minWidth: 0,
+                        }}
+                      >
                         <span
                           style={{
-                            fontSize: 10,
-                            color: P.muted,
                             whiteSpace: 'nowrap',
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
@@ -1346,104 +1595,159 @@ export const MobileWatchlistScreen: React.FC<{
                         >
                           {s.displayName}
                         </span>
+                        {showBrokerTagInRows && (
+                          <span
+                            style={{
+                              fontSize: 9,
+                              fontWeight: 800,
+                              color: brokerDot,
+                              whiteSpace: 'nowrap',
+                              flexShrink: 0,
+                            }}
+                          >
+                            · {brokerTag}
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
 
-                  {/* Intraday Day Range Bar (L ━━●━━ H) */}
-                  <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', flexShrink: 0 }}>
-                    <WatchlistDayRangeBar quote={q} pct={pct} isUp={isUp} P={P} />
+                  {/* 2. Middle: Live Mini Gradient Area Sparkline */}
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                    <WatchlistMiniSparkline
+                      symbolKey={s.id}
+                      quote={q}
+                      history={priceHistoryRef.current[s.id]}
+                      pct={pct}
+                      isUp={isUp}
+                      P={P}
+                    />
                   </div>
 
-                  {/* Tabular Price + Strength-Fill Delta Pill */}
-                  <div
-                    style={{
-                      textAlign: 'right',
-                      fontVariantNumeric: 'tabular-nums',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      alignItems: 'flex-end',
-                      gap: 3,
-                      flexShrink: 0,
-                    }}
-                  >
+                  {/* 3. Right: Tabular Live Tick-Flash Price + Tinted ▲/▼ Badge + Circular ⓘ Button */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
                     <div
                       style={{
-                        fontSize: 12.5,
-                        fontWeight: 700,
-                        color: P.textStrong,
-                        whiteSpace: 'nowrap',
-                        lineHeight: 1.15,
+                        textAlign: 'right',
+                        fontVariantNumeric: 'tabular-nums',
+                        minWidth: 74,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'flex-end',
+                        gap: 3,
                       }}
                     >
-                      {q ? (
-                        formatCompactPrice(q.price, s.pricePrecision)
-                      ) : (
-                        <span
-                          data-testid={`watchlist-price-skeleton-${s.id}`}
-                          aria-label="Loading quote"
-                          style={{
-                            display: 'inline-block',
-                            width: 52,
-                            height: 13,
-                            borderRadius: 4,
-                            backgroundColor: P.surfaceAlt,
-                            animation: 'ivWatchlistPulse 1.3s ease-in-out infinite',
-                          }}
-                        />
-                      )}
-                    </div>
-                    <span
-                      style={{
-                        position: 'relative',
-                        display: 'inline-flex',
-                        justifyContent: 'center',
-                        minWidth: 56,
-                        padding: '2px 6px',
-                        borderRadius: 5,
-                        overflow: 'hidden',
-                        fontSize: pct === null ? 9 : 10,
-                        fontWeight: 800,
-                        whiteSpace: 'nowrap',
-                        backgroundColor:
-                          pct === null
-                            ? P.surfaceAlt
-                            : isUp
-                              ? 'rgba(8, 153, 129, 0.16)'
-                              : 'rgba(242, 54, 69, 0.16)',
-                        color: strokeCol,
-                      }}
-                    >
-                      {pct !== null && (
-                        <span
-                          aria-hidden="true"
-                          style={{
-                            position: 'absolute',
-                            right: 0,
-                            top: 0,
-                            bottom: 0,
-                            width: `${fillW}%`,
-                            backgroundColor: strokeCol,
-                            opacity: 0.16,
-                          }}
-                        />
-                      )}
-                      <span style={{ position: 'relative' }}>
-                        {pct !== null ? `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%` : s.category}
+                      <div
+                        style={{
+                          display: 'inline-block',
+                          padding: '1px 5px',
+                          marginRight: -5,
+                          borderRadius: 5,
+                          fontSize: 13.5,
+                          fontWeight: 700,
+                          lineHeight: 1.2,
+                          whiteSpace: 'nowrap',
+                          backgroundColor:
+                            flashDir === 'up'
+                              ? 'rgba(16, 185, 129, 0.18)'
+                              : flashDir === 'down'
+                                ? 'rgba(244, 63, 94, 0.18)'
+                                : 'transparent',
+                          color:
+                            flashDir === 'up'
+                              ? '#34D399'
+                              : flashDir === 'down'
+                                ? '#FB7185'
+                                : P.textStrong,
+                          transition: 'background-color 320ms ease, color 320ms ease',
+                        }}
+                      >
+                        {q ? (
+                          formatCompactPrice(q.price, s.pricePrecision)
+                        ) : (
+                          <span
+                            data-testid={`watchlist-price-skeleton-${s.id}`}
+                            aria-label="Loading quote"
+                            style={{
+                              display: 'inline-block',
+                              width: 54,
+                              height: 13,
+                              borderRadius: 4,
+                              backgroundColor: P.surfaceAlt,
+                              animation: 'ivWatchlistPulse 1.3s ease-in-out infinite',
+                            }}
+                          />
+                        )}
+                      </div>
+                      <span
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 3,
+                          padding: '1.5px 6px',
+                          borderRadius: 5,
+                          backgroundColor: badgeBg,
+                          color: badgeColor,
+                          fontSize: 10,
+                          fontWeight: 700,
+                          lineHeight: 1.2,
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {pct !== null ? (
+                          <>
+                            <span style={{ fontSize: 7.5 }}>{isUp ? '▲' : '▼'}</span>
+                            <span>{Math.abs(pct).toFixed(2)}%</span>
+                          </>
+                        ) : (
+                          <span>{s.category}</span>
+                        )}
                       </span>
-                    </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      data-testid={`mobile-wl-info-${s.id}`}
+                      aria-label={`Symbol options for ${s.symbol}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setMoreSheetOpen(false);
+                        setSwitcherOpen(false);
+                        setInfoSymbol(s);
+                      }}
+                      style={{
+                        width: 21,
+                        height: 21,
+                        borderRadius: 999,
+                        border: `1.2px solid ${P.muted}`,
+                        background: 'transparent',
+                        color: P.muted,
+                        display: 'grid',
+                        placeItems: 'center',
+                        fontSize: 11,
+                        fontWeight: 700,
+                        fontStyle: 'italic',
+                        fontFamily: 'Georgia, serif',
+                        opacity: 0.72,
+                        cursor: 'pointer',
+                        flexShrink: 0,
+                        padding: 0,
+                      }}
+                    >
+                      i
+                    </button>
                   </div>
                 </div>
               );
             })}
             {rows.length > visibleRows.length && (
-              <div style={{ padding: '12px 14px', textAlign: 'center' }}>
+              <div style={{ padding: '14px 16px', textAlign: 'center' }}>
                 <button
                   type="button"
                   onClick={() => setVisibleLimit((n) => n + 120)}
                   style={{
-                    padding: '8px 16px',
-                    borderRadius: 8,
+                    padding: '8px 18px',
+                    borderRadius: 999,
                     border: `1px solid ${P.borderStrong}`,
                     backgroundColor: P.surfaceAlt,
                     color: P.textStrong,
@@ -1460,195 +1764,295 @@ export const MobileWatchlistScreen: React.FC<{
         )}
       </div>
 
-      {/* Bottom Thumb-Zone Control Dock (Concept 3 — One-Handed Pro) */}
+      {/* Bottom Fade Scrim Behind Floating Capsule Navigation Dock */}
       <div
-        data-testid="mobile-wl-thumb-dock"
+        aria-hidden="true"
         style={{
-          padding: '8px 12px 9px',
-          backgroundColor: P.surface,
-          borderTop: `1px solid ${P.borderStrong}`,
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 7,
-          flexShrink: 0,
+          position: 'absolute',
+          left: 0,
+          right: 0,
+          bottom: 0,
+          height: 82,
+          background: `linear-gradient(to top, ${obsidianBg} 38%, transparent)`,
+          pointerEvents: 'none',
+          zIndex: 8,
         }}
-      >
-        {/* Dynamic Broker-Specific Sub-Tabs (Spot / Futures / Options, etc.) */}
-        {showSegmentTabs && (
+      />
+
+      {/* "···" Sort & Refresh Bottom Sheet */}
+      {moreSheetOpen && (
+        <div
+          onClick={() => setMoreSheetOpen(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(0, 0, 0, 0.54)',
+            zIndex: 62,
+            display: 'flex',
+            alignItems: 'flex-end',
+          }}
+        >
           <div
-            data-testid="mobile-wl-segment-bar"
-            style={{ display: 'flex', gap: 5, alignItems: 'center', overflowX: 'auto' }}
+            data-testid="mobile-wl-more-sheet"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              backgroundColor: P.inputBg,
+              borderTop: `1px solid ${P.borderStrong}`,
+              borderRadius: '22px 22px 0 0',
+              padding: '10px 16px calc(22px + env(safe-area-inset-bottom, 0px))',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+              boxShadow: '0 -16px 40px rgba(0, 0, 0, 0.5)',
+            }}
           >
-            {segmentButtons.map((seg) => {
-              const active = segment === seg.id;
+            <div style={{ width: 36, height: 4, borderRadius: 999, backgroundColor: P.borderStrong, margin: '0 auto 6px' }} />
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 2 }}>
+              <span style={{ fontSize: 15, fontWeight: 800, color: P.textStrong }}>Sort &amp; Watchlist</span>
+              <button
+                type="button"
+                data-testid="mobile-wl-refresh-btn"
+                onClick={() => {
+                  onRefreshQuotes();
+                  setMoreSheetOpen(false);
+                }}
+                disabled={isRefreshing}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  padding: '6px 11px',
+                  borderRadius: 999,
+                  border: `1px solid ${P.borderStrong}`,
+                  backgroundColor: P.surfaceAlt,
+                  color: P.accentText,
+                  fontSize: 11.5,
+                  fontWeight: 700,
+                  cursor: isRefreshing ? 'wait' : 'pointer',
+                }}
+              >
+                <RefreshCw size={12} />
+                <span>Refresh Quotes</span>
+              </button>
+            </div>
+            {(
+              [
+                { id: 'default', label: 'Default Order' },
+                { id: 'gainers', label: 'Top Gainers (Chg ▲)' },
+                { id: 'losers', label: 'Top Losers (Chg ▼)' },
+              ] as const
+            ).map((opt) => {
+              const active = sortBy === opt.id;
               return (
                 <button
-                  key={seg.id}
+                  key={opt.id}
                   type="button"
-                  data-testid={`mobile-wl-segment-${seg.id}`}
+                  data-testid={opt.id === 'gainers' ? 'mobile-wl-sort-btn' : `mobile-wl-sort-${opt.id}`}
                   onClick={() => {
-                    setSegment(seg.id);
-                    setVisibleLimit(120);
+                    setSortBy(opt.id);
+                    setMoreSheetOpen(false);
                   }}
                   style={{
-                    flex: '1 0 auto',
-                    padding: '5px 8px',
-                    borderRadius: 7,
-                    border: `1px solid ${active ? seg.color : P.border}`,
-                    backgroundColor: active ? `${seg.color}24` : P.inputBg,
-                    color: active ? seg.color : P.muted,
-                    fontSize: 10.5,
-                    fontWeight: 800,
-                    whiteSpace: 'nowrap',
+                    padding: '11px 13px',
+                    borderRadius: 12,
+                    border: `1px solid ${active ? P.accent : P.border}`,
+                    backgroundColor: active ? P.accentSoft : P.surfaceAlt,
+                    color: active ? P.accentText : P.textStrong,
+                    fontSize: 13,
+                    fontWeight: 700,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
                     cursor: 'pointer',
                   }}
                 >
-                  {seg.label}
+                  <span>{opt.label}</span>
+                  {active && <Check size={14} />}
                 </button>
               );
             })}
           </div>
-        )}
-
-        {/* Strict Connected-Broker / Saved Pills */}
-        <div style={{ display: 'flex', gap: 6, overflowX: 'auto', paddingBottom: 1 }}>
-          {categoryTabs.map((tab) => {
-            const active = category === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                data-testid={`mobile-wl-cat-${tab.id}`}
-                onClick={() => {
-                  setCategory(tab.id);
-                  setSegment('ALL');
-                  setVisibleLimit(120);
-                }}
-                style={{
-                  padding: '5px 11px',
-                  borderRadius: 999,
-                  border: `1px solid ${active ? P.accent : P.border}`,
-                  backgroundColor: active ? P.accent : P.inputBg,
-                  color: active ? '#FFFFFF' : P.text,
-                  fontSize: 11,
-                  fontWeight: 700,
-                  whiteSpace: 'nowrap',
-                  flexShrink: 0,
-                  cursor: 'pointer',
-                }}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
         </div>
+      )}
 
-        {/* Thumb Search + Sort + Refresh Row */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+      {/* "ⓘ" Symbol Quick Actions Sheet (Open Chart · Save ★ · Alert · Paper Trade) */}
+      {infoSymbol && (() => {
+        const iq = quotes[infoSymbol.id];
+        const ipct = typeof iq?.changePct === 'number' && Number.isFinite(iq.changePct) ? iq.changePct : null;
+        const iUp = ipct !== null ? ipct >= 0 : true;
+        const iFav = favSet.has(infoSymbol.id) || favSet.has(normalizeInstrumentIdForSync(infoSymbol.id));
+        const iBroker = formatMobileProviderBadge(infoSymbol);
+        return (
           <div
+            onClick={() => setInfoSymbol(null)}
             style={{
-              flex: 1,
-              minWidth: 0,
+              position: 'fixed',
+              inset: 0,
+              backgroundColor: 'rgba(0, 0, 0, 0.56)',
+              zIndex: 62,
               display: 'flex',
-              alignItems: 'center',
-              gap: 7,
-              backgroundColor: P.inputBg,
-              border: `1px solid ${P.borderStrong}`,
-              borderRadius: 11,
-              padding: '7px 10px',
+              alignItems: 'flex-end',
             }}
           >
-            <Search size={13.5} color={P.muted} style={{ flexShrink: 0 }} />
-            <input
-              type="text"
-              data-testid="mobile-wl-search-input"
-              value={query}
-              onChange={(e) => {
-                setQuery(e.target.value);
-                setVisibleLimit(120);
-              }}
-              placeholder={
-                noBrokerConnected
-                  ? 'Search saved watchlist...'
-                  : 'Thumb search connected symbols...'
-              }
+            <div
+              data-testid="mobile-wl-info-sheet"
+              onClick={(e) => e.stopPropagation()}
               style={{
-                flex: 1,
-                minWidth: 0,
-                background: 'transparent',
-                border: 'none',
-                outline: 'none',
-                color: P.textStrong,
-                fontSize: 12.5,
+                width: '100%',
+                backgroundColor: P.inputBg,
+                borderTop: `1px solid ${P.borderStrong}`,
+                borderRadius: '22px 22px 0 0',
+                padding: '10px 16px calc(22px + env(safe-area-inset-bottom, 0px))',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 12,
+                boxShadow: '0 -16px 40px rgba(0, 0, 0, 0.55)',
               }}
-            />
-            {query && (
-              <button
-                type="button"
-                aria-label="Clear search"
-                onClick={() => setQuery('')}
-                style={{
-                  background: 'transparent',
-                  border: 'none',
-                  padding: 2,
-                  color: P.muted,
-                  display: 'grid',
-                  placeItems: 'center',
-                  cursor: 'pointer',
-                  flexShrink: 0,
-                }}
-              >
-                <X size={13} />
-              </button>
-            )}
+            >
+              <div style={{ width: 36, height: 4, borderRadius: 999, backgroundColor: P.borderStrong, margin: '0 auto 2px' }} />
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingBottom: 10, borderBottom: `1px solid ${P.border}` }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                  <SymbolBrandIcon
+                    symbol={infoSymbol.symbol}
+                    instrumentId={infoSymbol.id}
+                    category={infoSymbol.category}
+                    provider={infoSymbol.provider}
+                    size={40}
+                    ringColor={P.inputBg}
+                  />
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 15.5, fontWeight: 800, color: P.textStrong }}>{infoSymbol.symbol}</div>
+                    <div style={{ fontSize: 11.5, color: P.muted, display: 'flex', alignItems: 'center', gap: 5 }}>
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{infoSymbol.displayName}</span>
+                      <span style={{ color: getBrokerDotColor(infoSymbol.provider), fontWeight: 800, flexShrink: 0 }}>· {iBroker}</span>
+                    </div>
+                  </div>
+                </div>
+                {iq && (
+                  <div style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
+                    <div style={{ fontSize: 15, fontWeight: 800, color: P.textStrong }}>
+                      {formatCompactPrice(iq.price, infoSymbol.pricePrecision)}
+                    </div>
+                    {ipct !== null && (
+                      <div style={{ fontSize: 11, fontWeight: 700, color: iUp ? '#34D399' : '#F87171' }}>
+                        {iUp ? '▲' : '▼'} {Math.abs(ipct).toFixed(2)}%
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = infoSymbol.id;
+                    setInfoSymbol(null);
+                    onSelectSymbol(id);
+                  }}
+                  style={{
+                    height: 42,
+                    borderRadius: 12,
+                    border: 'none',
+                    backgroundColor: P.accent,
+                    color: '#FFFFFF',
+                    fontSize: 12.5,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Open Full Chart
+                </button>
+                <button
+                  type="button"
+                  aria-label={iFav ? `Remove ${infoSymbol.symbol} from favorites` : `Save ${infoSymbol.symbol} to favorites`}
+                  onClick={() => {
+                    onToggleFavorite(infoSymbol.id);
+                    setInfoSymbol(null);
+                  }}
+                  style={{
+                    height: 42,
+                    borderRadius: 12,
+                    border: `1px solid ${iFav ? 'rgba(245, 158, 11, 0.4)' : P.borderStrong}`,
+                    backgroundColor: iFav ? 'rgba(245, 158, 11, 0.14)' : P.surfaceAlt,
+                    color: iFav ? '#F59E0B' : P.textStrong,
+                    fontSize: 12.5,
+                    fontWeight: 700,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Star size={14} fill={iFav ? '#F59E0B' : 'none'} />
+                  <span>{iFav ? 'Saved ★' : 'Save ★'}</span>
+                </button>
+              </div>
+
+              {(onOpenSymbolAlerts || onOpenPaperTrade) && (
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  {onOpenSymbolAlerts && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const id = infoSymbol.id;
+                        setInfoSymbol(null);
+                        onOpenSymbolAlerts(id);
+                      }}
+                      style={{
+                        height: 39,
+                        borderRadius: 12,
+                        border: `1px solid ${P.borderStrong}`,
+                        backgroundColor: P.surfaceAlt,
+                        color: P.textStrong,
+                        fontSize: 12,
+                        fontWeight: 700,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 5,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <Bell size={13} />
+                      <span>Set Alert</span>
+                    </button>
+                  )}
+                  {onOpenPaperTrade && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const id = infoSymbol.id;
+                        setInfoSymbol(null);
+                        onOpenPaperTrade(id);
+                      }}
+                      style={{
+                        height: 39,
+                        borderRadius: 12,
+                        border: '1px solid rgba(16, 185, 129, 0.3)',
+                        backgroundColor: 'rgba(16, 185, 129, 0.12)',
+                        color: '#34D399',
+                        fontSize: 12,
+                        fontWeight: 700,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 5,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <Briefcase size={13} />
+                      <span>Paper Trade</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
-          <button
-            type="button"
-            data-testid="mobile-wl-sort-btn"
-            onClick={() =>
-              setSortBy((prev) =>
-                prev === 'default' ? 'gainers' : prev === 'gainers' ? 'losers' : 'default',
-              )
-            }
-            style={{
-              height: 34,
-              padding: '0 10px',
-              borderRadius: 10,
-              border: `1px solid ${sortBy !== 'default' ? P.accent : P.borderStrong}`,
-              backgroundColor: sortBy !== 'default' ? P.accentSoft : P.inputBg,
-              color: sortBy !== 'default' ? P.accentText : P.text,
-              fontSize: 11,
-              fontWeight: 800,
-              cursor: 'pointer',
-              whiteSpace: 'nowrap',
-              flexShrink: 0,
-            }}
-          >
-            {sortBy === 'gainers' ? 'Chg ▲' : sortBy === 'losers' ? 'Chg ▼' : 'Sort'}
-          </button>
-          <button
-            type="button"
-            data-testid="mobile-wl-refresh-btn"
-            onClick={onRefreshQuotes}
-            disabled={isRefreshing}
-            aria-label="Refresh Quotes"
-            style={{
-              width: 34,
-              height: 34,
-              borderRadius: 10,
-              border: `1px solid ${P.borderStrong}`,
-              backgroundColor: P.inputBg,
-              color: isRefreshing ? P.accentText : P.text,
-              display: 'grid',
-              placeItems: 'center',
-              cursor: isRefreshing ? 'wait' : 'pointer',
-              flexShrink: 0,
-            }}
-          >
-            <RefreshCw size={14} style={isRefreshing ? { opacity: 0.65 } : undefined} />
-          </button>
-        </div>
-      </div>
+        );
+      })()}
     </div>
   );
 });
@@ -1758,6 +2162,7 @@ export const MobileScannerScreen: React.FC<{
         minHeight: 0,
         backgroundColor: P.bg,
         overflow: 'hidden',
+        paddingBottom: 'calc(76px + env(safe-area-inset-bottom, 0px))',
       }}
     >
       <div
@@ -2743,7 +3148,15 @@ export const MobileTradeAlertsScreen: React.FC<{
         )}
       </div>
 
-      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', WebkitOverflowScrolling: 'touch', padding: 12 }}>
+      <div
+        style={{
+          flex: 1,
+          minHeight: 0,
+          overflowY: 'auto',
+          WebkitOverflowScrolling: 'touch',
+          padding: '12px 12px calc(88px + env(safe-area-inset-bottom, 0px))',
+        }}
+      >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         {subTab === 'alerts' ? (
           renderAlertsBody()
@@ -3857,7 +4270,7 @@ export const MobileMenuScreen: React.FC<{
         backgroundColor: P.bg,
         padding: 14,
         paddingTop: 'calc(14px + env(safe-area-inset-top, 0px))',
-        paddingBottom: 28,
+        paddingBottom: 'calc(88px + env(safe-area-inset-bottom, 0px))',
       }}
     >
       <div className="iv-tab-enter" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>

@@ -140,6 +140,17 @@ export const MOBILE_DEFAULT_SYMBOLS: readonly MobileSymbolEntry[] = [
   { id: 'EXNESS:FOREX:NZDUSD', symbol: 'NZDUSD', displayName: 'New Zealand Dollar / US Dollar', provider: 'EXNESS_API', productType: 'FOREX', category: 'FOREX', pricePrecision: 5, pipSize: 0.0001 },
   { id: 'EXNESS:FOREX:EURGBP', symbol: 'EURGBP', displayName: 'Euro / British Pound', provider: 'EXNESS_API', productType: 'FOREX', category: 'FOREX', pricePrecision: 5, pipSize: 0.0001 },
   { id: 'EXNESS:FOREX:GBPAUD', symbol: 'GBPAUD', displayName: 'British Pound / Australian Dollar', provider: 'EXNESS_API', productType: 'FOREX', category: 'FOREX', pricePrecision: 5, pipSize: 0.0001 },
+  { id: 'EXNESS:FOREX:BTCUSD', symbol: 'BTCUSD', displayName: 'Bitcoin / US Dollar (Crypto CFD)', provider: 'EXNESS_API', productType: 'FOREX', category: 'CRYPTO', pricePrecision: 2, pipSize: 0.01 },
+  { id: 'EXNESS:FOREX:ETHUSD', symbol: 'ETHUSD', displayName: 'Ethereum / US Dollar (Crypto CFD)', provider: 'EXNESS_API', productType: 'FOREX', category: 'CRYPTO', pricePrecision: 2, pipSize: 0.01 },
+  { id: 'EXNESS:FOREX:USTEC', symbol: 'USTEC', displayName: 'US Tech 100 / Nasdaq 100 (Index)', provider: 'EXNESS_API', productType: 'FOREX', category: 'FOREX', pricePrecision: 2, pipSize: 0.01 },
+  { id: 'EXNESS:FOREX:US30', symbol: 'US30', displayName: 'US Wall Street 30 / Dow Jones (Index)', provider: 'EXNESS_API', productType: 'FOREX', category: 'FOREX', pricePrecision: 2, pipSize: 0.01 },
+  { id: 'FYERS:INDEX:NIFTY50', symbol: 'NIFTY 50', displayName: 'NIFTY 50 Index (NSE)', provider: 'FYERS', productType: 'SPOT', category: 'INDIAN', pricePrecision: 2, pipSize: 0.05 },
+  { id: 'FYERS:INDEX:NIFTYBANK', symbol: 'NIFTY BANK', displayName: 'NIFTY Bank Index (NSE)', provider: 'FYERS', productType: 'SPOT', category: 'INDIAN', pricePrecision: 2, pipSize: 0.05 },
+  { id: 'FYERS:INDEX:SENSEX', symbol: 'SENSEX', displayName: 'BSE SENSEX Index', provider: 'FYERS', productType: 'SPOT', category: 'INDIAN', pricePrecision: 2, pipSize: 0.05 },
+  { id: 'FYERS:STOCK:RELIANCE', symbol: 'RELIANCE', displayName: 'Reliance Industries Ltd (NSE)', provider: 'FYERS', productType: 'SPOT', category: 'INDIAN', pricePrecision: 2, pipSize: 0.05 },
+  { id: 'FYERS:STOCK:HDFCBANK', symbol: 'HDFCBANK', displayName: 'HDFC Bank Ltd (NSE)', provider: 'FYERS', productType: 'SPOT', category: 'INDIAN', pricePrecision: 2, pipSize: 0.05 },
+  { id: 'FYERS:STOCK:TCS', symbol: 'TCS', displayName: 'Tata Consultancy Services (NSE)', provider: 'FYERS', productType: 'SPOT', category: 'INDIAN', pricePrecision: 2, pipSize: 0.05 },
+  { id: 'FYERS:STOCK:INFY', symbol: 'INFY', displayName: 'Infosys Ltd (NSE)', provider: 'FYERS', productType: 'SPOT', category: 'INDIAN', pricePrecision: 2, pipSize: 0.05 },
 ];
 
 const BINANCE_TF_MAP: Record<string, string> = {

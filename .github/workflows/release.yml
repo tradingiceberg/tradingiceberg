@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*'
+      - 'mobile-v*'
   workflow_dispatch:
     inputs:
       release_tag:
@@ -41,6 +42,7 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      is_mobile_only: ${{ steps.meta.outputs.is_mobile_only }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -64,7 +66,12 @@ jobs:
         shell: bash
         run: |
           PKG_VER=$(node -p "require('./package.json').version")
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+          IS_MOBILE_ONLY="false"
+          if [[ "${GITHUB_REF}" == refs/tags/mobile-v* ]]; then
+            VER="${GITHUB_REF_NAME#mobile-v}"
+            TAG="v$VER"
+            IS_MOBILE_ONLY="true"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF_NAME}"
             VER="${TAG#v}"
           elif [[ -n "${{ inputs.release_tag }}" ]]; then
@@ -80,7 +87,8 @@ jobs:
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "is_prerelease=$IS_PRE" >> "$GITHUB_OUTPUT"
-          echo "Unified Release Target: $TAG (version=$VER, prerelease=$IS_PRE)"
+          echo "is_mobile_only=$IS_MOBILE_ONLY" >> "$GITHUB_OUTPUT"
+          echo "Release Target: $TAG (version=$VER, prerelease=$IS_PRE, mobile_only=$IS_MOBILE_ONLY)"
 
       - name: Typecheck Renderer, Electron & Cloudflare Worker
         run: |
@@ -98,7 +106,7 @@ jobs:
   build-windows:
     name: Build Windows Desktop (.exe)
     needs: verify
-    if: github.event_name == 'push' || inputs.build_windows == true
+    if: (github.event_name == 'push' && needs.verify.outputs.is_mobile_only != 'true') || inputs.build_windows == true
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -196,6 +204,8 @@ jobs:
         run: npm ci
 
       - name: Build Mobile Web Bundle & Sync Capacitor Android
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
         run: |
           npm run build:mobile
           npx cap sync android
@@ -289,7 +299,7 @@ jobs:
   deploy-cloud:
     name: Deploy Web (Cloudflare Pages) & Worker
     needs: verify
-    if: github.event_name == 'push' || inputs.deploy_cloud == true
+    if: (github.event_name == 'push' && needs.verify.outputs.is_mobile_only != 'true') || inputs.deploy_cloud == true
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -404,7 +414,7 @@ jobs:
       always() &&
       needs.verify.result == 'success' &&
       (needs.build-windows.result == 'success' || needs.build-android.result == 'success') &&
-      (startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '')
+      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/mobile-v') || inputs.release_tag != '')
     runs-on: ubuntu-latest
     steps:
       - name: Download Windows Artifact
@@ -432,28 +442,32 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.verify.outputs.tag }}
-          name: TradingIceberg ${{ needs.verify.outputs.tag }} (Web + Desktop + Android)
+          target_commitish: ${{ github.sha }}
+          name: ${{ needs.verify.outputs.is_mobile_only == 'true' && format('TradingIceberg {0} (Android Mobile Update)', needs.verify.outputs.tag) || format('TradingIceberg {0} (Web + Desktop + Android)', needs.verify.outputs.tag) }}
           prerelease: ${{ needs.verify.outputs.is_prerelease == 'true' }}
           generate_release_notes: true
           body: |
-            ## TradingIceberg Unified Release `${{ needs.verify.outputs.tag }}`
+            ## TradingIceberg Release `${{ needs.verify.outputs.tag }}`
 
-            All 3 platforms + Cloudflare Edge are synchronized on this release:
-            - **Web Terminal**: https://tradingiceberg-web.tradingiceberg.workers.dev (auto-refreshes via Service Worker)
-            - **Windows Desktop**: Download `.exe` below or click **Check for Updates** inside the app
-            - **Android Mobile**: Download `.apk` below or tap **Menu → Check for App Updates** inside the app (in-place signed update)
+            - **Android Mobile**: Download `.apk` directly at https://tradingiceberg.com/downloads or tap **Menu → Check for App Updates** inside the app
+            - **Web Terminal**: https://app.tradingiceberg.com
+            - **Windows Desktop**: https://tradingiceberg.com/downloads
           files: |
             release-bundle/*
 
       - name: Warm Cloudflare Edge Latest Release Cache Immediately
         shell: bash
         run: |
-          curl -fsSL "https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev/api/app/latest-release?refresh=true" | head -c 300 || true
+          curl -fsSL "https://api.tradingiceberg.com/api/app/latest-release?platform=android&refresh=true" | head -c 300 || true
           echo ""
           curl -fsSL "https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev/api/app/latest-release?platform=android&refresh=true" | head -c 300 || true
           echo ""
-          curl -fsSL "https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev/api/app/latest-release?platform=windows&refresh=true" | head -c 300 || true
-          echo ""
+          if [[ "${{ needs.verify.outputs.is_mobile_only }}" != "true" ]]; then
+            curl -fsSL "https://api.tradingiceberg.com/api/app/latest-release?refresh=true" | head -c 300 || true
+            echo ""
+            curl -fsSL "https://api.tradingiceberg.com/api/app/latest-release?platform=windows&refresh=true" | head -c 300 || true
+            echo ""
+          fi
 
       - name: Mirror Release to legacy ibsvishal16/insiderview-releases (optional)
         if: env.RELEASES_REPO_TOKEN != ''
