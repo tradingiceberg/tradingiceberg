@@ -351,7 +351,7 @@ export async function fetchTrustedGithubAssetResponse(
   initialUrl: string,
   owner: string,
   repo: string,
-  opts?: { accept?: string; timeoutMs?: number },
+  opts?: { accept?: string; timeoutMs?: number; method?: 'GET' | 'HEAD' },
 ): Promise<Response | null> {
   if (!isTrustedGithubAssetUrl(initialUrl, owner, repo, false)) {
     return null;
@@ -359,11 +359,13 @@ export async function fetchTrustedGithubAssetResponse(
   let currentUrl = initialUrl;
   const accept = opts?.accept || '*/*';
   const timeoutMs = opts?.timeoutMs ?? 8_000;
+  const method = opts?.method === 'HEAD' ? 'HEAD' : 'GET';
   for (let hop = 0; hop < 6; hop += 1) {
     const res = await fetchReleaseWithTimeout(
       fetchFn,
       currentUrl,
       {
+        method,
         redirect: 'manual',
         headers: {
           Accept: accept,
@@ -453,6 +455,8 @@ async function resolveFromGithubAtom(
     const baseDl = `https://github.com/${owner}/${repo}/releases/download/${encodeURIComponent(entry.tagName)}`;
     const primaryApkName = `TradingIceberg-Mobile-${entry.version}.apk`;
     const legacyApkName = `Insiderview-Mobile-${entry.version}.apk`;
+    const primaryDebugApkName = `TradingIceberg-Mobile-${entry.version}-debug.apk`;
+    const legacyDebugApkName = `Insiderview-Mobile-${entry.version}-debug.apk`;
     const primaryExeName = `TradingIceberg.Desktop.Setup.${entry.version}.exe`;
     const legacyExeName = `Insiderview.Desktop.Setup.${entry.version}.exe`;
     const ymlUrl = `${baseDl}/latest.yml`;
@@ -467,8 +471,21 @@ async function resolveFromGithubAtom(
       probeHeadAsset(fetchFn, shaUrl),
     ]);
 
-    const apkFileName = primaryApkProbe.exists ? primaryApkName : legacyApkName;
-    const apkProbe = primaryApkProbe.exists ? primaryApkProbe : legacyApkProbe;
+    let apkFileName = primaryApkProbe.exists ? primaryApkName : legacyApkName;
+    let apkProbe = primaryApkProbe.exists ? primaryApkProbe : legacyApkProbe;
+    if (!apkProbe.exists) {
+      const [primaryDebugApkProbe, legacyDebugApkProbe] = await Promise.all([
+        probeHeadAsset(fetchFn, `${baseDl}/${primaryDebugApkName}`),
+        probeHeadAsset(fetchFn, `${baseDl}/${legacyDebugApkName}`),
+      ]);
+      if (primaryDebugApkProbe.exists) {
+        apkFileName = primaryDebugApkName;
+        apkProbe = primaryDebugApkProbe;
+      } else if (legacyDebugApkProbe.exists) {
+        apkFileName = legacyDebugApkName;
+        apkProbe = legacyDebugApkProbe;
+      }
+    }
     const apkUrl = `${baseDl}/${apkFileName}`;
     const exeFileName = primaryExeProbe.exists ? primaryExeName : legacyExeName;
     const exeProbe = primaryExeProbe.exists ? primaryExeProbe : legacyExeProbe;

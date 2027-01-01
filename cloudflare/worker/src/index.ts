@@ -51,7 +51,11 @@ import {
   updateUserTradingRiskCaps,
   type UpdateRiskCapsInput,
 } from './tier3Security';
-import { fetchTrustedGithubAssetResponse, resolveLatestReleasePayload } from './latestRelease';
+import {
+  fetchTrustedGithubAssetResponse,
+  isTrustedGithubAssetUrl,
+  resolveLatestReleasePayload,
+} from './latestRelease';
 import {
   SSO_BIND_COOKIE_NAME,
   SSO_COOKIE_NAME,
@@ -5563,6 +5567,7 @@ export async function handleWorkerRequest(
       const version = tag.replace(/^v/i, '').trim();
       const allowedApkNames = new Set([
         `TradingIceberg-Mobile-${version}.apk`,
+        `TradingIceberg-Mobile-${version}-debug.apk`,
         `Insiderview-Mobile-${version}.apk`,
       ]);
       const matchedApkName = resolved.payload.android.fileName;
@@ -5613,6 +5618,7 @@ export async function handleWorkerRequest(
     const defaultApkName = `TradingIceberg-Mobile-${version}.apk`;
     const allowedApkNames = new Set([
       defaultApkName,
+      `TradingIceberg-Mobile-${version}-debug.apk`,
       `Insiderview-Mobile-${version}.apk`,
     ]);
     const requestedFile = (url.searchParams.get('file') || defaultApkName).trim();
@@ -5687,6 +5693,130 @@ export async function handleWorkerRequest(
     };
     if (clRaw && Number.isFinite(clNum) && clNum > 0) {
       headers['Content-Length'] = clRaw;
+    }
+    return new Response(upstreamRes.body, {
+      status: 200,
+      headers,
+    });
+  }
+
+  // 10c. Direct 1-click installer download endpoints for website & mobile browsers
+  // Never redirects to GitHub's HTML releases page; always serves/redirects to the verified binary asset.
+  if (
+    (pathname === '/api/app/download/android' || pathname === '/api/app/download/windows') &&
+    (request.method === 'GET' || request.method === 'HEAD')
+  ) {
+    const targetPlatform = pathname === '/api/app/download/android' ? 'android' : 'windows';
+    const ipHash = await getHashedClientIp(request);
+    const dlRl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `release:asset:${ipHash}`,
+      maxAttempts: 40,
+      windowMs: 10 * 60 * 1000,
+      blockMs: 10 * 60 * 1000,
+    });
+    if (!dlRl.allowed) {
+      return jsonResponse({ ok: false, error: 'Too many download requests. Please retry shortly.' }, 429, cors, {
+        'Cache-Control': 'no-store',
+      });
+    }
+
+    const resolved = await resolveLatestReleasePayload(env, fetchFn, {
+      owner: 'tradingiceberg',
+      repo: 'tradingiceberg',
+      platform: targetPlatform,
+    });
+    if (resolved.status !== 200 || !resolved.payload.ok) {
+      return jsonResponse(
+        { ok: false, error: 'Latest release binary currently unavailable.' },
+        503,
+        cors,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+
+    if (targetPlatform === 'windows') {
+      const win = resolved.payload.windows;
+      if (!win?.downloadUrl || !isTrustedGithubAssetUrl(win.downloadUrl, 'tradingiceberg', 'tradingiceberg', false)) {
+        return jsonResponse({ ok: false, error: 'Windows installer asset unavailable.' }, 404, cors, {
+          'Cache-Control': 'no-store',
+        });
+      }
+      return new Response(null, {
+        status: 302,
+        headers: {
+          ...cors,
+          ...SECURITY_RESPONSE_HEADERS,
+          Location: win.downloadUrl,
+          'X-TradingIceberg-Version': resolved.payload.version,
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+
+    const android = resolved.payload.android;
+    if (!android?.downloadUrl || !isTrustedGithubAssetUrl(android.downloadUrl, 'tradingiceberg', 'tradingiceberg', false)) {
+      return jsonResponse({ ok: false, error: 'Android APK asset unavailable.' }, 404, cors, {
+        'Cache-Control': 'no-store',
+      });
+    }
+    const rawName = (android.fileName || '').split(/[\\/]/).pop() || '';
+    const safeFileName = /^[A-Za-z0-9._-]+\.apk$/i.test(rawName)
+      ? rawName
+      : `TradingIceberg-Mobile-${resolved.payload.version}.apk`;
+
+    const isHead = request.method === 'HEAD';
+    const upstreamRes = await fetchTrustedGithubAssetResponse(
+      fetchFn,
+      android.downloadUrl,
+      'tradingiceberg',
+      'tradingiceberg',
+      {
+        accept: 'application/vnd.android.package-archive, */*',
+        timeoutMs: 15_000,
+        method: isHead ? 'HEAD' : 'GET',
+      },
+    );
+    if (!upstreamRes || !upstreamRes.ok) {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          ...cors,
+          ...SECURITY_RESPONSE_HEADERS,
+          Location: android.downloadUrl,
+          'X-TradingIceberg-Version': resolved.payload.version,
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+    const clRaw = upstreamRes.headers.get('content-length');
+    const clNum = clRaw ? Number(clRaw) : 0;
+    if (clNum > 80 * 1024 * 1024) {
+      await upstreamRes.body?.cancel?.().catch(() => {});
+      return new Response(null, {
+        status: 302,
+        headers: {
+          ...cors,
+          ...SECURITY_RESPONSE_HEADERS,
+          Location: android.downloadUrl,
+          'X-TradingIceberg-Version': resolved.payload.version,
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+    const headers: Record<string, string> = {
+      ...cors,
+      ...SECURITY_RESPONSE_HEADERS,
+      'Content-Type': 'application/vnd.android.package-archive',
+      'Content-Disposition': `attachment; filename="${safeFileName}"`,
+      'X-TradingIceberg-Version': resolved.payload.version,
+      'Cache-Control': 'public, max-age=60, s-maxage=60',
+    };
+    if (clRaw && Number.isFinite(clNum) && clNum > 0) {
+      headers['Content-Length'] = clRaw;
+    }
+    if (isHead) {
+      await upstreamRes.body?.cancel?.().catch(() => {});
+      return new Response(null, { status: 200, headers });
     }
     return new Response(upstreamRes.body, {
       status: 200,

@@ -591,4 +591,94 @@ describe('Unified 3-Platform Release & Auto-Update System (Web + Desktop + Andro
     expect(snap.candidate?.version).toBe('0.2.0-beta.34');
     expect(snap.candidate?.fileName).toBe('Insiderview.Desktop.Setup.0.2.0-beta.34.exe');
   });
+
+  it('discovers CI -debug.apk fallback via releases.atom and streams direct APK via /api/app/download/android', async () => {
+    const atomXml = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>tag:github.com,2008:Repository/123/v0.2.0-beta.66</id>
+    <updated>2027-01-01T14:29:06Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/tradingiceberg/tradingiceberg/releases/tag/v0.2.0-beta.66"/>
+    <title>TradingIceberg v0.2.0-beta.66 (Web + Desktop + Android)</title>
+  </entry>
+</feed>`;
+    const fakeApkBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
+    const env = {
+      DB: {} as WorkerEnv['DB'],
+      JWT_SECRET: 'unit-test-secret',
+      ALLOWED_ORIGINS: '*',
+      WEB_APP_ORIGIN: 'https://app.tradingiceberg.com',
+    } as WorkerEnv;
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || 'GET').toUpperCase();
+      if (url.includes('api.github.com')) {
+        return new Response('{"message":"API rate limit exceeded"}', { status: 403 });
+      }
+      if (url.endsWith('/releases.atom')) {
+        return new Response(atomXml, { status: 200, headers: { 'Content-Type': 'application/atom+xml' } });
+      }
+      if (url.endsWith('/TradingIceberg-Mobile-0.2.0-beta.66-debug.apk')) {
+        if (method === 'HEAD') {
+          return new Response(null, { status: 200, headers: { 'content-length': String(fakeApkBytes.byteLength) } });
+        }
+        return new Response(fakeApkBytes, {
+          status: 200,
+          headers: {
+            'content-type': 'application/vnd.android.package-archive',
+            'content-length': String(fakeApkBytes.byteLength),
+          },
+        });
+      }
+      if (url.endsWith('/TradingIceberg.Desktop.Setup.0.2.0-beta.66.exe')) {
+        return new Response(null, { status: 200, headers: { 'content-length': '99922474' } });
+      }
+      if (url.endsWith('/latest.yml')) {
+        return new Response(null, { status: 200, headers: { 'content-length': '396' } });
+      }
+      return new Response('Not found', { status: 404 });
+    };
+
+    const metaRes = await handleWorkerRequest(
+      new Request('https://api.tradingiceberg.com/api/app/latest-release'),
+      env,
+      mockFetch,
+    );
+    expect(metaRes.status).toBe(200);
+    const metaJson = (await metaRes.json()) as {
+      ok: boolean;
+      version: string;
+      android: { fileName: string; downloadUrl: string; sizeBytes: number } | null;
+      windows: { fileName: string; downloadUrl: string } | null;
+    };
+    expect(metaJson.ok).toBe(true);
+    expect(metaJson.version).toBe('0.2.0-beta.66');
+    expect(metaJson.android?.fileName).toBe('TradingIceberg-Mobile-0.2.0-beta.66-debug.apk');
+    expect(metaJson.android?.sizeBytes).toBe(fakeApkBytes.byteLength);
+
+    const apkRes = await handleWorkerRequest(
+      new Request('https://api.tradingiceberg.com/api/app/download/android'),
+      env,
+      mockFetch,
+    );
+    expect(apkRes.status).toBe(200);
+    expect(apkRes.headers.get('Content-Type')).toBe('application/vnd.android.package-archive');
+    expect(apkRes.headers.get('Content-Disposition')).toBe(
+      'attachment; filename="TradingIceberg-Mobile-0.2.0-beta.66-debug.apk"',
+    );
+    expect(apkRes.headers.get('X-TradingIceberg-Version')).toBe('0.2.0-beta.66');
+    const bodyBuf = new Uint8Array(await apkRes.arrayBuffer());
+    expect(Array.from(bodyBuf)).toEqual(Array.from(fakeApkBytes));
+
+    const winRes = await handleWorkerRequest(
+      new Request('https://api.tradingiceberg.com/api/app/download/windows'),
+      env,
+      mockFetch,
+    );
+    expect(winRes.status).toBe(302);
+    expect(winRes.headers.get('Location')).toBe(
+      'https://github.com/tradingiceberg/tradingiceberg/releases/download/v0.2.0-beta.66/TradingIceberg.Desktop.Setup.0.2.0-beta.66.exe',
+    );
+  });
 });
