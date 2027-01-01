@@ -123,8 +123,8 @@ import {
 export const TRADINGVIEW_DARK_THEME = Object.freeze({
   backgroundColor: '#0B1326',
   panelColor: '#0E1830',
-  gridBaseHex: '#1E315E',
-  gridColor: 'rgba(30, 49, 94, 0.48)',
+  gridBaseHex: '#F2F2F2',
+  gridColor: 'rgba(242, 242, 242, 0.20)',
   borderColor: '#1D2F5C',
   textColor: '#A8B9DC',
   accentBlue: '#2962FF',
@@ -144,8 +144,8 @@ export const TRADINGVIEW_DARK_THEME = Object.freeze({
 export const TRADINGVIEW_LIGHT_THEME = Object.freeze({
   backgroundColor: '#FFFFFF',
   panelColor: '#FFFFFF',
-  gridBaseHex: '#D3D3D3',
-  gridColor: 'rgba(211, 211, 211, 0.92)',
+  gridBaseHex: '#000000',
+  gridColor: 'rgba(0, 0, 0, 0.20)',
   borderColor: '#E0E3EB',
   textColor: '#131722',
   accentBlue: '#2962FF',
@@ -165,7 +165,7 @@ export const TRADINGVIEW_LIGHT_THEME = Object.freeze({
 export const TRADINGVIEW_MIDNIGHT_THEME = Object.freeze({
   backgroundColor: '#05070C',
   panelColor: '#080B11',
-  gridBaseHex: '#141A26',
+  gridBaseHex: '#F2F2F2',
   borderColor: '#171D2B',
   textColor: '#94A3B8',
   crosshairColor: '#5B677C',
@@ -176,7 +176,7 @@ export const TRADINGVIEW_MIDNIGHT_THEME = Object.freeze({
 export const TRADINGVIEW_BLACK_THEME = Object.freeze({
   backgroundColor: '#000000',
   panelColor: '#000000',
-  gridBaseHex: '#222222',
+  gridBaseHex: '#F2F2F2',
   borderColor: '#1F1F1F',
   textColor: '#B8B8B8',
   crosshairColor: '#787B86',
@@ -843,16 +843,7 @@ export class CandlestickChartController {
     const height = Math.max(options.container.clientHeight || 500, 150);
 
     const palette = this.resolveThemePalette();
-    const isDottedGrid = this.currentSettings.gridLineStyle === 'dotted';
-    const effectiveGridOpacity =
-      this.appTheme === 'light'
-        ? isDottedGrid
-          ? Math.min(1, Math.max(0.88, this.currentSettings.gridOpacity * 2))
-          : Math.min(0.82, Math.max(0.55, this.currentSettings.gridOpacity * 1.45))
-        : isDottedGrid
-          ? Math.min(0.85, Math.max(0.52, this.currentSettings.gridOpacity * 1.4))
-          : this.currentSettings.gridOpacity;
-    const gridColor = hexToRgba(palette.gridBaseHex, effectiveGridOpacity);
+    const resolvedGrid = this.resolveEffectiveGridOptions(palette);
     const effectiveScaleTextColor = palette.textColor;
     const effectiveScaleLineColor = palette.borderColor;
     const effectiveCrosshairColor =
@@ -907,7 +898,6 @@ export class CandlestickChartController {
               type: ColorType.Solid as const,
               color: palette.backgroundColor,
             };
-    const gridStyle = toLwcLineStyle(this.currentSettings.gridLineStyle);
     const crosshairStyle = toLwcLineStyle(this.currentSettings.crosshairLineStyle);
     const scaleMode = toLwcPriceScaleMode(this.currentSettings);
     const pos = this.currentSettings.priceScalePosition;
@@ -922,7 +912,7 @@ export class CandlestickChartController {
         attributionLogo: false,
         background: lwcBackground,
         textColor: effectiveScaleTextColor,
-        fontFamily: "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Ubuntu, sans-serif",
+        fontFamily: "-apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif",
         fontSize: this.currentSettings.scaleTextSize,
         panes: {
           enableResize: true,
@@ -942,13 +932,13 @@ export class CandlestickChartController {
       },
       grid: {
         vertLines: {
-          color: gridColor,
-          style: gridStyle,
+          color: resolvedGrid.vertColor,
+          style: resolvedGrid.vertStyle,
           visible: this.currentSettings.showGrid && this.currentSettings.showVerticalGrid,
         },
         horzLines: {
-          color: gridColor,
-          style: gridStyle,
+          color: resolvedGrid.horzColor,
+          style: resolvedGrid.horzStyle,
           visible: this.currentSettings.showGrid && this.currentSettings.showHorizontalGrid,
         },
       },
@@ -983,7 +973,7 @@ export class CandlestickChartController {
         tickMarkDensity: 3.8,
         alignLabels: true,
         entireTextOnly: true,
-        minimumWidth: this.compactPriceScale ? 54 : 74,
+        minimumWidth: this.compactPriceScale ? 56 : 78,
         labelAlign: this.compactPriceScale ? 'edge' : 'inner',
         compactPadding: this.compactPriceScale,
         scaleMargins: {
@@ -1003,7 +993,7 @@ export class CandlestickChartController {
         tickMarkDensity: 3.8,
         alignLabels: true,
         entireTextOnly: true,
-        minimumWidth: this.compactPriceScale ? 54 : 74,
+        minimumWidth: this.compactPriceScale ? 56 : 78,
         labelAlign: this.compactPriceScale ? 'edge' : 'inner',
         compactPadding: this.compactPriceScale,
         scaleMargins: {
@@ -2001,7 +1991,9 @@ export class CandlestickChartController {
     const rawGrid = this.currentSettings.gridColor;
     const rawGridLower = rawGrid ? rawGrid.trim().toLowerCase() : '';
     const isDefaultGrid =
-      !rawGridLower || rawGridLower === DEFAULT_CHART_SETTINGS.gridColor.toLowerCase();
+      !rawGridLower ||
+      rawGridLower === DEFAULT_CHART_SETTINGS.gridColor.toLowerCase() ||
+      rawGridLower === '#2a2e39';
     const cleanGrid = isDefaultGrid ? themeDefaults.gridBaseHex : rawGrid;
 
     const rawBorder = this.currentSettings.scaleLineColor;
@@ -2021,6 +2013,79 @@ export class CandlestickChartController {
       gridBaseHex: cleanGrid,
       borderColor: cleanBorder,
       textColor: cleanText,
+    };
+  }
+
+  private resolveEffectiveGridOptions(palette: { backgroundColor?: string; gridBaseHex: string }): {
+    vertColor: string;
+    vertStyle: LineStyle;
+    horzColor: string;
+    horzStyle: LineStyle;
+  } {
+    const bgHex = (palette.backgroundColor || '').trim().toLowerCase();
+    let isLightCanvas = this.appTheme === 'light';
+    if (/^#[0-9a-f]{6}$/i.test(bgHex)) {
+      const r = parseInt(bgHex.slice(1, 3), 16);
+      const g = parseInt(bgHex.slice(3, 5), 16);
+      const b = parseInt(bgHex.slice(5, 7), 16);
+      isLightCanvas = (0.299 * r + 0.587 * g + 0.114 * b) / 255 >= 0.56;
+    }
+
+    const resolveAxis = (
+      axisColor: string | undefined,
+      axisOpacity: number | undefined,
+      axisStyle: ChartLineStyleId | '' | undefined,
+    ): { color: string; style: LineStyle } => {
+      const hasAxisColor = Boolean(axisColor && axisColor.trim());
+      const hasAxisOpacity = typeof axisOpacity === 'number' && Number.isFinite(axisOpacity) && axisOpacity > 0;
+      const rawColor = hasAxisColor ? axisColor! : this.currentSettings.gridColor;
+      const rawOpacity = hasAxisOpacity ? axisOpacity! : this.currentSettings.gridOpacity;
+      const styleId: ChartLineStyleId =
+        axisStyle === 'solid' || axisStyle === 'dashed' || axisStyle === 'dotted'
+          ? axisStyle
+          : this.currentSettings.gridLineStyle;
+      const rawLower = rawColor ? rawColor.trim().toLowerCase() : '';
+      const isThemeDefault =
+        !rawLower ||
+        rawLower === '#f2f2f2' ||
+        (!hasAxisColor && rawLower === '#2a2e39');
+      const isInvisibleOnCurrentSurface =
+        (isLightCanvas && (rawLower === '#ffffff' || rawLower === '#f2f2f2')) ||
+        (!isLightCanvas && rawLower === '#000000');
+      const isDefaultOpacity =
+        Math.abs(rawOpacity - DEFAULT_CHART_SETTINGS.gridOpacity) < 0.001 ||
+        Math.abs(rawOpacity - 0.45) < 0.001;
+      const baseHex =
+        isThemeDefault || isInvisibleOnCurrentSurface
+          ? isLightCanvas
+            ? '#000000'
+            : '#F2F2F2'
+          : rawColor.trim();
+      const opacity =
+        (isThemeDefault || isInvisibleOnCurrentSurface) && isDefaultOpacity
+          ? 0.2
+          : Math.max(0.05, Math.min(1, rawOpacity));
+      return {
+        color: hexToRgba(baseHex, opacity),
+        style: toLwcLineStyle(styleId),
+      };
+    };
+
+    const vert = resolveAxis(
+      this.currentSettings.vertGridColor,
+      this.currentSettings.vertGridOpacity,
+      this.currentSettings.vertGridLineStyle,
+    );
+    const horz = resolveAxis(
+      this.currentSettings.horzGridColor,
+      this.currentSettings.horzGridOpacity,
+      this.currentSettings.horzGridLineStyle,
+    );
+    return {
+      vertColor: vert.color,
+      vertStyle: vert.style,
+      horzColor: horz.color,
+      horzStyle: horz.style,
     };
   }
 
@@ -2370,8 +2435,8 @@ export class CandlestickChartController {
       }
       this.volumeSeries = null;
     }
-    const rawTop = this.currentSettings.scaleMarginTop ?? 0.12;
-    const rawBottom = this.currentSettings.scaleMarginBottom ?? 0.10;
+    const rawTop = this.currentSettings.scaleMarginTop ?? 0.10;
+    const rawBottom = this.currentSettings.scaleMarginBottom ?? 0.08;
     const topMargin = Math.max(0.04, Math.min(0.45, rawTop > 1 ? rawTop / 100 : rawTop));
     const baseBottom = Math.max(0.04, Math.min(0.45, rawBottom > 1 ? rawBottom / 100 : rawBottom));
     const bottomMargin = showVol ? Math.max(baseBottom, 0.22) : baseBottom;
@@ -2428,16 +2493,7 @@ export class CandlestickChartController {
       return;
     }
     const palette = this.resolveThemePalette();
-    const isDottedGrid = this.currentSettings.gridLineStyle === 'dotted';
-    const effectiveGridOpacity =
-      this.appTheme === 'light'
-        ? isDottedGrid
-          ? Math.min(1, Math.max(0.88, this.currentSettings.gridOpacity * 2))
-          : Math.min(0.82, Math.max(0.55, this.currentSettings.gridOpacity * 1.45))
-        : isDottedGrid
-          ? Math.min(0.85, Math.max(0.52, this.currentSettings.gridOpacity * 1.4))
-          : this.currentSettings.gridOpacity;
-    const gridColor = hexToRgba(palette.gridBaseHex, effectiveGridOpacity);
+    const resolvedGrid = this.resolveEffectiveGridOptions(palette);
     const isDefaultCrosshair =
       this.currentSettings.crosshairColor.toUpperCase() === DEFAULT_CHART_SETTINGS.crosshairColor.toUpperCase();
     const effectiveCrosshairColor =
@@ -2501,13 +2557,13 @@ export class CandlestickChartController {
       },
       grid: {
         vertLines: {
-          color: gridColor,
-          style: toLwcLineStyle(this.currentSettings.gridLineStyle),
+          color: resolvedGrid.vertColor,
+          style: resolvedGrid.vertStyle,
           visible: this.currentSettings.showGrid && this.currentSettings.showVerticalGrid,
         },
         horzLines: {
-          color: gridColor,
-          style: toLwcLineStyle(this.currentSettings.gridLineStyle),
+          color: resolvedGrid.horzColor,
+          style: resolvedGrid.horzStyle,
           visible: this.currentSettings.showGrid && this.currentSettings.showHorizontalGrid,
         },
       },
@@ -4654,8 +4710,8 @@ export class CandlestickChartController {
       return;
     }
     const priceSpan = maxHigh - minLow;
-    const rawTop = this.currentSettings.scaleMarginTop ?? 0.12;
-    const rawBottom = this.currentSettings.scaleMarginBottom ?? 0.10;
+    const rawTop = this.currentSettings.scaleMarginTop ?? 0.10;
+    const rawBottom = this.currentSettings.scaleMarginBottom ?? 0.08;
     const topFrac = Math.max(0.06, Math.min(0.35, rawTop > 1 ? rawTop / 100 : rawTop));
     const bottomFrac = Math.max(
       this.isVolumeActive() ? 0.18 : 0.06,
@@ -7339,16 +7395,7 @@ export class CandlestickChartController {
     this.currentSettings = sanitizeChartSettings(settings, this.currentSettings);
 
     const palette = this.resolveThemePalette();
-    const isDottedGrid = this.currentSettings.gridLineStyle === 'dotted';
-    const effectiveGridOpacity =
-      this.appTheme === 'light'
-        ? isDottedGrid
-          ? Math.min(1, Math.max(0.88, this.currentSettings.gridOpacity * 2))
-          : Math.min(0.82, Math.max(0.55, this.currentSettings.gridOpacity * 1.45))
-        : isDottedGrid
-          ? Math.min(0.85, Math.max(0.52, this.currentSettings.gridOpacity * 1.4))
-          : this.currentSettings.gridOpacity;
-    const gridColor = hexToRgba(palette.gridBaseHex, effectiveGridOpacity);
+    const resolvedGrid = this.resolveEffectiveGridOptions(palette);
     const effectiveScaleTextColor = palette.textColor;
     const effectiveScaleLineColor = palette.borderColor;
     const effectiveCrosshairColor =
@@ -7403,7 +7450,6 @@ export class CandlestickChartController {
               type: ColorType.Solid as const,
               color: palette.backgroundColor,
             };
-    const gridStyle = toLwcLineStyle(this.currentSettings.gridLineStyle);
     const crosshairStyle = toLwcLineStyle(this.currentSettings.crosshairLineStyle);
     const scaleMode = toLwcPriceScaleMode(this.currentSettings);
     const pos = this.currentSettings.priceScalePosition;
@@ -7427,7 +7473,7 @@ export class CandlestickChartController {
         attributionLogo: false,
         background: lwcBackground,
         textColor: effectiveScaleTextColor,
-        fontFamily: "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Ubuntu, sans-serif",
+        fontFamily: "-apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif",
         fontSize: this.currentSettings.scaleTextSize,
         panes: {
           enableResize: true,
@@ -7437,13 +7483,13 @@ export class CandlestickChartController {
       },
       grid: {
         vertLines: {
-          color: gridColor,
-          style: gridStyle,
+          color: resolvedGrid.vertColor,
+          style: resolvedGrid.vertStyle,
           visible: this.currentSettings.showGrid && this.currentSettings.showVerticalGrid,
         },
         horzLines: {
-          color: gridColor,
-          style: gridStyle,
+          color: resolvedGrid.horzColor,
+          style: resolvedGrid.horzStyle,
           visible: this.currentSettings.showGrid && this.currentSettings.showHorizontalGrid,
         },
       },
@@ -7476,7 +7522,7 @@ export class CandlestickChartController {
         tickMarkDensity: 3.8,
         alignLabels: true,
         entireTextOnly: true,
-        minimumWidth: this.compactPriceScale ? 54 : 74,
+        minimumWidth: this.compactPriceScale ? 56 : 78,
         labelAlign: this.compactPriceScale ? 'edge' : 'inner',
         compactPadding: this.compactPriceScale,
         scaleMargins: {
@@ -7496,7 +7542,7 @@ export class CandlestickChartController {
         tickMarkDensity: 3.8,
         alignLabels: true,
         entireTextOnly: true,
-        minimumWidth: this.compactPriceScale ? 54 : 74,
+        minimumWidth: this.compactPriceScale ? 56 : 78,
         labelAlign: this.compactPriceScale ? 'edge' : 'inner',
         compactPadding: this.compactPriceScale,
         scaleMargins: {

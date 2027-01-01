@@ -29,11 +29,11 @@
   --text-secondary: #8fa6d4;
   --text-muted: #637aa8;
 
-  --font-ui: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Ubuntu, sans-serif;
+  --font-ui: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif;
   --font-sans: var(--font-ui);
   --font-mono: var(--font-ui);
   --font-numeric: var(--font-ui);
-  --font-weight-ui: 500;
+  --font-weight-ui: 400;
 
   /* Clean Surface Geometry */
   --radius-sm: 5px;
@@ -46,13 +46,13 @@
   --shadow-aura: 0 8px 26px rgba(0, 0, 0, 0.64);
   --shadow-hud: 0 4px 18px rgba(0, 0, 0, 0.58);
 
-  /* Layout Dimensions (Compact Pro Density — Maximum Charting Space) */
+  /* Layout Dimensions (TradingView Swiss-Precision Pro Proportions) */
   --titlebar-height: 28px;
-  --top-toolbar-height: 34px;
-  --left-toolbar-width: 46px;
-  --right-rail-width: 40px;
-  --right-watchlist-width: 290px;
-  --statusbar-height: 28px;
+  --top-toolbar-height: 40px;
+  --left-toolbar-width: 52px;
+  --right-rail-width: 48px;
+  --right-watchlist-width: 292px;
+  --statusbar-height: 34px;
 }
 
 .app-shell[data-theme='midnight'] {
@@ -139,9 +139,9 @@
   --bg-hover: #f2f2f2;
   --bg-glass: rgba(255, 255, 255, 0.96);
   --bg-glass-strong: rgba(255, 255, 255, 0.99);
-  --border-subtle: #ebebeb;
-  --border-strong: #d6d6d6;
-  --shell-gutter-bg: #ebebeb;
+  --border-subtle: #e0e3eb;
+  --border-strong: #d1d4dc;
+  --shell-gutter-bg: #e0e3eb;
   --border-focus: #2962ff;
   --accent-primary: #2962ff;
   --accent-primary-hover: #1e53e5;
@@ -153,10 +153,10 @@
   --color-bearish: #f23645;
   --color-bearish-muted: rgba(242, 54, 69, 0.11);
   --color-warning: #d97706;
-  --text-primary: #0f0f0f;
-  --text-bright: #000000;
-  --text-secondary: #3d3d3d;
+  --text-primary: #131722;
+  --text-bright: #0b0e14;
+  --text-secondary: #434651;
   --text-muted: #787b86;
-  --shadow-aura: 0 2px 6px rgba(15, 15, 15, 0.16);
-  --shadow-hud: 0 2px 6px rgba(15, 15, 15, 0.10);
+  --shadow-aura: 0 4px 20px rgba(15, 15, 15, 0.14);
+  --shadow-hud: 0 2px 10px rgba(15, 15, 15, 0.10);
 }

@@ -235,8 +235,9 @@ describe('Phase 2.1 Candlestick Chart Engine & Workspace', () => {
       );
     });
 
-    // Switch timeframe to 15m via TopToolbar
-    fireEvent.click(screen.getByRole('button', { name: '15m' }));
+    // Switch timeframe to 15m via TopToolbar dropdown
+    fireEvent.click(screen.getByTestId('timeframe-dropdown-btn'));
+    fireEvent.click(screen.getByTestId('tf-option-15m'));
 
     await waitFor(() => {
       expect(getCandlesMock).toHaveBeenCalledWith(
@@ -556,10 +557,23 @@ describe('Phase 2.1 Candlestick Chart Engine & Workspace', () => {
   it('renders the Insiderview logo on chart and ensures TradingView attribution logo is disabled', async () => {
     render(<CandlestickChartWorkspace />);
 
-    // 1. Verify Insiderview brand watermark logo is rendered on the chart
+    // 1. Verify TradingIceberg brand logo is rendered on the chart with enlarged 24px icon & theme-adaptive surface
     const logoEl = screen.getByTestId('chart-insiderview-logo');
     expect(logoEl).toBeInTheDocument();
     expect(logoEl.textContent).toContain('TradingIceberg');
+    expect(logoEl.getAttribute('data-surface')).toBe('dark');
+    const logoImg = logoEl.querySelector('img');
+    expect(logoImg?.getAttribute('width')).toBe('24');
+    expect(logoImg?.getAttribute('height')).toBe('24');
+
+    // Auto-adjusts surface to 'light' when workspace switches to Light theme
+    act(() => {
+      useAppStore.getState().setAppTheme('light');
+    });
+    expect(screen.getByTestId('chart-insiderview-logo').getAttribute('data-surface')).toBe('light');
+    act(() => {
+      useAppStore.getState().setAppTheme('dark');
+    });
 
     // 2. Verify no TradingView attribution link or element exists in the chart DOM
     expect(document.querySelector('#tv-attr-logo')).toBeNull();

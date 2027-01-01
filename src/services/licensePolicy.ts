@@ -405,7 +405,7 @@ export const LICENSE_FEATURE_CATALOG: Record<LicenseFeatureId, LicenseFeatureMet
 export function getLicenseLimitsForTier(tier: LicenseTier, maxDevicesOverride?: number | null): LicenseLimits {
   const base: Record<LicenseTier, LicenseLimits> = {
     FREE: {
-      maxDevices: 1,
+      maxDevices: 3,
       maxMultiChartPanes: 1,
       maxActiveIndicators: 2,
       maxActiveAlerts: 3,
@@ -415,7 +415,7 @@ export function getLicenseLimitsForTier(tier: LicenseTier, maxDevicesOverride?: 
       monthlyAiScans: 10,
     },
     LITE: {
-      maxDevices: 2,
+      maxDevices: 3,
       maxMultiChartPanes: 3,
       maxActiveIndicators: 5,
       maxActiveAlerts: 20,
@@ -491,7 +491,7 @@ export const LICENSE_TIER_CATALOG: readonly LicenseTierMeta[] = [
     limits: getLicenseLimitsForTier('FREE'),
     highlights: [
       'Real-Time Data via Connect Broker (FREE)',
-      '1 chart/tab · Unlimited drawings · 1 device',
+      '1 chart/tab · Unlimited drawings · All 3 platforms (Desktop + Web + Mobile)',
       '2 indicators/chart (EMA/SMA, Supertrend, MACD, BB)',
       '3k historic bars · 10 watchlist · 3 alerts · 10 AI scans',
     ],
@@ -505,7 +505,7 @@ export const LICENSE_TIER_CATALOG: readonly LicenseTierMeta[] = [
     badgeBg: 'rgba(59, 130, 246, 0.18)',
     limits: getLicenseLimitsForTier('LITE'),
     highlights: [
-      '3 charts/tab · 5 indicators/chart · 2 devices',
+      '3 charts/tab · 5 indicators/chart · All 3 platforms (Desktop + Web + Mobile)',
       'Volume Profile, Market Profile (TPO) & Orderflow Zone',
       'Volume Footprint (Indian Market) & Bar Replay',
       '10k bars · 25 watchlist · 20 alerts · 100 AI scans · No Ads',
@@ -629,7 +629,7 @@ export const TRADINGVIEW_PLAN_COMPARISON_GROUPS: readonly PlanComparisonGroup[] 
       { id: 'ai-scans', label: 'AI Scans / Month', free: '10', lite: '100', pro: '200' },
       { id: 'option-chain-pro', label: 'Option Chain Pro, Greeks & Payoff', free: false, lite: false, pro: true },
       { id: 'python-studio', label: 'Python Script Studio & Backtester', free: false, lite: false, pro: true },
-      { id: 'devices', label: 'Email-Bound Devices (Desktop + Web + Mobile)', free: '1 device', lite: '2 devices', pro: '3 devices' },
+      { id: 'devices', label: 'Email-Bound Devices (Desktop + Web + Mobile)', free: 'All 3 devices', lite: 'All 3 devices', pro: 'All 3 devices' },
       { id: 'no-ads', label: 'No Ads', free: false, lite: true, pro: true },
       { id: 'priority-support', label: 'Priority Support', free: false, lite: false, pro: true },
     ],

@@ -12,13 +12,13 @@ import {
   Crosshair,
   FlaskConical,
   FolderOpen,
-  GitCompareArrows,
   Grid2X2,
   LayoutTemplate,
   Link2,
   Lock,
   Pencil,
   Plus,
+  PlusCircle,
   RefreshCw,
   RotateCcw,
   Rows,
@@ -1430,6 +1430,36 @@ export const TopToolbar: React.FC = () => {
         )}
       </div>
 
+      {/* TradingView-Style Circular '+' Compare / Add Symbol Icon Button (right beside Symbol Pill) */}
+      <button
+        type="button"
+        className={`toolbar-icon-action tv-compare-icon-btn ${isCompareModalOpen || isCompareActive ? 'active' : ''}`}
+        data-testid="header-compare-btn"
+        onClick={() => {
+          closeHeaderSearch();
+          setOpenMenu(null);
+          setCompareModalOpen(true);
+        }}
+        title="Compare or Add Symbol"
+        aria-label="Compare or add symbol"
+        style={{
+          color:
+            isCompareModalOpen || isCompareActive
+              ? isLightTheme
+                ? '#2962FF'
+                : '#5B9CF6'
+              : undefined,
+          background:
+            isCompareModalOpen || isCompareActive
+              ? isLightTheme
+                ? '#E3EFFD'
+                : 'rgba(41, 98, 255, 0.22)'
+              : undefined,
+        }}
+      >
+        <PlusCircle size={18} strokeWidth={1.45} style={{ width: 18, height: 18 }} />
+      </button>
+
       {/* C. Broker / Provider Display (Hidden from visual UI per user request; kept in DOM for test contracts) */}
       <div
         className={`header-provider-display ${
@@ -1958,42 +1988,6 @@ export const TopToolbar: React.FC = () => {
         <span>{sessionFilterMode}</span>
       </button>
       )}
-
-      {/* Compare Symbol Button */}
-      <button
-        type="button"
-        className={`tf-btn ${isCompareModalOpen || isCompareActive ? 'active' : ''}`}
-        data-testid="header-compare-btn"
-        onClick={() => {
-          closeHeaderSearch();
-          setOpenMenu(null);
-          setCompareModalOpen(true);
-        }}
-        title="Compare Symbol Overlay"
-        aria-label="Compare symbol overlay"
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '4px',
-          color:
-            isCompareModalOpen || isCompareActive
-              ? isLightTheme
-                ? '#0369A1'
-                : '#22D3EE'
-              : undefined,
-          background:
-            isCompareModalOpen || isCompareActive
-              ? isLightTheme
-                ? '#E0F2FE'
-                : 'rgba(34, 211, 238, 0.12)'
-              : undefined,
-          borderColor:
-            (isCompareModalOpen || isCompareActive) && isLightTheme ? '#38BDF8' : undefined,
-        }}
-      >
-        <GitCompareArrows size={15} />
-        <span style={{ fontSize: '14px', fontWeight: 500 }}>Compare</span>
-      </button>
 
       {/* Indicators Button */}
       <button

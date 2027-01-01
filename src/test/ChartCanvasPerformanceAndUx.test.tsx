@@ -642,15 +642,15 @@ describe('Chart Canvas Performance, HiDPI Crispness, Pan/Zoom & Keyboard UX', ()
     const fxTicks = [1.076, 1.078, 1.08, 1.082, 1.084].map((price) => ({ price }));
     expect(resolveMajorPriceAxisStep(fxTicks)).toBeCloseTo(0.01, 6);
 
-    // Light theme: deep dark major (#0F172A) vs softer gray sub-price (#6B7280)
+    // Light theme: crisp TradingView #131722 ink (bold 700 major vs regular 400 minor)
     const lightStyle = resolvePriceAxisTickStyle('#5D606B', true);
-    expect(lightStyle.majorColor).toBe('#0F172A');
-    expect(lightStyle.minorColor).toBe('#6B7280');
+    expect(lightStyle.majorColor).toBe('#131722');
+    expect(lightStyle.minorColor).toBe('#131722');
 
-    // Dark/Midnight/Nebula theme: bright high-contrast major (#E6ECF5) vs softer muted sub-price (#7C8596)
+    // Dark/Midnight/Black theme: bright high-contrast major (#E8EDF5) vs softer crisp sub-price (#B2B5BE)
     const darkStyle = resolvePriceAxisTickStyle('#868993', false);
-    expect(darkStyle.majorColor).toBe('#E6ECF5');
-    expect(darkStyle.minorColor).toBe('#7C8596');
+    expect(darkStyle.majorColor).toBe('#E8EDF5');
+    expect(darkStyle.minorColor).toBe('#B2B5BE');
 
     // Custom user scale color preserves hue while softening sub-prices cleanly
     const customStyle = resolvePriceAxisTickStyle('#38BDF8', false);

@@ -35,6 +35,7 @@ import { ObjectTreePanel } from './ObjectTreePanel';
 import { TradingSessionsSettingsModal } from '../settings/TradingSessionsSettingsModal';
 import { HtfCandlesSettingsModal } from '../settings/HtfCandlesSettingsModal';
 import { lazyWithRetry } from '../../utils/lazyWithRetry';
+import { isWebBrowserRuntime, openWorkspaceInNewBrowserTab } from '../../utils/webWorkspaceTab';
 import { PanelErrorBoundary } from './PanelErrorBoundary';
 
 const InsiderPulsePanel = lazyWithRetry(
@@ -844,7 +845,7 @@ export const RightMarketDock: React.FC = () => {
     }
   }, [rightDockTab, setRightDockTab]);
 
-  // Open ForexFactory Economic Calendar in a dedicated full-width top tab when triggered from chart countdown badge
+  // Open ForexFactory Economic Calendar / COT Report in a new browser tab on Web (or in-app tab on Desktop)
   useEffect(() => {
     const onOpenCalendar = () => {
       if (useAppStore.getState().isPythonStudioOpen) {
@@ -853,7 +854,13 @@ export const RightMarketDock: React.FC = () => {
       if (useAppStore.getState().isAiAssistantOpen) {
         useAppStore.getState().setAiAssistantOpen(false);
       }
-      setActiveWorkspace('calendar');
+      if (isWebBrowserRuntime()) {
+        if (!openWorkspaceInNewBrowserTab('calendar')) {
+          setActiveWorkspace('calendar');
+        }
+      } else {
+        setActiveWorkspace('calendar');
+      }
     };
     const onOpenCot = () => {
       if (useAppStore.getState().isPythonStudioOpen) {
@@ -862,7 +869,13 @@ export const RightMarketDock: React.FC = () => {
       if (useAppStore.getState().isAiAssistantOpen) {
         useAppStore.getState().setAiAssistantOpen(false);
       }
-      setActiveWorkspace('cot');
+      if (isWebBrowserRuntime()) {
+        if (!openWorkspaceInNewBrowserTab('cot')) {
+          setActiveWorkspace('cot');
+        }
+      } else {
+        setActiveWorkspace('cot');
+      }
     };
     window.addEventListener('insiderview:open-economic-calendar', onOpenCalendar);
     window.addEventListener('insiderview:open-cot-report', onOpenCot);
@@ -2573,7 +2586,7 @@ export const RightMarketDock: React.FC = () => {
                     handleVerticalTabClick(id);
                   }}
                 >
-                  <Icon size={20} strokeWidth={1.4} />
+                  <Icon size={22} strokeWidth={1.35} />
                   {railLocked && (
                     <span
                       aria-hidden="true"
@@ -2603,7 +2616,11 @@ export const RightMarketDock: React.FC = () => {
                       type="button"
                       data-testid="right-dock-tab-calendar"
                       className={`right-rail-btn ${activeWorkspace === 'calendar' ? 'active' : ''}`}
-                      title="Economic Calendar (Opens in New Tab)"
+                      title={
+                        isWebBrowserRuntime()
+                          ? 'Economic Calendar (Opens in New Browser Tab)'
+                          : 'Economic Calendar (Opens in New Tab)'
+                      }
                       aria-label="Economic Calendar"
                       aria-pressed={activeWorkspace === 'calendar'}
                       onClick={(e) => {
@@ -2614,10 +2631,18 @@ export const RightMarketDock: React.FC = () => {
                         if (useAppStore.getState().isAiAssistantOpen) {
                           useAppStore.getState().setAiAssistantOpen(false);
                         }
-                        setActiveWorkspace(activeWorkspace === 'calendar' ? 'chart' : 'calendar');
+                        if (activeWorkspace === 'calendar') {
+                          setActiveWorkspace('chart');
+                        } else if (isWebBrowserRuntime()) {
+                          if (!openWorkspaceInNewBrowserTab('calendar')) {
+                            setActiveWorkspace('calendar');
+                          }
+                        } else {
+                          setActiveWorkspace('calendar');
+                        }
                       }}
                     >
-                      <CalendarClock size={20} strokeWidth={1.4} />
+                      <CalendarClock size={22} strokeWidth={1.35} />
                       <span className="right-rail-label">News</span>
                     </button>
 
@@ -2625,7 +2650,11 @@ export const RightMarketDock: React.FC = () => {
                       type="button"
                       data-testid="right-dock-tab-cot"
                       className={`right-rail-btn ${activeWorkspace === 'cot' ? 'active' : ''}`}
-                      title="CFTC COT Report (Opens in New Tab)"
+                      title={
+                        isWebBrowserRuntime()
+                          ? 'CFTC COT Report (Opens in New Browser Tab)'
+                          : 'CFTC COT Report (Opens in New Tab)'
+                      }
                       aria-label="CFTC COT Report"
                       aria-pressed={activeWorkspace === 'cot'}
                       onClick={(e) => {
@@ -2636,10 +2665,18 @@ export const RightMarketDock: React.FC = () => {
                         if (useAppStore.getState().isAiAssistantOpen) {
                           useAppStore.getState().setAiAssistantOpen(false);
                         }
-                        setActiveWorkspace(activeWorkspace === 'cot' ? 'chart' : 'cot');
+                        if (activeWorkspace === 'cot') {
+                          setActiveWorkspace('chart');
+                        } else if (isWebBrowserRuntime()) {
+                          if (!openWorkspaceInNewBrowserTab('cot')) {
+                            setActiveWorkspace('cot');
+                          }
+                        } else {
+                          setActiveWorkspace('cot');
+                        }
                       }}
                     >
-                      <BarChart3 size={20} strokeWidth={1.4} />
+                      <BarChart3 size={22} strokeWidth={1.35} />
                       <span className="right-rail-label">COT</span>
                     </button>
 
@@ -2668,7 +2705,7 @@ export const RightMarketDock: React.FC = () => {
                           setLayersOpen((prev) => !prev);
                         }}
                       >
-                        <Layers size={20} strokeWidth={1.4} />
+                        <Layers size={22} strokeWidth={1.35} />
                         <span className="right-rail-label">Layers</span>
                       </button>
 
@@ -3041,7 +3078,13 @@ export const RightMarketDock: React.FC = () => {
                                 e.stopPropagation();
                                 setLayersOpen(false);
                                 setActiveLayerFlyout(null);
-                                setActiveWorkspace('cot');
+                                if (isWebBrowserRuntime()) {
+                                  if (!openWorkspaceInNewBrowserTab('cot')) {
+                                    setActiveWorkspace('cot');
+                                  }
+                                } else {
+                                  setActiveWorkspace('cot');
+                                }
                               }}
                               style={{
                                 background: 'none',
@@ -3921,6 +3964,7 @@ export const RightMarketDock: React.FC = () => {
               </React.Fragment>
             );
           })}
+          <div className="right-rail-sep" aria-hidden="true" />
           <button
             type="button"
             data-testid="right-dock-tab-custom-script"
@@ -3946,7 +3990,7 @@ export const RightMarketDock: React.FC = () => {
               st.setPythonStudioOpen(!st.isPythonStudioOpen);
             }}
           >
-            <Code2 size={20} strokeWidth={1.4} />
+            <Code2 size={22} strokeWidth={1.35} />
             {!sharedLicenseManager.checkFeatureAccess('pythonStudio').allowed && (
               <span
                 aria-hidden="true"
@@ -3982,7 +4026,7 @@ export const RightMarketDock: React.FC = () => {
               st.setAiAssistantOpen(!st.isAiAssistantOpen);
             }}
           >
-            <Sparkles size={20} strokeWidth={1.4} />
+            <Sparkles size={22} strokeWidth={1.35} />
             <span className="right-rail-label">AI</span>
           </button>
           <button

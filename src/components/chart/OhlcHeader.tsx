@@ -762,60 +762,47 @@ export const OhlcHeader: React.FC<OhlcHeaderProps> = React.memo(({
             </div>
           )
         )}
-        <span
-          id="ohlc-inline-trade-slot"
-          style={{ display: 'inline-flex', alignItems: 'center', marginLeft: 4, pointerEvents: 'auto' }}
-        />
+        {showVolume && !isForexOtcUnavailable && !isPerBrickVolumeDisabled && !isZeroQuoteOnlyVolume && (
+          <span
+            className="chart-volume-chip"
+            data-testid="chart-volume-chip"
+            data-degraded={isVolumeDegraded ? 'true' : undefined}
+            title={volumeTooltip}
+            style={{ marginLeft: 8 }}
+          >
+            <span className="chart-vol-label">Vol</span>
+            <span className="chart-vol-value" data-testid="ohlc-volume">
+              {volumeText}
+            </span>
+          </span>
+        )}
       </div>
 
-      {(showLiveStatus || (showVolume && !isForexOtcUnavailable && !isPerBrickVolumeDisabled && !isZeroQuoteOnlyVolume)) && (
+      {showLiveStatus && (storeIsReplayActive || (!simModeActive && streamState !== 'DISCONNECTED')) && (
         <div className="chart-status-volume-group" data-testid="chart-status-volume-group">
-          {showLiveStatus && (storeIsReplayActive || (!simModeActive && streamState !== 'DISCONNECTED')) && (
-            <span
-              data-testid="chart-stream-badge"
-              className="chart-stream-badge"
-              data-state={storeIsReplayActive ? 'REPLAY' : streamState}
-              title={
-                storeIsReplayActive
-                  ? 'Historical Bar Replay Active'
-                  : streamChannel
-                    ? `Channel: ${streamChannel}`
-                    : undefined
-              }
-              style={
-                storeIsReplayActive
-                  ? { background: 'rgba(41, 98, 255, 0.2)', color: '#60A5FA' }
+          <span
+            data-testid="chart-stream-badge"
+            className="chart-stream-badge"
+            data-state={storeIsReplayActive ? 'REPLAY' : streamState}
+            title={
+              storeIsReplayActive
+                ? 'Historical Bar Replay Active'
+                : streamChannel
+                  ? `Channel: ${streamChannel}`
                   : undefined
-              }
-            >
-              {storeIsReplayActive
-                ? 'REPLAY'
-                : streamState === 'CONNECTED'
-                  ? typeof window !== 'undefined' &&
-                    Boolean(window.insiderview?.__isWebRuntime) &&
-                    (brokerName.toUpperCase().includes('BINANCE') ||
-                      Boolean(
-                        streamChannel &&
-                          (streamChannel.includes('@kline_') || streamChannel.includes('_ws')),
-                      ))
-                    ? 'LIVE WS'
-                    : 'LIVE REST'
-                  : streamState}
-            </span>
-          )}
-          {showVolume && !isForexOtcUnavailable && !isPerBrickVolumeDisabled && !isZeroQuoteOnlyVolume && (
-            <span
-              className="chart-volume-chip"
-              data-testid="chart-volume-chip"
-              data-degraded={isVolumeDegraded ? 'true' : undefined}
-              title={volumeTooltip}
-            >
-              <span className="chart-vol-label">Vol</span>
-              <span className="chart-vol-value" data-testid="ohlc-volume">
-                {volumeText}
-              </span>
-            </span>
-          )}
+            }
+            style={
+              storeIsReplayActive
+                ? { background: 'rgba(41, 98, 255, 0.2)', color: '#60A5FA' }
+                : undefined
+            }
+          >
+            {storeIsReplayActive
+              ? 'REPLAY'
+              : streamState === 'CONNECTED'
+                ? 'LIVE'
+                : streamState}
+          </span>
         </div>
       )}
     </div>

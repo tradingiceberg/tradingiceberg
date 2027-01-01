@@ -90,10 +90,10 @@ export class PriceScaleModel implements IPriceScaleApi {
       scaleMargins: (() => {
         let top = Number.isFinite(initial.scaleMargins?.top)
           ? Math.max(0, Math.min(0.95, initial.scaleMargins!.top))
-          : 0.12;
+          : 0.10;
         let bottom = Number.isFinite(initial.scaleMargins?.bottom)
           ? Math.max(0, Math.min(0.95, initial.scaleMargins!.bottom))
-          : 0.10;
+          : 0.08;
         if (top + bottom > 0.95) {
           const k = 0.95 / (top + bottom);
           top *= k;

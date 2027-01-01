@@ -5701,36 +5701,55 @@ body.iv-reordering-watchlist {
 }
 
 .profile-popover-header {
-  padding-bottom: 6px;
+  padding-bottom: 8px;
   border-bottom: 1px solid var(--border-subtle);
   margin-bottom: 4px;
 }
 
 .profile-popover-name {
-  font-size: 13px;
-  font-weight: var(--font-weight-ui);
+  font-size: 14px;
+  font-weight: 600;
   color: var(--text-bright);
+  letter-spacing: -0.01em;
 }
 
 .profile-popover-email {
-  font-size: 11.5px;
-  font-weight: var(--font-weight-ui);
-  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-muted);
 }
 
 .profile-menu-item {
+  width: 100%;
+  min-height: 38px;
   border: none;
   background: transparent;
   color: var(--text-primary);
-  font-size: 13px;
-  font-weight: var(--font-weight-ui);
-  padding: 6px 8px;
-  border-radius: 4px;
+  font-size: 14px;
+  font-weight: 400;
+  letter-spacing: -0.005em;
+  padding: 8px 16px;
+  border-radius: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
   cursor: pointer;
   text-align: left;
+  transition: background-color 0.1s ease, color 0.1s ease;
+}
+
+.profile-menu-icon {
+  color: var(--text-primary);
+  opacity: 0.88;
+  flex-shrink: 0;
+}
+
+.profile-menu-shortcut {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .profile-menu-item:hover,
@@ -5743,10 +5762,15 @@ body.iv-reordering-watchlist {
   color: var(--color-bearish);
 }
 
+.profile-menu-item.danger:hover {
+  background-color: rgba(242, 54, 69, 0.08);
+  color: var(--color-bearish);
+}
+
 .popover-divider {
   height: 1px;
   background-color: var(--border-subtle);
-  margin: 4px 0;
+  margin: 6px 0;
 }
 
 /* Left Drawing Bar Extensions */
@@ -6722,32 +6746,32 @@ body.iv-reordering-watchlist {
   cursor: not-allowed;
 }
 
-/* Custom Right-Click Chart Context Menu (Clean Minimal Typography matching Indicators Panel) */
+/* Custom Right-Click Chart Context Menu (TradingView Swiss-Precision Style) */
 .chart-context-menu {
   position: fixed;
   z-index: 120;
-  width: 248px;
+  width: 292px;
   background-color: var(--bg-panel);
   border: 1px solid var(--border-subtle);
-  border-radius: 8px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  border-radius: 10px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.44);
   padding: 6px 0;
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Ubuntu, sans-serif;
-  font-size: 13px;
+  gap: 0;
+  font-family: var(--font-ui);
+  font-size: 14px;
   font-weight: 400;
-  line-height: 18px;
+  line-height: 20px;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   user-select: none;
 }
 
 .context-menu-group-label {
-  padding: 6px 14px 3px;
-  font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Ubuntu, sans-serif;
-  font-size: 11.5px;
+  padding: 6px 16px 3px;
+  font-family: var(--font-ui);
+  font-size: 12px;
   font-weight: 400;
   line-height: 16px;
   text-transform: none;
@@ -6757,22 +6781,24 @@ body.iv-reordering-watchlist {
 
 .context-menu-item {
   width: 100%;
+  min-height: 36px;
   border: none;
   background: transparent;
   color: #d1d4dc;
   border-radius: 0;
-  padding: 6px 14px;
-  font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Ubuntu, sans-serif;
-  font-size: 13px;
+  padding: 7px 16px;
+  font-family: var(--font-ui);
+  font-size: 14px;
   font-weight: 400;
-  line-height: 18px;
+  line-height: 20px;
   letter-spacing: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   cursor: pointer;
   text-align: left;
+  transition: background-color 0.1s ease, color 0.1s ease;
 }
 
 .context-menu-item:hover:not(:disabled) {
@@ -6785,21 +6811,93 @@ body.iv-reordering-watchlist {
   cursor: not-allowed;
 }
 
+.context-menu-item.danger {
+  color: var(--color-bearish);
+}
+
 .context-menu-item.danger:hover:not(:disabled) {
-  background-color: rgba(242, 54, 69, 0.12);
+  background-color: rgba(242, 54, 69, 0.10);
   color: var(--color-bearish);
 }
 
 .ctx-item-left {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 11px;
   min-width: 0;
+  flex: 1;
+}
+
+.ctx-item-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ctx-item-icon {
+  flex-shrink: 0;
+  opacity: 0.88;
+}
+
+.ctx-icon-buy {
+  color: #089981;
+  opacity: 1;
+}
+
+.ctx-icon-sell {
+  color: #f23645;
+  opacity: 1;
+}
+
+.ctx-shortcut {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ctx-switch {
+  position: relative;
+  width: 30px;
+  height: 17px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  flex-shrink: 0;
+  transition: background-color 0.16s ease;
+}
+
+.ctx-switch.on {
+  background: var(--text-primary);
+}
+
+.app-shell[data-theme='dark'] .ctx-switch.on,
+.app-shell[data-theme='midnight'] .ctx-switch.on,
+.app-shell[data-theme='black'] .ctx-switch.on,
+.app-shell[data-theme='nebula'] .ctx-switch.on {
+  background: var(--accent-primary);
+}
+
+.ctx-switch-thumb {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transform: translateX(0);
+  transition: transform 0.16s ease;
+}
+
+.ctx-switch.on .ctx-switch-thumb {
+  transform: translateX(13px);
 }
 
 .ctx-badge {
-  font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Ubuntu, sans-serif;
-  font-size: 11px;
+  font-family: var(--font-ui);
+  font-size: 11.5px;
   font-weight: 400;
   line-height: 14px;
   padding: 1px 6px;
@@ -6917,6 +7015,12 @@ body.iv-reordering-watchlist {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+.tv-settings-modal.tv-settings-modal-standalone {
+  max-width: min(500px, calc(100vw - 20px));
+  height: auto;
+  max-height: min(600px, calc(100vh - 32px));
 }
 
 .tv-settings-header {
@@ -9443,60 +9547,101 @@ a[href*="tradingview.com"] {
 }
 
 /* --------------------------------------------------------------------------
- * Insiderview Chart Watermark / Brand Logo
+ * TradingIceberg Chart Brand Logo (TradingView-grade crisp contrast across Light & Dark)
  * -------------------------------------------------------------------------- */
 .chart-insiderview-logo {
   position: absolute;
   z-index: 6;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px 6px;
-  border-radius: 4px;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 6px;
   pointer-events: none;
   user-select: none;
-  opacity: 0.7;
-  transition: opacity 0.2s ease;
+  opacity: 0.94;
+  transition: opacity 0.18s ease;
 }
 
 .chart-viewport-wrapper:hover .chart-insiderview-logo {
-  opacity: 0.95;
+  opacity: 1;
 }
 
 .chart-insiderview-logo-icon {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 4px;
-  background: linear-gradient(135deg, #2962ff, #1e53e5);
-  color: #ffffff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: transparent;
+  padding: 0;
+  overflow: hidden;
   flex-shrink: 0;
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.28), 0 2px 6px rgba(0, 0, 0, 0.55);
+}
+
+.chart-insiderview-logo-img {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  object-fit: cover;
+  display: block;
+  filter: brightness(1.16) contrast(1.08) saturate(1.14);
 }
 
 .chart-insiderview-logo-text {
   font-family: var(--font-ui);
-  font-size: 11px;
-  font-weight: var(--font-weight-ui);
-  letter-spacing: 0.05em;
-  color: var(--text-secondary, #787b86);
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: #f8fafc;
   line-height: 1;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.72);
 }
 
-[data-theme='light'] .chart-insiderview-logo-text {
-  color: #787b86;
+[data-theme='light'] .chart-insiderview-logo-icon,
+.chart-insiderview-logo[data-surface='light'] .chart-insiderview-logo-icon {
+  border-color: rgba(19, 23, 34, 0.16);
+  box-shadow: 0 2px 6px rgba(19, 23, 34, 0.2);
+}
+
+[data-theme='light'] .chart-insiderview-logo-img,
+.chart-insiderview-logo[data-surface='light'] .chart-insiderview-logo-img {
+  filter: contrast(1.06) saturate(1.08);
+}
+
+[data-theme='light'] .chart-insiderview-logo-text,
+.chart-insiderview-logo[data-surface='light'] .chart-insiderview-logo-text {
+  color: #131722;
+  text-shadow: 0 1px 2px rgba(255, 255, 255, 0.75);
+}
+
+[data-theme='dark'] .chart-insiderview-logo-icon,
+[data-theme='midnight'] .chart-insiderview-logo-icon,
+[data-theme='black'] .chart-insiderview-logo-icon,
+[data-theme='nebula'] .chart-insiderview-logo-icon,
+.chart-insiderview-logo[data-surface='dark'] .chart-insiderview-logo-icon {
+  border-color: rgba(56, 189, 248, 0.42);
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.28), 0 2px 6px rgba(0, 0, 0, 0.55);
+}
+
+[data-theme='dark'] .chart-insiderview-logo-img,
+[data-theme='midnight'] .chart-insiderview-logo-img,
+[data-theme='black'] .chart-insiderview-logo-img,
+[data-theme='nebula'] .chart-insiderview-logo-img,
+.chart-insiderview-logo[data-surface='dark'] .chart-insiderview-logo-img {
+  filter: brightness(1.16) contrast(1.08) saturate(1.14);
 }
 
 [data-theme='dark'] .chart-insiderview-logo-text,
 [data-theme='midnight'] .chart-insiderview-logo-text,
-[data-theme='black'] .chart-insiderview-logo-text {
-  color: #9598a1;
-}
-
-[data-theme='nebula'] .chart-insiderview-logo-text {
-  color: #7c89ac;
+[data-theme='black'] .chart-insiderview-logo-text,
+[data-theme='nebula'] .chart-insiderview-logo-text,
+.chart-insiderview-logo[data-surface='dark'] .chart-insiderview-logo-text {
+  color: #f8fafc;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.72);
 }
 
 /* ==========================================================================

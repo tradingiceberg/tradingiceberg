@@ -286,6 +286,12 @@ describe('Complete TradingView-Style Chart Settings (All 7 Sections)', () => {
     // 4. Canvas
     fireEvent.click(screen.getByTestId('settings-nav-canvas'));
     expect(screen.getByTestId('settings-section-canvas')).toBeInTheDocument();
+    expect(screen.getByTestId('setting-canvas-vgrid-color')).toBeInTheDocument();
+    expect(screen.getByTestId('setting-canvas-hgrid-color')).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId('setting-canvas-vgrid-style'), { target: { value: 'dashed' } });
+    fireEvent.change(screen.getByTestId('setting-canvas-hgrid-style'), { target: { value: 'solid' } });
+    expect(useAppStore.getState().chartSettings.vertGridLineStyle).toBe('dashed');
+    expect(useAppStore.getState().chartSettings.horzGridLineStyle).toBe('solid');
     fireEvent.change(screen.getByTestId('setting-background-type'), { target: { value: 'gradient' } });
     fireEvent.click(screen.getByTestId('setting-watermark-visible'));
     fireEvent.change(screen.getByTestId('setting-watermark-text'), { target: { value: 'BTC PERP' } });
@@ -337,18 +343,21 @@ describe('Complete TradingView-Style Chart Settings (All 7 Sections)', () => {
       expect(screen.getByTestId('chart-drawings-svg')).toBeInTheDocument();
     });
 
-    // Open Settings -> change scale text size & watermark -> Cancel -> must revert!
+    // Open Settings -> change scale text size, watermark & per-axis grid style -> Cancel -> must revert cleanly!
     fireEvent.click(screen.getByTestId('titlebar-user-badge'));
     fireEvent.click(screen.getByTestId('menu-chart-settings-btn'));
     fireEvent.click(await screen.findByTestId('settings-nav-canvas'));
     fireEvent.change(screen.getByTestId('setting-scale-text-size'), { target: { value: '16' } });
     fireEvent.click(screen.getByTestId('setting-watermark-visible'));
+    fireEvent.change(screen.getByTestId('setting-canvas-vgrid-style'), { target: { value: 'dashed' } });
     expect(useAppStore.getState().chartSettings.scaleTextSize).toBe(16);
+    expect(useAppStore.getState().chartSettings.vertGridLineStyle).toBe('dashed');
     expect(screen.getByTestId('chart-watermark')).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('setting-cancel-btn'));
     expect(screen.queryByTestId('chart-settings-modal')).not.toBeInTheDocument();
     expect(useAppStore.getState().chartSettings.scaleTextSize).toBe(DEFAULT_CHART_SETTINGS.scaleTextSize);
+    expect(useAppStore.getState().chartSettings.vertGridLineStyle).toBe('');
     expect(screen.queryByTestId('chart-watermark')).not.toBeInTheDocument();
 
     // Open Settings again -> customize & Save Template -> Modify -> Apply Template with confirmation

@@ -185,32 +185,51 @@ describe('Orderflow Pro Upgrades (Range/Vol/Delta Bars, PoT, Screener)', () => {
     }
   });
 
-  it('opens specific settings sections (range-bars/renko/point-and-figure) in ChartSettingsModal and moves modal smoothly on header drag', () => {
+  it('opens candle-type settings as standalone modals (removed from main Settings sidebar) and moves modal smoothly on header drag', () => {
     vi.spyOn(backendClient, 'saveChartSettings').mockResolvedValue({ ok: true } as any);
-    useAppStore.getState().setSettingsModalOpen(true, 'range-bars');
 
-    render(<ChartSettingsModal />);
-    expect(screen.getByTestId('settings-section-range-bars')).toBeInTheDocument();
-    expect(screen.getByTestId('setting-range-bar-wickless')).toBeInTheDocument();
-
-    // Switch to Renko & Point & Figure sections via nav (removed Volume/Delta Bars nav tabs are absent)
+    // 1. Main Chart Settings sidebar shows only the 7 core tabs (no Renko / Line Break / Range / Point & Figure clutter)
+    useAppStore.getState().setSettingsModalOpen(true, 'symbol');
+    const mainRender = render(<ChartSettingsModal />);
+    expect(screen.getByTestId('settings-sidebar')).toBeInTheDocument();
+    expect(screen.queryByTestId('settings-nav-renko')).toBeNull();
+    expect(screen.queryByTestId('settings-nav-line-break')).toBeNull();
+    expect(screen.queryByTestId('settings-nav-range-bars')).toBeNull();
+    expect(screen.queryByTestId('settings-nav-point-and-figure')).toBeNull();
     expect(screen.queryByTestId('settings-nav-volume-bars')).toBeNull();
     expect(screen.queryByTestId('settings-nav-delta-bars')).toBeNull();
-    fireEvent.click(screen.getByTestId('settings-nav-renko'));
-    expect(screen.getByTestId('settings-section-renko')).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('settings-nav-point-and-figure'));
-    expect(screen.getByTestId('settings-section-point-and-figure')).toBeInTheDocument();
+    mainRender.unmount();
 
-    // Drag modal via mouse on header
-    const header = screen.getByTestId('chart-settings-header');
-    const dialog = screen.getByTestId('chart-settings-modal');
-    expect(dialog).toHaveStyle({ transform: 'translate(0px, 0px)' });
+    // 2. Candle double-click opens each candle-type section as a standalone dialog without sidebar
+    for (const [section, testId] of [
+      ['range-bars', 'settings-section-range-bars'],
+      ['renko', 'settings-section-renko'],
+      ['point-and-figure', 'settings-section-point-and-figure'],
+      ['line-break', 'settings-section-line-break'],
+      ['candle-style', 'settings-section-candle-style'],
+    ] as const) {
+      useAppStore.getState().setSettingsModalOpen(false);
+      useAppStore.getState().setSettingsModalOpen(true, section);
+      const r = render(<ChartSettingsModal />);
+      expect(screen.queryByTestId('settings-sidebar')).toBeNull();
+      expect(screen.getByTestId('chart-settings-modal')).toHaveAttribute('data-standalone', 'true');
+      expect(screen.getByTestId(testId)).toBeInTheDocument();
+      if (section === 'range-bars') {
+        expect(screen.getByTestId('setting-range-bar-wickless')).toBeInTheDocument();
+        // Drag standalone modal via mouse on header
+        const header = screen.getByTestId('chart-settings-header');
+        const dialog = screen.getByTestId('chart-settings-modal');
+        expect(dialog).toHaveStyle({ transform: 'translate(0px, 0px)' });
 
-    fireEvent.mouseDown(header, { button: 0, clientX: 200, clientY: 150 });
-    fireEvent.mouseMove(window, { clientX: 320, clientY: 105 });
-    fireEvent.mouseUp(window);
+        fireEvent.mouseDown(header, { button: 0, clientX: 200, clientY: 150 });
+        fireEvent.mouseMove(window, { clientX: 320, clientY: 105 });
+        fireEvent.mouseUp(window);
 
-    expect(dialog).toHaveStyle({ transform: 'translate(120px, -45px)' });
+        expect(dialog).toHaveStyle({ transform: 'translate(120px, -45px)' });
+      }
+      r.unmount();
+    }
+
     useAppStore.getState().setSettingsModalOpen(false);
   });
 });

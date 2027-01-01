@@ -1,5 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Eye, EyeOff, Lock, ShieldCheck, Sliders } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { isLiveBrokerExecutionEnabled } from '../../config/featureFlags';
@@ -11,7 +10,13 @@ import {
   resolveRealtimeExecutionPrices,
 } from '../../utils/live-price';
 
-const ChartBuySellWidgetComponent: React.FC = () => {
+export interface ChartBuySellWidgetProps {
+  leftOffset?: number;
+}
+
+const ChartBuySellWidgetComponent: React.FC<ChartBuySellWidgetProps> = ({
+  leftOffset = 10,
+}) => {
   if (typeof window !== 'undefined' && (window as any).__componentRenderCounts) {
     (window as any).__componentRenderCounts.chartBuySellWidget =
       ((window as any).__componentRenderCounts.chartBuySellWidget || 0) + 1;
@@ -66,29 +71,7 @@ const ChartBuySellWidgetComponent: React.FC = () => {
   const [isQtyPopoverOpen, setIsQtyPopoverOpen] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
   const [routeNotice, setRouteNotice] = useState<string | null>(null);
-  const [inlineTradeSlot, setInlineTradeSlot] = useState<HTMLElement | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useLayoutEffect(() => {
-    if (isPaperBuySellWidgetOpen || typeof document === 'undefined') {
-      setInlineTradeSlot(null);
-      return;
-    }
-    const syncSlot = () => {
-      const el = document.getElementById('ohlc-inline-trade-slot');
-      setInlineTradeSlot((prev) => (prev === el ? prev : el));
-    };
-    syncSlot();
-    const raf =
-      typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'
-        ? window.requestAnimationFrame(syncSlot)
-        : 0;
-    return () => {
-      if (raf && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
-        window.cancelAnimationFrame(raf);
-      }
-    };
-  }, [isPaperBuySellWidgetOpen]);
 
   useEffect(() => {
     return () => {
@@ -174,68 +157,40 @@ const ChartBuySellWidgetComponent: React.FC = () => {
   }
 
   if (!isPaperBuySellWidgetOpen) {
-    if (inlineTradeSlot) {
-      return createPortal(
-        <button
-          type="button"
-          className="paper-widget-toggle-btn"
-          data-testid="paper-widget-toggle-btn"
-          title="Show Instant Paper Buy/Sell Buttons"
-          onClick={(e) => {
-            e.stopPropagation();
-            togglePaperBuySellWidget();
-          }}
-          style={{
-            background: 'var(--bg-glass)',
-            border: '1px solid var(--border-subtle)',
-            borderRadius: '5px',
-            color: 'var(--text-primary)',
-            padding: '1px 7px',
-            height: '19px',
-            fontSize: '10.5px',
-            fontWeight: 600,
-            cursor: 'pointer',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 4,
-            lineHeight: 1,
-          }}
-        >
-          <Eye size={11} color="var(--text-secondary)" />
-          <span>Buy/Sell</span>
-        </button>,
-        inlineTradeSlot,
-      );
-    }
     return (
       <button
         type="button"
         className="paper-widget-toggle-btn"
         data-testid="paper-widget-toggle-btn"
         title="Show Instant Paper Buy/Sell Buttons"
-        onClick={() => togglePaperBuySellWidget()}
+        onClick={(e) => {
+          e.stopPropagation();
+          togglePaperBuySellWidget();
+        }}
         style={{
           position: 'absolute',
-          top: '36px',
-          left: '10px',
+          top: '34px',
+          left: `${leftOffset}px`,
           zIndex: 30,
           background: 'var(--bg-glass)',
           border: '1px solid var(--border-subtle)',
-          borderRadius: '7px',
+          borderRadius: '6px',
           color: 'var(--text-primary)',
-          padding: '4px 9px',
-          fontSize: '11px',
-          fontWeight: 500,
+          padding: '0 9px',
+          height: '24px',
+          fontSize: '12px',
+          fontWeight: 600,
           cursor: 'pointer',
-          display: 'flex',
+          display: 'inline-flex',
           alignItems: 'center',
           gap: 5,
-          backdropFilter: 'blur(12px)',
-          WebkitBackdropFilter: 'blur(12px)',
+          lineHeight: 1,
+          backdropFilter: 'blur(10px)',
+          WebkitBackdropFilter: 'blur(10px)',
           boxShadow: 'var(--shadow-hud)',
         }}
       >
-        <Eye size={12} color="var(--text-secondary)" />
+        <Eye size={13} strokeWidth={1.6} color="var(--text-secondary)" />
         <span>Buy/Sell</span>
       </button>
     );
@@ -250,7 +205,7 @@ const ChartBuySellWidgetComponent: React.FC = () => {
       style={{
         position: 'absolute',
         top: '36px',
-        left: '10px',
+        left: `${leftOffset}px`,
         zIndex: 30,
         display: 'flex',
         alignItems: 'stretch',

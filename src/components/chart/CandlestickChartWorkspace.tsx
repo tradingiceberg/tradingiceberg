@@ -1748,8 +1748,10 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
           state.setSettingsModalOpen(true, 'point-and-figure');
         } else if (state.activeChartType === 'footprint') {
           footprintOverlayRef.current?.openControls();
-        } else {
+        } else if (state.activeChartType === 'candlestick') {
           state.setSettingsModalOpen(true, 'symbol');
+        } else {
+          state.setSettingsModalOpen(true, 'candle-style');
         }
       } else {
         // EMPTY CANVAS HIT: Do NOT zoom in or jump horizontal range
@@ -5805,7 +5807,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
           volumeUnit={volumeUnitLabel}
           plotBounds={plotBounds}
         />
-        <ChartBuySellWidget />
+        <ChartBuySellWidget leftOffset={(plotBounds.left || 0) + 10} />
         <div
           ref={containerRef}
           data-testid="lightweight-chart-container"
@@ -7012,22 +7014,43 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
           }
           const fpRowH = Math.max(16, Math.max(8, Math.min(16, footprintSettings.barStatsFontSize ?? 10)) + 6);
           const logoBottomPx = 34 + (fpTableRows > 0 ? fpTableRows * fpRowH + 6 : 0);
+          const rawBgLower = (chartSettings.backgroundColor || '').trim().toLowerCase();
+          const isDefaultCanvasBg =
+            !rawBgLower ||
+            rawBgLower === '#ffffff' ||
+            rawBgLower === '#0b1326' ||
+            rawBgLower === '#11151e' ||
+            rawBgLower === '#090c12' ||
+            rawBgLower === '#0c0e14' ||
+            rawBgLower === '#0f131c' ||
+            rawBgLower === '#131722' ||
+            rawBgLower === '#000000' ||
+            rawBgLower === '#05070c' ||
+            rawBgLower === '#060917';
+          let isLightLogoSurface = appTheme === 'light';
+          if (!isDefaultCanvasBg && /^#[0-9a-f]{6}$/i.test(rawBgLower)) {
+            const r = parseInt(rawBgLower.slice(1, 3), 16);
+            const g = parseInt(rawBgLower.slice(3, 5), 16);
+            const b = parseInt(rawBgLower.slice(5, 7), 16);
+            isLightLogoSurface = (0.299 * r + 0.587 * g + 0.114 * b) / 255 >= 0.56;
+          }
           return (
             <div
               className="chart-insiderview-logo"
               data-testid="chart-insiderview-logo"
+              data-surface={isLightLogoSurface ? 'light' : 'dark'}
               style={{
-                left: `${Math.max(12, (plotBounds.left || 0) + 12)}px`,
+                left: `${Math.max(14, (plotBounds.left || 0) + 14)}px`,
                 bottom: `${logoBottomPx}px`,
               }}
             >
-              <div className="chart-insiderview-logo-icon" style={{ background: 'transparent', padding: 0, overflow: 'hidden' }}>
+              <div className="chart-insiderview-logo-icon">
                 <img
+                  className="chart-insiderview-logo-img"
                   src="./brand-emblem.png"
                   alt=""
-                  width={16}
-                  height={16}
-                  style={{ width: 16, height: 16, borderRadius: 4, objectFit: 'cover', display: 'block' }}
+                  width={24}
+                  height={24}
                 />
               </div>
               <span className="chart-insiderview-logo-text">TradingIceberg</span>

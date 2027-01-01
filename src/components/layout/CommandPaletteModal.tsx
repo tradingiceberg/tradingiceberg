@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { isWebBrowserRuntime, openWorkspaceInNewBrowserTab } from '../../utils/webWorkspaceTab';
 import type { Timeframe } from '../../types/market';
 import { resolveChartDataSourceLabel } from '../../utils/liveDataSource';
 
@@ -188,7 +189,16 @@ export const CommandPaletteModal: React.FC = () => {
         hint: 'Chain & Payoff',
         keywords: 'options chain payoff greeks',
         icon: <Table size={14} />,
-        run: () => setActiveWorkspace('options'),
+        run: () => {
+          if (isWebBrowserRuntime()) {
+            const sym = useAppStore.getState().selectedSymbol;
+            if (!openWorkspaceInNewBrowserTab('option-chain', sym ? { symbol: sym } : undefined)) {
+              setActiveWorkspace('options');
+            }
+          } else {
+            setActiveWorkspace('options');
+          }
+        },
       },
       {
         id: 'cmd-scanner',
@@ -197,7 +207,15 @@ export const CommandPaletteModal: React.FC = () => {
         hint: 'Alerts & Screeners',
         keywords: 'scanner alerts screener',
         icon: <Activity size={14} />,
-        run: () => setActiveWorkspace('scanner'),
+        run: () => {
+          if (isWebBrowserRuntime()) {
+            if (!openWorkspaceInNewBrowserTab('scanner')) {
+              setActiveWorkspace('scanner');
+            }
+          } else {
+            setActiveWorkspace('scanner');
+          }
+        },
       },
       {
         id: 'cmd-journal',
@@ -206,44 +224,47 @@ export const CommandPaletteModal: React.FC = () => {
         hint: 'Analytics & Notes',
         keywords: 'trading journal analytics performance log',
         icon: <NotebookPen size={14} />,
-        run: () => openBottomTradingMode('journal'),
+        run: () => {
+          if (isWebBrowserRuntime()) {
+            if (!openWorkspaceInNewBrowserTab('journal')) {
+              openBottomTradingMode('journal');
+            }
+          } else {
+            openBottomTradingMode('journal');
+          }
+        },
       },
       {
         id: 'cmd-theme',
         group: 'Command',
-        label: appTheme === 'light' ? 'Switch to Dark Theme' : 'Switch to Light Theme',
+        label: appTheme === 'light' ? 'Switch to Dark Theme (All Black)' : 'Switch to White Theme',
         hint: 'Appearance',
-        keywords: 'theme dark light midnight black nebula color',
+        keywords: 'theme dark black white light color',
         icon: <SunMoon size={14} />,
-        run: () => setAppTheme(appTheme === 'light' ? 'dark' : 'light'),
+        run: () => setAppTheme(appTheme === 'light' ? 'black' : 'light'),
       },
       {
-        id: 'cmd-theme-black',
+        id: 'cmd-theme-midnight',
         group: 'Command',
-        label: appTheme === 'black' ? 'Switch to Dark Theme' : 'Switch to Black Theme (Pitch Black OLED)',
+        label: appTheme === 'midnight' ? 'Switch to Dark Theme (All Black)' : 'Switch to Midnight Theme',
         hint: 'Appearance',
-        keywords: 'theme black pitch oled tradingview dark color',
+        keywords: 'theme midnight dark black color',
         icon: <SunMoon size={14} />,
-        run: () => setAppTheme(appTheme === 'black' ? 'dark' : 'black'),
+        run: () => setAppTheme(appTheme === 'midnight' ? 'black' : 'midnight'),
       },
-      {
-        id: 'cmd-theme-nebula',
-        group: 'Command',
-        label: appTheme === 'nebula' ? 'Switch to Dark Theme' : 'Switch to Nebula Theme (Cosmic Indigo)',
-        hint: 'Appearance',
-        keywords: 'theme nebula cosmic indigo violet teal purple color',
-        icon: <SunMoon size={14} color="#7C5CFF" />,
-        run: () => setAppTheme(appTheme === 'nebula' ? 'dark' : 'nebula'),
-      },
-      {
-        id: 'check-for-updates',
-        group: 'Command',
-        label: 'Check for Updates...',
-        hint: 'Software Update',
-        keywords: 'update updates upgrade latest version release check',
-        icon: <ArrowUpCircle size={14} color="#10B981" />,
-        run: () => setUpdateModalOpen(true),
-      },
+      ...(!(typeof window !== 'undefined' && Boolean(window.insiderview?.__isWebRuntime))
+        ? [
+            {
+              id: 'check-for-updates',
+              group: 'Command' as const,
+              label: 'Check for Updates...',
+              hint: 'Software Update',
+              keywords: 'update updates upgrade latest version release check',
+              icon: <ArrowUpCircle size={14} color="#10B981" />,
+              run: () => setUpdateModalOpen(true),
+            },
+          ]
+        : []),
       {
         id: 'user-manual',
         group: 'Command',

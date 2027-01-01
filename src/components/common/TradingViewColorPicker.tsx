@@ -3,10 +3,10 @@ import { createPortal } from 'react-dom';
 import { hexToRgba, isValidHexColor } from '../../chart-engine/chart-settings';
 
 const TV_COLOR_PALETTE: ReadonlyArray<string> = [
-  '#FFFFFF', '#D1D4DC', '#B2B5BE', '#9598A1', '#787B86', '#5D606B', '#434651', '#2A2E39', '#1E222D', '#131722',
+  '#FFFFFF', '#F2F2F2', '#D1D4DC', '#B2B5BE', '#9598A1', '#787B86', '#5D606B', '#434651', '#2A2E39', '#000000',
   '#F23645', '#FF5252', '#FF9800', '#F59E0B', '#FACC15', '#089981', '#22C55E', '#00BCD4', '#2962FF', '#7C3AED',
   '#F87171', '#FB7185', '#FBBF24', '#FDE047', '#34D399', '#2DD4BF', '#38BDF8', '#60A5FA', '#818CF8', '#A78BFA',
-  '#991B1B', '#9A3412', '#854D0E', '#065F46', '#115E59', '#075985', '#1E40AF', '#3730A3', '#5B21B6', '#0B0E14',
+  '#991B1B', '#9A3412', '#854D0E', '#065F46', '#115E59', '#075985', '#1E40AF', '#3730A3', '#5B21B6', '#131722',
 ];
 
 export interface TradingViewColorPickerProps {

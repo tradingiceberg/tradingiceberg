@@ -486,12 +486,12 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
     const unauthGrant = await callApi('/api/admin/license/grant', 'POST', traderToken, { email: 'vip@example.com', tier: 'PRO' });
     expect(unauthGrant.status).toBe(403);
 
-    // 2. Trader starts on FREE (1 device, Pro/Institutional features locked).
+    // 2. Trader starts on FREE (all 3 devices allowed across Desktop/Web/Mobile; paid Pro/Lite features remain locked).
     // Unbound /status MUST NOT mint a 72h signed offline lease (closes unbound seat bypass!).
     const initStatus = await callApi('/api/license/status', 'GET', traderToken, undefined, 'dev-desk-1');
     expect(initStatus.status).toBe(200);
     expect(initStatus.json.effectiveTier).toBe('FREE');
-    expect(initStatus.json.maxDevices).toBe(1);
+    expect(initStatus.json.maxDevices).toBe(3);
     expect((initStatus.json.features as Record<string, boolean>).footprint).toBe(false);
     expect((initStatus.json.features as Record<string, boolean>).liquidityRadar).toBe(false);
     expect(initStatus.json.isAdmin).toBe(false);
@@ -531,11 +531,11 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
     expect(liteKeys[0].key).toMatch(/^TIBG-LITE-/);
     expect(isValidLicenseKeyFormat(liteKeys[0].key)).toBe(true);
 
-    // Trader redeems LITE key -> 2 devices, Indian Footprint + Volume/Market Profile + HVN Zones ON, Pro tools OFF
+    // Trader redeems LITE key -> 3 devices across all platforms, Indian Footprint + Volume/Market Profile + HVN Zones ON, Pro tools OFF
     const redeemLite = await callApi('/api/license/redeem', 'POST', traderToken, { key: liteKeys[0].key }, 'dev-desk-1');
     expect(redeemLite.status).toBe(200);
     expect(redeemLite.json.effectiveTier).toBe('LITE');
-    expect(redeemLite.json.maxDevices).toBe(2);
+    expect(redeemLite.json.maxDevices).toBe(3);
     expect((redeemLite.json.limits as Record<string, number>).maxMultiChartPanes).toBe(3);
     expect((redeemLite.json.limits as Record<string, number>).maxActiveIndicators).toBe(5);
     expect((redeemLite.json.limits as Record<string, number>).maxActiveAlerts).toBe(20);
@@ -681,42 +681,54 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
       return { status: res.status, json: (await res.json()) as Record<string, unknown> };
     };
 
-    // FREE user (max 1 seat): Device A binds cleanly
+    // FREE user (max 3 seats: Desktop + Web + Android): Devices A, B, and C all bind cleanly
     const devA = await hb('dev-A', 'desktop');
     expect(devA.status).toBe(200);
     expect(devA.json.activeDevicesCount).toBe(1);
     expect(devA.json.currentDeviceBound).toBe(true);
     expect(devA.json.seatLimitExceeded).toBe(false);
 
-    // Device B hits 409 DEVICE_SEAT_LIMIT_REACHED without takeover
-    const devBBlocked = await hb('dev-B', 'android', false);
-    expect(devBBlocked.status).toBe(409);
-    expect(devBBlocked.json.code).toBe('DEVICE_SEAT_LIMIT_REACHED');
-    expect(devBBlocked.json.seatLimitExceeded).toBe(true);
-    expect(devBBlocked.json.signedLease).toBeNull();
+    const devB = await hb('dev-B', 'web');
+    expect(devB.status).toBe(200);
+    expect(devB.json.activeDevicesCount).toBe(2);
+    expect(devB.json.currentDeviceBound).toBe(true);
+    expect(devB.json.seatLimitExceeded).toBe(false);
 
-    // Device B explicitly takes over oldest seat -> evicts Device A & binds Device B!
-    const devBTakeover = await hb('dev-B', 'android', true);
-    expect(devBTakeover.status).toBe(200);
-    expect(devBTakeover.json.activeDevicesCount).toBe(1);
-    expect(devBTakeover.json.currentDeviceBound).toBe(true);
-    expect(devBTakeover.json.seatLimitExceeded).toBe(false);
-    expect((devBTakeover.json.devices as Array<{ deviceId: string }>).map((d) => d.deviceId)).toEqual(['dev-B']);
+    const devC = await hb('dev-C', 'android');
+    expect(devC.status).toBe(200);
+    expect(devC.json.activeDevicesCount).toBe(3);
+    expect(devC.json.currentDeviceBound).toBe(true);
+    expect(devC.json.seatLimitExceeded).toBe(false);
 
-    // Remote revoke clears Device B seat cleanly
+    // 4th concurrent device hits 409 DEVICE_SEAT_LIMIT_REACHED without takeover
+    const devDBlocked = await hb('dev-D', 'android', false);
+    expect(devDBlocked.status).toBe(409);
+    expect(devDBlocked.json.code).toBe('DEVICE_SEAT_LIMIT_REACHED');
+    expect(devDBlocked.json.seatLimitExceeded).toBe(true);
+    expect(devDBlocked.json.signedLease).toBeNull();
+
+    // Device D explicitly takes over oldest seat -> evicts oldest seat & binds Device D cleanly!
+    const devDTakeover = await hb('dev-D', 'android', true);
+    expect(devDTakeover.status).toBe(200);
+    expect(devDTakeover.json.activeDevicesCount).toBe(3);
+    expect(devDTakeover.json.currentDeviceBound).toBe(true);
+    expect(devDTakeover.json.seatLimitExceeded).toBe(false);
+    expect((devDTakeover.json.devices as Array<{ deviceId: string }>).map((d) => d.deviceId)).toContain('dev-D');
+
+    // Remote revoke clears Device D seat cleanly
     const revReq = new Request('https://worker.test/api/license/devices/revoke', {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
-        'X-Device-Id': 'dev-B',
+        'X-Device-Id': 'dev-D',
       },
-      body: JSON.stringify({ deviceId: 'dev-B' }),
+      body: JSON.stringify({ deviceId: 'dev-D' }),
     });
     const revRes = await handleWorkerRequest(revReq, env);
     expect(revRes.status).toBe(200);
     const revJson = (await revRes.json()) as Record<string, unknown>;
-    expect(revJson.activeDevicesCount).toBe(0);
+    expect(revJson.activeDevicesCount).toBe(2);
   });
 
   it('Worker Deep-Audit Security: cloudAlerts 403 gating, post-downgrade seat overflow, scoped key revocation, strict tier validation, logout lease release & GDPR Art.17/20', async () => {
@@ -792,13 +804,28 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
     const proChannels = await callApi('/api/alerts/cloud/channels', 'POST', userToken, { enabled: true });
     expect(proChannels.status).toBe(200);
 
-    // Downgrade user to FREE via admin grant -> 2 bound seats exceed FREE maxDevices (1)
+    // Grant custom 4-seat institutional license, bind 4 devices, then downgrade to FREE (maxDevices 3) -> 4th seat overflows
+    expect(
+      (await callApi('/api/admin/license/grant', 'POST', adminToken, {
+        email: 'user@example.com',
+        tier: 'INSTITUTIONAL',
+        maxDevices: 4,
+      })).status,
+    ).toBe(200);
+    expect(
+      (await callApi('/api/license/heartbeat', 'POST', userToken, { deviceId: 'dev-3', platform: 'web' }, 'dev-3')).status,
+    ).toBe(200);
+    expect(
+      (await callApi('/api/license/heartbeat', 'POST', userToken, { deviceId: 'dev-4', platform: 'android' }, 'dev-4')).status,
+    ).toBe(200);
+
+    // Downgrade user to FREE via admin grant -> 4 bound seats exceed FREE maxDevices (3)
     const dgGrant = await callApi('/api/admin/license/grant', 'POST', adminToken, {
       email: 'user@example.com',
       tier: 'FREE',
     });
     expect(dgGrant.status).toBe(200);
-    // Make dev-2 clearly older so dev-2 is the overflow seat
+    // Make dev-2 clearly oldest so dev-2 is the overflow seat (4th out of 3)
     const dev2Row = tables.license_device_leases.get('u-user::dev-2');
     if (dev2Row) dev2Row.last_heartbeat_at_ms = Date.now() - 60_000;
     const overflowStatus = await callApi('/api/license/status', 'GET', userToken, undefined, 'dev-2');

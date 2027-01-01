@@ -324,14 +324,14 @@ export function resolvePriceAxisTickStyle(
   if (DEFAULT_AXIS_TEXT_HEX_SET.has(norm)) {
     if (isLightCanvas) {
       return {
-        majorColor: '#0F172A',
-        minorColor: '#6B7280',
+        majorColor: '#131722',
+        minorColor: '#131722',
         minorAlpha: 1,
       };
     }
     return {
-      majorColor: '#E6ECF5',
-      minorColor: '#7C8596',
+      majorColor: '#E8EDF5',
+      minorColor: '#B2B5BE',
       minorAlpha: 1,
     };
   }
@@ -339,7 +339,7 @@ export function resolvePriceAxisTickStyle(
   return {
     majorColor: baseTextColor,
     minorColor: baseTextColor,
-    minorAlpha: 0.62,
+    minorAlpha: 0.72,
   };
 }
 
@@ -461,9 +461,9 @@ export function renderMainLayer(params: {
   const fontSize = Math.max(8, Math.min(20, layout.fontSize ?? 12));
   const fontFamily =
     layout.fontFamily ??
-    "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Ubuntu, sans-serif";
+    "-apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif";
   const axisFont = `400 ${Math.round(fontSize * dpr)}px ${fontFamily}`;
-  const boldTimeAxisFont = `600 ${Math.round(fontSize * dpr)}px ${fontFamily}`;
+  const boldTimeAxisFont = `700 ${Math.round(fontSize * dpr)}px ${fontFamily}`;
   const textColor = layout.textColor ?? '#868993';
   const hairlinePx = Math.max(1, Math.round(dpr));
   let lodColumnsRendered = 0;
@@ -994,7 +994,7 @@ function renderPriceAxisColumn(params: {
       textColor,
       isLightCanvas,
     );
-    const boldAxisFont = /^\d+\s+/.test(font) ? font.replace(/^\d+\s+/, '600 ') : `600 ${font}`;
+    const boldAxisFont = /^\d+\s+/.test(font) ? font.replace(/^\d+\s+/, '700 ') : `700 ${font}`;
 
     for (const t of ticks) {
       const ty = Math.round((top + t.y) * dpr);
@@ -1912,8 +1912,8 @@ export function renderTopLayer(params: {
   const fontSize = Math.max(8, Math.min(20, layout.fontSize ?? 12));
   const fontFamily =
     layout.fontFamily ??
-    "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Ubuntu, sans-serif";
-  const axisFont = `600 ${Math.round(fontSize * dpr)}px ${fontFamily}`;
+    "-apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif";
+  const axisFont = `700 ${Math.round(fontSize * dpr)}px ${fontFamily}`;
 
   const totalPanesH = totalHeight - timeAxisHeight;
   const cxAbs = plotLeft + crosshair.x;

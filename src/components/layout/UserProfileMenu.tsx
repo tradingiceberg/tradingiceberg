@@ -9,6 +9,7 @@ import {
   Crown,
   Download,
   Info,
+  Keyboard,
   LogIn,
   LogOut,
   Maximize2,
@@ -75,6 +76,7 @@ export const UserProfileMenu: React.FC = () => {
   const isZenMode = useAppStore((s) => s.isZenMode);
   const toggleZenMode = useAppStore((s) => s.toggleZenMode);
   const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
+  const setHotkeyModalOpen = useAppStore((s) => s.setHotkeyModalOpen);
   const closeHeaderSearch = useAppStore((s) => s.closeHeaderSearch);
   const clearAuthSessionAndResetWorkspace = useAppStore(
     (s) => s.clearAuthSessionAndResetWorkspace,
@@ -253,7 +255,7 @@ export const UserProfileMenu: React.FC = () => {
             onMouseEnter={() => setActiveSub(null)}
             onClick={handleOpenProfile}
           >
-            <UserIcon size={15} color="var(--text-secondary)" />
+            <UserIcon size={17} strokeWidth={1.45} className="profile-menu-icon" />
             <span>Profile / Account</span>
           </button>
 
@@ -267,14 +269,14 @@ export const UserProfileMenu: React.FC = () => {
               openLicenseModal();
             }}
           >
-            <Crown size={15} color={activeTierMeta.accentColor} />
+            <Crown size={17} strokeWidth={1.45} className="profile-menu-icon" />
             <span style={{ flex: 1 }}>License &amp; Plan</span>
             <span
               data-testid="menu-license-tier-badge"
               style={{
-                fontSize: 9.5,
-                fontWeight: 700,
-                padding: '1px 6px',
+                fontSize: 10.5,
+                fontWeight: 600,
+                padding: '2px 7px',
                 borderRadius: 999,
                 background: activeTierMeta.badgeBg,
                 color: activeTierMeta.accentColor,
@@ -297,7 +299,7 @@ export const UserProfileMenu: React.FC = () => {
               setSettingsModalOpen(true);
             }}
           >
-            <Settings size={15} color={appTheme === 'light' ? '#2563EB' : '#3B82F6'} />
+            <Settings size={17} strokeWidth={1.45} className="profile-menu-icon" />
             <span>Chart Settings</span>
           </button>
 
@@ -311,22 +313,24 @@ export const UserProfileMenu: React.FC = () => {
               setCommandPaletteOpen(true);
             }}
           >
-            <Search size={15} color="var(--text-secondary)" />
+            <Search size={17} strokeWidth={1.45} className="profile-menu-icon" />
             <span style={{ flex: 1 }}>Command Palette</span>
-            <kbd
-              style={{
-                fontSize: 9.5,
-                fontFamily: 'var(--font-ui)',
-                fontWeight: 600,
-                padding: '1px 5px',
-                borderRadius: 4,
-                border: '1px solid var(--border-subtle)',
-                background: 'var(--bg-canvas)',
-                color: 'var(--text-muted)',
-              }}
-            >
-              Ctrl+K
-            </kbd>
+            <span className="profile-menu-shortcut">Ctrl + K</span>
+          </button>
+
+          <button
+            type="button"
+            className="profile-menu-item"
+            data-testid="menu-hotkeys-btn"
+            onMouseEnter={() => setActiveSub(null)}
+            onClick={() => {
+              setIsOpen(false);
+              setHotkeyModalOpen(true);
+            }}
+          >
+            <Keyboard size={17} strokeWidth={1.45} className="profile-menu-icon" />
+            <span style={{ flex: 1 }}>Keyboard Shortcuts</span>
+            <span className="profile-menu-shortcut">Ctrl + Shift + K</span>
           </button>
 
           <button
@@ -339,22 +343,9 @@ export const UserProfileMenu: React.FC = () => {
               toggleZenMode();
             }}
           >
-            <Maximize2 size={15} color="var(--text-secondary)" />
+            <Maximize2 size={17} strokeWidth={1.45} className="profile-menu-icon" />
             <span style={{ flex: 1 }}>{isZenMode ? 'Exit Focus Mode' : 'Focus / Zen Mode'}</span>
-            <kbd
-              style={{
-                fontSize: 9.5,
-                fontFamily: 'var(--font-ui)',
-                fontWeight: 600,
-                padding: '1px 5px',
-                borderRadius: 4,
-                border: '1px solid var(--border-subtle)',
-                background: 'var(--bg-canvas)',
-                color: 'var(--text-muted)',
-              }}
-            >
-              Shift+F
-            </kbd>
+            <span className="profile-menu-shortcut">Shift + F</span>
           </button>
 
           <div
@@ -369,10 +360,10 @@ export const UserProfileMenu: React.FC = () => {
               onClick={() => setActiveSub('snapshot')}
             >
               <span className="profile-sub-left">
-                <Camera size={15} color="var(--accent-primary)" />
+                <Camera size={17} strokeWidth={1.45} className="profile-menu-icon" />
                 <span>Chart Snapshot</span>
               </span>
-              <ChevronRight size={13} className="profile-sub-arrow" />
+              <ChevronRight size={14} strokeWidth={1.6} className="profile-sub-arrow" />
             </button>
 
             {activeSub === 'snapshot' && (
@@ -383,7 +374,7 @@ export const UserProfileMenu: React.FC = () => {
                   data-testid="menu-camera-download-btn"
                   onClick={() => void handleScreenshot('download')}
                 >
-                  <Download size={14} color={appTheme === 'light' ? '#2563EB' : '#3B82F6'} />
+                  <Download size={16} strokeWidth={1.45} className="profile-menu-icon" />
                   <span>Download Image (.PNG)</span>
                 </button>
                 <button
@@ -392,8 +383,9 @@ export const UserProfileMenu: React.FC = () => {
                   data-testid="menu-camera-copy-btn"
                   onClick={() => void handleScreenshot('copy')}
                 >
-                  <Copy size={14} color={appTheme === 'light' ? '#047857' : '#089981'} />
-                  <span>Copy Image (Ctrl+Alt+S)</span>
+                  <Copy size={16} strokeWidth={1.45} className="profile-menu-icon" />
+                  <span>Copy Image</span>
+                  <span className="profile-menu-shortcut">Ctrl + Alt + S</span>
                 </button>
               </div>
             )}
@@ -409,13 +401,13 @@ export const UserProfileMenu: React.FC = () => {
               setAiAssistantOpen(true);
             }}
           >
-            <Sparkles size={15} color={appTheme === 'light' ? '#0284C7' : '#38BDF8'} />
+            <Sparkles size={17} strokeWidth={1.45} className="profile-menu-icon" />
             <span>Gemini AI Assistant</span>
           </button>
 
           <div className="popover-divider" />
 
-          {/* Group 3: Appearance */}
+          {/* Group 3: Appearance (Dark All-Black, White, Midnight) */}
           <div
             className="profile-submenu-wrap"
             onMouseEnter={() => setActiveSub('theme')}
@@ -429,28 +421,26 @@ export const UserProfileMenu: React.FC = () => {
             >
               <span className="profile-sub-left">
                 {appTheme === 'light' ? (
-                  <Sun size={15} color="#D97706" />
-                ) : appTheme === 'nebula' ? (
-                  <Sparkles size={15} color="#7C5CFF" />
+                  <Sun size={17} strokeWidth={1.45} className="profile-menu-icon" />
                 ) : (
-                  <Moon size={15} color="#94A3B8" />
+                  <Moon size={17} strokeWidth={1.45} className="profile-menu-icon" />
                 )}
                 <span>Workspace Theme</span>
               </span>
-              <ChevronRight size={13} className="profile-sub-arrow" />
+              <ChevronRight size={14} strokeWidth={1.6} className="profile-sub-arrow" />
             </button>
 
             {activeSub === 'theme' && (
               <div className="profile-subflyout" data-testid="profile-subflyout-theme">
                 <button
                   type="button"
-                  className={`profile-menu-item ${appTheme === 'dark' ? 'active' : ''}`}
-                  data-testid="theme-option-dark"
-                  onClick={() => handleThemeChange('dark')}
+                  className={`profile-menu-item ${appTheme === 'black' ? 'active' : ''}`}
+                  data-testid="theme-option-black"
+                  onClick={() => handleThemeChange('black')}
                 >
-                  <Moon size={14} />
+                  <Moon size={16} strokeWidth={1.45} fill="currentColor" className="profile-menu-icon" />
                   <span>Dark Theme</span>
-                  {appTheme === 'dark' && <Check size={13} color="var(--accent-primary)" style={{ marginLeft: 'auto' }} />}
+                  {appTheme === 'black' && <Check size={14} color="var(--accent-primary)" style={{ marginLeft: 'auto' }} />}
                 </button>
                 <button
                   type="button"
@@ -458,9 +448,9 @@ export const UserProfileMenu: React.FC = () => {
                   data-testid="theme-option-light"
                   onClick={() => handleThemeChange('light')}
                 >
-                  <Sun size={14} />
-                  <span>Light Theme</span>
-                  {appTheme === 'light' && <Check size={13} color="var(--accent-primary)" style={{ marginLeft: 'auto' }} />}
+                  <Sun size={16} strokeWidth={1.45} className="profile-menu-icon" />
+                  <span>White Theme</span>
+                  {appTheme === 'light' && <Check size={14} color="var(--accent-primary)" style={{ marginLeft: 'auto' }} />}
                 </button>
                 <button
                   type="button"
@@ -468,38 +458,9 @@ export const UserProfileMenu: React.FC = () => {
                   data-testid="theme-option-midnight"
                   onClick={() => handleThemeChange('midnight')}
                 >
-                  <Moon size={14} />
-                  <span>Midnight Theme</span>
-                  {appTheme === 'midnight' && <Check size={13} color="var(--accent-primary)" style={{ marginLeft: 'auto' }} />}
-                </button>
-                <button
-                  type="button"
-                  className={`profile-menu-item ${appTheme === 'black' ? 'active' : ''}`}
-                  data-testid="theme-option-black"
-                  onClick={() => handleThemeChange('black')}
-                >
-                  <Moon size={14} fill="currentColor" />
-                  <span>Black Theme</span>
-                  {appTheme === 'black' && <Check size={13} color="var(--accent-primary)" style={{ marginLeft: 'auto' }} />}
-                </button>
-                <button
-                  type="button"
-                  className={`profile-menu-item ${appTheme === 'nebula' ? 'active' : ''}`}
-                  data-testid="theme-option-nebula"
-                  onClick={() => handleThemeChange('nebula')}
-                >
-                  <Sparkles size={14} color="#7C5CFF" />
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                    Nebula Theme
-                    <span
-                      aria-hidden="true"
-                      style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}
-                    >
-                      <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#36D6B8' }} />
-                      <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#7C5CFF' }} />
-                    </span>
-                  </span>
-                  {appTheme === 'nebula' && <Check size={13} color="var(--accent-primary)" style={{ marginLeft: 'auto' }} />}
+                  <Moon size={16} strokeWidth={1.45} className="profile-menu-icon" />
+                  <span>Midnight</span>
+                  {appTheme === 'midnight' && <Check size={14} color="var(--accent-primary)" style={{ marginLeft: 'auto' }} />}
                 </button>
               </div>
             )}
@@ -507,7 +468,8 @@ export const UserProfileMenu: React.FC = () => {
 
           <div className="popover-divider" />
 
-          {/* Group 4: Application Updates & About */}
+          {/* Group 4: Application Updates (Desktop only — Web updates automatically on reload) & About */}
+          {!isWebRuntime && (
           <button
             type="button"
             className="profile-menu-item"
@@ -518,15 +480,15 @@ export const UserProfileMenu: React.FC = () => {
               setUpdateModalOpen(true);
             }}
           >
-            <ArrowUpCircle size={15} color={appTheme === 'light' ? '#059669' : '#10B981'} />
+            <ArrowUpCircle size={17} strokeWidth={1.45} className="profile-menu-icon" />
             <span style={{ flex: 1 }}>Check for Updates...</span>
             {updateAvailableVersion && (
               <span
                 data-testid="menu-update-available-badge"
                 style={{
-                  fontSize: 10,
-                  fontWeight: 700,
-                  padding: '1px 6px',
+                  fontSize: 10.5,
+                  fontWeight: 600,
+                  padding: '2px 7px',
                   borderRadius: 999,
                   background: appTheme === 'light' ? '#ECFDF5' : 'rgba(16, 185, 129, 0.18)',
                   border: appTheme === 'light' ? '1px solid #6EE7B7' : 'none',
@@ -537,6 +499,7 @@ export const UserProfileMenu: React.FC = () => {
               </span>
             )}
           </button>
+          )}
 
           <button
             type="button"
@@ -548,7 +511,7 @@ export const UserProfileMenu: React.FC = () => {
               setUserManualModalOpen(true);
             }}
           >
-            <BookOpen size={15} color={appTheme === 'light' ? '#2563EB' : '#60A5FA'} />
+            <BookOpen size={17} strokeWidth={1.45} className="profile-menu-icon" />
             <span>User Manual</span>
           </button>
 
@@ -562,7 +525,7 @@ export const UserProfileMenu: React.FC = () => {
               openLegalModal('disclaimer');
             }}
           >
-            <Scale size={15} color={appTheme === 'light' ? '#D97706' : '#F59E0B'} />
+            <Scale size={17} strokeWidth={1.45} className="profile-menu-icon" />
             <span>Legal, Risk &amp; Refund Policy</span>
           </button>
 
@@ -576,7 +539,7 @@ export const UserProfileMenu: React.FC = () => {
               setAboutModalOpen(true);
             }}
           >
-            <Info size={15} color={appTheme === 'light' ? '#0078D4' : '#38BDF8'} />
+            <Info size={17} strokeWidth={1.45} className="profile-menu-icon" />
             <span>About TradingIceberg</span>
           </button>
 
@@ -589,9 +552,9 @@ export const UserProfileMenu: React.FC = () => {
               className="profile-menu-item"
               data-testid="menu-signin-btn"
               onMouseEnter={() => setActiveSub(null)}
-              style={{ color: '#38BDF8', fontWeight: 700, textDecoration: 'none' }}
+              style={{ color: 'var(--accent-primary)', fontWeight: 600, textDecoration: 'none' }}
             >
-              <LogIn size={15} />
+              <LogIn size={17} strokeWidth={1.45} />
               <span>Sign In / Create Account</span>
             </a>
           ) : (
@@ -602,7 +565,7 @@ export const UserProfileMenu: React.FC = () => {
               onMouseEnter={() => setActiveSub(null)}
               onClick={() => void handleLogout()}
             >
-              <LogOut size={15} />
+              <LogOut size={17} strokeWidth={1.45} />
               <span>Logout</span>
             </button>
           )}

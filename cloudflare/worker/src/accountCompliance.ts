@@ -514,11 +514,11 @@ export async function exportUserAccountData(
             tier: licenseRow.tier,
             status: licenseRow.status,
             source: licenseRow.source,
-            maxDevices: Number(licenseRow.max_devices) || 1,
+            maxDevices: Math.max(3, Number(licenseRow.max_devices) || 3),
             startedAtMs: Number(licenseRow.started_at_ms) || 0,
             expiresAtMs: licenseRow.expires_at_ms ?? null,
           }
-        : { tier: 'FREE', status: 'ACTIVE', source: 'DEFAULT', maxDevices: 1 },
+        : { tier: 'FREE', status: 'ACTIVE', source: 'DEFAULT', maxDevices: 3 },
       licenseDevices: licenseDevices.map((d) => ({
         deviceId: d.device_id,
         platform: d.platform,

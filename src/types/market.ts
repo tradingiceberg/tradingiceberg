@@ -2486,6 +2486,12 @@ export interface ChartSettings {
   newYorkEndHourUtc?: number;
   gridColor: string;
   gridLineStyle: ChartLineStyleId;
+  vertGridColor?: string;
+  vertGridOpacity?: number;
+  vertGridLineStyle?: ChartLineStyleId | '';
+  horzGridColor?: string;
+  horzGridOpacity?: number;
+  horzGridLineStyle?: ChartLineStyleId | '';
   /** Internal migration tag so legacy workspaces upgrade cleanly from solid to dotted grid defaults */
   gridStyleSchemaVersion?: number;
   showCurrentPriceLine: boolean;

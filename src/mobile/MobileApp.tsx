@@ -781,6 +781,35 @@ export const MobileApp: React.FC = () => {
     });
   }, []);
 
+  // One-time Mobile parity migration: align legacy default margins (15%/13% or 12%/10%) -> TradingView 10%/8% & 11px -> 12px axis font
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (typeof process !== 'undefined' && (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test')) {
+      return;
+    }
+    try {
+      const patch: Partial<ChartSettings> = {};
+      const cs = chartSettingsRef.current;
+      const isLegacyDefaultMargins =
+        (cs.scaleMarginTop === 0.15 && cs.scaleMarginBottom === 0.13) ||
+        (cs.scaleMarginTop === 0.12 && cs.scaleMarginBottom === 0.10);
+      if (isLegacyDefaultMargins && window.localStorage.getItem('ti_tv_scale_margins_10_8_v1') !== '1') {
+        window.localStorage.setItem('ti_tv_scale_margins_10_8_v1', '1');
+        patch.scaleMarginTop = 0.10;
+        patch.scaleMarginBottom = 0.08;
+      }
+      if (cs.scaleTextSize === 11 && window.localStorage.getItem('ti_tv_scale_font_12_v1') !== '1') {
+        window.localStorage.setItem('ti_tv_scale_font_12_v1', '1');
+        patch.scaleTextSize = 12;
+      }
+      if (Object.keys(patch).length > 0) {
+        updateChartSettings(patch);
+      }
+    } catch {
+      // ignore storage restrictions
+    }
+  }, [updateChartSettings]);
+
   const updateVolumeBubbleSettings = useCallback(
     (partial: Partial<InstitutionalVolumeBubbleSettings>) => {
       // C7: Evaluate license gate synchronously outside React state updater

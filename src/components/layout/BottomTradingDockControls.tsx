@@ -22,6 +22,7 @@ import {
 } from '../../services/simulationFeedEngine';
 import { normalizePaperAccountId } from '../../services/trading/DualPaperAccounts';
 import { convertAmountToAccountCurrency } from '../../services/trading/ExchangeSpecEngine';
+import { isWebBrowserRuntime, openWorkspaceInNewBrowserTab } from '../../utils/webWorkspaceTab';
 import type { TradingBrokerAccountSummary } from '../../types/market';
 
 function formatDockCurrency(val: number, currencyCode = 'USD', decimals = 2): string {
@@ -121,9 +122,9 @@ export const BottomTradingLeftTabs: React.FC<BottomTradingLeftTabsProps> = ({ co
       connectedTradingAccount === 'EXNESS' ||
       connectedTradingAccount === 'COINDCX');
 
-  const fontSize = compact ? '12px' : '13px';
-  const padX = compact ? '8px' : '10px';
-  const iconSize = compact ? 12 : 13;
+  const fontSize = compact ? '13px' : '13.5px';
+  const padX = compact ? '9px' : '11px';
+  const iconSize = compact ? 13 : 14;
 
   return (
     <div
@@ -324,9 +325,21 @@ export const BottomTradingLeftTabs: React.FC<BottomTradingLeftTabsProps> = ({ co
         title={
           isScannerActive
             ? 'Switch back to Chart Tab'
-            : 'Open Market Scanner in Upper Tab'
+            : isWebBrowserRuntime()
+              ? 'Open Market Scanner in New Browser Tab'
+              : 'Open Market Scanner in Upper Tab'
         }
-        onClick={() => setActiveWorkspace(isScannerActive ? 'chart' : 'scanner')}
+        onClick={() => {
+          if (isScannerActive) {
+            setActiveWorkspace('chart');
+          } else if (isWebBrowserRuntime()) {
+            if (!openWorkspaceInNewBrowserTab('scanner')) {
+              setActiveWorkspace('scanner');
+            }
+          } else {
+            setActiveWorkspace('scanner');
+          }
+        }}
         style={{
           display: 'inline-flex',
           alignItems: 'center',
@@ -365,9 +378,22 @@ export const BottomTradingLeftTabs: React.FC<BottomTradingLeftTabsProps> = ({ co
         title={
           isOptionsActive
             ? 'Switch back to Chart Tab'
-            : 'Open Option Chain & Strategy Terminal in Upper Tab'
+            : isWebBrowserRuntime()
+              ? 'Open Option Chain & Strategy Terminal in New Browser Tab'
+              : 'Open Option Chain & Strategy Terminal in Upper Tab'
         }
-        onClick={() => setActiveWorkspace(isOptionsActive ? 'chart' : 'options')}
+        onClick={() => {
+          if (isOptionsActive) {
+            setActiveWorkspace('chart');
+          } else if (isWebBrowserRuntime()) {
+            const sym = useAppStore.getState().selectedSymbol;
+            if (!openWorkspaceInNewBrowserTab('option-chain', sym ? { symbol: sym } : undefined)) {
+              setActiveWorkspace('options');
+            }
+          } else {
+            setActiveWorkspace('options');
+          }
+        }}
         style={{
           display: 'inline-flex',
           alignItems: 'center',
@@ -405,9 +431,21 @@ export const BottomTradingLeftTabs: React.FC<BottomTradingLeftTabsProps> = ({ co
         title={
           activeWorkspace === 'journal'
             ? 'Switch back to Chart Tab'
-            : 'Open Trading Journal in New Upper Tab'
+            : isWebBrowserRuntime()
+              ? 'Open Trading Journal in New Browser Tab'
+              : 'Open Trading Journal in New Upper Tab'
         }
-        onClick={() => setActiveWorkspace(activeWorkspace === 'journal' ? 'chart' : 'journal')}
+        onClick={() => {
+          if (activeWorkspace === 'journal') {
+            setActiveWorkspace('chart');
+          } else if (isWebBrowserRuntime()) {
+            if (!openWorkspaceInNewBrowserTab('journal')) {
+              setActiveWorkspace('journal');
+            }
+          } else {
+            setActiveWorkspace('journal');
+          }
+        }}
         style={{
           display: 'inline-flex',
           alignItems: 'center',

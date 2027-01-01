@@ -764,7 +764,9 @@ export const StatusBar: React.FC = () => {
       </div>
 
       <div className="status-group" style={{ gap: 5, flexShrink: 0 }}>
-        {hasAvailableUpdate && updaterState?.candidate?.version && (
+        {!(typeof window !== 'undefined' && Boolean(window.insiderview?.__isWebRuntime)) &&
+          hasAvailableUpdate &&
+          updaterState?.candidate?.version && (
           <button
             type="button"
             className="status-chip-btn"

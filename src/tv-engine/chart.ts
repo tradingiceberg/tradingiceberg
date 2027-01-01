@@ -176,7 +176,7 @@ export class InsiderviewChart implements IChartApi {
         layout: {
           background: { type: ColorType.Solid, color: '#0B1326' },
           textColor: '#A8B9DC',
-          fontFamily: "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Ubuntu, sans-serif",
+          fontFamily: "-apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif",
           fontSize: 12,
           panes: {
             enableResize: true,
@@ -691,10 +691,10 @@ export class InsiderviewChart implements IChartApi {
       }
 
       // Measure dynamic axis width so comma-formatted large prices (e.g. BTC 98,500.00) never clip
-      const fontSize = this.opts.layout?.fontSize ?? 11;
+      const fontSize = this.opts.layout?.fontSize ?? 12;
       const fontFamily =
         this.opts.layout?.fontFamily ??
-        "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Ubuntu, sans-serif";
+        "-apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif";
       for (const side of ['right', 'left'] as const) {
         const sc = pane.getOrCreatePriceScale(side);
         if (!sc.options().visible) continue;

@@ -1817,6 +1817,86 @@ export const MobileCandleSettingsModal: React.FC<{
           </div>
         </div>
 
+        {/* Grid Line Color & Style Controls (Desktop Canvas Parity) */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '8px 10px',
+            borderRadius: 9,
+            backgroundColor: P.inputBg,
+            border: `1px solid ${P.border}`,
+          }}
+        >
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12.5, fontWeight: 700, color: P.textStrong }}>
+            <input
+              type="checkbox"
+              data-testid="mobile-grid-visible-toggle"
+              checked={settings.showGrid}
+              onChange={(e) =>
+                onChange({
+                  showGrid: e.target.checked,
+                  showHorizontalGrid: e.target.checked,
+                  showVerticalGrid: e.target.checked,
+                })
+              }
+            />
+            <span>Grid lines</span>
+          </label>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <input
+              type="color"
+              aria-label="Grid Line Color"
+              data-testid="mobile-grid-color-picker"
+              disabled={!settings.showGrid}
+              value={safeHexColor(
+                settings.gridColor === '#2A2E39' || settings.gridColor === '#F2F2F2'
+                  ? '#F2F2F2'
+                  : settings.gridColor,
+                '#F2F2F2',
+              )}
+              onChange={(e) =>
+                onColorThrottled({
+                  gridColor: e.target.value,
+                  vertGridColor: '',
+                  horzGridColor: '',
+                  showGrid: true,
+                  showHorizontalGrid: true,
+                  showVerticalGrid: true,
+                })
+              }
+              style={{ width: 28, height: 22, border: 'none', padding: 0, background: 'transparent', cursor: 'pointer' }}
+            />
+            <select
+              aria-label="Grid Line Style"
+              data-testid="mobile-grid-style-select"
+              disabled={!settings.showGrid}
+              value={settings.gridLineStyle}
+              onChange={(e) =>
+                onChange({
+                  gridLineStyle: e.target.value as 'solid' | 'dashed' | 'dotted',
+                  vertGridLineStyle: '',
+                  horzGridLineStyle: '',
+                })
+              }
+              style={{
+                height: 26,
+                padding: '0 6px',
+                borderRadius: 6,
+                border: `1px solid ${P.border}`,
+                backgroundColor: P.surface,
+                color: P.textStrong,
+                fontSize: 11.5,
+              }}
+            >
+              <option value="dotted">Dotted</option>
+              <option value="dashed">Dashed</option>
+              <option value="solid">Solid</option>
+            </select>
+          </div>
+        </div>
+
         {/* Additional Visual Toggles */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           {[
@@ -1824,11 +1904,6 @@ export const MobileCandleSettingsModal: React.FC<{
               label: 'Color bars based on previous close',
               checked: settings.colorBarsBasedOnPreviousClose,
               onToggle: (v: boolean) => onChange({ colorBarsBasedOnPreviousClose: v }),
-            },
-            {
-              label: 'Show chart grid lines',
-              checked: settings.showGrid,
-              onToggle: (v: boolean) => onChange({ showGrid: v, showHorizontalGrid: v, showVerticalGrid: v }),
             },
             {
               label: 'Show live price line',

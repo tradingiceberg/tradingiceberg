@@ -20,13 +20,13 @@ import type {
 
 export const DEFAULT_CHART_SETTINGS: Readonly<ChartSettings> = Object.freeze({
   // Core / Legacy fields
-  backgroundColor: '#0B1326',
+  backgroundColor: '#000000',
   bullishColor: '#089981',
   bearishColor: '#F23645',
   showGrid: true,
   showHorizontalGrid: true,
   showVerticalGrid: true,
-  gridOpacity: 0.45,
+  gridOpacity: 0.2,
   showCrosshair: true,
   autoScale: true,
   logScale: false,
@@ -120,8 +120,8 @@ export const DEFAULT_CHART_SETTINGS: Readonly<ChartSettings> = Object.freeze({
   lockPriceScale: false,
   invertPriceScale: false,
   priceScaleMode: 'regular',
-  scaleMarginTop: 0.15,
-  scaleMarginBottom: 0.13,
+  scaleMarginTop: 0.10,
+  scaleMarginBottom: 0.08,
   timeScaleVisible: true,
   showDateLabels: true,
   showTimeLabels: true,
@@ -198,8 +198,14 @@ export const DEFAULT_CHART_SETTINGS: Readonly<ChartSettings> = Object.freeze({
   londonEndHourUtc: 16,
   newYorkStartHourUtc: 12,
   newYorkEndHourUtc: 21,
-  gridColor: '#2A2E39',
+  gridColor: '#F2F2F2',
   gridLineStyle: 'dotted',
+  vertGridColor: '',
+  vertGridOpacity: 0,
+  vertGridLineStyle: '',
+  horzGridColor: '',
+  horzGridOpacity: 0,
+  horzGridLineStyle: '',
   gridStyleSchemaVersion: 2,
   showCurrentPriceLine: true,
   showPreviousCloseLine: false,
@@ -217,7 +223,7 @@ export const DEFAULT_CHART_SETTINGS: Readonly<ChartSettings> = Object.freeze({
   watermarkColor: '#868993',
   watermarkOpacity: 0.14,
   scaleTextColor: '#868993',
-  scaleTextSize: 11,
+  scaleTextSize: 12,
   scaleLineColor: '#2A2E39',
   scaleLineVisible: false,
   navButtonsVisibility: 'hidden',
@@ -690,18 +696,6 @@ export function sanitizeChartSettings(
   if (typeof partial.scaleMarginBottom === 'number' && Number.isFinite(partial.scaleMarginBottom)) {
     next.scaleMarginBottom = Math.max(0.01, Math.min(0.35, Number(partial.scaleMarginBottom.toFixed(2))));
   }
-  // Auto-upgrade untouched legacy default margins to exact TradingView vertical height proportions (0.12 / 0.10)
-  if (
-    ((partial.scaleMarginTop === 0.06 && partial.scaleMarginBottom === 0.04) ||
-      (partial.scaleMarginTop === 0.1 && partial.scaleMarginBottom === 0.08) ||
-      (partial.scaleMarginTop === 0.16 && partial.scaleMarginBottom === 0.18) ||
-      (partial.scaleMarginTop === 0.2 && partial.scaleMarginBottom === 0.2)) &&
-    base.scaleMarginTop === 0.12 &&
-    base.scaleMarginBottom === 0.10
-  ) {
-    next.scaleMarginTop = 0.12;
-    next.scaleMarginBottom = 0.10;
-  }
   if (typeof partial.scaleTextSize === 'number' && Number.isFinite(partial.scaleTextSize)) {
     next.scaleTextSize = Math.max(9, Math.min(18, Math.round(partial.scaleTextSize)));
   }
@@ -787,6 +781,50 @@ export function sanitizeChartSettings(
     next.gridLineStyle = isLegacyUnmigratedSolidGrid
       ? 'dotted'
       : (partial.gridLineStyle as ChartLineStyleId);
+  }
+  if ('vertGridColor' in partial) {
+    if (isValidHexColor(partial.vertGridColor)) {
+      next.vertGridColor = partial.vertGridColor.trim().toUpperCase();
+    } else if (partial.vertGridColor === undefined || partial.vertGridColor === null || partial.vertGridColor === '') {
+      next.vertGridColor = '';
+    }
+  }
+  if ('horzGridColor' in partial) {
+    if (isValidHexColor(partial.horzGridColor)) {
+      next.horzGridColor = partial.horzGridColor.trim().toUpperCase();
+    } else if (partial.horzGridColor === undefined || partial.horzGridColor === null || partial.horzGridColor === '') {
+      next.horzGridColor = '';
+    }
+  }
+  if ('vertGridOpacity' in partial) {
+    if (typeof partial.vertGridOpacity === 'number' && Number.isFinite(partial.vertGridOpacity)) {
+      next.vertGridOpacity =
+        partial.vertGridOpacity <= 0 ? 0 : clampOpacity(partial.vertGridOpacity, next.gridOpacity, 0.05);
+    } else if (partial.vertGridOpacity === undefined || partial.vertGridOpacity === null) {
+      next.vertGridOpacity = 0;
+    }
+  }
+  if ('horzGridOpacity' in partial) {
+    if (typeof partial.horzGridOpacity === 'number' && Number.isFinite(partial.horzGridOpacity)) {
+      next.horzGridOpacity =
+        partial.horzGridOpacity <= 0 ? 0 : clampOpacity(partial.horzGridOpacity, next.gridOpacity, 0.05);
+    } else if (partial.horzGridOpacity === undefined || partial.horzGridOpacity === null) {
+      next.horzGridOpacity = 0;
+    }
+  }
+  if ('vertGridLineStyle' in partial) {
+    if (VALID_LINE_STYLES.has(partial.vertGridLineStyle as ChartLineStyleId)) {
+      next.vertGridLineStyle = partial.vertGridLineStyle as ChartLineStyleId;
+    } else if (partial.vertGridLineStyle === undefined || partial.vertGridLineStyle === null || partial.vertGridLineStyle === '') {
+      next.vertGridLineStyle = '';
+    }
+  }
+  if ('horzGridLineStyle' in partial) {
+    if (VALID_LINE_STYLES.has(partial.horzGridLineStyle as ChartLineStyleId)) {
+      next.horzGridLineStyle = partial.horzGridLineStyle as ChartLineStyleId;
+    } else if (partial.horzGridLineStyle === undefined || partial.horzGridLineStyle === null || partial.horzGridLineStyle === '') {
+      next.horzGridLineStyle = '';
+    }
   }
   next.gridStyleSchemaVersion = Math.max(2, incomingGridVer ?? 2, baseGridVer);
   if (VALID_LINE_STYLES.has(partial.crosshairLineStyle as ChartLineStyleId)) {

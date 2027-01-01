@@ -40,6 +40,7 @@ import { TradingViewColorPicker } from '../common/TradingViewColorPicker';
 
 type SettingsSectionId =
   | 'symbol'
+  | 'candle-style'
   | 'renko'
   | 'line-break'
   | 'range-bars'
@@ -51,6 +52,14 @@ type SettingsSectionId =
   | 'alerts'
   | 'events';
 
+const STANDALONE_CANDLE_SECTIONS = new Set<SettingsSectionId>([
+  'candle-style',
+  'renko',
+  'line-break',
+  'range-bars',
+  'point-and-figure',
+]);
+
 interface NavSectionMeta {
   id: SettingsSectionId;
   label: string;
@@ -60,10 +69,6 @@ interface NavSectionMeta {
 
 const NAV_SECTIONS: ReadonlyArray<NavSectionMeta> = [
   { id: 'symbol', label: 'Symbol', testId: 'settings-nav-symbol', icon: <CandlestickChart size={15} /> },
-  { id: 'renko', label: 'Renko', testId: 'settings-nav-renko', icon: <SlidersHorizontal size={15} /> },
-  { id: 'line-break', label: 'Line Break', testId: 'settings-nav-line-break', icon: <SlidersHorizontal size={15} /> },
-  { id: 'range-bars', label: 'Range', testId: 'settings-nav-range-bars', icon: <SlidersHorizontal size={15} /> },
-  { id: 'point-and-figure', label: 'Point & Figure', testId: 'settings-nav-point-and-figure', icon: <SlidersHorizontal size={15} /> },
   { id: 'status-line', label: 'Status line', testId: 'settings-nav-status-line', icon: <Activity size={15} /> },
   { id: 'scales', label: 'Scales and lines', testId: 'settings-nav-scales', icon: <SlidersHorizontal size={15} /> },
   { id: 'canvas', label: 'Canvas', testId: 'settings-nav-canvas', icon: <Layers size={15} /> },
@@ -164,6 +169,31 @@ const SECTION_DEFAULT_KEYS: Record<SettingsSectionId, ReadonlyArray<keyof ChartS
     'renkoLockedAtrBoxes',
     'renkoLockedAnchors',
     'sessionFilterMode',
+    'volumeCandlesProportionalWidth',
+  ],
+  'candle-style': [
+    'colorBarsBasedOnPreviousClose',
+    'candleBodyVisible',
+    'candleBorderVisible',
+    'candleWickVisible',
+    'bullishColor',
+    'bearishColor',
+    'bullishColorOpacity',
+    'bearishColorOpacity',
+    'bullishBorderColor',
+    'bearishBorderColor',
+    'bullishWickColor',
+    'bearishWickColor',
+    'lineColor',
+    'lineWidth',
+    'areaLineColor',
+    'areaTopColor',
+    'areaBottomColor',
+    'baselineBasePrice',
+    'baselineTopLineColor',
+    'baselineBottomLineColor',
+    'barThinBars',
+    'barOpenVisible',
     'volumeCandlesProportionalWidth',
   ],
   renko: [
@@ -273,6 +303,12 @@ const SECTION_DEFAULT_KEYS: Record<SettingsSectionId, ReadonlyArray<keyof ChartS
     'gridColor',
     'gridOpacity',
     'gridLineStyle',
+    'vertGridColor',
+    'vertGridOpacity',
+    'vertGridLineStyle',
+    'horzGridColor',
+    'horzGridOpacity',
+    'horzGridLineStyle',
     'showCurrentPriceLine',
     'showPreviousCloseLine',
     'showHighLowPriceLabels',
@@ -293,6 +329,12 @@ const SECTION_DEFAULT_KEYS: Record<SettingsSectionId, ReadonlyArray<keyof ChartS
     'gridColor',
     'gridOpacity',
     'gridLineStyle',
+    'vertGridColor',
+    'vertGridOpacity',
+    'vertGridLineStyle',
+    'horzGridColor',
+    'horzGridOpacity',
+    'horzGridLineStyle',
     'showCrosshair',
     'crosshairColor',
     'crosshairLineStyle',
@@ -603,6 +645,7 @@ export const ChartSettingsModal: React.FC = () => {
   const isSettingsModalOpen = useAppStore((s) => s.isSettingsModalOpen);
   const settingsModalSection = useAppStore((s) => s.settingsModalSection);
   const setSettingsModalOpen = useAppStore((s) => s.setSettingsModalOpen);
+  const appTheme = useAppStore((s) => s.appTheme);
   const chartSettings = useAppStore((s) => s.chartSettings);
   const updateChartSettings = useAppStore((s) => s.updateChartSettings);
   const resetChartSettings = useAppStore((s) => s.resetChartSettings);
@@ -642,6 +685,7 @@ export const ChartSettingsModal: React.FC = () => {
 
   const snapshotOnOpenRef = useRef<ChartSettings | null>(null);
   const prevOpenRef = useRef(false);
+  const prevRequestedSectionRef = useRef<string | null | undefined>(null);
   const templateWrapRef = useRef<HTMLDivElement | null>(null);
 
   const activeInstrument = useMemo(
@@ -653,29 +697,29 @@ export const ChartSettingsModal: React.FC = () => {
   );
 
   useEffect(() => {
-    if (isSettingsModalOpen && !prevOpenRef.current) {
+    const justOpened = isSettingsModalOpen && !prevOpenRef.current;
+    const requestedSectionChanged =
+      isSettingsModalOpen && settingsModalSection !== prevRequestedSectionRef.current;
+    if (justOpened) {
       snapshotOnOpenRef.current = { ...chartSettings };
       setTemplateMenuOpen(false);
       setPendingOverwriteConfirm(null);
       setRenamingId(null);
       setDragOffset({ x: 0, y: 0 });
+    }
+    if (justOpened || requestedSectionChanged) {
       if (
         settingsModalSection &&
-        NAV_SECTIONS.some((sec) => sec.id === settingsModalSection)
+        (NAV_SECTIONS.some((sec) => sec.id === settingsModalSection) ||
+          STANDALONE_CANDLE_SECTIONS.has(settingsModalSection as SettingsSectionId))
       ) {
         setActiveSection(settingsModalSection as SettingsSectionId);
-      } else if (
-        activeChartType === 'renko' ||
-        activeChartType === 'line-break' ||
-        activeChartType === 'range-bars' ||
-        activeChartType === 'point-and-figure'
-      ) {
-        setActiveSection(activeChartType);
-      } else {
+      } else if (justOpened) {
         setActiveSection('symbol');
       }
     }
     prevOpenRef.current = isSettingsModalOpen;
+    prevRequestedSectionRef.current = settingsModalSection;
   }, [isSettingsModalOpen, chartSettings, settingsModalSection, activeChartType]);
 
   useEffect(() => {
@@ -792,16 +836,105 @@ export const ChartSettingsModal: React.FC = () => {
     setNewTemplateName('');
   };
 
+  const effectiveThemeBgHex =
+    appTheme === 'light'
+      ? '#FFFFFF'
+      : appTheme === 'midnight'
+        ? '#05070C'
+        : appTheme === 'black'
+          ? '#000000'
+          : appTheme === 'nebula'
+            ? '#060917'
+            : '#0B1326';
+  const rawBgLower = (chartSettings.backgroundColor || '').trim().toLowerCase();
+  const isDefaultCanvasBg =
+    !rawBgLower ||
+    rawBgLower === '#000000' ||
+    rawBgLower === '#0b1326' ||
+    rawBgLower === '#ffffff' ||
+    rawBgLower === '#05070c' ||
+    rawBgLower === '#060917' ||
+    rawBgLower === '#131722';
+  const displayBackgroundColor = isDefaultCanvasBg
+    ? effectiveThemeBgHex
+    : chartSettings.backgroundColor;
+
+  const effectiveThemeGridHex = appTheme === 'light' ? '#000000' : '#F2F2F2';
+  const effectiveThemeGridOpacity = 0.2;
+  const isDefaultGridColorVal = (hex?: string, isExplicitAxis = false) => {
+    const clean = (hex || '').trim().toUpperCase();
+    if (!clean || clean === '#F2F2F2') return true;
+    if (!isExplicitAxis && clean === '#2A2E39') return true;
+    if (appTheme === 'light' && clean === '#FFFFFF') return true;
+    if (appTheme !== 'light' && clean === '#000000') return true;
+    return false;
+  };
+  const resolveDisplayGridColor = (overrideHex?: string) => {
+    const hasOverride = Boolean(overrideHex && overrideHex.trim());
+    const raw = hasOverride ? overrideHex! : chartSettings.gridColor;
+    return isDefaultGridColorVal(raw, hasOverride) ? effectiveThemeGridHex : raw;
+  };
+  const resolveDisplayGridOpacity = (overrideOp?: number, overrideHex?: string) => {
+    const hasOp = typeof overrideOp === 'number' && overrideOp > 0;
+    const hasOverride = Boolean(overrideHex && overrideHex.trim());
+    const rawOp = hasOp ? overrideOp : chartSettings.gridOpacity;
+    const rawHex = hasOverride ? overrideHex! : chartSettings.gridColor;
+    if (
+      isDefaultGridColorVal(rawHex, hasOverride) &&
+      (Math.abs(rawOp - 0.2) < 0.001 || Math.abs(rawOp - 0.45) < 0.001)
+    ) {
+      return effectiveThemeGridOpacity;
+    }
+    return rawOp;
+  };
+  const vertGridDisplayColor = resolveDisplayGridColor(chartSettings.vertGridColor);
+  const horzGridDisplayColor = resolveDisplayGridColor(chartSettings.horzGridColor);
+  const masterGridDisplayColor = resolveDisplayGridColor();
+  const vertGridDisplayOpacity = resolveDisplayGridOpacity(
+    chartSettings.vertGridOpacity,
+    chartSettings.vertGridColor,
+  );
+  const horzGridDisplayOpacity = resolveDisplayGridOpacity(
+    chartSettings.horzGridOpacity,
+    chartSettings.horzGridColor,
+  );
+  const masterGridDisplayOpacity = resolveDisplayGridOpacity();
+  const vertGridDisplayStyle: ChartLineStyleId =
+    chartSettings.vertGridLineStyle === 'solid' ||
+    chartSettings.vertGridLineStyle === 'dashed' ||
+    chartSettings.vertGridLineStyle === 'dotted'
+      ? chartSettings.vertGridLineStyle
+      : chartSettings.gridLineStyle;
+  const horzGridDisplayStyle: ChartLineStyleId =
+    chartSettings.horzGridLineStyle === 'solid' ||
+    chartSettings.horzGridLineStyle === 'dashed' ||
+    chartSettings.horzGridLineStyle === 'dotted'
+      ? chartSettings.horzGridLineStyle
+      : chartSettings.gridLineStyle;
+
   const providerLabel = activeInstrument
     ? `${activeInstrument.dataProvider} (${activeInstrument.assetCategory})`
     : 'Binance / Exness';
 
   const activeChartTypeLabel =
     CHART_TYPES.find((t) => t.id === activeChartType)?.label ?? 'Candlestick';
+  const isStandaloneCandleModal = STANDALONE_CANDLE_SECTIONS.has(activeSection);
+  const standaloneModalTitle =
+    activeSection === 'renko'
+      ? 'Renko Settings'
+      : activeSection === 'line-break'
+        ? 'Line Break Settings'
+        : activeSection === 'range-bars'
+          ? 'Range Bar Settings'
+          : activeSection === 'point-and-figure'
+            ? 'Point & Figure Settings'
+            : `${activeChartTypeLabel} Settings`;
   const currentSectionTitle =
     activeSection === 'symbol'
       ? `Symbol · ${activeChartTypeLabel}`
-      : (NAV_SECTIONS.find((s) => s.id === activeSection)?.label ?? 'Settings');
+      : isStandaloneCandleModal
+        ? standaloneModalTitle
+        : (NAV_SECTIONS.find((s) => s.id === activeSection)?.label ?? 'Settings');
 
   const renderRenkoControls = () => (
     <>
@@ -1004,9 +1137,10 @@ export const ChartSettingsModal: React.FC = () => {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Settings"
-        className="tv-settings-modal"
+        aria-label={isStandaloneCandleModal ? standaloneModalTitle : 'Settings'}
+        className={`tv-settings-modal${isStandaloneCandleModal ? ' tv-settings-modal-standalone' : ''}`}
         data-testid="chart-settings-modal"
+        data-standalone={isStandaloneCandleModal ? 'true' : undefined}
         onClick={(e) => e.stopPropagation()}
         style={{ transform: `translate(${dragOffset.x}px, ${dragOffset.y}px)` }}
       >
@@ -1019,7 +1153,7 @@ export const ChartSettingsModal: React.FC = () => {
         >
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
             <GripHorizontal size={15} color="#868993" />
-            <h2 className="tv-settings-title">Settings</h2>
+            <h2 className="tv-settings-title">{isStandaloneCandleModal ? standaloneModalTitle : 'Settings'}</h2>
           </div>
           <button
             type="button"
@@ -1032,40 +1166,47 @@ export const ChartSettingsModal: React.FC = () => {
           </button>
         </div>
 
-        {/* Main Split: Fixed Left Navigation + Right Scrollable Pane */}
+        {/* Main Split: Fixed Left Navigation (hidden in standalone candle modals) + Right Scrollable Pane */}
         <div className="tv-settings-main">
-          <nav className="tv-settings-sidebar" data-testid="settings-sidebar" aria-label="Settings Sections">
-            {NAV_SECTIONS.map((sec) => (
-              <button
-                key={sec.id}
-                type="button"
-                data-testid={sec.testId}
-                className={`tv-settings-nav-item ${activeSection === sec.id ? 'active' : ''}`}
-                onClick={() => setActiveSection(sec.id)}
-              >
-                {sec.icon}
-                <span>{sec.label}</span>
-              </button>
-            ))}
-          </nav>
+          {!isStandaloneCandleModal && (
+            <nav className="tv-settings-sidebar" data-testid="settings-sidebar" aria-label="Settings Sections">
+              {NAV_SECTIONS.map((sec) => (
+                <button
+                  key={sec.id}
+                  type="button"
+                  data-testid={sec.testId}
+                  className={`tv-settings-nav-item ${activeSection === sec.id ? 'active' : ''}`}
+                  onClick={() => setActiveSection(sec.id)}
+                >
+                  {sec.icon}
+                  <span>{sec.label}</span>
+                </button>
+              ))}
+            </nav>
+          )}
 
           <div className="tv-settings-content" data-testid="settings-content-pane">
-            <div className="tv-settings-section-head">
-              <h3>{currentSectionTitle}</h3>
-              <button
-                type="button"
-                className="tv-section-reset-btn"
-                data-testid="setting-reset-section"
-                onClick={() => handleResetSection(activeSection)}
-              >
-                <RotateCcw size={12} />
-                <span>Reset section</span>
-              </button>
-            </div>
+            {!isStandaloneCandleModal && (
+              <div className="tv-settings-section-head">
+                <h3>{currentSectionTitle}</h3>
+                <button
+                  type="button"
+                  className="tv-section-reset-btn"
+                  data-testid="setting-reset-section"
+                  onClick={() => handleResetSection(activeSection)}
+                >
+                  <RotateCcw size={12} />
+                  <span>Reset section</span>
+                </button>
+              </div>
+            )}
 
-            {/* 1. SYMBOL (Context-aware for active chart style: Candlestick, Hollow, Bar, Line, Area, Baseline, Volume Candles, Heikin Ashi) */}
-            {activeSection === 'symbol' && (
-              <div data-testid="settings-section-symbol" className="tv-settings-group">
+            {/* 1. SYMBOL / STANDALONE CANDLE STYLE */}
+            {(activeSection === 'symbol' || activeSection === 'candle-style') && (
+              <div
+                data-testid={activeSection === 'candle-style' ? 'settings-section-candle-style' : 'settings-section-symbol'}
+                className="tv-settings-group"
+              >
                 {activeChartType === 'line' && (
                   <div className="tv-settings-group" data-testid="settings-style-line">
                     <div className="tv-settings-group-label">Line Chart Style</div>
@@ -1193,6 +1334,19 @@ export const ChartSettingsModal: React.FC = () => {
                     </div>
                   )}
 
+                {activeSection === 'candle-style' && activeChartType === 'volume-candles' && (
+                  <div className="tv-settings-group">
+                    <SettingToggleRow
+                      label="Equivolume Proportional Width (Volume Candles)"
+                      checked={chartSettings.volumeCandlesProportionalWidth !== false}
+                      onChange={(v) => applyAndPersist({ volumeCandlesProportionalWidth: v })}
+                      testId="setting-equivolume-width"
+                    />
+                  </div>
+                )}
+
+                {activeSection === 'symbol' && (
+                <>
                 <div className="tv-settings-group">
                   <div className="tv-settings-group-label">Data modification</div>
 
@@ -1258,8 +1412,9 @@ export const ChartSettingsModal: React.FC = () => {
                     options={TIMEFRAMES.map((tf) => ({ value: tf, label: tf }))}
                     onChange={(val) => setActiveTimeframe(val as Timeframe)}
                   />
-                  {activeChartType === 'renko' && renderRenkoControls()}
                 </div>
+                </>
+                )}
               </div>
             )}
 
@@ -1961,12 +2116,19 @@ export const ChartSettingsModal: React.FC = () => {
                     <span>Grid color &amp; line style</span>
                     <div className="tv-setting-controls">
                       <TradingViewColorPicker
-                        color={chartSettings.gridColor}
-                        opacity={chartSettings.gridOpacity}
+                        color={masterGridDisplayColor}
+                        opacity={masterGridDisplayOpacity}
                         testId="setting-grid-color"
                         ariaLabel="Grid color"
                         onApply={(hex, op) =>
-                          applyAndPersist({ gridColor: hex, gridOpacity: op })
+                          applyAndPersist({
+                            gridColor: hex,
+                            gridOpacity: op,
+                            vertGridColor: '',
+                            vertGridOpacity: 0,
+                            horzGridColor: '',
+                            horzGridOpacity: 0,
+                          })
                         }
                       />
                       <select
@@ -1975,7 +2137,11 @@ export const ChartSettingsModal: React.FC = () => {
                         data-testid="setting-grid-line-style"
                         value={chartSettings.gridLineStyle}
                         onChange={(e) =>
-                          applyAndPersist({ gridLineStyle: e.target.value as ChartLineStyleId })
+                          applyAndPersist({
+                            gridLineStyle: e.target.value as ChartLineStyleId,
+                            vertGridLineStyle: '',
+                            horzGridLineStyle: '',
+                          })
                         }
                       >
                         {LINE_STYLE_OPTIONS.map((opt) => (
@@ -2074,7 +2240,7 @@ export const ChartSettingsModal: React.FC = () => {
                       </select>
                       {chartSettings.backgroundType === 'solid' ? (
                         <TradingViewColorPicker
-                          color={chartSettings.backgroundColor}
+                          color={displayBackgroundColor}
                           showOpacity={false}
                           testId="setting-background-color"
                           ariaLabel="Background color"
@@ -2113,31 +2279,96 @@ export const ChartSettingsModal: React.FC = () => {
                   />
 
                   <SettingToggleRow
-                    label="Horizontal grid lines"
-                    checked={chartSettings.showHorizontalGrid}
-                    onChange={(v) => applyAndPersist({ showHorizontalGrid: v, showGrid: v || chartSettings.showVerticalGrid })}
-                    testId="setting-canvas-hgrid"
-                  />
-                  <SettingToggleRow
                     label="Vertical grid lines"
-                    checked={chartSettings.showVerticalGrid}
-                    onChange={(v) => applyAndPersist({ showVerticalGrid: v, showGrid: v || chartSettings.showHorizontalGrid })}
+                    checked={chartSettings.showGrid && chartSettings.showVerticalGrid}
+                    onChange={(v) =>
+                      applyAndPersist({
+                        showVerticalGrid: v,
+                        showGrid: v || chartSettings.showHorizontalGrid,
+                      })
+                    }
                     testId="setting-canvas-vgrid"
-                  />
-                  <div className="tv-setting-row">
-                    <span>Grid color &amp; opacity</span>
-                    <div className="tv-setting-controls">
-                      <TradingViewColorPicker
-                        color={chartSettings.gridColor}
-                        opacity={chartSettings.gridOpacity}
-                        testId="setting-canvas-grid-color"
-                        ariaLabel="Canvas grid color"
-                        onApply={(hex, op) =>
-                          applyAndPersist({ gridColor: hex, gridOpacity: op })
-                        }
-                      />
-                    </div>
-                  </div>
+                  >
+                    <TradingViewColorPicker
+                      color={vertGridDisplayColor}
+                      opacity={vertGridDisplayOpacity}
+                      disabled={!(chartSettings.showGrid && chartSettings.showVerticalGrid)}
+                      testId="setting-canvas-vgrid-color"
+                      ariaLabel="Vertical grid line color"
+                      onApply={(hex, op) =>
+                        applyAndPersist({
+                          vertGridColor: hex,
+                          vertGridOpacity: op,
+                          showGrid: true,
+                          showVerticalGrid: true,
+                        })
+                      }
+                    />
+                    <select
+                      className="tv-setting-select"
+                      style={{ minWidth: 100 }}
+                      disabled={!(chartSettings.showGrid && chartSettings.showVerticalGrid)}
+                      data-testid="setting-canvas-vgrid-style"
+                      value={vertGridDisplayStyle}
+                      onChange={(e) =>
+                        applyAndPersist({
+                          vertGridLineStyle: e.target.value as ChartLineStyleId,
+                        })
+                      }
+                    >
+                      {LINE_STYLE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </SettingToggleRow>
+
+                  <SettingToggleRow
+                    label="Horizontal grid lines"
+                    checked={chartSettings.showGrid && chartSettings.showHorizontalGrid}
+                    onChange={(v) =>
+                      applyAndPersist({
+                        showHorizontalGrid: v,
+                        showGrid: v || chartSettings.showVerticalGrid,
+                      })
+                    }
+                    testId="setting-canvas-hgrid"
+                  >
+                    <TradingViewColorPicker
+                      color={horzGridDisplayColor}
+                      opacity={horzGridDisplayOpacity}
+                      disabled={!(chartSettings.showGrid && chartSettings.showHorizontalGrid)}
+                      testId="setting-canvas-hgrid-color"
+                      ariaLabel="Horizontal grid line color"
+                      onApply={(hex, op) =>
+                        applyAndPersist({
+                          horzGridColor: hex,
+                          horzGridOpacity: op,
+                          showGrid: true,
+                          showHorizontalGrid: true,
+                        })
+                      }
+                    />
+                    <select
+                      className="tv-setting-select"
+                      style={{ minWidth: 100 }}
+                      disabled={!(chartSettings.showGrid && chartSettings.showHorizontalGrid)}
+                      data-testid="setting-canvas-hgrid-style"
+                      value={horzGridDisplayStyle}
+                      onChange={(e) =>
+                        applyAndPersist({
+                          horzGridLineStyle: e.target.value as ChartLineStyleId,
+                        })
+                      }
+                    >
+                      {LINE_STYLE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </SettingToggleRow>
 
                   <SettingToggleRow
                     label="Crosshair"
@@ -2696,8 +2927,20 @@ export const ChartSettingsModal: React.FC = () => {
           </div>
         </div>
 
-        {/* Fixed Footer: Template Dropdown + Cancel + OK */}
+        {/* Fixed Footer: Standalone Reset OR Main Template/Defaults + Cancel + OK */}
         <div className="tv-settings-footer">
+          {isStandaloneCandleModal ? (
+            <button
+              type="button"
+              className="tv-template-btn"
+              data-testid="setting-reset-section"
+              onClick={() => handleResetSection(activeSection)}
+              title={`Reset ${standaloneModalTitle}`}
+            >
+              <RotateCcw size={13} />
+              <span>Reset</span>
+            </button>
+          ) : (
           <div className="tv-template-wrap" ref={templateWrapRef}>
             <button
               type="button"
@@ -2909,6 +3152,7 @@ export const ChartSettingsModal: React.FC = () => {
               </div>
             )}
           </div>
+          )}
 
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
             <button

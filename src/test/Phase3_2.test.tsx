@@ -229,7 +229,7 @@ describe('Phase 3.2 — Live WebSocket Streaming & Real-Time Chart Integration',
       expect(screen.getByTestId('live-stream-status').textContent).toContain('Binance · LIVE');
     });
 
-    expect(screen.getByTestId('chart-stream-badge').textContent).toBe('LIVE REST');
+    expect(screen.getByTestId('chart-stream-badge').textContent).toBe('LIVE');
 
     // Emit a live candle update for BINANCE:SPOT:BTCUSDT (1m)
     const updatedLiveCandle: CanonicalCandle = {
@@ -308,7 +308,7 @@ describe('Phase 3.2 — Live WebSocket Streaming & Real-Time Chart Integration',
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('chart-stream-badge').textContent).toBe('LIVE REST');
+      expect(screen.getByTestId('chart-stream-badge').textContent).toBe('LIVE');
     });
 
     act(() => {

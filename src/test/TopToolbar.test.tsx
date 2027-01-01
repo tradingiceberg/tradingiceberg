@@ -301,6 +301,14 @@ describe('TopToolbar — Icon-Only Chart Type & Timeframe Overflow Slider', () =
     fireEvent.click(screen.getByTestId('menu-chart-settings-btn'));
 
     expect(screen.getByTestId('chart-settings-modal')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-section-symbol')).toBeInTheDocument();
+    expect(screen.queryByTestId('settings-nav-range-bars')).not.toBeInTheDocument();
+
+    // Standalone Range Bar Settings opens directly on candle double-click ('range-bars')
+    act(() => {
+      useAppStore.getState().setSettingsModalOpen(false);
+      useAppStore.getState().setSettingsModalOpen(true, 'range-bars');
+    });
     expect(screen.getByTestId('settings-section-range-bars')).toBeInTheDocument();
     expect(screen.getByTestId('setting-range-bar-mode')).toBeInTheDocument();
     expect(screen.getByTestId('setting-range-bar-wickless')).toBeInTheDocument();

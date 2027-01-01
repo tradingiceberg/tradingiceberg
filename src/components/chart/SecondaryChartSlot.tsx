@@ -40,7 +40,7 @@ import {
   type ElliottWaveDegree,
 } from '../../chart-engine/drawing-tools';
 import { tickAggregator } from '../../chart-engine/tick-aggregator';
-import { isValidCanonicalCandle } from '../../chart-engine';
+import { hexToRgba, isValidCanonicalCandle } from '../../chart-engine';
 import { resolveChartCandlePrecision } from './workspace/chartWorkspaceHelpers';
 import { resolveExchangeIanaTimezone } from '../../utils/timezones';
 import { backendClient } from '../../services/backend-client';
@@ -73,7 +73,7 @@ import {
   findNearestSyncedBarMatch,
   multiChartSyncBus,
 } from '../../utils/multiChartSyncBus';
-import type { CanonicalCandle, ChartTabItem, ChartType, Timeframe } from '../../types/market';
+import type { CanonicalCandle, ChartLineStyleId, ChartTabItem, ChartType, Timeframe } from '../../types/market';
 
 export interface SecondaryChartSlotProps {
   tab: ChartTabItem;
@@ -480,22 +480,54 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
           : appTheme === 'nebula'
             ? '#090D1F'
             : '#0E1830';
-  const slotGridColor =
-    appTheme === 'light'
-      ? 'rgba(211, 211, 211, 0.92)'
-      : appTheme === 'midnight'
-        ? 'rgba(30, 39, 56, 0.65)'
-        : appTheme === 'black'
-          ? 'rgba(34, 34, 34, 0.62)'
-          : appTheme === 'nebula'
-            ? 'rgba(42, 54, 96, 0.65)'
-            : 'rgba(30, 49, 94, 0.62)';
-  const slotGridStyle =
-    chartSettings.gridLineStyle === 'solid'
-      ? LineStyle.Solid
-      : chartSettings.gridLineStyle === 'dashed'
-        ? LineStyle.Dashed
-        : LineStyle.Dotted;
+  const themeDefaultGridHex = appTheme === 'light' ? '#000000' : '#F2F2F2';
+  const resolveSlotGridAxis = (
+    axisColor: string | undefined,
+    axisOpacity: number | undefined,
+    axisStyle: ChartLineStyleId | '' | undefined,
+  ) => {
+    const hasAxisColor = Boolean(axisColor && axisColor.trim());
+    const hasAxisOpacity = typeof axisOpacity === 'number' && Number.isFinite(axisOpacity) && axisOpacity > 0;
+    const rawColor = hasAxisColor ? axisColor! : chartSettings.gridColor;
+    const rawOpacity = hasAxisOpacity ? axisOpacity! : chartSettings.gridOpacity;
+    const styleId: ChartLineStyleId =
+      axisStyle === 'solid' || axisStyle === 'dashed' || axisStyle === 'dotted'
+        ? axisStyle
+        : chartSettings.gridLineStyle;
+    const rawLower = rawColor ? rawColor.trim().toLowerCase() : '';
+    const isThemeDefault =
+      !rawLower || rawLower === '#f2f2f2' || (!hasAxisColor && rawLower === '#2a2e39');
+    const isInvisibleOnSurface =
+      (appTheme === 'light' && (rawLower === '#ffffff' || rawLower === '#f2f2f2')) ||
+      (appTheme !== 'light' && rawLower === '#000000');
+    const isDefaultOpacity = Math.abs(rawOpacity - 0.2) < 0.001 || Math.abs(rawOpacity - 0.45) < 0.001;
+    const hex = isThemeDefault || isInvisibleOnSurface ? themeDefaultGridHex : rawColor.trim();
+    const opacity =
+      (isThemeDefault || isInvisibleOnSurface) && isDefaultOpacity
+        ? 0.2
+        : Math.max(0.05, Math.min(1, rawOpacity));
+    return {
+      color: hexToRgba(hex, opacity),
+      style:
+        styleId === 'solid'
+          ? LineStyle.Solid
+          : styleId === 'dashed'
+            ? LineStyle.Dashed
+            : LineStyle.Dotted,
+    };
+  };
+  const slotVertGrid = resolveSlotGridAxis(
+    chartSettings.vertGridColor,
+    chartSettings.vertGridOpacity,
+    chartSettings.vertGridLineStyle,
+  );
+  const slotHorzGrid = resolveSlotGridAxis(
+    chartSettings.horzGridColor,
+    chartSettings.horzGridOpacity,
+    chartSettings.horzGridLineStyle,
+  );
+  const slotVertGridVisible = chartSettings.showGrid && chartSettings.showVerticalGrid;
+  const slotHorzGridVisible = chartSettings.showGrid && chartSettings.showHorizontalGrid;
   const slotBorderColor =
     appTheme === 'light'
       ? 'rgba(224, 227, 235, 0.8)'
@@ -773,8 +805,8 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
         fontSize: 11,
       },
       grid: {
-        vertLines: { color: slotGridColor, style: slotGridStyle },
-        horzLines: { color: slotGridColor, style: slotGridStyle },
+        vertLines: { color: slotVertGrid.color, style: slotVertGrid.style, visible: slotVertGridVisible },
+        horzLines: { color: slotHorzGrid.color, style: slotHorzGrid.style, visible: slotHorzGridVisible },
       },
       localization: {
         timeFormatter: (time: Time): string => {
@@ -817,7 +849,7 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
       },
       rightPriceScale: {
         borderColor: isDark ? 'rgba(42, 46, 57, 0.6)' : 'rgba(224, 227, 235, 0.8)',
-        scaleMargins: { top: 0.12, bottom: 0.10 },
+        scaleMargins: { top: 0.10, bottom: 0.08 },
       },
       crosshair: {
         mode: 1,
@@ -1337,8 +1369,8 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
         textColor: isDark ? '#989CA6' : '#131722',
       },
       grid: {
-        vertLines: { color: slotGridColor, style: slotGridStyle },
-        horzLines: { color: slotGridColor, style: slotGridStyle },
+        vertLines: { color: slotVertGrid.color, style: slotVertGrid.style, visible: slotVertGridVisible },
+        horzLines: { color: slotHorzGrid.color, style: slotHorzGrid.style, visible: slotHorzGridVisible },
       },
       timeScale: {
         borderColor: slotBorderColor,
@@ -1366,8 +1398,12 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
     appTheme,
     isDark,
     slotBgColor,
-    slotGridColor,
-    slotGridStyle,
+    slotVertGrid.color,
+    slotVertGrid.style,
+    slotHorzGrid.color,
+    slotHorzGrid.style,
+    slotVertGridVisible,
+    slotHorzGridVisible,
     slotBorderColor,
     chartReadyVersion,
     chartSettings.priceScaleMode,

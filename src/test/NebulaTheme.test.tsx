@@ -107,24 +107,32 @@ describe('Nebula Theme (Deep Cosmic Indigo + Mint-Teal / Electric-Violet Candles
     expect(meta?.content).toBe('#060917');
   });
 
-  it('exposes Nebula Theme in UserProfileMenu and updates appTheme state on click', async () => {
+  it('exposes only Dark Theme (all-black), White Theme, and Midnight inside Workspace Theme menu', async () => {
     render(<UserProfileMenu />);
     fireEvent.click(screen.getByTestId('titlebar-user-badge'));
+    expect(screen.queryByTestId('menu-dark-theme-toggle')).not.toBeInTheDocument();
+
     fireEvent.click(screen.getByTestId('profile-sub-theme'));
 
     const blackBtn = await screen.findByTestId('theme-option-black');
-    expect(blackBtn).toHaveTextContent('Black Theme');
+    expect(blackBtn).toHaveTextContent('Dark Theme');
 
-    const nebulaBtn = await screen.findByTestId('theme-option-nebula');
-    expect(nebulaBtn).toHaveTextContent('Nebula Theme');
+    const lightBtn = await screen.findByTestId('theme-option-light');
+    expect(lightBtn).toHaveTextContent('White Theme');
+
+    const midnightBtn = await screen.findByTestId('theme-option-midnight');
+    expect(midnightBtn).toHaveTextContent('Midnight');
+
+    expect(screen.queryByTestId('theme-option-dark')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('theme-option-nebula')).not.toBeInTheDocument();
 
     fireEvent.click(blackBtn);
     expect(useAppStore.getState().appTheme).toBe('black');
 
     fireEvent.click(screen.getByTestId('titlebar-user-badge'));
     fireEvent.click(screen.getByTestId('profile-sub-theme'));
-    fireEvent.click(await screen.findByTestId('theme-option-nebula'));
-    expect(useAppStore.getState().appTheme).toBe('nebula');
+    fireEvent.click(await screen.findByTestId('theme-option-midnight'));
+    expect(useAppStore.getState().appTheme).toBe('midnight');
   });
 
   it('defines Nebula CSS custom properties and chart canvas palette in tokens.css & globals.css', () => {

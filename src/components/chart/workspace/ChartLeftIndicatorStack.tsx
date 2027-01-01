@@ -259,8 +259,10 @@ export const ChartLeftIndicatorStack: React.FC<ChartLeftIndicatorStackProps> = (
           style={{
             position: 'absolute',
             top:
-              (chartSettings.tradingShowBuySellButtons ?? true) && isPaperBuySellWidgetOpen
-                ? 80
+              (chartSettings.tradingShowBuySellButtons ?? true)
+                ? isPaperBuySellWidgetOpen
+                  ? 80
+                  : 64
                 : isFootprintActive && isCandleVisible
                   ? 62
                   : 34,

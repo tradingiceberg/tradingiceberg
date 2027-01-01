@@ -164,16 +164,21 @@ describe('Native tv-engine Candle Wick Rendering & Slim Parity Geometry', () => 
     expect(fpSeries.candleData[0].wickColor).toBe('rgba(0, 0, 0, 0)');
   });
 
-  it('uses sleek TradingView candle proportions (airy ~64–68% body/gap ratio, 1px hairline wick, 15%/13% margins) and comma-grouped axis prices', () => {
+  it('uses sleek TradingView candle proportions (airy ~64–68% body/gap ratio, 1px hairline wick, 10%/8% margins) and comma-grouped axis prices', () => {
     const geom = computeCandleGeometryPx(6, 2);
     expect(geom.wickWidthPx).toBe(2); // 1.0 CSS px @ 2x DPR
     expect(geom.bodyWidthPx).toBe(8); // 4.0 CSS px = 66.7% of 6px slot, 2.0 CSS px clean breathing gap
     const geom9 = computeCandleGeometryPx(9, 1);
     expect(geom9.bodyWidthPx).toBe(5); // 5px body + 4px gap @ 9px pitch (zero brick crowding)
-    expect(DEFAULT_CHART_SETTINGS.scaleMarginTop).toBe(0.15);
-    expect(DEFAULT_CHART_SETTINGS.scaleMarginBottom).toBe(0.13);
+    expect(DEFAULT_CHART_SETTINGS.scaleMarginTop).toBe(0.10);
+    expect(DEFAULT_CHART_SETTINGS.scaleMarginBottom).toBe(0.08);
 
     const ps = new PriceScaleModel('right', {}, () => {});
+    expect(ps.options().scaleMargins).toEqual({ top: 0.10, bottom: 0.08 });
+    ps.setPaneHeight(1000);
+    ps.updateAutoRange(0.53174, 0.53780);
+    expect(ps.priceToCoordinate(0.53780)).toBeCloseTo(100, 1);
+    expect(ps.priceToCoordinate(0.53174)).toBeCloseTo(920, 1);
     ps.setPriceFormat({ type: 'price', precision: 2, minMove: 0.01 });
     expect(ps.formatPrice(50000)).toBe('50,000.00');
     expect(ps.formatPrice(49872.38)).toBe('49,872.38');

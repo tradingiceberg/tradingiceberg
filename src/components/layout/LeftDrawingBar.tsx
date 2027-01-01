@@ -82,8 +82,8 @@ import { ChevronLeft, ChevronRight, Lock, Star } from 'lucide-react';
 
 const LEFT_BAR_COLLAPSED_KEY = 'insiderview_left_bar_collapsed_v1';
 
-const ICON_SIZE = 26;
-const STROKE_WIDTH = 1.25;
+const ICON_SIZE = 22;
+const STROKE_WIDTH = 1.15;
 
 const TRADING_STICKERS = [
   { emoji: '🎯', label: 'Target / TP' },

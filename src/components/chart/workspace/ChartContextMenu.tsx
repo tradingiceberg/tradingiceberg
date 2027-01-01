@@ -1,4 +1,20 @@
 import React from 'react';
+import {
+  ArrowDown,
+  ArrowDownToLine,
+  ArrowUp,
+  ArrowUpToLine,
+  BellPlus,
+  Copy,
+  CopyPlus,
+  Eye,
+  EyeOff,
+  Grid3X3,
+  Layers,
+  RotateCcw,
+  SlidersHorizontal,
+  Trash2,
+} from 'lucide-react';
 import type { ChartDrawingObject, ChartPoint, DrawingToolId } from '../../../chart-engine';
 import type {
   ChartSettings,
@@ -193,7 +209,14 @@ export const ChartContextMenuAndModals: React.FC<ChartContextMenuAndModalsProps>
         </div>
       )}
 
-      {contextMenu && (
+      {contextMenu && (() => {
+        const formattedCursorPrice =
+          contextMenu.priceAtCursor !== null && contextMenu.priceAtCursor !== undefined
+            ? (contextMenu.priceAtCursor >= 1000
+                ? contextMenu.priceAtCursor.toFixed(2)
+                : contextMenu.priceAtCursor.toFixed(effectivePrecision))
+            : null;
+        return (
         <div
           ref={contextMenuRef}
           className="chart-context-menu"
@@ -205,7 +228,6 @@ export const ChartContextMenuAndModals: React.FC<ChartContextMenuAndModalsProps>
           }}
           onContextMenu={(e) => e.preventDefault()}
         >
-          <div className="context-menu-group-label">Chart</div>
           <button
             type="button"
             className="context-menu-item"
@@ -218,11 +240,35 @@ export const ChartContextMenuAndModals: React.FC<ChartContextMenuAndModalsProps>
               setContextMenu(null);
             }}
           >
-            Reset Chart / Auto Fit
+            <span className="ctx-item-left">
+              <RotateCcw size={16} strokeWidth={1.45} className="ctx-item-icon" />
+              <span>Reset Chart / Auto Fit</span>
+            </span>
+            <span className="ctx-shortcut">Alt + R</span>
           </button>
 
+          {formattedCursorPrice !== null && (
+            <button
+              type="button"
+              className="context-menu-item"
+              data-testid="ctx-copy-price"
+              onClick={() => {
+                try {
+                  void navigator.clipboard?.writeText(formattedCursorPrice);
+                } catch {
+                  // ignore clipboard permission issues
+                }
+                setContextMenu(null);
+              }}
+            >
+              <span className="ctx-item-left">
+                <Copy size={16} strokeWidth={1.45} className="ctx-item-icon" />
+                <span>Copy price {formattedCursorPrice}</span>
+              </span>
+            </button>
+          )}
+
           <div className="context-menu-divider" />
-          <div className="context-menu-group-label">Grid</div>
           <button
             type="button"
             className="context-menu-item"
@@ -232,8 +278,13 @@ export const ChartContextMenuAndModals: React.FC<ChartContextMenuAndModalsProps>
               setContextMenu(null);
             }}
           >
-            <span>Horizontal Grid</span>
-            <span className="ctx-badge">{chartSettings.showHorizontalGrid ? 'ON' : 'OFF'}</span>
+            <span className="ctx-item-left">
+              <Grid3X3 size={16} strokeWidth={1.45} className="ctx-item-icon" />
+              <span>Horizontal Grid</span>
+            </span>
+            <span className={`ctx-switch ${chartSettings.showHorizontalGrid ? 'on' : ''}`} aria-label={chartSettings.showHorizontalGrid ? 'ON' : 'OFF'}>
+              <span className="ctx-switch-thumb" />
+            </span>
           </button>
           <button
             type="button"
@@ -244,8 +295,13 @@ export const ChartContextMenuAndModals: React.FC<ChartContextMenuAndModalsProps>
               setContextMenu(null);
             }}
           >
-            <span>Vertical Grid</span>
-            <span className="ctx-badge">{chartSettings.showVerticalGrid ? 'ON' : 'OFF'}</span>
+            <span className="ctx-item-left">
+              <Grid3X3 size={16} strokeWidth={1.45} className="ctx-item-icon" />
+              <span>Vertical Grid</span>
+            </span>
+            <span className={`ctx-switch ${chartSettings.showVerticalGrid ? 'on' : ''}`} aria-label={chartSettings.showVerticalGrid ? 'ON' : 'OFF'}>
+              <span className="ctx-switch-thumb" />
+            </span>
           </button>
           <button
             type="button"
@@ -256,12 +312,16 @@ export const ChartContextMenuAndModals: React.FC<ChartContextMenuAndModalsProps>
               setContextMenu(null);
             }}
           >
-            <span>Grid</span>
-            <span className="ctx-badge">{chartSettings.showGrid ? 'ON' : 'OFF'}</span>
+            <span className="ctx-item-left">
+              <Grid3X3 size={16} strokeWidth={1.45} className="ctx-item-icon" />
+              <span>Grid</span>
+            </span>
+            <span className={`ctx-switch ${chartSettings.showGrid ? 'on' : ''}`} aria-label={chartSettings.showGrid ? 'ON' : 'OFF'}>
+              <span className="ctx-switch-thumb" />
+            </span>
           </button>
 
           <div className="context-menu-divider" />
-          <div className="context-menu-group-label">Drawings</div>
           {contextMenu.hitDrawingId && (
             <button
               type="button"
@@ -287,7 +347,10 @@ export const ChartContextMenuAndModals: React.FC<ChartContextMenuAndModalsProps>
                 setContextMenu(null);
               }}
             >
-              Tool Settings...
+              <span className="ctx-item-left">
+                <SlidersHorizontal size={16} strokeWidth={1.45} className="ctx-item-icon" />
+                <span>Tool Settings...</span>
+              </span>
             </button>
           )}
           {contextMenu.hitDrawingId && (() => {
@@ -358,7 +421,10 @@ export const ChartContextMenuAndModals: React.FC<ChartContextMenuAndModalsProps>
                       setContextMenu(null);
                     }}
                   >
-                    Add Alert on Drawing...
+                    <span className="ctx-item-left">
+                      <BellPlus size={16} strokeWidth={1.45} className="ctx-item-icon" />
+                      <span>Add Alert on Drawing...</span>
+                    </span>
                   </button>
                 )}
                 {cloneDrawing && !drawingsLocked && (
@@ -371,7 +437,10 @@ export const ChartContextMenuAndModals: React.FC<ChartContextMenuAndModalsProps>
                       setContextMenu(null);
                     }}
                   >
-                    Clone Drawing
+                    <span className="ctx-item-left">
+                      <CopyPlus size={16} strokeWidth={1.45} className="ctx-item-icon" />
+                      <span>Clone Drawing</span>
+                    </span>
                   </button>
                 )}
                 {reorderDrawing && (
@@ -385,7 +454,10 @@ export const ChartContextMenuAndModals: React.FC<ChartContextMenuAndModalsProps>
                         setContextMenu(null);
                       }}
                     >
-                      Bring to Front
+                      <span className="ctx-item-left">
+                        <ArrowUpToLine size={16} strokeWidth={1.45} className="ctx-item-icon" />
+                        <span>Bring to Front</span>
+                      </span>
                     </button>
                     <button
                       type="button"
@@ -396,7 +468,10 @@ export const ChartContextMenuAndModals: React.FC<ChartContextMenuAndModalsProps>
                         setContextMenu(null);
                       }}
                     >
-                      Send to Back
+                      <span className="ctx-item-left">
+                        <ArrowDownToLine size={16} strokeWidth={1.45} className="ctx-item-icon" />
+                        <span>Send to Back</span>
+                      </span>
                     </button>
                   </>
                 )}
@@ -413,7 +488,10 @@ export const ChartContextMenuAndModals: React.FC<ChartContextMenuAndModalsProps>
                 setContextMenu(null);
               }}
             >
-              Delete Selected Drawing
+              <span className="ctx-item-left">
+                <Trash2 size={16} strokeWidth={1.45} className="ctx-item-icon" />
+                <span>Delete Selected Drawing</span>
+              </span>
             </button>
           )}
           <button
@@ -425,7 +503,12 @@ export const ChartContextMenuAndModals: React.FC<ChartContextMenuAndModalsProps>
               setContextMenu(null);
             }}
           >
-            {drawingsHidden ? 'Show Drawings' : 'Hide Drawings'}
+            <span className="ctx-item-left">
+              {drawingsHidden
+                ? <Eye size={16} strokeWidth={1.45} className="ctx-item-icon" />
+                : <EyeOff size={16} strokeWidth={1.45} className="ctx-item-icon" />}
+              <span>{drawingsHidden ? 'Show Drawings' : 'Hide Drawings'}</span>
+            </span>
           </button>
           {visibleDrawings.length > 0 && !drawingsLocked && (
             <button
@@ -437,7 +520,10 @@ export const ChartContextMenuAndModals: React.FC<ChartContextMenuAndModalsProps>
                 setContextMenu(null);
               }}
             >
-              Delete All Drawings
+              <span className="ctx-item-left">
+                <Trash2 size={16} strokeWidth={1.45} className="ctx-item-icon" />
+                <span>Delete All Drawings</span>
+              </span>
             </button>
           )}
 
@@ -482,7 +568,6 @@ export const ChartContextMenuAndModals: React.FC<ChartContextMenuAndModalsProps>
             return (
               <>
                 <div className="context-menu-divider" />
-                <div className="context-menu-group-label">Indicators</div>
                 {selectedIndicatorId &&
                   indicators.some((ind) => ind.id === selectedIndicatorId) && (
                     <button
@@ -494,7 +579,10 @@ export const ChartContextMenuAndModals: React.FC<ChartContextMenuAndModalsProps>
                         setContextMenu(null);
                       }}
                     >
-                      Remove Selected Indicator
+                      <span className="ctx-item-left">
+                        <Trash2 size={16} strokeWidth={1.45} className="ctx-item-icon" />
+                        <span>Remove Selected Indicator</span>
+                      </span>
                     </button>
                   )}
                 {hasAnyActiveIndicators && (
@@ -507,7 +595,10 @@ export const ChartContextMenuAndModals: React.FC<ChartContextMenuAndModalsProps>
                       setContextMenu(null);
                     }}
                   >
-                    Remove All Indicators
+                    <span className="ctx-item-left">
+                      <Trash2 size={16} strokeWidth={1.45} className="ctx-item-icon" />
+                      <span>Remove All Indicators</span>
+                    </span>
                   </button>
                 )}
                 {(visibleDrawings.length > 0 || hasAnyActiveIndicators) && (
@@ -521,14 +612,17 @@ export const ChartContextMenuAndModals: React.FC<ChartContextMenuAndModalsProps>
                       setContextMenu(null);
                     }}
                   >
-                    Remove Drawings &amp; Indicators
+                    <span className="ctx-item-left">
+                      <Layers size={16} strokeWidth={1.45} className="ctx-item-icon" />
+                      <span>Remove Drawings &amp; Indicators</span>
+                    </span>
                   </button>
                 )}
               </>
             );
           })()}
 
-          {contextMenu.priceAtCursor !== null && contextMenu.priceAtCursor !== undefined && (
+          {formattedCursorPrice !== null && (
             <>
               <div className="context-menu-divider" />
               {openCreateAlertModal && (
@@ -546,17 +640,17 @@ export const ChartContextMenuAndModals: React.FC<ChartContextMenuAndModalsProps>
                     setContextMenu(null);
                   }}
                 >
-                  Add Alert on {selectedSymbol} @ {contextMenu.priceAtCursor >= 1000 ? contextMenu.priceAtCursor.toFixed(2) : contextMenu.priceAtCursor.toFixed(effectivePrecision)}
+                  <span className="ctx-item-left">
+                    <BellPlus size={16} strokeWidth={1.45} className="ctx-item-icon" />
+                    <span className="ctx-item-ellipsis">Add alert on {selectedSymbol} at {formattedCursorPrice}</span>
+                  </span>
+                  <span className="ctx-shortcut">Alt + A</span>
                 </button>
               )}
-              <div className="context-menu-group-label" style={{ color: '#2962FF' }}>
-                Trade @ ${contextMenu.priceAtCursor >= 1000 ? contextMenu.priceAtCursor.toFixed(2) : contextMenu.priceAtCursor.toFixed(effectivePrecision)}
-              </div>
               <button
                 type="button"
                 className="context-menu-item"
                 data-testid="ctx-trade-buy-limit"
-                style={{ color: '#2962FF' }}
                 onClick={() => {
                   placeChartRoutedOrder({
                     side: 'BUY',
@@ -567,13 +661,15 @@ export const ChartContextMenuAndModals: React.FC<ChartContextMenuAndModalsProps>
                   setContextMenu(null);
                 }}
               >
-                + Buy Limit ({paperDefaultQty}) @ ${contextMenu.priceAtCursor >= 1000 ? contextMenu.priceAtCursor.toFixed(2) : contextMenu.priceAtCursor.toFixed(effectivePrecision)}
+                <span className="ctx-item-left">
+                  <ArrowUp size={16} strokeWidth={1.7} className="ctx-item-icon ctx-icon-buy" />
+                  <span className="ctx-item-ellipsis">Buy {paperDefaultQty} {selectedSymbol} @ {formattedCursorPrice} limit</span>
+                </span>
               </button>
               <button
                 type="button"
                 className="context-menu-item"
                 data-testid="ctx-trade-sell-limit"
-                style={{ color: '#F23645' }}
                 onClick={() => {
                   placeChartRoutedOrder({
                     side: 'SELL',
@@ -584,11 +680,15 @@ export const ChartContextMenuAndModals: React.FC<ChartContextMenuAndModalsProps>
                   setContextMenu(null);
                 }}
               >
-                + Sell Limit ({paperDefaultQty}) @ ${contextMenu.priceAtCursor >= 1000 ? contextMenu.priceAtCursor.toFixed(2) : contextMenu.priceAtCursor.toFixed(effectivePrecision)}
+                <span className="ctx-item-left">
+                  <ArrowDown size={16} strokeWidth={1.7} className="ctx-item-icon ctx-icon-sell" />
+                  <span className="ctx-item-ellipsis">Sell {paperDefaultQty} {selectedSymbol} @ {formattedCursorPrice} limit</span>
+                </span>
               </button>
             </>
           )}
         </div>
-      )}
+        );
+      })()}
   </>
 );

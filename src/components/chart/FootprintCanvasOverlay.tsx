@@ -3261,7 +3261,7 @@ export const FootprintCanvasOverlay = forwardRef<FootprintCanvasHandle, Footprin
 
     const stackBelowBuySell = Boolean(showBuySellButtons && isPaperBuySellWidgetOpen);
     const footprintTopOffset = stackBelowBuySell ? 80 : 36;
-    const footprintLeftOffset = stackBelowBuySell ? 10 : showBuySellButtons ? 85 : 10;
+    const footprintLeftOffset = stackBelowBuySell ? 10 : showBuySellButtons ? 96 : 10;
 
     return (
       <>

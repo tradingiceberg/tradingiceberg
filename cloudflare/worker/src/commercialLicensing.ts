@@ -175,7 +175,7 @@ export function normalizeLicenseTier(raw: unknown): LicenseTier {
 export function getTierLimits(tier: LicenseTier, maxDevicesOverride?: number | null): LicenseLimits {
   const base: Record<LicenseTier, LicenseLimits> = {
     FREE: {
-      maxDevices: 1,
+      maxDevices: 3,
       maxMultiChartPanes: 1,
       maxActiveIndicators: 2,
       maxActiveAlerts: 3,
@@ -185,7 +185,7 @@ export function getTierLimits(tier: LicenseTier, maxDevicesOverride?: number | n
       monthlyAiScans: 10,
     },
     LITE: {
-      maxDevices: 2,
+      maxDevices: 3,
       maxMultiChartPanes: 3,
       maxActiveIndicators: 5,
       maxActiveAlerts: 20,
@@ -486,7 +486,7 @@ export async function ensureLicenseSchema(env: WorkerEnv): Promise<void> {
         tier TEXT NOT NULL DEFAULT 'FREE',
         status TEXT NOT NULL DEFAULT 'ACTIVE',
         source TEXT NOT NULL DEFAULT 'DEFAULT',
-        max_devices INTEGER NOT NULL DEFAULT 1,
+        max_devices INTEGER NOT NULL DEFAULT 3,
         started_at_ms INTEGER NOT NULL,
         expires_at_ms INTEGER,
         last_key_id TEXT,
@@ -724,9 +724,14 @@ function resolveUserEntitlementFromRow(
     effectiveTier = 'FREE';
   }
 
-  // Skip stale row.max_devices override when admin was auto-promoted to LIFETIME
+  // Skip stale row.max_devices overrides below the tier's 3-device floor (Desktop + Web + Mobile)
+  // while still honoring custom higher seat overrides (e.g. institutional multi-seat grants).
+  const baseLimits = getTierLimits(effectiveTier);
   const maxDevicesOverride =
-    source !== 'ADMIN_PRIVILEGE' && effectiveTier === tier && row && row.max_devices > 0
+    source !== 'ADMIN_PRIVILEGE' &&
+    effectiveTier === tier &&
+    row &&
+    row.max_devices > baseLimits.maxDevices
       ? row.max_devices
       : null;
   const limits = getTierLimits(effectiveTier, maxDevicesOverride);
@@ -1735,7 +1740,7 @@ export async function adminRevokeLicenseKey(
     // (prevents nuking a newer LIFETIME key or ADMIN_GRANT!)
     const dgRes = await env.DB.prepare(
       `UPDATE user_licenses
-       SET status = 'REVOKED', tier = 'FREE', max_devices = 1, expires_at_ms = NULL, notes = ?, updated_at_ms = ?
+       SET status = 'REVOKED', tier = 'FREE', max_devices = 3, expires_at_ms = NULL, notes = ?, updated_at_ms = ?
        WHERE user_id = ? AND source = 'LICENSE_KEY' AND last_key_id = ?`,
     )
       .bind(`Key ${postRow.key_prefix} revoked: ${reason}`, nowMs, postRow.redeemed_by_user_id, keyId)

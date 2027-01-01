@@ -364,6 +364,46 @@ const AppContent: React.FC = () => {
   const currentUserId = useAppStore((s) => s.currentUser?.id ?? null);
   const appTheme = useAppStore((s) => s.appTheme);
   const ambientGlow = useAppStore((s) => s.chartSettings.ambientGlow ?? true);
+  const scaleTextSize = useAppStore((s) => s.chartSettings.scaleTextSize);
+  const scaleMarginTop = useAppStore((s) => s.chartSettings.scaleMarginTop);
+  const scaleMarginBottom = useAppStore((s) => s.chartSettings.scaleMarginBottom);
+
+  // One-time migration: lift legacy 11px default axis font to TradingView 12px & persist (still user-overridable afterwards)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (typeof process !== 'undefined' && (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test')) {
+      return;
+    }
+    try {
+      if (scaleTextSize === 11 && window.localStorage.getItem('ti_tv_scale_font_12_v2') !== '1') {
+        window.localStorage.setItem('ti_tv_scale_font_12_v2', '1');
+        useAppStore.getState().updateChartSettings({ scaleTextSize: 12 });
+        void backendClient.saveChartSettings(useAppStore.getState().chartSettings);
+      }
+    } catch {
+      // ignore storage restrictions
+    }
+  }, [scaleTextSize]);
+
+  // One-time migration: align legacy default vertical margins (15%/13% or 12%/10%) to TradingView 10%/8% (82% candle range) & persist
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (typeof process !== 'undefined' && (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test')) {
+      return;
+    }
+    try {
+      const isLegacyDefaultPair =
+        (scaleMarginTop === 0.15 && scaleMarginBottom === 0.13) ||
+        (scaleMarginTop === 0.12 && scaleMarginBottom === 0.10);
+      if (isLegacyDefaultPair && window.localStorage.getItem('ti_tv_scale_margins_10_8_v2') !== '1') {
+        window.localStorage.setItem('ti_tv_scale_margins_10_8_v2', '1');
+        useAppStore.getState().updateChartSettings({ scaleMarginTop: 0.10, scaleMarginBottom: 0.08 });
+        void backendClient.saveChartSettings(useAppStore.getState().chartSettings);
+      }
+    } catch {
+      // ignore storage restrictions
+    }
+  }, [scaleMarginTop, scaleMarginBottom]);
   const isZenMode = useAppStore((s) => s.isZenMode);
   const setZenMode = useAppStore((s) => s.setZenMode);
   const toggleZenMode = useAppStore((s) => s.toggleZenMode);
@@ -940,9 +980,13 @@ const AppContent: React.FC = () => {
         setSettingsModalOpen(true);
       }
       if (params.get('openOptionChain') === '1' || params.get('view') === 'option-chain') {
-        const und = params.get('underlying') || 'BTC';
-        const prov = params.get('provider') || 'BINANCE';
-        useAppStore.getState().openOptionChainTab(und, prov);
+        const und = params.get('underlying');
+        const prov = params.get('provider');
+        if (und || prov) {
+          useAppStore.getState().openOptionChainTab(und || 'BTC', prov || 'BINANCE');
+        } else {
+          useAppStore.getState().setActiveWorkspace('options');
+        }
       } else if (params.get('view') === 'scanner') {
         useAppStore.getState().setActiveWorkspace('scanner');
       } else if (params.get('view') === 'journal') {
@@ -1925,7 +1969,7 @@ const AppContent: React.FC = () => {
         }
         data-ui-style="aura"
       >
-        <TitleBar />
+        {!(typeof window !== 'undefined' && Boolean(window.insiderview?.__isWebRuntime)) && <TitleBar />}
         {!isOnline && (
           <div
             data-testid="web-offline-banner"
@@ -2240,7 +2284,8 @@ const AppContent: React.FC = () => {
             </Suspense>
           </PanelErrorBoundary>
         )}
-        {isUpdateModalOpen && (
+        {isUpdateModalOpen &&
+          !(typeof window !== 'undefined' && Boolean(window.insiderview?.__isWebRuntime)) && (
           <PanelErrorBoundary panelName="App Updater" variant="modal" onDismiss={() => setUpdateModalOpen(false)}>
             <Suspense fallback={null}>
               <AppUpdateModal />
@@ -2315,7 +2360,8 @@ const AppContent: React.FC = () => {
             </Suspense>
           </PanelErrorBoundary>
         )}
-        {updaterState?.status === 'update-available' &&
+        {!(typeof window !== 'undefined' && Boolean(window.insiderview?.__isWebRuntime)) &&
+          updaterState?.status === 'update-available' &&
           updaterState.candidate?.isNewerThanCurrent &&
           updaterState.candidate?.version &&
           dismissedUpdateVersion !== updaterState.candidate.version && (

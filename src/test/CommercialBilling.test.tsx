@@ -896,7 +896,7 @@ describe('Step 1 + Deep Audit: Commercial Billing & Webhooks (Razorpay INR + Str
       nowMs: nowMs + 6000,
     });
     expect(lic.effectiveTier).toBe('LITE');
-    expect(lic.maxDevices).toBe(2);
+    expect(lic.maxDevices).toBe(3);
     expect(lic.limits.maxMultiChartPanes).toBe(3);
     expect(lic.limits.maxActiveIndicators).toBe(5);
     expect(lic.limits.maxActiveAlerts).toBe(20);
@@ -1018,7 +1018,7 @@ describe('Step 1 + Deep Audit: Commercial Billing & Webhooks (Razorpay INR + Str
     const licRestored = await getUserLicenseStatus(env, { userId: 'u-upg', email: 'upg@example.test', isAdmin: false, nowMs: refundTime + 1000 });
     expect(licRestored.effectiveTier).toBe('LITE');
     expect(licRestored.status).toBe('ACTIVE');
-    expect(licRestored.maxDevices).toBe(2);
+    expect(licRestored.maxDevices).toBe(3);
 
     // 4. H10: GDPR deleted account completing in-flight checkout returns HTTP 200 flaggedForReview instead of 500 loop
     const delCheckout = await createBillingCheckout(

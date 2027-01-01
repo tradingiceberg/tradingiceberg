@@ -523,13 +523,16 @@ describe('Phase 5 — TradingView-Inspired UI Redesign, Real Indicators & Drawin
     expect(screen.queryByTestId('ohlc-timestamp')).not.toBeInTheDocument();
     expect(screen.getByTestId('chart-ohlc-header').textContent).not.toContain('UTC');
 
-    // Volume is removed from OHLC row, displays only value + unit (no Spot Base Asset / [PARTIAL]), inside chart-status-volume-group
+    // Volume sits inline after OHLC values (displaying clean value + unit, no Spot Base Asset / [PARTIAL]), while LIVE badge stays cleanly right-aligned
     const statusVolGroup = screen.getByTestId('chart-status-volume-group');
+    const ohlcHeader = screen.getByTestId('chart-ohlc-header');
     const ohlcLegendRow = screen.getByTestId('ohlc-legend-values');
     const streamBadge = screen.getByTestId('chart-stream-badge');
     const volumeReadout = screen.getByTestId('ohlc-volume');
     expect(statusVolGroup.contains(streamBadge)).toBe(true);
-    expect(statusVolGroup.contains(volumeReadout)).toBe(true);
+    expect(streamBadge.textContent).toBe('LIVE');
+    expect(ohlcHeader.contains(volumeReadout)).toBe(true);
+    expect(statusVolGroup.contains(volumeReadout)).toBe(false);
     expect(ohlcLegendRow.contains(volumeReadout)).toBe(false);
     expect(volumeReadout.textContent).toMatch(/^\d+\.\d{2} BTC$/);
     expect(volumeReadout.textContent).not.toContain('Spot Base Asset');
