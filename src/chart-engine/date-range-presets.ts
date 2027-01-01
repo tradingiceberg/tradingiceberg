@@ -1,18 +1,17 @@
 /**
- * Bottom-Left Chart Date Range Quick-Jump Presets (`1D` .. `2Y`) & Go-to-Date Resolver.
+ * Bottom-Left Chart Date Range Quick-Jump Presets (`1D` .. `3Y`) & Go-to-Date Resolver.
  *
- * Intentionally capped at 2 Years (`MAX_DATE_RANGE_DAYS = 730`) so every preset loads cleanly
- * across Crypto (Binance/CoinDCX), Indian markets (NSE/MCX via FYERS), and Forex/Metals
- * without triggering multi-year pagination stalls or broker API rate limits.
+ * Capped at 3 Years (`MAX_DATE_RANGE_DAYS = 1096`) so presets & Go-to-Date cover deep
+ * multi-year analysis cleanly across Crypto, Indian markets, and Forex/Metals/Exness.
  */
 
 import type { CanonicalCandle, Timeframe } from '../types/market';
 
 export const DATE_RANGE_DAY_MS = 86_400_000;
-export const MAX_DATE_RANGE_DAYS = 730; // Strict 2-Year cap
+export const MAX_DATE_RANGE_DAYS = 1_096; // 3-Year lookback cap
 export const MAX_DATE_RANGE_MS = MAX_DATE_RANGE_DAYS * DATE_RANGE_DAY_MS;
 
-export type DateRangePresetId = '1D' | '5D' | '1M' | '3M' | '6M' | 'YTD' | '1Y' | '2Y';
+export type DateRangePresetId = '1D' | '5D' | '1M' | '3M' | '6M' | 'YTD' | '1Y' | '2Y' | '3Y';
 
 export interface DateRangePresetSpec {
   id: DateRangePresetId;
@@ -88,6 +87,14 @@ export const DATE_RANGE_PRESETS: readonly DateRangePresetSpec[] = [
     tooltip: '2 Years (1D)',
     defaultTimeframe: '1D',
     compatibleTimeframes: ['1D', '1W'],
+    spanDays: 730,
+  },
+  {
+    id: '3Y',
+    label: '3Y',
+    tooltip: '3 Years (1D)',
+    defaultTimeframe: '1D',
+    compatibleTimeframes: ['1D', '1W', '1M'],
     spanDays: MAX_DATE_RANGE_DAYS,
   },
 ];

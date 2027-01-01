@@ -7,6 +7,8 @@ export type StreamConnectionState =
   | 'CONNECTING'
   | 'CONNECTED'
   | 'RECONNECTING'
+  | 'STALLED'
+  | 'THROTTLED'
   | 'ERROR';
 
 export interface AdapterStreamStatus {

@@ -180,10 +180,10 @@ describe('Allrounder-Style Separate Bottom Panel, Live Trading Desk & Trading Jo
     expect(useAppStore.getState().paperPositions).toHaveLength(1);
     expect(useAppStore.getState().liveOrders).toHaveLength(0);
 
-    // 2. Click chart account pill -> opens Broker Connect -> clicking Exness requires Login first (NO fake EXNESS LIVE / LOCK before login!)
+    // 2. Click chart account pill -> opens Broker Connect -> clicking MetaTrader 5 (EXNESS bridge) requires Login first (NO fake EXNESS LIVE / LOCK before login!)
     fireEvent.click(screen.getByTestId('chart-widget-account-btn'));
     expect(screen.getByTestId('broker-connect-panel')).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('broker-connect-exness-btn'));
+    fireEvent.click(screen.getByTestId('broker-connect-mt5-btn'));
     expect(screen.getByTestId('trading-broker-login-modal')).toBeInTheDocument();
     expect(useAppStore.getState().connectedTradingAccount).toBe('PAPER');
     expect(screen.queryByTestId('chart-widget-live-arm-btn')).not.toBeInTheDocument();
@@ -451,11 +451,13 @@ describe('Allrounder-Style Separate Bottom Panel, Live Trading Desk & Trading Jo
     expect(useAppStore.getState().bottomTradingMode).toBe('paper');
     expect(useAppStore.getState().isPaperBottomPanelOpen).toBe(true);
     expect(screen.getByTestId('bottom-panel-nav')).toBeInTheDocument();
+    expect(screen.queryByTestId('desktop-paper-account-switcher')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('paper-broker-profile-select')).not.toBeInTheDocument();
     expect(screen.queryByTestId('broker-connect-panel')).not.toBeInTheDocument();
     expect(screen.getByTestId('bottom-panel-toggle-pill')).toHaveClass('active');
     expect(screen.getByTestId('bottom-panel-brokers-pill')).not.toHaveClass('active');
 
-    // 2. Click Brokers -> switches to Broker Hub with clean heading, real brand icons & NO front yellow DATA · LIVE SOON badge
+    // 2. Click Brokers -> switches to Broker Hub with clean heading, real brand icons & NO front DATA / DATA ONLY badges
     fireEvent.click(screen.getByTestId('bottom-panel-brokers-pill'));
     expect(useAppStore.getState().bottomTradingMode).toBe('connect');
     expect(useAppStore.getState().isPaperBottomPanelOpen).toBe(true);
@@ -463,7 +465,9 @@ describe('Allrounder-Style Separate Bottom Panel, Live Trading Desk & Trading Jo
     expect(screen.getByText('Connect your broker')).toBeInTheDocument();
     expect(screen.queryByTestId('broker-hub-data-mode-badge')).not.toBeInTheDocument();
     expect(screen.queryByTestId('broker-badge-fyers')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('broker-badge-binance')).not.toBeInTheDocument();
     expect(screen.queryByText('DATA · LIVE SOON')).not.toBeInTheDocument();
+    expect(screen.queryByText('DATA ONLY')).not.toBeInTheDocument();
     expect(screen.getByTestId('broker-brand-icon-fyers')).toBeInTheDocument();
     expect(screen.getByTestId('broker-brand-icon-zerodha')).toBeInTheDocument();
     expect(screen.getByTestId('broker-brand-icon-binance')).toBeInTheDocument();

@@ -16,6 +16,7 @@ import {
   resolvePaperAccountIdForInstrument,
 } from '../../services/trading/DualPaperAccounts';
 import { evaluateMobilePositionLive } from '../../services/trading/MobilePaperBrokerEngine';
+import { isLiveBrokerExecutionEnabled } from '../../config/featureFlags';
 import { DRAWING_RAIL_ITEMS } from './mobileAppConstants';
 import type { MobileAppViewContext } from './mobileAppViewTypes';
 
@@ -196,6 +197,7 @@ export const MobileDesktopPaperDrawer: React.FC<{ ctx: MobileAppViewContext }> =
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 12 }}>
+                  {isLiveBrokerExecutionEnabled() && (
                   <div style={{ display: 'inline-flex', gap: 4 }}>
                     {PAPER_ACCOUNT_IDS.map((accId) => {
                       const meta = PAPER_ACCOUNT_META[accId];
@@ -221,6 +223,7 @@ export const MobileDesktopPaperDrawer: React.FC<{ ctx: MobileAppViewContext }> =
                       );
                     })}
                   </div>
+                  )}
                   <strong style={{ color: P.textStrong }}>{activeSymbol.symbol}</strong>
                   <span style={{ color: P.muted }}>
                     Equity:{' '}

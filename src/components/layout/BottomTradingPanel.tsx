@@ -102,6 +102,7 @@ const BottomTradingPanelInner: React.FC<BottomTradingPanelProps> = ({
   const setPaperBottomPanelHeight = useAppStore((s) => s.setPaperBottomPanelHeight);
   const appTheme = useAppStore((s) => s.appTheme);
 
+  const showBrokerPaperTabs = isLiveBrokerExecutionEnabled();
   const activePaperAccountId = useAppStore((s) => s.activePaperAccountId);
   const switchPaperAccount = useAppStore((s) => s.switchPaperAccount);
   const paperAccount = useAppStore((s) => s.paperAccount);
@@ -110,42 +111,48 @@ const BottomTradingPanelInner: React.FC<BottomTradingPanelProps> = ({
   const allPaperTradeHistory = useAppStore((s) => s.paperTradeHistory);
   const paperPositions = useMemo(
     () =>
-      allPaperPositions.filter(
-        (p) =>
-          normalizePaperAccountId(p.accountId, {
-            instrumentId: p.instrumentId,
-            symbol: p.symbol,
-            currency: p.currency,
-            provider: p.exchange,
-          }) === activePaperAccountId,
-      ),
-    [allPaperPositions, activePaperAccountId],
+      showBrokerPaperTabs
+        ? allPaperPositions.filter(
+            (p) =>
+              normalizePaperAccountId(p.accountId, {
+                instrumentId: p.instrumentId,
+                symbol: p.symbol,
+                currency: p.currency,
+                provider: p.exchange,
+              }) === activePaperAccountId,
+          )
+        : allPaperPositions,
+    [allPaperPositions, activePaperAccountId, showBrokerPaperTabs],
   );
   const paperOrders = useMemo(
     () =>
-      allPaperOrders.filter(
-        (o) =>
-          normalizePaperAccountId(o.accountId, {
-            instrumentId: o.instrumentId,
-            symbol: o.symbol,
-            currency: o.currency,
-            provider: o.exchange,
-          }) === activePaperAccountId,
-      ),
-    [allPaperOrders, activePaperAccountId],
+      showBrokerPaperTabs
+        ? allPaperOrders.filter(
+            (o) =>
+              normalizePaperAccountId(o.accountId, {
+                instrumentId: o.instrumentId,
+                symbol: o.symbol,
+                currency: o.currency,
+                provider: o.exchange,
+              }) === activePaperAccountId,
+          )
+        : allPaperOrders,
+    [allPaperOrders, activePaperAccountId, showBrokerPaperTabs],
   );
   const paperTradeHistory = useMemo(
     () =>
-      allPaperTradeHistory.filter(
-        (t) =>
-          normalizePaperAccountId(t.accountId, {
-            instrumentId: t.instrumentId,
-            symbol: t.symbol,
-            currency: t.currency,
-            provider: t.exchange,
-          }) === activePaperAccountId,
-      ),
-    [allPaperTradeHistory, activePaperAccountId],
+      showBrokerPaperTabs
+        ? allPaperTradeHistory.filter(
+            (t) =>
+              normalizePaperAccountId(t.accountId, {
+                instrumentId: t.instrumentId,
+                symbol: t.symbol,
+                currency: t.currency,
+                provider: t.exchange,
+              }) === activePaperAccountId,
+          )
+        : allPaperTradeHistory,
+    [allPaperTradeHistory, activePaperAccountId, showBrokerPaperTabs],
   );
   const posCountByAccount = useMemo(() => {
     const counts: Record<PaperAccountId, number> = {
@@ -1262,8 +1269,8 @@ const BottomTradingPanelInner: React.FC<BottomTradingPanelProps> = ({
             </span>
           )}
 
-          {/* 4-Broker Isolated Paper Account Switcher: NSE | Exness | CoinDCX | Binance */}
-          {bottomTradingMode === 'paper' && (
+          {/* 4-Broker Isolated Paper Account Switcher (shown only when live broker execution is enabled) */}
+          {bottomTradingMode === 'paper' && showBrokerPaperTabs && (
             <div
               data-testid="desktop-paper-account-switcher"
               style={{
@@ -1596,6 +1603,7 @@ const BottomTradingPanelInner: React.FC<BottomTradingPanelProps> = ({
             );
           })()}
 
+          {showBrokerPaperTabs && (
           <label
             style={{
               display: 'inline-flex',
@@ -1630,6 +1638,7 @@ const BottomTradingPanelInner: React.FC<BottomTradingPanelProps> = ({
               <option value="EXNESS" style={{ background: colors.bg }}>Exness (Lots + Raw Comm)</option>
             </select>
           </label>
+          )}
 
           <button
             type="button"

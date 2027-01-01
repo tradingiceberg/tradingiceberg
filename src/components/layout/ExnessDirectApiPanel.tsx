@@ -107,6 +107,8 @@ export const ExnessDirectApiPanel: React.FC<ExnessDirectApiPanelProps> = ({
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
   const lastReportedRef = useRef<boolean | null>(null);
+  const hydratedFromServerRef = useRef(false);
+  const lastRequestedPurposeRef = useRef<BrokerConnectionPurpose>(connectionPurpose);
   const accountIdRef = useRef(accountId);
   const discoveryBaseUrlRef = useRef(discoveryBaseUrl);
   accountIdRef.current = accountId;
@@ -140,6 +142,15 @@ export const ExnessDirectApiPanel: React.FC<ExnessDirectApiPanelProps> = ({
         if (!mountedRef.current) return;
         if (st) {
           setStatus(st);
+          if (!hydratedFromServerRef.current) {
+            hydratedFromServerRef.current = true;
+            if (st.connected && st.connectionPurpose) {
+              const serverPurpose: BrokerConnectionPurpose = allowLiveExecution ? st.connectionPurpose : 'data';
+              saveBrokerPurpose('exness', serverPurpose);
+              lastRequestedPurposeRef.current = serverPurpose;
+              onPurposeChange?.(serverPurpose);
+            }
+          }
           if (st.accountId && !accountIdRef.current) setAccountId(st.accountId);
           if (st.discoveryHost && !discoveryBaseUrlRef.current) {
             setDiscoveryBaseUrl(`https://${st.discoveryHost}`);
@@ -161,7 +172,7 @@ export const ExnessDirectApiPanel: React.FC<ExnessDirectApiPanelProps> = ({
         inFlightRef.current = false;
       }
     },
-    [resolveWorker, onStatusChange],
+    [resolveWorker, onStatusChange, onPurposeChange, allowLiveExecution],
   );
 
   // Initial status/snapshot hydration on mount (never re-runs on form keystrokes!)
@@ -179,22 +190,30 @@ export const ExnessDirectApiPanel: React.FC<ExnessDirectApiPanelProps> = ({
     return () => window.clearInterval(id);
   }, [refreshState, subTab, status?.connected]);
 
-  // Sync Data Feed / Live Trading / Both mode to Exness Direct API vault
+  // Sync user-initiated Data Feed / Live Trading / Both mode changes to Exness Direct API vault
   useEffect(() => {
-    if (status?.connected && status.connectionPurpose !== connectionPurpose) {
+    const safePurpose: BrokerConnectionPurpose = allowLiveExecution ? connectionPurpose : 'data';
+    if (
+      hydratedFromServerRef.current &&
+      lastRequestedPurposeRef.current !== safePurpose &&
+      status?.connected &&
+      status.connectionPurpose !== safePurpose
+    ) {
+      lastRequestedPurposeRef.current = safePurpose;
       void resolveWorker().then(({ baseUrl, token }) => {
         if (!baseUrl || !token) return;
-        const safePurpose: BrokerConnectionPurpose = allowLiveExecution ? connectionPurpose : 'data';
         void updateExnessDirectPurposeClient(baseUrl, token, safePurpose).then((res) => {
           if (mountedRef.current && res.ok && res.status) setStatus(res.status);
         });
       });
+    } else if (hydratedFromServerRef.current) {
+      lastRequestedPurposeRef.current = safePurpose;
     }
-    if (!brokerPurposeAllowsTrading(connectionPurpose) && subTab === 'trade') {
+    if (!brokerPurposeAllowsTrading(safePurpose) && subTab === 'trade') {
       setSubTab('setup');
     }
     invalidateExnessDirectChartFeedCache();
-    if (connectionPurpose === 'trading') {
+    if (safePurpose === 'trading') {
       sharedExnessDirectChartStream.stopAll();
     }
   }, [connectionPurpose, allowLiveExecution, status?.connected, status?.connectionPurpose, resolveWorker, subTab]);
@@ -237,7 +256,9 @@ export const ExnessDirectApiPanel: React.FC<ExnessDirectApiPanelProps> = ({
       if (res.ok && res.status) {
         setStatus(res.status);
         setPrivateKey(''); // Wipe raw signing key from UI memory immediately after encrypted vault save
-        saveBrokerPurpose('mt5', safePurpose);
+        saveBrokerPurpose('exness', safePurpose);
+        lastRequestedPurposeRef.current = safePurpose;
+        hydratedFromServerRef.current = true;
         onPurposeChange?.(safePurpose);
         invalidateExnessDirectChartFeedCache();
         void sharedCloudBrokerSyncManager.refresh({ force: true, workerUrl: baseUrl, authToken: token });

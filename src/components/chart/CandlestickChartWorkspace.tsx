@@ -43,7 +43,9 @@ import {
   resolveGoToDateTarget,
   type DateRangePresetId,
 } from '../../chart-engine/date-range-presets';
+import { loadCachedWebCandles } from '../../mobile/webHistoryCache';
 import { backendClient } from '../../services/backend-client';
+import { sharedExnessDirectChartStream } from '../../services/exness/exnessDirectChartStream';
 import { isSimulationModeActive } from '../../services/simulationFeedEngine';
 import { isInstrumentAuthorizedForData } from '../../services/byoFeedPolicy';
 import { isSameInstrumentId } from '../../services/cloudSyncClient';
@@ -64,6 +66,7 @@ import type {
 } from '../../types/market';
 import {
   computeReplayCutoffTimestampMs,
+  isSameTimeframe,
   isSecondsTimeframe,
   isTickTimeframe,
   parseTimeframeInput,
@@ -446,6 +449,10 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
   const [isBrushing, setIsBrushing] = useState(false);
   const [isLoadingOlderHistory, setIsLoadingOlderHistory] = useState(false);
   const historyCheckRef = useRef<() => void>(() => {});
+  const historyRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const historyAutoRetryCountRef = useRef(0);
+  const emptyRateLimitRetryCountRef = useRef(0);
+  const seriesSwitchedAtMsRef = useRef(0);
   const derivedAutoChainCountRef = useRef(0);
   const activeSeriesKeyRef = useRef<string>('');
   const handleResetChartViewRef = useRef<(anchor: { timeSec: number; x: number } | null, source: string) => Promise<void>>(() => Promise.resolve());
@@ -1376,6 +1383,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       }
       pointerDownOnChart = true;
       derivedAutoChainCountRef.current = 0;
+      historyAutoRetryCountRef.current = 0;
       rendererFrameCapController.setInteractionActive(true);
       kickGestureSync(400);
     };
@@ -1401,6 +1409,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       }
       rendererFrameCapController.setInteractionActive(true);
       derivedAutoChainCountRef.current = 0;
+      historyAutoRetryCountRef.current = 0;
       kickGestureSync(260);
       if (wheelIdleTimer) clearTimeout(wheelIdleTimer);
       wheelIdleTimer = setTimeout(() => {
@@ -1882,6 +1891,8 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
     let isCancelled = false;
     const simActive = isSimulationModeActive();
     if (!simActive && (!window.insiderview?.candles || connectionState !== 'CONNECTED')) {
+      isLoadingCandlesRef.current = false;
+      setIsLoadingCandles(false);
       return;
     }
 
@@ -1890,9 +1901,17 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       activeTimeframe,
     )}::${simActive ? 'SIM' : 'LIVE'}`;
     activeSeriesKeyRef.current = reqSeriesKey;
+    seriesSwitchedAtMsRef.current = Date.now();
     setIsLoadingOlderHistory(false);
 
-    // Instant SWR memory cache hit: render immediately with zero flicker or delay
+    // Instant SWR memory cache hit: render immediately with zero flicker or delay.
+    // Track whether the hit is an EXACT timeframe in RAM vs a derived SWR preview from a finer TF
+    // so derived SWR previews STILL trigger 1-hop fast Exness loading instead of slow 8-page fetches!
+    const exactCachedWindow = historicalDataManager.peekSeriesWindow(
+      effectiveInstrumentId || selectedSymbol,
+      activeTimeframe,
+    );
+    const hasExactWarmRam = Boolean(exactCachedWindow && exactCachedWindow.candles.length >= 20);
     const cachedWindow = historicalDataManager.peekSwrSeriesWindow(
       effectiveInstrumentId || selectedSymbol,
       activeTimeframe,
@@ -1906,6 +1925,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       );
       setIsLoadingCandles(false);
     } else {
+      useAppStore.getState().setCandleLoadError(null);
       setIsLoadingCandles(true);
     }
 
@@ -1918,25 +1938,18 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       parsedActiveTf?.unit === 'W' ||
       parsedActiveTf?.unit === 'M';
     const upperTargetId = (effectiveInstrumentId || selectedSymbol).trim().toUpperCase();
-    const upperTargetSym = selectedSymbol.trim().toUpperCase();
-    const isDukascopyForex =
-      (upperTargetId.startsWith('EXNESS:') || activeInstrument?.dataProvider === 'EXNESS_API') &&
-      upperTargetSym !== 'BTCUSD' &&
-      upperTargetSym !== 'ETHUSD';
+    const isExnessInstrument =
+      upperTargetId.startsWith('EXNESS:') || activeInstrument?.dataProvider === 'EXNESS_API';
     const isDerivedLogicalChart =
       currentChartType === 'renko' ||
       currentChartType === 'line-break' ||
       usesLogicalOrderflowTimeMap(currentChartType);
-    const initialLimitOverride = isDukascopyForex
-      ? parsedActiveTf?.unit === 'M'
-        ? 120
-        : parsedActiveTf?.unit === 'W'
-          ? 260
-          : isDerivedLogicalChart
-            ? 1_050
-            : 700
-      : isHigherCalendarTf
-        ? undefined
+    const initialLimitOverride = isHigherCalendarTf
+      ? undefined
+      : isExnessInstrument
+        ? isDerivedLogicalChart
+          ? 1_000
+          : 500
         : isFootprintActive
           ? Math.min(
               profileBudgets.maxActiveCandles,
@@ -1956,15 +1969,311 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
     // Two-Stage Instant Paint: on a truly cold uncached large load (>= 500 bars) for standard candles,
     // request a fast 260-bar visible viewport slice first so canvas paints in < 50ms, then silently
     // hydrate the remaining off-screen left buffer in Stage 2 without blocking zoom/pan!
+    // For Exness Direct API, ALWAYS use 1-hop fast first-paint (`fast: true`, 200 bars -> ~0.5-1.2s)
+    // whenever this exact timeframe is NOT yet warm in RAM (even if a derived SWR preview painted first!),
+    // then silently deep-hydrate 3+ years (1D) or deep left buffer AFTER settling so switching 1h -> 4h -> 1D -> 12h
+    // NEVER blocks on 6-10 sequential Exness AP pages (7-8s)!
+    const useExnessFastFirstPaint =
+      isExnessInstrument &&
+      !hasExactWarmRam &&
+      !isDerivedLogicalChart &&
+      !isFootprintActive &&
+      !isSecondsTimeframe(activeTimeframe) &&
+      !isTickTimeframe(activeTimeframe);
     const useTwoStageInstantPaint =
       !cachedWindow &&
+      !isExnessInstrument &&
       !isDerivedLogicalChart &&
       !isFootprintActive &&
       !isSecondsTimeframe(activeTimeframe) &&
       !isTickTimeframe(activeTimeframe) &&
       typeof initialLimitOverride === 'number' &&
       initialLimitOverride >= 500;
-    const stage1Limit = useTwoStageInstantPaint ? 260 : initialLimitOverride;
+    const stage1Limit = useExnessFastFirstPaint
+      ? 200
+      : useTwoStageInstantPaint
+        ? 260
+        : initialLimitOverride;
+
+    let cancelIdlePrewarm: (() => void) | null = null;
+    let exnessSettleHydrateTimer: ReturnType<typeof setTimeout> | null = null;
+    let loadingHardTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+    let networkLoadSettled = false;
+
+    // Hard 16s UI watchdog: guarantees the loading pill can NEVER stay stuck spinning indefinitely
+    // and never leaves a previous symbol/TF's candles silently displayed under the new symbol header!
+    loadingHardTimeoutTimer = setTimeout(() => {
+      loadingHardTimeoutTimer = null;
+      if (isCancelled || networkLoadSettled || activeSeriesKeyRef.current !== reqSeriesKey) {
+        return;
+      }
+      switchAbort.abort();
+      isLoadingCandlesRef.current = false;
+      setIsLoadingCandles(false);
+      const curCandles = useAppStore.getState().candles;
+      const tail = curCandles.length > 0 ? curCandles[curCandles.length - 1] : null;
+      const matchesCurrent =
+        Boolean(tail) &&
+        isSameTimeframe(String(tail!.timeframe || ''), activeTimeframe) &&
+        (String(tail!.symbol || '').toUpperCase() === selectedSymbol.toUpperCase() ||
+          (effectiveInstrumentId &&
+            String(tail!.instrumentId || '').toUpperCase() === effectiveInstrumentId.toUpperCase()));
+      const timeoutMsg = `${selectedSymbol} · ${activeTimeframe} took too long to respond. Click Retry Load or switch timeframe.`;
+      if (!matchesCurrent) {
+        setCandlesAndGaps([], [], null, timeoutMsg);
+      } else {
+        useAppStore.getState().setCandleLoadError(timeoutMsg);
+      }
+    }, 16_000);
+
+    // IndexedDB `< 5ms` Instant First-Paint on cold RAM (e.g. browser refresh or evicted TF):
+    // paint cached bars immediately while `loadInitialWindow` silently merges the tiny live delta!
+    if (
+      !cachedWindow &&
+      !simActive &&
+      !isSecondsTimeframe(activeTimeframe) &&
+      !isTickTimeframe(activeTimeframe) &&
+      typeof indexedDB !== 'undefined'
+    ) {
+      void loadCachedWebCandles(targetIdentifier, activeTimeframe)
+        .then((idbCandles) => {
+          if (
+            isCancelled ||
+            networkLoadSettled ||
+            switchAbort.signal.aborted ||
+            activeSeriesKeyRef.current !== reqSeriesKey ||
+            useAppStore.getState().isReplayActive ||
+            idbCandles.length < 15
+          ) {
+            return;
+          }
+          setCandlesAndGaps(idbCandles, [], null, null);
+          setIsLoadingCandles(false);
+        })
+        .catch(() => {
+          // Non-fatal: network load continues unaffected
+        });
+    }
+
+    // Kick off historical load FIRST so Exness history-load guard activates before live quote stream subscribes
+    void historicalDataManager
+      .loadInitialWindow({
+        instrumentId: effectiveInstrumentId,
+        symbol: selectedSymbol,
+        timeframe: activeTimeframe,
+        limit: stage1Limit,
+        staleWhileRevalidate: true,
+        ownerId,
+        ...(useExnessFastFirstPaint ? { fast: true } : {}),
+        signal: switchAbort.signal,
+      })
+      .then((result) => {
+        networkLoadSettled = true;
+        if (!isCancelled && !switchAbort.signal.aborted && activeSeriesKeyRef.current === reqSeriesKey) {
+          // Never overwrite sliced Bar Replay candles with a late-arriving SWR live dataset!
+          if (useAppStore.getState().isReplayActive) {
+            return;
+          }
+          if (
+            result.candles.length === 0 &&
+            cachedWindow &&
+            cachedWindow.candles.length > 0 &&
+            !result.error &&
+            (simActive ||
+              isInstrumentAuthorizedForData(
+                effectiveInstrumentId,
+                selectedSymbol,
+                activeInstrument?.dataProvider,
+              ))
+          ) {
+            return;
+          }
+          setCandlesAndGaps(
+            result.candles,
+            result.gaps,
+            result.coverage ?? null,
+            result.error ?? null,
+          );
+          if (result.candles.length > 0) {
+            const latestLoaded = result.candles[result.candles.length - 1];
+            if (isExnessInstrument && latestLoaded && isValidCanonicalCandle(latestLoaded)) {
+              sharedExnessDirectChartStream.seedCurrentCandle(
+                effectiveInstrumentId || selectedSymbol,
+                activeTimeframe,
+                latestLoaded,
+              );
+            }
+            if (
+              latestLoaded &&
+              isValidCanonicalCandle(latestLoaded) &&
+              latestLoaded.source !== 'OPTION_PRICING_ENGINE_CONTINUOUS'
+            ) {
+              evaluatePaperOrdersAndPositions(
+                latestLoaded.close,
+                Math.max(Date.now(), latestLoaded.openTimeMs),
+                effectiveInstrumentId || selectedSymbol,
+              );
+            }
+            // Exness Delayed Background Deep-History Hydration: after the user settles on this TF for 1.8s,
+            // quietly hydrate 3+ years on 1D or an appropriate left buffer on intraday — scaled by TF duration
+            // so derived high-ratio TFs (e.g. 12h/8h/6h) never trigger 8-page rate-limit bursts!
+            if (isExnessInstrument && !result.error && result.hasMoreBefore && !pendingDateJumpRef.current) {
+              const tfSec = getNominalTimeframeDurationSec(activeTimeframe) ?? 3_600;
+              const isHighRatioDerivedHourly =
+                parsedActiveTf?.unit === 'h' &&
+                parsedActiveTf.count > 4;
+              const exnessDeepTarget =
+                parsedActiveTf?.unit === 'D'
+                  ? Math.max(200, Math.ceil(1_150 / parsedActiveTf.count))
+                  : parsedActiveTf?.unit === 'W'
+                    ? Math.max(52, Math.ceil(260 / parsedActiveTf.count))
+                    : parsedActiveTf?.unit === 'M'
+                      ? Math.max(24, Math.ceil(120 / parsedActiveTf.count))
+                      : isHighRatioDerivedHourly
+                        ? 160
+                        : tfSec >= 14_400
+                          ? 360
+                          : 600;
+              if (result.candles.length < exnessDeepTarget) {
+                const maxHydrateChunk = isHighRatioDerivedHourly ? 120 : 500;
+                const hydrateNeeded = Math.min(maxHydrateChunk, exnessDeepTarget - result.candles.length);
+                exnessSettleHydrateTimer = setTimeout(() => {
+                  exnessSettleHydrateTimer = null;
+                  if (
+                    isCancelled ||
+                    switchAbort.signal.aborted ||
+                    activeSeriesKeyRef.current !== reqSeriesKey ||
+                    useAppStore.getState().isReplayActive
+                  ) {
+                    return;
+                  }
+                  void historicalDataManager
+                    .loadOlderPage({
+                      instrumentId: effectiveInstrumentId,
+                      symbol: selectedSymbol,
+                      timeframe: activeTimeframe,
+                      pageSize: hydrateNeeded,
+                      maxActiveCandles: Math.max(exnessDeepTarget + 200, profileBudgets.maxActiveCandles),
+                      signal: switchAbort.signal,
+                    })
+                    .then((deepRes) => {
+                      if (
+                        deepRes &&
+                        !isCancelled &&
+                        !switchAbort.signal.aborted &&
+                        activeSeriesKeyRef.current === reqSeriesKey &&
+                        !useAppStore.getState().isReplayActive &&
+                        deepRes.addedCount > 0 &&
+                        deepRes.candles.length > result.candles.length
+                      ) {
+                        setCandlesAndGaps(
+                          deepRes.candles,
+                          deepRes.gaps,
+                          deepRes.coverage ?? null,
+                          deepRes.error ?? null,
+                        );
+                      }
+                    })
+                    .catch(() => {});
+                }, 1_800);
+              }
+            }
+            // Stage 2 Silent Left-Buffer Hydration: top up full off-screen buffer after instant viewport paint
+            if (
+              useTwoStageInstantPaint &&
+              !result.error &&
+              result.hasMoreBefore &&
+              typeof initialLimitOverride === 'number' &&
+              result.candles.length < initialLimitOverride
+            ) {
+              const remainingLeftBars = Math.max(120, initialLimitOverride - result.candles.length);
+              void historicalDataManager
+                .loadOlderPage({
+                  instrumentId: effectiveInstrumentId,
+                  symbol: selectedSymbol,
+                  timeframe: activeTimeframe,
+                  pageSize: remainingLeftBars,
+                  maxActiveCandles: Math.max(initialLimitOverride + 200, profileBudgets.maxActiveCandles),
+                  signal: switchAbort.signal,
+                })
+                .then((stage2) => {
+                  if (
+                    stage2 &&
+                    !isCancelled &&
+                    !switchAbort.signal.aborted &&
+                    activeSeriesKeyRef.current === reqSeriesKey &&
+                    !useAppStore.getState().isReplayActive &&
+                    stage2.addedCount > 0 &&
+                    stage2.candles.length > result.candles.length
+                  ) {
+                    setCandlesAndGaps(
+                      stage2.candles,
+                      stage2.gaps,
+                      stage2.coverage ?? null,
+                      stage2.error ?? null,
+                    );
+                  } else if (
+                    stage2 &&
+                    !isCancelled &&
+                    !switchAbort.signal.aborted &&
+                    activeSeriesKeyRef.current === reqSeriesKey &&
+                    stage2.hasMoreBefore &&
+                    stage2.error
+                  ) {
+                    if (historyRetryTimerRef.current) clearTimeout(historyRetryTimerRef.current);
+                    historyRetryTimerRef.current = setTimeout(() => {
+                      historyRetryTimerRef.current = null;
+                      if (!isCancelled && activeSeriesKeyRef.current === reqSeriesKey) {
+                        historyCheckRef.current();
+                      }
+                    }, 5_200);
+                  }
+                })
+                .catch(() => {
+                  // Non-fatal: Stage 1 viewport already painted cleanly
+                });
+            }
+            // Background adjacent TF prewarm runs for high-quota feeds (never burns tight Exness AP rate limits;
+            // Exness already gets 0ms live multi-TF RAM sync, <3ms local RAM resampling & <5ms IDB instant paint)
+            if (!result.error && !isExnessInstrument && typeof window !== 'undefined' && window.insiderview?.candles) {
+              const pinnedTfs = useAppStore.getState().favoriteTimeframes;
+              cancelIdlePrewarm = historicalDataManager.scheduleIdleAdjacentPrewarm({
+                instrumentId: effectiveInstrumentId,
+                symbol: selectedSymbol,
+                timeframe: activeTimeframe,
+                limit: initialLimitOverride,
+                delayMs: 2_000,
+                preferredTimeframes: pinnedTfs,
+                isReplayActive: () => useAppStore.getState().isReplayActive,
+              });
+            }
+          }
+        }
+      })
+      .catch((err: unknown) => {
+        if (!isCancelled) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setCandlesAndGaps([], [], null, msg);
+        }
+      })
+      .finally(() => {
+        networkLoadSettled = true;
+        if (loadingHardTimeoutTimer) {
+          clearTimeout(loadingHardTimeoutTimer);
+          loadingHardTimeoutTimer = null;
+        }
+        if (!isCancelled) {
+          isLoadingCandlesRef.current = false;
+          setIsLoadingCandles(false);
+          if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+            window.requestAnimationFrame(() => {
+              if (!isCancelled) {
+                historyCheckRef.current();
+              }
+            });
+          }
+        }
+      });
 
     // Overlap WS subscription with initial historical load (eliminates serial waterfall).
     // Tick timeframes (1T..1000T) subscribe to the underlying 1m/trade feed so live ticks flow cleanly.
@@ -2006,130 +2315,22 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
         });
     }
 
-    let cancelIdlePrewarm: (() => void) | null = null;
-    void historicalDataManager
-      .loadInitialWindow({
-        instrumentId: effectiveInstrumentId,
-        symbol: selectedSymbol,
-        timeframe: activeTimeframe,
-        limit: stage1Limit,
-        staleWhileRevalidate: true,
-        ownerId,
-        signal: switchAbort.signal,
-      })
-      .then((result) => {
-        if (!isCancelled && !switchAbort.signal.aborted && activeSeriesKeyRef.current === reqSeriesKey) {
-          // Never overwrite sliced Bar Replay candles with a late-arriving SWR live dataset!
-          if (useAppStore.getState().isReplayActive) {
-            return;
-          }
-          if (
-            result.candles.length === 0 &&
-            cachedWindow &&
-            cachedWindow.candles.length > 0 &&
-            !result.error &&
-            (simActive ||
-              isInstrumentAuthorizedForData(
-                effectiveInstrumentId,
-                selectedSymbol,
-                activeInstrument?.dataProvider,
-              ))
-          ) {
-            return;
-          }
-          setCandlesAndGaps(
-            result.candles,
-            result.gaps,
-            result.coverage ?? null,
-            result.error ?? null,
-          );
-          if (result.candles.length > 0) {
-            const latestLoaded = result.candles[result.candles.length - 1];
-            if (
-              latestLoaded &&
-              isValidCanonicalCandle(latestLoaded) &&
-              latestLoaded.source !== 'OPTION_PRICING_ENGINE_CONTINUOUS'
-            ) {
-              evaluatePaperOrdersAndPositions(
-                latestLoaded.close,
-                Math.max(Date.now(), latestLoaded.openTimeMs),
-                effectiveInstrumentId || selectedSymbol,
-              );
-            }
-            // Stage 2 Silent Left-Buffer Hydration: top up full off-screen buffer after instant viewport paint
-            if (
-              useTwoStageInstantPaint &&
-              !result.error &&
-              result.hasMoreBefore &&
-              typeof initialLimitOverride === 'number' &&
-              result.candles.length < initialLimitOverride
-            ) {
-              const remainingLeftBars = Math.max(120, initialLimitOverride - result.candles.length);
-              void historicalDataManager
-                .loadOlderPage({
-                  instrumentId: effectiveInstrumentId,
-                  symbol: selectedSymbol,
-                  timeframe: activeTimeframe,
-                  pageSize: remainingLeftBars,
-                  maxActiveCandles: Math.max(initialLimitOverride + 200, profileBudgets.maxActiveCandles),
-                })
-                .then((stage2) => {
-                  if (
-                    stage2 &&
-                    !isCancelled &&
-                    !switchAbort.signal.aborted &&
-                    activeSeriesKeyRef.current === reqSeriesKey &&
-                    !useAppStore.getState().isReplayActive &&
-                    stage2.addedCount > 0 &&
-                    stage2.candles.length > result.candles.length
-                  ) {
-                    setCandlesAndGaps(
-                      stage2.candles,
-                      stage2.gaps,
-                      stage2.coverage ?? null,
-                      stage2.error ?? null,
-                    );
-                  }
-                })
-                .catch(() => {
-                  // Non-fatal: Stage 1 viewport already painted cleanly
-                });
-            }
-            if (!result.error && typeof window !== 'undefined' && window.insiderview?.candles) {
-              cancelIdlePrewarm = historicalDataManager.scheduleIdleAdjacentPrewarm({
-                instrumentId: effectiveInstrumentId,
-                symbol: selectedSymbol,
-                timeframe: activeTimeframe,
-                limit: initialLimitOverride,
-                isReplayActive: () => useAppStore.getState().isReplayActive,
-              });
-            }
-          }
-        }
-      })
-      .catch((err: unknown) => {
-        if (!isCancelled) {
-          const msg = err instanceof Error ? err.message : String(err);
-          setCandlesAndGaps([], [], null, msg);
-        }
-      })
-      .finally(() => {
-        if (!isCancelled) {
-          isLoadingCandlesRef.current = false;
-          setIsLoadingCandles(false);
-          if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-            window.requestAnimationFrame(() => {
-              if (!isCancelled) {
-                historyCheckRef.current();
-              }
-            });
-          }
-        }
-      });
-
     return () => {
       isCancelled = true;
       cancelIdlePrewarm?.();
+      if (exnessSettleHydrateTimer) {
+        clearTimeout(exnessSettleHydrateTimer);
+        exnessSettleHydrateTimer = null;
+      }
+      if (loadingHardTimeoutTimer) {
+        clearTimeout(loadingHardTimeoutTimer);
+        loadingHardTimeoutTimer = null;
+      }
+      if (historyRetryTimerRef.current) {
+        clearTimeout(historyRetryTimerRef.current);
+        historyRetryTimerRef.current = null;
+      }
+      historyAutoRetryCountRef.current = 0;
       switchAbort.abort();
       void backendClient.cancelPendingCandleLoads(ownerId);
       void backendClient.flushPendingLogicalRange();
@@ -2540,15 +2741,36 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
     }
 
     if (!historicalDataManager.shouldPrefetchOlder(identity, activeTimeframe, visibleRange)) {
+      // If blank left space is still visible and pagination is only paused by a transient error cooldown
+      // (e.g. Exness HTTP 429), schedule a bounded auto-retry instead of leaving the left chart blank forever.
+      const retryDelayMs = historicalDataManager.getOlderRetryDelayMs(identity, activeTimeframe);
+      const hasBlankLeftSpace =
+        visibleRange.from <= Math.max(80, Math.min(400, Math.round(Math.max(0, visibleRange.to - visibleRange.from) * 0.25)));
+      if (
+        retryDelayMs !== null &&
+        hasBlankLeftSpace &&
+        historyAutoRetryCountRef.current < 5 &&
+        !historyRetryTimerRef.current
+      ) {
+        historyAutoRetryCountRef.current += 1;
+        historyRetryTimerRef.current = setTimeout(() => {
+          historyRetryTimerRef.current = null;
+          if (activeSeriesKeyRef.current === expectedKey && !useAppStore.getState().isReplayActive) {
+            historyCheckRef.current();
+          }
+        }, Math.max(300, retryDelayMs));
+      }
       return;
     }
 
     const upperIdentity = identity.trim().toUpperCase();
-    const upperSymForPage = selectedSymbol.trim().toUpperCase();
-    const isDukascopyPage =
-      (upperIdentity.startsWith('EXNESS:') || activeInstrument?.dataProvider === 'EXNESS_API') &&
-      upperSymForPage !== 'BTCUSD' &&
-      upperSymForPage !== 'ETHUSD';
+    const isExnessApiPage =
+      upperIdentity.startsWith('EXNESS:') || activeInstrument?.dataProvider === 'EXNESS_API';
+    // During rapid Exness timeframe switching, when the viewport is already 100% filled (no left blank space),
+    // wait for the 750ms settle timer before firing background older-page calls so fast TF clicks stay instant!
+    if (isExnessApiPage && visibleRange.from >= 0 && Date.now() - seriesSwitchedAtMsRef.current < 700) {
+      return;
+    }
     const isDerivedChart = usesLogicalOrderflowTimeMap(activeChartType);
     if (isDerivedChart) {
       if (visibleRange.from > 20 || derivedAutoChainCountRef.current >= 8) {
@@ -2556,10 +2778,13 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       }
       derivedAutoChainCountRef.current += 1;
     }
-    const recommendedPageSize = historicalDataManager.computeRecommendedOlderPageSize(visibleRange, {
-      isDukascopy: isDukascopyPage,
-      isDerived: isDerivedChart,
-    });
+    const recommendedPageSize = Math.min(
+      isExnessApiPage ? 600 : 2_000,
+      historicalDataManager.computeRecommendedOlderPageSize(visibleRange, {
+        isDukascopy: false,
+        isDerived: isDerivedChart,
+      }),
+    );
 
     setIsLoadingOlderHistory(true);
     void historicalDataManager
@@ -2577,6 +2802,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
           derivedAutoChainCountRef.current = 8;
         }
         if (res.addedCount > 0 || res.evictedCount > 0) {
+          historyAutoRetryCountRef.current = 0;
           setCandlesAndGaps(
             res.candles,
             res.gaps,
@@ -2621,6 +2847,15 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
                 });
             }
           }
+        } else if (res.hasMoreBefore && res.error && historyAutoRetryCountRef.current < 5) {
+          historyAutoRetryCountRef.current += 1;
+          if (historyRetryTimerRef.current) clearTimeout(historyRetryTimerRef.current);
+          historyRetryTimerRef.current = setTimeout(() => {
+            historyRetryTimerRef.current = null;
+            if (activeSeriesKeyRef.current === expectedKey && !useAppStore.getState().isReplayActive) {
+              historyCheckRef.current();
+            }
+          }, 5_200);
         }
       })
       .finally(() => {
@@ -2839,19 +3074,32 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
     };
   }, [activeChartType]);
 
-  // Auto-retry chart load smoothly if a transient Dukascopy 429 cooldown interrupted an empty chart switch
+  // Auto-retry chart load smoothly if a transient 429 / rate-limit cooldown interrupted an empty chart switch
   useEffect(() => {
-    if (!candleLoadError || candles.length > 0) return;
-    const match = /(?:rate-limit cooldown:\s*|cooling down\s*)(\d+)s/i.exec(candleLoadError);
-    if (!match) return;
-    // Dukascopy can return escalating cooldowns (up to 180s via Retry-After).
-    // Retrying every 35s during a longer cooldown only repeats a guaranteed local rejection.
-    const waitSec = Math.max(2, Math.min(180, Number(match[1]) + 1));
+    emptyRateLimitRetryCountRef.current = 0;
+  }, [effectiveInstrumentId, selectedSymbol, activeTimeframe]);
+
+  useEffect(() => {
+    if (candles.length > 0) {
+      emptyRateLimitRetryCountRef.current = 0;
+      return;
+    }
+    if (!candleLoadError) return;
+    const explicitMatch =
+      /(?:rate[- ]limit cooldown(?:\s+active\s*\(|:\s*)|cooling down\s*)(\d+)s/i.exec(candleLoadError);
+    const isGenericRateLimit =
+      !explicitMatch && /(?:rate[- ]?limit|too many requests|\b429\b|timed out)/i.test(candleLoadError);
+    if (!explicitMatch && !isGenericRateLimit) return;
+    if (emptyRateLimitRetryCountRef.current >= 3) return;
+    emptyRateLimitRetryCountRef.current += 1;
+    const waitSec = explicitMatch
+      ? Math.max(2, Math.min(180, Number(explicitMatch[1]) + 1))
+      : 3;
     const timer = setTimeout(() => {
       useAppStore.getState().bumpProviderConfigVersion();
     }, waitSec * 1_000);
     return () => clearTimeout(timer);
-  }, [candleLoadError, candles.length, selectedSymbol, activeTimeframe]);
+  }, [candleLoadError, candles.length, selectedSymbol, activeTimeframe, providerConfigVersion]);
 
   // 5. Imperatively apply chart settings changes
   useEffect(() => {
@@ -3983,19 +4231,25 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
     const requiredOldestMs = pending.kind === 'range' ? pending.startMs : pending.targetMs;
     const oldestLoadedMs = candles[0]?.openTimeMs ?? Infinity;
 
-    if (!isReplayActive && oldestLoadedMs > requiredOldestMs && pending.attempts < 3) {
+    if (!isReplayActive && oldestLoadedMs > requiredOldestMs && pending.attempts < 10) {
       if (pending.inFlight) return;
       pending.attempts += 1;
       pending.inFlight = true;
       setIsApplyingDateRange(true);
       const expectedKey = activeSeriesKeyRef.current;
+      const tfSec = Math.max(1, getNominalTimeframeDurationSec(activeTimeframe) ?? 60);
+      const neededBars = Math.ceil((oldestLoadedMs - requiredOldestMs) / (tfSec * 1_000)) + 25;
+      const isExnessJump =
+        currentIdentity.trim().toUpperCase().startsWith('EXNESS:') ||
+        activeInstrument?.dataProvider === 'EXNESS_API';
+      const jumpPageSize = Math.max(400, Math.min(isExnessJump ? 800 : 1_500, neededBars));
       void historicalDataManager
         .loadOlderPage({
           instrumentId: effectiveInstrumentId,
           symbol: selectedSymbol,
           timeframe: activeTimeframe,
           visibleRange: controllerRef.current?.getSourceCandleVisibleRange() ?? null,
-          pageSize: 400,
+          pageSize: jumpPageSize,
         })
         .then((res) => {
           const activePending = pendingDateJumpRef.current;
@@ -4008,6 +4262,14 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
           }
           if (res && res.addedCount > 0) {
             setCandlesAndGaps(res.candles, res.gaps, res.coverage ?? null, res.error ?? null);
+            return;
+          }
+          if (res && res.error && res.hasMoreBefore && activePending.attempts < 10) {
+            setTimeout(() => {
+              if (pendingDateJumpRef.current === activePending && activeSeriesKeyRef.current === expectedKey) {
+                executePendingDateJump();
+              }
+            }, 5_200);
             return;
           }
           // Broker/archive reached earliest available bar: fit cleanly onto what we have
@@ -5528,8 +5790,61 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
             position: 'absolute',
             inset: 0,
             zIndex: 2,
+            opacity:
+              isLoadingCandles &&
+              candles.length > 0 &&
+              ((Boolean(candles[candles.length - 1]?.timeframe) &&
+                !isSameTimeframe(candles[candles.length - 1].timeframe, activeTimeframe)) ||
+                (Boolean(candles[candles.length - 1]?.symbol) &&
+                  candles[candles.length - 1].symbol.toUpperCase() !== selectedSymbol.toUpperCase()))
+                ? 0.48
+                : 1,
+            transition: 'opacity 120ms ease',
           }}
         />
+
+        {isLoadingCandles && (
+          <div
+            data-testid="chart-timeframe-loading-pill"
+            role="status"
+            aria-live="polite"
+            style={{
+              position: 'absolute',
+              top: 44,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              zIndex: 18,
+              pointerEvents: 'none',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 7,
+              padding: '5px 12px',
+              borderRadius: 999,
+              background: appTheme === 'light' ? 'rgba(255,255,255,0.92)' : 'rgba(13, 18, 30, 0.88)',
+              border: appTheme === 'light' ? '1px solid rgba(15,23,42,0.12)' : '1px solid rgba(148,163,184,0.22)',
+              color: appTheme === 'light' ? '#0F172A' : '#E2E8F0',
+              fontSize: 11.5,
+              fontWeight: 600,
+              boxShadow: '0 6px 20px rgba(0, 0, 0, 0.28)',
+              backdropFilter: 'blur(8px)',
+            }}
+          >
+            <span
+              style={{
+                width: 11,
+                height: 11,
+                borderRadius: '50%',
+                border: '2px solid rgba(41, 98, 255, 0.28)',
+                borderTopColor: '#2962FF',
+                display: 'inline-block',
+                animation: 'spin 0.7s linear infinite',
+              }}
+            />
+            <span>
+              Loading {selectedSymbol} · {activeTimeframe}…
+            </span>
+          </div>
+        )}
 
         <CandleCloseCountdownBadge
           controllerRef={controllerRef}

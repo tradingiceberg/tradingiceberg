@@ -45,6 +45,7 @@ import { resolveChartCandlePrecision } from './workspace/chartWorkspaceHelpers';
 import { resolveExchangeIanaTimezone } from '../../utils/timezones';
 import { backendClient } from '../../services/backend-client';
 import { sharedCTraderChartStream } from '../../services/ctrader/ctraderChartStream';
+import { sharedExnessDirectChartStream } from '../../services/exness/exnessDirectChartStream';
 import { sharedMt5ChartStream } from '../../services/mt5/mt5ChartStream';
 import { sharedIndianCloudChartStream } from '../../services/indian/indianCloudChartStream';
 import {
@@ -1650,6 +1651,7 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
       ? window.insiderview.stream.onEvent(handleRealSecondaryEvent)
       : () => {};
     const unsubscribeCTrader = sharedCTraderChartStream.onStreamEvent(handleRealSecondaryEvent);
+    const unsubscribeExnessDirect = sharedExnessDirectChartStream.onStreamEvent(handleRealSecondaryEvent);
     const unsubscribeMt5 = sharedMt5ChartStream.onStreamEvent(handleRealSecondaryEvent);
     const unsubscribeIndianCloud = sharedIndianCloudChartStream.onStreamEvent(handleRealSecondaryEvent);
     const unsubscribeSimulation = sharedSimulationFeedEngine.onStreamEvent(handleSimSecondaryEvent);
@@ -1658,6 +1660,7 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
       cancelled = true;
       unsubscribeBridge();
       unsubscribeCTrader();
+      unsubscribeExnessDirect();
       unsubscribeMt5();
       unsubscribeIndianCloud();
       unsubscribeSimulation();
@@ -1908,26 +1911,35 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
               assetCategory: slotInstrument?.assetCategory,
             });
             const isOnline = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
+            const isDegradedStream =
+              connectionState === 'STARTING' ||
+              streamState === 'RECONNECTING' ||
+              streamState === 'CONNECTING' ||
+              streamState === 'STALLED' ||
+              streamState === 'THROTTLED';
             const liveKind = isReplayActive
               ? 'REPLAY'
               : !slotMarketOpen
                 ? 'CLOSED'
-                : isOnline &&
-                    (hasLiveTick ||
-                      connectionState === 'CONNECTED' ||
-                      streamState === 'CONNECTED')
-                  ? 'LIVE'
-                  : connectionState === 'STARTING' ||
-                      streamState === 'RECONNECTING' ||
-                      streamState === 'CONNECTING'
-                    ? 'SYNC'
-                    : 'OFFLINE';
+                : !isOnline
+                  ? 'OFFLINE'
+                  : isDegradedStream
+                    ? streamState === 'THROTTLED'
+                      ? 'THROTTLED'
+                      : streamState === 'STALLED'
+                        ? 'STALLED'
+                        : 'SYNC'
+                    : hasLiveTick ||
+                        connectionState === 'CONNECTED' ||
+                        streamState === 'CONNECTED'
+                      ? 'LIVE'
+                      : 'OFFLINE';
             const dotColor =
               liveKind === 'LIVE'
                 ? '#089981'
                 : liveKind === 'REPLAY'
                   ? '#2962FF'
-                  : liveKind === 'SYNC'
+                  : liveKind === 'SYNC' || liveKind === 'STALLED' || liveKind === 'THROTTLED'
                     ? '#F59E0B'
                     : liveKind === 'CLOSED'
                       ? '#94A3B8'
@@ -1939,7 +1951,7 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
                   : '#047857'
                 : liveKind === 'REPLAY'
                   ? '#60A5FA'
-                  : liveKind === 'SYNC'
+                  : liveKind === 'SYNC' || liveKind === 'STALLED' || liveKind === 'THROTTLED'
                     ? '#F59E0B'
                     : isDark
                       ? '#94A3B8'

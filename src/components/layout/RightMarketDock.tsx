@@ -53,6 +53,7 @@ import {
   resolveEffectiveHtfTimeframes,
 } from '../../chart-engine';
 import { backendClient } from '../../services/backend-client';
+import { historicalDataManager } from '../../services/historical-data-manager';
 import { matchesInstrumentDrawing } from '../../services/cloudSyncClient';
 import {
   hasAnyConnectedDataBroker,
@@ -265,7 +266,26 @@ const WatchlistRowItem: React.FC<WatchlistRowItemProps> = React.memo(
           title={`${inst.symbol} — ${feedMeta.badgeText} (${inst.displayName})`}
           className={`watchlist-item ${isSelected ? 'selected' : ''}`}
           style={{ gridTemplateColumns: gridTemplate }}
-          onClick={() => onSelect(inst)}
+          onClick={() => {
+            historicalDataManager.cancelHoverPrefetch();
+            onSelect(inst);
+          }}
+          onMouseEnter={() => {
+            if (isSelected) return;
+            const st = useAppStore.getState();
+            historicalDataManager.prefetchSeriesOnHover({
+              instrumentId: inst.id,
+              symbol: inst.symbol,
+              timeframe: st.activeTimeframe,
+              limit: 200,
+              isReplayActive: () => useAppStore.getState().isReplayActive,
+            });
+          }}
+          onMouseLeave={() => {
+            if (useAppStore.getState().selectedInstrumentId !== inst.id) {
+              historicalDataManager.cancelHoverPrefetch();
+            }
+          }}
         >
           <div className="wl-cell-symbol">
             {viewPrefs.showLogo && (
@@ -1134,6 +1154,10 @@ export const RightMarketDock: React.FC = () => {
       }, 0);
     }
   }, [reorderSymbolInWatchlist]);
+
+  useEffect(() => () => {
+    historicalDataManager.cancelHoverPrefetch();
+  }, []);
 
   const handleRowMoveClient = useCallback(
     (clientX: number, clientY: number) => {

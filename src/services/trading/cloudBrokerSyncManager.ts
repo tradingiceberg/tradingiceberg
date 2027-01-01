@@ -457,10 +457,8 @@ export class CloudBrokerSyncManager {
   ): Promise<{ ok: boolean; syncedToCloud: boolean; message?: string }> {
     saveBrokerPurpose(brokerId, purpose);
     if (brokerId === 'ctrader') invalidateCTraderChartFeedCache();
-    if (brokerId === 'mt5') {
-      invalidateMt5ChartFeedCache();
-      invalidateExnessDirectChartFeedCache();
-    }
+    if (brokerId === 'mt5') invalidateMt5ChartFeedCache();
+    if (brokerId === 'exness') invalidateExnessDirectChartFeedCache();
     if (purpose === 'trading') {
       notifyStreamResetHooks('purpose_changed', brokerId);
     }
@@ -504,13 +502,37 @@ export class CloudBrokerSyncManager {
             this.snapshot.activeDataBrokers.indian === brokerId && purpose === 'trading'
               ? null
               : this.snapshot.activeDataBrokers.indian;
+          const nextExnessApi =
+            brokerId === 'exness' && this.snapshot.exnessApi
+              ? { ...this.snapshot.exnessApi, connectionPurpose: purpose }
+              : this.snapshot.exnessApi;
+          const nextMt5 =
+            brokerId === 'mt5' && this.snapshot.mt5
+              ? { ...this.snapshot.mt5, connectionPurpose: purpose }
+              : this.snapshot.mt5;
+          const nextCtrader =
+            brokerId === 'ctrader' && this.snapshot.ctrader
+              ? { ...this.snapshot.ctrader, connectionPurpose: purpose }
+              : this.snapshot.ctrader;
+          let nextForexData: 'exness_api' | 'mt5' | 'ctrader' | null = null;
+          if (nextExnessApi?.connected && (nextPurposes.exness ?? nextExnessApi.connectionPurpose) !== 'trading') {
+            nextForexData = 'exness_api';
+          } else if (nextMt5?.connected && nextMt5.eaOnline && (nextPurposes.mt5 ?? nextMt5.connectionPurpose) !== 'trading') {
+            nextForexData = 'mt5';
+          } else if (nextCtrader?.connected && (nextPurposes.ctrader ?? nextCtrader.connectionPurpose) !== 'trading') {
+            nextForexData = 'ctrader';
+          }
           this.snapshot = {
             ...this.snapshot,
             syncedAtMs: Date.now(),
             purposes: nextPurposes,
+            exnessApi: nextExnessApi,
+            mt5: nextMt5,
+            ctrader: nextCtrader,
             activeDataBrokers: {
               ...this.snapshot.activeDataBrokers,
               indian: nextIndianData,
+              forex: nextForexData,
             },
           };
           const activeUserId = (sharedCloudSyncClient.getState().user?.id || '').trim();

@@ -1,5 +1,5 @@
 /**
- * Unified 15-Broker + Paper Trading Catalog Registry for Insiderview
+ * Unified 16-Broker + Paper Trading Catalog Registry for Insiderview
  * Shared across Desktop (Electron), Web Terminal, and Mobile (Android Capacitor).
  *
  * Keeps broker capabilities, honest LIVE / DATA / SOON badges, portal links,
@@ -24,6 +24,7 @@ export type UnifiedBrokerId =
   | 'delta'
   | 'binance'
   | 'ctrader'
+  | 'exness'
   | 'mt5';
 
 export type UnifiedBrokerCategory = 'indian' | 'crypto' | 'forex';
@@ -469,7 +470,7 @@ export const UNIFIED_BROKER_CATALOG: readonly UnifiedBrokerCatalogItem[] = [
   },
 
   // ---------------------------------------------------------------------------
-  // FOREX & CFDS (2)
+  // FOREX & CFDS (3)
   // ---------------------------------------------------------------------------
   {
     id: 'ctrader',
@@ -516,34 +517,63 @@ export const UNIFIED_BROKER_CATALOG: readonly UnifiedBrokerCatalogItem[] = [
     ],
   },
   {
-    id: 'mt5',
-    name: 'Exness / MetaTrader 5',
-    shortName: 'Exness / MT5',
-    monogram: 'Ex',
-    accentColor: '#3B82F6',
+    id: 'exness',
+    name: 'Exness',
+    shortName: 'Exness',
+    monogram: 'ex',
+    accentColor: '#FFCF01',
     category: 'forex',
-    apiLabel: 'Exness Direct API (24/7) · MT5 EA Bridge',
-    subtitle: 'Exness Official Trader API (No Laptop/VPS) + MT5 Local & Cloud EA Bridge · Gold, Forex, Indices',
-    actionHint: 'Connect Exness / MT5',
-    desktopLiveBrokerId: 'EXNESS',
-    portalUrl: 'https://www.exness-api.com/',
-    portalLabel: 'Open Exness API Portal',
+    apiLabel: 'Exness Direct API (24/7 Cloud)',
+    subtitle: 'Official Exness Trader API (No Laptop/VPS) · Forex, Gold, Indices & 24/7 Crypto CFDs',
+    actionHint: 'Connect Exness API',
+    portalUrl: 'https://my.exness.com/pa/settings/api-management',
+    portalLabel: 'Open Exness API Management',
     permissionNote:
-      'Choose between Exness Direct Trader API (Ed25519 signed, runs 24/7 on Mobile & Web even when laptop is off) OR Zero-DLL native MQL5 Expert Advisor Bridge (Local 127.0.0.1 or Cloud Relay).',
+      'Connect your Official Exness Trader API key (Ed25519 signed). Your private key is encrypted in our per-user AES-256-GCM server vault and works 24/7 on Desktop, Web & Mobile even when your laptop is off.',
     whereToFindKeySteps: [
-      'Direct API Tab (24/7 Cloud, No Laptop): Open Exness Personal Area -> Profile -> API management -> create a Trading API Key for your Exness account, copy API Key, Private Key & Gateway Hostname.',
-      'MT5 EA Bridge Tab (Local or Cloud Relay): Click "Start Local MT5 Bridge" or "Enable MT5 Cloud Relay" to generate your Bridge Token and download TradingIceberg_MT5_Bridge.mq5.',
-      'For MT5 EA Bridge: compile in MetaEditor (F7), drag onto any MT5 chart, and enable Allow WebRequest in MT5 -> Tools -> Options -> Expert Advisors.',
+      'Open Exness Personal Area -> Profile -> API management (my.exness.com/pa/settings/api-management).',
+      'Create a Trading API key linked to your Exness platform account (not MT4/MT5) and copy the Account ID, Gateway Hostname (e.g. api.exness.com), API Key & Ed25519 Private Key.',
+      'Paste your details below and click Verify & Connect Exness Direct API.',
     ],
     termsAndFees: {
-      brokerageSummary: 'Raw Spread / Standard / Zero account spreads & commissions per your MT5 broker (e.g. Exness).',
-      segments: 'Forex Majors/Minors, Metals (XAUUSD, XAGUSD), Indices, Energy CFDs',
-      sessionPolicy: 'Encrypted locally with Windows DPAPI; local 127.0.0.1 or HTTPS-only execution bridges allowed.',
-      apiCost: 'No extra TradingIceberg fee; standard broker spreads/commissions apply.',
+      brokerageSummary: 'Raw Spread / Standard / Zero account spreads & commissions per your Exness account type.',
+      segments: 'Forex Majors/Minors, Metals (XAUUSD, XAGUSD), Indices (USTEC, US30, US500), Energies & Crypto CFDs',
+      sessionPolicy: 'Ed25519 signed requests via Cloudflare Worker AES-256-GCM vault; revoke key anytime in Exness Personal Area.',
+      apiCost: 'Free official Exness Trader API access — zero VPS or desktop terminal required.',
+      riskNotice:
+        'Leveraged Forex & CFD trading involves significant risk of loss. Verify Demo vs Live account status before trading.',
+    },
+    keywords: ['exness', 'exness api', 'forex', 'cfd', 'xauusd', 'gold', 'eurusd', 'ustec', 'btcusd', 'usoil', '24/7'],
+  },
+  {
+    id: 'mt5',
+    name: 'MetaTrader 5',
+    shortName: 'MT5',
+    monogram: 'M5',
+    accentColor: '#3B82F6',
+    category: 'forex',
+    apiLabel: 'MT5 EA Bridge (Local & Cloud)',
+    subtitle: 'Zero-DLL MQL5 Expert Advisor Bridge for Any MT5 Broker · Gold, Forex & Indices',
+    actionHint: 'Connect MT5 Bridge',
+    desktopLiveBrokerId: 'EXNESS',
+    portalUrl: 'https://www.metatrader5.com/',
+    portalLabel: 'Open MetaTrader 5 Portal',
+    permissionNote:
+      'Zero-DLL native MQL5 Expert Advisor Bridge supporting any MT5 broker via Local 127.0.0.1 Desktop Bridge or 24/7 Cloud Relay.',
+    whereToFindKeySteps: [
+      'Click "Start Built-In Local MT5 Bridge" (Desktop) or "Enable MT5 Cloud Relay" (Web & Mobile) to generate your secure Bridge Token.',
+      'Download or Auto-Install TradingIceberg_MT5_Bridge.mq5 into your MT5 MQL5/Experts folder and compile in MetaEditor (F7).',
+      'Enable Allow WebRequest in MT5 -> Tools -> Options -> Expert Advisors, add the Bridge URL, and drag the EA onto any MT5 chart.',
+    ],
+    termsAndFees: {
+      brokerageSummary: 'Standard / Raw / Zero spreads & commissions per your connected MetaTrader 5 broker.',
+      segments: 'Forex Majors/Minors, Metals (XAUUSD, XAGUSD), Indices, Energy & Stock CFDs via MT5',
+      sessionPolicy: 'Encrypted locally with Windows DPAPI or Cloud AES-256-GCM; local 127.0.0.1 or HTTPS-only bridges allowed.',
+      apiCost: 'No extra TradingIceberg fee; works with any MT5 broker terminal.',
       riskNotice:
         'Leveraged Forex & CFD trading involves significant risk of loss. Verify bridge endpoint authenticity before arming live chart orders.',
     },
-    keywords: ['mt5', 'metatrader', 'metatrader 5', 'exness', 'forex', 'cfd', 'xauusd', 'gold', 'eurusd', 'usoil'],
+    keywords: ['mt5', 'metatrader', 'metatrader 5', 'ea', 'bridge', 'mql5', 'forex', 'cfd', 'xauusd', 'gold', 'eurusd'],
   },
 ];
 
@@ -603,11 +633,7 @@ export function getBrokerStatusBadge(
   if (broker.id === 'binance') {
     return 'DATA';
   }
-  if (broker.id === 'ctrader') {
-    if (platform === 'mobile' && !allowCoinDcxLive) return 'DATA';
-    return 'LIVE';
-  }
-  if (broker.id === 'mt5') {
+  if (broker.id === 'ctrader' || broker.id === 'exness' || broker.id === 'mt5') {
     if (platform === 'mobile' && !allowCoinDcxLive) return 'DATA';
     return 'LIVE';
   }
@@ -727,6 +753,8 @@ export const BROKER_PORTAL_ALLOWED_HOSTS: readonly string[] = [
   'binance.com',
   'www.metatrader5.com',
   'www.exness.com',
+  'my.exness.com',
+  'www.exness-api.com',
   'id.ctrader.com',
   'openapi.ctrader.com',
   'ctrader.com',

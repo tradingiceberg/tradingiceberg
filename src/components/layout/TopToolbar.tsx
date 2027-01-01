@@ -37,6 +37,7 @@ import {
   summarizeIndicatorTemplate,
 } from '../chart/IndicatorTemplatesModal';
 import { backendClient } from '../../services/backend-client';
+import { historicalDataManager } from '../../services/historical-data-manager';
 import { useAppStore } from '../../store/useAppStore';
 import type { ChartType, Instrument, Timeframe } from '../../types/market';
 import {
@@ -71,6 +72,11 @@ import {
 import { sharedLicenseManager, useLicenseTierKey } from '../../services/licenseManager';
 import { LICENSE_FEATURE_CATALOG } from '../../services/licensePolicy';
 import { enterSimulationMode } from '../../services/simulationModeController';
+import {
+  fetchAndBuildLiveExnessInstruments,
+  mergeExnessInstrumentsIfChanged,
+  mergeExnessInstrumentsIntoCatalog,
+} from '../../services/exness/exnessCatalogBuilder';
 
 interface TimeframeGroupDef {
   group: string;
@@ -481,6 +487,10 @@ export const TopToolbar: React.FC = () => {
     }
   }, [categoryTabs, categoryFilter, setCategoryFilter]);
 
+  useEffect(() => () => {
+    historicalDataManager.cancelHoverPrefetch();
+  }, []);
+
   const dynamicTimeframeGroups = useMemo(() => {
     const defaultSet = new Set(DEFAULT_TIMEFRAME_GROUPS.flatMap((g) => g.defaultItems));
     const customSet = new Set(customTimeframes);
@@ -524,11 +534,44 @@ export const TopToolbar: React.FC = () => {
         /\b(?:CE|PE)\b/i.test(symbolQuery)));
 
   useEffect(() => {
-    setResultsLimit(selectedExchange === 'EXNESS_API' ? 500 : 100);
+    setResultsLimit(selectedExchange === 'EXNESS_API' ? 1000 : 100);
     if (resultsListRef.current) {
       resultsListRef.current.scrollTop = 0;
     }
   }, [symbolQuery, selectedExchange, categoryFilter, isHeaderSearchOpen]);
+
+  // Hydrate all live Exness Direct API scripts (Forex, Metals, Energies, Indices, Crypto CFDs)
+  // whenever the user opens the Search Box with an active Exness Direct API connection.
+  useEffect(() => {
+    const isTestEnv =
+      typeof process !== 'undefined' &&
+      (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test');
+    if (
+      isTestEnv ||
+      !isHeaderSearchOpen ||
+      isNoBrokerCatalog ||
+      isSimulationOnlyCatalog ||
+      !isFamilyAuthorizedForData('FOREX')
+    ) {
+      return;
+    }
+    let cancelled = false;
+    void fetchAndBuildLiveExnessInstruments({ forceRefresh: false })
+      .then((live) => {
+        if (cancelled || !live || live.desktopInstruments.length === 0) return;
+        const next = mergeExnessInstrumentsIfChanged(
+          useAppStore.getState().instruments,
+          live.desktopInstruments,
+        );
+        if (next) {
+          setInstruments(next);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isHeaderSearchOpen, isNoBrokerCatalog, isSimulationOnlyCatalog, byoAuthVersion, setInstruments]);
 
   useEffect(() => {
     if (!shouldQueryFyersOptions) {
@@ -572,7 +615,7 @@ export const TopToolbar: React.FC = () => {
     }
     const effectiveExchange = isSimulationOnlyCatalog ? 'ALL' : selectedExchange;
     const effectiveLimit =
-      effectiveExchange === 'EXNESS_API' ? Math.max(resultsLimit, 500) : resultsLimit;
+      effectiveExchange === 'EXNESS_API' ? Math.max(resultsLimit, 1000) : resultsLimit;
     const base = filterDiscoveryInstruments(searchableInstruments, {
       query: symbolQuery,
       exchange: effectiveExchange,
@@ -659,11 +702,21 @@ export const TopToolbar: React.FC = () => {
         const catalog = await backendClient.fetchInstruments();
         list = catalog.instruments;
       }
+      if (isFamilyAuthorizedForData('FOREX')) {
+        try {
+          const liveExness = await fetchAndBuildLiveExnessInstruments({ forceRefresh: true });
+          if (liveExness && liveExness.desktopInstruments.length > 0) {
+            list = mergeExnessInstrumentsIntoCatalog(list, liveExness.desktopInstruments);
+          }
+        } catch {
+          // Keep fetched base catalog if Exness Direct refresh transiently fails
+        }
+      }
       if (list.length > 0) {
         setInstruments(list);
       }
       const errMsg = typeof result.error === 'string' ? result.error : '';
-      const count = typeof result.count === 'number' ? result.count : list.length;
+      const count = list.length > 0 ? list.length : typeof result.count === 'number' ? result.count : 0;
       setRefreshStatus(
         errMsg ? `Cached (${count}): ${errMsg}` : `Synced ${count} instruments`,
       );
@@ -1432,7 +1485,26 @@ export const TopToolbar: React.FC = () => {
                           data-favorite="true"
                           data-testid={isCustom ? `quick-custom-tf-${tf}` : undefined}
                           title={`${tf} (Right-click to unpin)`}
-                          onClick={() => setActiveTimeframe(tf as Timeframe)}
+                          onClick={() => {
+                            historicalDataManager.cancelHoverPrefetch();
+                            setActiveTimeframe(tf as Timeframe);
+                          }}
+                          onMouseEnter={() => {
+                            if (tf === activeTimeframe) return;
+                            const st = useAppStore.getState();
+                            historicalDataManager.prefetchSeriesOnHover({
+                              instrumentId: st.selectedInstrumentId || undefined,
+                              symbol: st.selectedSymbol,
+                              timeframe: tf as Timeframe,
+                              limit: 200,
+                              isReplayActive: () => useAppStore.getState().isReplayActive,
+                            });
+                          }}
+                          onMouseLeave={() => {
+                            if (useAppStore.getState().activeTimeframe !== tf) {
+                              historicalDataManager.cancelHoverPrefetch();
+                            }
+                          }}
                           onContextMenu={(e) => {
                             e.preventDefault();
                             toggleFavoriteTimeframe(tf as Timeframe);

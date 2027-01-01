@@ -31,6 +31,11 @@ import {
   isValidCanonicalTimeframe,
   sortTimeframesAscending,
 } from '../utils/timeframe';
+import {
+  purgeAllCachedWebCandles,
+  setWebHistoryCacheUserId,
+} from '../mobile/webHistoryCache';
+import { sharedBrokerRequestQueue } from './brokerRequestQueue';
 
 export type SyncEntityType = 'drawing' | 'indicator' | 'alert' | 'watchlist' | 'preference';
 
@@ -1476,6 +1481,9 @@ export class CloudSyncClient {
   }) {
     const loaded = loadCloudSyncState();
     this.state = { ...loaded, ...(options?.initialState ?? {}) };
+    if (this.state.user?.id) {
+      setWebHistoryCacheUserId(this.state.user.id);
+    }
     this.lastAccountEmail = this.state.user?.email?.trim().toLowerCase() || null;
     this.nativeVaultHydrated = !getNativeKeystoreBridge();
     try {
@@ -1516,6 +1524,7 @@ export class CloudSyncClient {
     persist = true,
     persistOpts?: { allowVaultDelete?: boolean; skipVaultWrite?: boolean },
   ): void {
+    setWebHistoryCacheUserId(this.state.user?.id ?? null);
     if (persist) {
       saveCloudSyncState(this.state, this.persistMode, {
         allowVaultDelete: persistOpts?.allowVaultDelete ?? this.nativeVaultHydrated,
@@ -2326,6 +2335,11 @@ export class CloudSyncClient {
     }
     this.persistMode = 'local';
     this.nativeVaultHydrated = true;
+    // Strict client-side compliance purge on logout / token expiry:
+    // wipe session-scoped market-data caches and abort any queued broker fetches.
+    setWebHistoryCacheUserId(null);
+    void purgeAllCachedWebCandles();
+    sharedBrokerRequestQueue.clearAll('User session ended');
     this.emit(true, { allowVaultDelete: true });
 
     // Best-effort instant server-side jti & refresh token revocation (also clears shared .tradingiceberg.com SSO cookie!)

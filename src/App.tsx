@@ -9,9 +9,14 @@ import { lazyWithRetry } from './utils/lazyWithRetry';
 import { backendClient } from './services/backend-client';
 import {
   hasAnyConnectedDataBroker,
+  isFamilyAuthorizedForData,
   setDesktopBrokerAuthSnapshot,
   subscribeByoAuthPolicy,
 } from './services/byoFeedPolicy';
+import {
+  fetchAndBuildLiveExnessInstruments,
+  mergeExnessInstrumentsIfChanged,
+} from './services/exness/exnessCatalogBuilder';
 import { sharedCloudBrokerSyncManager } from './services/trading/cloudBrokerSyncManager';
 import { sharedCloudSyncClient } from './services/cloudSyncClient';
 import { sharedLicenseManager } from './services/licenseManager';
@@ -777,10 +782,31 @@ const AppContent: React.FC = () => {
     };
   }, [authState, providerConfigVersion, tradingBrokerVaultVersion]);
 
-  // Whenever BYO broker authorization changes (connect or disconnect), auto-exit auto-Simulation & refresh chart candles
+  // Whenever BYO broker authorization changes (connect or disconnect), auto-exit auto-Simulation,
+  // hydrate live connected Exness instruments into the Search Box, and refresh chart candles
   useEffect(() => {
+    const isTestEnv =
+      typeof process !== 'undefined' &&
+      (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test');
+    let cancelled = false;
     let bumpTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const hydrateConnectedExnessCatalog = () => {
+      if (isTestEnv || !isFamilyAuthorizedForData('FOREX')) return;
+      void fetchAndBuildLiveExnessInstruments({ forceRefresh: false })
+        .then((live) => {
+          if (cancelled || !live || live.desktopInstruments.length === 0) return;
+          const current = useAppStore.getState().instruments;
+          const next = mergeExnessInstrumentsIfChanged(current, live.desktopInstruments);
+          if (next) {
+            useAppStore.getState().setInstruments(next);
+          }
+        })
+        .catch(() => {});
+    };
+
     const unsub = subscribeByoAuthPolicy(() => {
+      hydrateConnectedExnessCatalog();
       if (isSimulationModeActive()) {
         if (hasAnyConnectedDataBroker() && wasSimulationStartedAutomatically()) {
           exitSimulationMode();
@@ -796,6 +822,7 @@ const AppContent: React.FC = () => {
       }, 60);
     });
     return () => {
+      cancelled = true;
       unsub();
       if (bumpTimer) clearTimeout(bumpTimer);
     };
@@ -949,6 +976,23 @@ const AppContent: React.FC = () => {
         hasLoadedCatalog = true;
         lastKnownInstrumentCount = nextCount ?? catalog.instruments?.length ?? null;
         setInstruments(catalog.instruments);
+        const isTestEnv =
+          typeof process !== 'undefined' &&
+          (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test');
+        if (!isTestEnv && isFamilyAuthorizedForData('FOREX')) {
+          void fetchAndBuildLiveExnessInstruments({ forceRefresh: false })
+            .then((live) => {
+              if (!isMounted || !live || live.desktopInstruments.length === 0) return;
+              const next = mergeExnessInstrumentsIfChanged(
+                useAppStore.getState().instruments,
+                live.desktopInstruments,
+              );
+              if (next) {
+                setInstruments(next);
+              }
+            })
+            .catch(() => {});
+        }
       }
     };
 

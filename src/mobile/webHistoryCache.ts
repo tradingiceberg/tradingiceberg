@@ -1,8 +1,12 @@
 /**
  * Browser IndexedDB Historical OHLC Cache & Zero-Jump Series Merger for Insiderview Web Terminal.
  *
- * - Persists up to 5,000 candles per (instrumentId, timeframe) locally in IndexedDB
- *   so repeat opens & deep history scrolls are instant with zero Cloudflare D1 storage cost.
+ * - Strictly client-side and session-scoped (`userId + brokerId + instrumentId + timeframe`)
+ *   so zero broker market data is persisted centrally and multi-user isolation is enforced.
+ * - Persists up to 5,000 candles per series alongside contiguous coverage/gap metadata
+ *   (`earliestMs`, `latestMs`, `exhaustedBefore`, `knownRanges`) so pan-left lazy loading
+ *   only fetches truly missing ranges.
+ * - Exposes instant auto-purge helpers for logout, token expiry, and broker disconnect.
  * - Gracefully degrades to an in-memory Map in private browsing or test environments.
  */
 
@@ -22,15 +26,101 @@ const MAX_IDB_SERIES = 40;
 const IDB_SERIES_TTL_MS = 14 * 86_400_000;
 const IDB_OPEN_TIMEOUT_MS = 1_500;
 
+export interface CachedCoverageRange {
+  fromMs: number;
+  toMs: number;
+}
+
+export interface CachedWebSeriesMeta {
+  userId: string;
+  brokerId: string;
+  instrumentId: string;
+  timeframe: Timeframe;
+  earliestMs: number;
+  latestMs: number;
+  candleCount: number;
+  exhaustedBefore: boolean;
+  knownRanges: CachedCoverageRange[];
+  updatedAtMs: number;
+}
+
+export type PanLeftCachePlan =
+  | { action: 'exhausted' }
+  | { action: 'cache_hit'; page: CanonicalCandle[]; hasMoreBefore: boolean }
+  | {
+      action: 'fetch';
+      fetchEndMs: number;
+      fetchLimit: number;
+      cachedPrefix: CanonicalCandle[];
+    };
+
 interface CachedSeriesRecord {
   key: string;
   updatedAtMs: number;
   candles: CanonicalCandle[];
+  meta?: CachedWebSeriesMeta;
 }
 
 const memoryFallback = new Map<string, CachedSeriesRecord>();
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 let writeCounter = 0;
+let activeCacheUserId = 'guest';
+
+function normalizeUserScope(userId?: string | null): string {
+  const clean = String(userId || '').trim().toLowerCase();
+  return clean ? clean.replace(/[^a-z0-9._@-]/g, '_') : 'guest';
+}
+
+export function resolveCacheBrokerId(instrumentIdOrBroker?: string | null): string {
+  const upper = String(instrumentIdOrBroker || '').trim().toUpperCase();
+  if (!upper) return 'BYO';
+  if (upper.startsWith('EXNESS') || upper.includes(':EXNESS') || upper === 'FOREX') return 'EXNESS';
+  if (upper.startsWith('BINANCE') || upper.includes(':BINANCE')) return 'BINANCE';
+  if (upper.startsWith('COINDCX') || upper.includes(':COINDCX')) return 'COINDCX';
+  if (upper.startsWith('DELTA') || upper.includes(':DELTA')) return 'DELTA';
+  if (upper.startsWith('CTRADER') || upper.includes(':CTRADER')) return 'CTRADER';
+  if (upper.startsWith('MT5') || upper.includes(':MT5')) return 'MT5';
+  if (
+    upper.startsWith('FYERS') ||
+    upper.startsWith('NSE') ||
+    upper.startsWith('BSE') ||
+    upper.startsWith('MCX') ||
+    upper.startsWith('DHAN') ||
+    upper.startsWith('ZERODHA') ||
+    upper.startsWith('UPSTOX') ||
+    upper.startsWith('ANGEL') ||
+    upper.startsWith('INDIAN')
+  ) {
+    return 'INDIAN';
+  }
+  return 'BYO';
+}
+
+export function getWebHistoryCacheUserId(): string {
+  return activeCacheUserId;
+}
+
+/**
+ * Sets the active user scope for session-scoped candle caching.
+ * When switching from one authenticated user to another, immediately clears stale in-memory
+ * entries and purges the prior user's IndexedDB cache records in the background.
+ */
+export function setWebHistoryCacheUserId(userId: string | null | undefined): void {
+  const next = normalizeUserScope(userId);
+  const prev = activeCacheUserId;
+  activeCacheUserId = next;
+  if (prev !== next) {
+    for (const [k, rec] of Array.from(memoryFallback.entries())) {
+      const recUser = rec.meta?.userId ?? 'guest';
+      if (recUser !== next) {
+        memoryFallback.delete(k);
+      }
+    }
+    if (next !== 'guest') {
+      void purgeCachedWebCandlesForOtherUsers(next);
+    }
+  }
+}
 
 function setMemoryLru(key: string, record: CachedSeriesRecord): void {
   if (memoryFallback.has(key)) {
@@ -103,8 +193,190 @@ function openHistoryDb(): Promise<IDBDatabase | null> {
   return dbPromise;
 }
 
-export function makeSeriesCacheKey(instrumentId: string, timeframe: Timeframe): string {
-  return `${instrumentId}::${timeframe}`;
+export function makeSeriesCacheKey(
+  instrumentId: string,
+  timeframe: Timeframe,
+  scope?: { userId?: string | null; brokerId?: string | null },
+): string {
+  const userId = normalizeUserScope(scope?.userId ?? activeCacheUserId);
+  const brokerId = resolveCacheBrokerId(scope?.brokerId ?? instrumentId);
+  return `u:${userId}::b:${brokerId}::${instrumentId}::${timeframe}`;
+}
+
+function hasExnessMultiDayHole(
+  prevOpenMs: number,
+  nextOpenMs: number,
+  timeframe: Timeframe | string,
+  instrumentId: string,
+): boolean {
+  if (!Number.isFinite(prevOpenMs) || !Number.isFinite(nextOpenMs) || nextOpenMs <= prevOpenMs) {
+    return false;
+  }
+  const diffMs = nextOpenMs - prevOpenMs;
+  const tfMs = webCacheTfToMs(timeframe);
+  // Tolerate brief thin-minute broker pauses, but catch multi-day disconnected cache holes
+  if (diffMs <= Math.max(tfMs * 8, 24 * 3_600_000)) {
+    return false;
+  }
+  return hasUnexpectedCandleTimeGap(prevOpenMs, nextOpenMs, timeframe, instrumentId);
+}
+
+export function computeKnownCoverageRanges(
+  candles: readonly CanonicalCandle[],
+  timeframe: Timeframe | string,
+  instrumentId: string,
+): CachedCoverageRange[] {
+  if (!candles || candles.length === 0) return [];
+  const isBrokerAuthoritativeExness =
+    candles[candles.length - 1]?.source === 'exness_direct_api' ||
+    candles[0]?.source === 'exness_direct_api';
+  const gapCheck = isBrokerAuthoritativeExness ? hasExnessMultiDayHole : hasUnexpectedCandleTimeGap;
+  const ranges: CachedCoverageRange[] = [];
+  let segStart = candles[0].openTimeMs;
+  let prev = candles[0].openTimeMs;
+  for (let i = 1; i < candles.length; i += 1) {
+    const cur = candles[i].openTimeMs;
+    if (gapCheck(prev, cur, timeframe, instrumentId)) {
+      ranges.push({ fromMs: segStart, toMs: prev });
+      segStart = cur;
+    }
+    prev = cur;
+  }
+  ranges.push({ fromMs: segStart, toMs: prev });
+  return ranges;
+}
+
+function buildSeriesMeta(
+  instrumentId: string,
+  timeframe: Timeframe,
+  candles: readonly CanonicalCandle[],
+  updatedAtMs: number,
+  prevMeta?: CachedWebSeriesMeta | null,
+  exhaustedBeforeOverride?: boolean,
+  wasTrimmedByCap = false,
+): CachedWebSeriesMeta {
+  const userId = activeCacheUserId;
+  const brokerId = resolveCacheBrokerId(instrumentId);
+  const earliestMs = candles.length > 0 ? candles[0].openTimeMs : prevMeta?.earliestMs ?? 0;
+  const latestMs = candles.length > 0 ? candles[candles.length - 1].openTimeMs : prevMeta?.latestMs ?? 0;
+  const exhaustedBefore = wasTrimmedByCap
+    ? false
+    : exhaustedBeforeOverride !== undefined
+      ? exhaustedBeforeOverride
+      : Boolean(
+          prevMeta?.exhaustedBefore &&
+            prevMeta.earliestMs > 0 &&
+            earliestMs > 0 &&
+            earliestMs <= prevMeta.earliestMs,
+        );
+  return {
+    userId,
+    brokerId,
+    instrumentId,
+    timeframe,
+    earliestMs,
+    latestMs,
+    candleCount: candles.length,
+    exhaustedBefore,
+    knownRanges: computeKnownCoverageRanges(candles, timeframe, instrumentId),
+    updatedAtMs,
+  };
+}
+
+/**
+ * Gap-aware pan-left planner: inspects cached candles + coverage metadata before hitting any broker API.
+ *  - Returns `exhausted` when broker already confirmed earliest history at/before `endTimeMs`.
+ *  - Returns `cache_hit` when IndexedDB already holds a full contiguous page strictly older than `endTimeMs`.
+ *  - Returns `fetch` narrowed to ONLY the uncached older segment when a partial contiguous prefix exists.
+ */
+export function planPanLeftFetchFromCache(
+  candles: readonly CanonicalCandle[],
+  meta: CachedWebSeriesMeta | null,
+  endTimeMs: number,
+  timeframe: Timeframe,
+  limit: number,
+): PanLeftCachePlan {
+  const safeLimit = Math.max(20, limit);
+  const olderCached = candles.filter((c) => c.openTimeMs <= endTimeMs);
+
+  if (olderCached.length === 0) {
+    if (meta?.exhaustedBefore && meta.earliestMs > 0 && endTimeMs <= meta.earliestMs) {
+      return { action: 'exhausted' };
+    }
+    return { action: 'fetch', fetchEndMs: endTimeMs, fetchLimit: safeLimit, cachedPrefix: [] };
+  }
+
+  const isBrokerAuthoritativeExness =
+    olderCached[olderCached.length - 1]?.source === 'exness_direct_api' ||
+    olderCached[0]?.source === 'exness_direct_api';
+  const gapCheck = isBrokerAuthoritativeExness ? hasExnessMultiDayHole : hasUnexpectedCandleTimeGap;
+
+  const contiguousWithBoundary = !gapCheck(
+    olderCached[olderCached.length - 1].openTimeMs,
+    endTimeMs,
+    timeframe,
+    meta?.instrumentId || olderCached[0].instrumentId || '',
+  );
+
+  if (!contiguousWithBoundary) {
+    return { action: 'fetch', fetchEndMs: endTimeMs, fetchLimit: safeLimit, cachedPrefix: [] };
+  }
+
+  // Take only the contiguous tail immediately preceding `endTimeMs`
+  let contiguousStartIdx = olderCached.length - 1;
+  for (let i = olderCached.length - 1; i >= 1; i -= 1) {
+    if (
+      gapCheck(
+        olderCached[i - 1].openTimeMs,
+        olderCached[i].openTimeMs,
+        timeframe,
+        meta?.instrumentId || olderCached[i].instrumentId || '',
+      )
+    ) {
+      break;
+    }
+    contiguousStartIdx = i - 1;
+  }
+
+  const contiguousOlder = olderCached.slice(contiguousStartIdx);
+  const minHitBars = Math.min(safeLimit, 80);
+
+  if (contiguousOlder.length >= minHitBars) {
+    const page = contiguousOlder.slice(-safeLimit);
+    const hitsExhaustedFloor = Boolean(
+      meta?.exhaustedBefore &&
+        meta.earliestMs > 0 &&
+        page.length > 0 &&
+        page[0].openTimeMs <= meta.earliestMs,
+    );
+    return {
+      action: 'cache_hit',
+      page,
+      hasMoreBefore: !hitsExhaustedFloor,
+    };
+  }
+
+  // If the entire cached tail is already exhausted at the broker floor, return what we have without hitting API!
+  if (
+    meta?.exhaustedBefore &&
+    meta.earliestMs > 0 &&
+    contiguousOlder[0].openTimeMs <= meta.earliestMs
+  ) {
+    return {
+      action: 'cache_hit',
+      page: contiguousOlder,
+      hasMoreBefore: false,
+    };
+  }
+
+  // Partial contiguous prefix cached: only fetch the uncached older slice strictly before `contiguousOlder[0]`!
+  const remainingNeeded = Math.max(20, safeLimit - contiguousOlder.length);
+  return {
+    action: 'fetch',
+    fetchEndMs: Math.max(0, contiguousOlder[0].openTimeMs - 1),
+    fetchLimit: remainingNeeded,
+    cachedPrefix: contiguousOlder,
+  };
 }
 
 const IST_OFFSET_MS = 19_800_000;
@@ -288,8 +560,20 @@ export function mergeAndDedupeCandles(
   }
 
   let merged = Array.from(byTs.values()).sort((a, b) => a.openTimeMs - b.openTimeMs);
+  const isBrokerAuthoritativeExness =
+    merged.length > 0 &&
+    (merged[merged.length - 1]?.source === 'exness_direct_api' || merged[0]?.source === 'exness_direct_api');
   if (continuity && merged.length >= 2) {
-    merged = trimToLatestContiguousSegment(merged, continuity.timeframe, continuity.instrumentId);
+    if (!isBrokerAuthoritativeExness) {
+      merged = trimToLatestContiguousSegment(merged, continuity.timeframe, continuity.instrumentId);
+    } else {
+      for (let i = merged.length - 1; i >= 1; i -= 1) {
+        if (hasExnessMultiDayHole(merged[i - 1].openTimeMs, merged[i].openTimeMs, continuity.timeframe, continuity.instrumentId)) {
+          merged = merged.slice(i);
+          break;
+        }
+      }
+    }
   }
   if (merged.length > maxBars) {
     merged = merged.slice(merged.length - maxBars);
@@ -316,7 +600,11 @@ export function sanitizeCachedCandlesForSeries(
 ): CanonicalCandle[] {
   const marketKind = classifyCacheMarketKind(instrumentId);
   const tfMs = webCacheTfToMs(timeframe);
-  const stripClosedForexSubDaily = marketKind === 'FOREX' && tfMs > 0 && tfMs < 86_400_000;
+  const isBrokerAuthoritativeExness =
+    candles.length > 0 &&
+    (candles[candles.length - 1]?.source === 'exness_direct_api' || candles[0]?.source === 'exness_direct_api');
+  const stripClosedForexSubDaily =
+    !isBrokerAuthoritativeExness && marketKind === 'FOREX' && tfMs > 0 && tfMs < 86_400_000;
 
   const valid = candles.filter((c) => {
     if (
@@ -346,6 +634,16 @@ export function sanitizeCachedCandlesForSeries(
     return true;
   });
   if (valid.length < 3) return valid;
+  if (isBrokerAuthoritativeExness) {
+    // Direct authenticated Exness broker candles reflect genuine broker ticks/sessions;
+    // forgive brief quiet broker minutes, while still trimming multi-day disconnected cache holes!
+    for (let i = valid.length - 1; i >= 1; i -= 1) {
+      if (hasExnessMultiDayHole(valid[i - 1].openTimeMs, valid[i].openTimeMs, timeframe, instrumentId)) {
+        return valid.slice(i);
+      }
+    }
+    return valid;
+  }
 
   const upperId = instrumentId.toUpperCase();
   const isOption = upperId.startsWith('NSE_OPT:') || upperId.startsWith('COINDCX_OPT:') || upperId.startsWith('BSE_OPT:');
@@ -456,72 +754,130 @@ async function pruneOldIdbSeries(db: IDBDatabase, forceHalfEvict = false): Promi
   });
 }
 
-export async function loadCachedWebCandles(
+export async function loadCachedWebSeriesWithMeta(
   instrumentId: string,
   timeframe: Timeframe,
-): Promise<CanonicalCandle[]> {
-  const key = makeSeriesCacheKey(instrumentId, timeframe);
+): Promise<{ candles: CanonicalCandle[]; meta: CachedWebSeriesMeta | null }> {
+  const capturedUser = activeCacheUserId;
+  const key = makeSeriesCacheKey(instrumentId, timeframe, { userId: capturedUser });
   const cutoff = Date.now() - IDB_SERIES_TTL_MS;
   const mem = memoryFallback.get(key);
-  if (mem && mem.candles.length > 0 && (!mem.updatedAtMs || mem.updatedAtMs >= cutoff)) {
-    setMemoryLru(key, mem);
-    return sanitizeCachedCandlesForSeries(mem.candles, instrumentId, timeframe);
+  if (mem && (!mem.updatedAtMs || mem.updatedAtMs >= cutoff)) {
+    const cleaned =
+      mem.candles.length > 0
+        ? sanitizeCachedCandlesForSeries(mem.candles, instrumentId, timeframe)
+        : [];
+    const meta =
+      mem.meta ??
+      (cleaned.length > 0
+        ? buildSeriesMeta(instrumentId, timeframe, cleaned, mem.updatedAtMs)
+        : null);
+    setMemoryLru(key, { ...mem, candles: cleaned, meta: meta ?? undefined });
+    return { candles: cleaned, meta };
   }
 
   const db = await openHistoryDb();
-  if (!db) return [];
+  if (!db || activeCacheUserId !== capturedUser) return { candles: [], meta: null };
 
-  return new Promise<CanonicalCandle[]>((resolve) => {
+  return new Promise<{ candles: CanonicalCandle[]; meta: CachedWebSeriesMeta | null }>((resolve) => {
+    let settled = false;
+    let txRef: IDBTransaction | null = null;
+    const finish = (val: { candles: CanonicalCandle[]; meta: CachedWebSeriesMeta | null }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(readTimer);
+      resolve(val);
+    };
+    const readTimer = setTimeout(() => {
+      try {
+        txRef?.abort();
+      } catch {
+        // ignore abort on completed transaction
+      }
+      finish({ candles: [], meta: null });
+    }, 1_200);
     try {
       const tx = db.transaction(STORE_NAME, 'readonly');
+      txRef = tx;
       const store = tx.objectStore(STORE_NAME);
       const req = store.get(key);
       req.onsuccess = () => {
+        if (settled || activeCacheUserId !== capturedUser) {
+          finish({ candles: [], meta: null });
+          return;
+        }
         const rec = req.result as CachedSeriesRecord | undefined;
-        if (
-          rec &&
-          Array.isArray(rec.candles) &&
-          rec.candles.length > 0 &&
-          (!rec.updatedAtMs || rec.updatedAtMs >= cutoff)
-        ) {
-          const cleaned = sanitizeCachedCandlesForSeries(rec.candles, instrumentId, timeframe);
-          setMemoryLru(key, { ...rec, candles: cleaned });
-          resolve(cleaned);
+        if (rec && (!rec.updatedAtMs || rec.updatedAtMs >= cutoff)) {
+          const cleaned =
+            Array.isArray(rec.candles) && rec.candles.length > 0
+              ? sanitizeCachedCandlesForSeries(rec.candles, instrumentId, timeframe)
+              : [];
+          const meta =
+            rec.meta ??
+            (cleaned.length > 0
+              ? buildSeriesMeta(instrumentId, timeframe, cleaned, rec.updatedAtMs)
+              : null);
+          setMemoryLru(key, { ...rec, candles: cleaned, meta: meta ?? undefined });
+          finish({ candles: cleaned, meta });
         } else {
-          resolve([]);
+          finish({ candles: [], meta: null });
         }
       };
-      req.onerror = () => resolve([]);
-      tx.onabort = () => resolve([]);
+      req.onerror = () => finish({ candles: [], meta: null });
+      tx.onabort = () => finish({ candles: [], meta: null });
     } catch (err) {
       if ((err as { name?: string })?.name === 'InvalidStateError') {
         dbPromise = null;
       }
-      resolve([]);
+      finish({ candles: [], meta: null });
     }
   });
+}
+
+export async function loadCachedWebCandles(
+  instrumentId: string,
+  timeframe: Timeframe,
+): Promise<CanonicalCandle[]> {
+  const { candles } = await loadCachedWebSeriesWithMeta(instrumentId, timeframe);
+  return candles;
 }
 
 export async function saveCachedWebCandles(
   instrumentId: string,
   timeframe: Timeframe,
   candles: readonly CanonicalCandle[],
+  options?: { exhaustedBefore?: boolean; expectedUserId?: string },
 ): Promise<void> {
   if (!candles || candles.length === 0) return;
-  const key = makeSeriesCacheKey(instrumentId, timeframe);
-  const trimmed =
-    candles.length > MAX_CACHED_BARS_PER_SERIES
-      ? candles.slice(candles.length - MAX_CACHED_BARS_PER_SERIES)
-      : [...candles];
+  const writeUser = options?.expectedUserId
+    ? normalizeUserScope(options.expectedUserId)
+    : activeCacheUserId;
+  if (activeCacheUserId !== writeUser) return;
+  const key = makeSeriesCacheKey(instrumentId, timeframe, { userId: writeUser });
+  const wasTrimmedByCap = candles.length > MAX_CACHED_BARS_PER_SERIES;
+  const trimmed = wasTrimmedByCap
+    ? candles.slice(candles.length - MAX_CACHED_BARS_PER_SERIES)
+    : [...candles];
+  const nowMs = Date.now();
+  const prevMeta = memoryFallback.get(key)?.meta ?? null;
   const record: CachedSeriesRecord = {
     key,
-    updatedAtMs: Date.now(),
+    updatedAtMs: nowMs,
     candles: trimmed,
+    meta: buildSeriesMeta(
+      instrumentId,
+      timeframe,
+      trimmed,
+      nowMs,
+      prevMeta,
+      options?.exhaustedBefore,
+      wasTrimmedByCap,
+    ),
   };
   setMemoryLru(key, record);
 
   const db = await openHistoryDb();
-  if (!db) return;
+  if (!db || activeCacheUserId !== writeUser) return;
 
   const putOnce = (targetDb: IDBDatabase) =>
     new Promise<'ok' | 'quota' | 'err'>((resolve) => {
@@ -555,4 +911,188 @@ export async function saveCachedWebCandles(
   if (writeCounter % 8 === 0) {
     void pruneOldIdbSeries(db, false);
   }
+}
+
+export async function markWebSeriesExhaustedBefore(
+  instrumentId: string,
+  timeframe: Timeframe,
+  earliestMs?: number,
+): Promise<void> {
+  const capturedUser = activeCacheUserId;
+  const loaded = await loadCachedWebSeriesWithMeta(instrumentId, timeframe);
+  if (activeCacheUserId !== capturedUser) return;
+  if (loaded.candles.length > 0) {
+    const tfMs = Math.max(1_000, webCacheTfToMs(timeframe));
+    // Only mark the cached slice exhausted if the broker floor was reached at/near its earliest bar
+    if (
+      earliestMs !== undefined &&
+      Number.isFinite(earliestMs) &&
+      earliestMs < loaded.candles[0].openTimeMs - tfMs
+    ) {
+      return;
+    }
+    await saveCachedWebCandles(instrumentId, timeframe, loaded.candles, {
+      exhaustedBefore: true,
+      expectedUserId: capturedUser,
+    });
+    return;
+  }
+  if (!earliestMs || !Number.isFinite(earliestMs)) return;
+  const key = makeSeriesCacheKey(instrumentId, timeframe);
+  const nowMs = Date.now();
+  const record: CachedSeriesRecord = {
+    key,
+    updatedAtMs: nowMs,
+    candles: [],
+    meta: {
+      userId: activeCacheUserId,
+      brokerId: resolveCacheBrokerId(instrumentId),
+      instrumentId,
+      timeframe,
+      earliestMs,
+      latestMs: earliestMs,
+      candleCount: 0,
+      exhaustedBefore: true,
+      knownRanges: [],
+      updatedAtMs: nowMs,
+    },
+  };
+  setMemoryLru(key, record);
+  const db = await openHistoryDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).put(record);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+/**
+ * Compliance Auto-Purge: wipes ALL session-scoped candle records from both RAM and IndexedDB.
+ * Invoked immediately on user logout, session revocation, or token expiry.
+ */
+export async function purgeAllCachedWebCandles(): Promise<number> {
+  let removed = memoryFallback.size;
+  memoryFallback.clear();
+
+  const db = await openHistoryDb();
+  if (!db) return removed;
+
+  const idbRemoved = await new Promise<number>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      const countReq = store.count();
+      let count = 0;
+      countReq.onsuccess = () => {
+        count = typeof countReq.result === 'number' ? countReq.result : 0;
+      };
+      store.clear();
+      tx.oncomplete = () => resolve(count);
+      tx.onerror = () => resolve(0);
+      tx.onabort = () => resolve(0);
+    } catch {
+      resolve(0);
+    }
+  });
+  return Math.max(removed, idbRemoved);
+}
+
+/**
+ * Selective Compliance Purge: deletes all cached candles belonging to a specific disconnected broker.
+ */
+export async function purgeCachedWebCandlesByBroker(brokerIdOrFamily: string): Promise<number> {
+  const targetBroker = resolveCacheBrokerId(brokerIdOrFamily);
+  const brokerTag = `::b:${targetBroker}::`;
+  let removed = 0;
+
+  for (const [k, rec] of Array.from(memoryFallback.entries())) {
+    if (rec.meta?.brokerId === targetBroker || k.includes(brokerTag)) {
+      memoryFallback.delete(k);
+      removed += 1;
+    }
+  }
+
+  const db = await openHistoryDb();
+  if (!db) return removed;
+
+  const idbRemoved = await new Promise<number>((resolve) => {
+    let deleted = 0;
+    try {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      const cursorReq = store.openCursor();
+      cursorReq.onsuccess = () => {
+        const cursor = cursorReq.result;
+        if (!cursor) return;
+        const rec = cursor.value as Partial<CachedSeriesRecord> | undefined;
+        const keyStr = typeof rec?.key === 'string' ? rec.key : String(cursor.key);
+        const recBroker = rec?.meta?.brokerId ?? resolveCacheBrokerId(keyStr);
+        if (recBroker === targetBroker || keyStr.includes(brokerTag)) {
+          cursor.delete();
+          deleted += 1;
+        }
+        cursor.continue();
+      };
+      tx.oncomplete = () => resolve(deleted);
+      tx.onerror = () => resolve(deleted);
+      tx.onabort = () => resolve(deleted);
+    } catch {
+      resolve(deleted);
+    }
+  });
+  return Math.max(removed, idbRemoved);
+}
+
+/**
+ * Account-Switch Isolation Purge: deletes any stale IndexedDB candle records left behind by a prior user.
+ */
+export async function purgeCachedWebCandlesForOtherUsers(activeUserId: string): Promise<number> {
+  const keepUser = normalizeUserScope(activeUserId);
+  const keepPrefix = `u:${keepUser}::`;
+  let removed = 0;
+
+  for (const [k, rec] of Array.from(memoryFallback.entries())) {
+    const recUser = rec.meta?.userId ?? 'guest';
+    if (recUser !== keepUser && !k.startsWith(keepPrefix)) {
+      memoryFallback.delete(k);
+      removed += 1;
+    }
+  }
+
+  const db = await openHistoryDb();
+  if (!db) return removed;
+
+  const idbRemoved = await new Promise<number>((resolve) => {
+    let deleted = 0;
+    try {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      const cursorReq = store.openCursor();
+      cursorReq.onsuccess = () => {
+        const cursor = cursorReq.result;
+        if (!cursor) return;
+        const rec = cursor.value as Partial<CachedSeriesRecord> | undefined;
+        const keyStr = typeof rec?.key === 'string' ? rec.key : String(cursor.key);
+        const recUser = rec?.meta?.userId;
+        if ((recUser && recUser !== keepUser) || (!recUser && !keyStr.startsWith(keepPrefix))) {
+          cursor.delete();
+          deleted += 1;
+        }
+        cursor.continue();
+      };
+      tx.oncomplete = () => resolve(deleted);
+      tx.onerror = () => resolve(deleted);
+      tx.onabort = () => resolve(deleted);
+    } catch {
+      resolve(deleted);
+    }
+  });
+  return Math.max(removed, idbRemoved);
 }

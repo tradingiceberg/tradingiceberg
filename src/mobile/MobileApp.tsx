@@ -97,6 +97,10 @@ import {
   type MobileSymbolEntry,
   type WatchlistQuoteItem,
 } from './mobileMarketFeed';
+import {
+  fetchAndBuildLiveExnessInstruments,
+  mergeExnessMobileSymbolsIfChanged,
+} from '../services/exness/exnessCatalogBuilder';
 import { pruneRecordWithPriorityKeys, useMobileKeyboardVisible } from './mobileViewportGuard';
 import {
   DEFAULT_GLOBAL_USD_BALANCE,
@@ -1462,9 +1466,39 @@ export const MobileApp: React.FC = () => {
   );
 
   const loadFullMobileCatalog = useCallback(
-    async (_forceRefresh = false) => {
-      // Strict BYO-Broker Mode: public /api/market/instruments scraper retired.
-      setCatalogRefreshing(false);
+    async (forceRefresh = false) => {
+      // Strict BYO-Broker Mode: public /api/market/instruments scraper is retired.
+      // Hydrate ALL live connected Exness Direct API instruments (Forex, Metals, Energies, Indices, Crypto CFDs).
+      if (!isFamilyAuthorizedForData('FOREX')) {
+        setCatalogRefreshing(false);
+        return;
+      }
+      setCatalogRefreshing(true);
+      try {
+        const liveExness = await fetchAndBuildLiveExnessInstruments({ forceRefresh });
+        if (liveExness && liveExness.mobileSymbols.length > 0) {
+          setMobileCatalog((prev) => {
+            const next = mergeExnessMobileSymbolsIfChanged(prev, liveExness.mobileSymbols);
+            if (!next) return prev;
+            mobileCatalogRef.current = next;
+            try {
+              if (typeof localStorage !== 'undefined') {
+                localStorage.setItem(
+                  MOBILE_CATALOG_CACHE_KEY,
+                  JSON.stringify({ savedAtMs: Date.now(), items: next }),
+                );
+              }
+            } catch {
+              // Ignore storage quota errors
+            }
+            return next;
+          });
+        }
+      } catch {
+        // Retain cached/default mobile catalog on transient error
+      } finally {
+        setCatalogRefreshing(false);
+      }
     },
     [],
   );
@@ -1704,7 +1738,7 @@ export const MobileApp: React.FC = () => {
   }, [activeSymbol.id, isMarketOpen, isOnline, appTheme]);
 
   useEffect(() => {
-    setSymbolPickerLimit(150);
+    setSymbolPickerLimit(symbolExchangeFilter === 'FOREX' ? 1000 : 150);
   }, [symbolQuery, symbolExchangeFilter, symbolPickerOpen]);
 
   // Theme palette tokens (exact Insiderview Dark, Light, Midnight OLED, Pure Black & Nebula Cosmic Indigo themes)
@@ -6300,6 +6334,11 @@ export const MobileApp: React.FC = () => {
       setSymbolExchangeFilter(mobileAuthorizedExchangePills[0].id);
     }
   }, [mobileByoEnforced, mobileAuthorizedExchangePills, symbolExchangeFilter]);
+
+  useEffect(() => {
+    if (!isFamilyAuthorizedForData('FOREX')) return;
+    void loadFullMobileCatalog(false);
+  }, [mobileByoAuthVersion, symbolPickerOpen, loadFullMobileCatalog]);
 
   const showSearchSegmentBar = !mobileNoBrokerCatalog && !mobileSimOnlyCatalog;
 

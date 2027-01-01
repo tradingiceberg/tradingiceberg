@@ -7,6 +7,7 @@
 
 import { isValidEmail, normalizeEmail, verifyPassword } from './auth';
 import { deleteOtpCache } from './authOAuthOtp';
+import { clearExnessDirectCaches } from './exnessDirectApi';
 import { revokeAllUserSessions } from './sessionSecurity';
 import type { WorkerEnv } from './types';
 
@@ -65,6 +66,7 @@ export async function permanentlyDeleteUserAccount(
   // Delete all dependent user data BEFORE deleting `users` or revoking the caller's session so
   // any transient D1 error leaves the account intact and allows the user to cleanly retry!
   await tryDelete('user_broker_connections', 'DELETE FROM user_broker_connections WHERE user_id = ?', true, cleanUserId);
+  clearExnessDirectCaches(cleanUserId);
   await tryDelete('mt5_bridge_commands', 'DELETE FROM mt5_bridge_commands WHERE user_id = ?', true, cleanUserId);
   await tryDelete('mt5_bridge_state', 'DELETE FROM mt5_bridge_state WHERE user_id = ?', true, cleanUserId);
   await tryDelete('coindcx_order_idempotency', 'DELETE FROM coindcx_order_idempotency WHERE user_id = ?', true, cleanUserId);
@@ -199,6 +201,7 @@ export async function permanentlyDeleteUserAccount(
   }
 
   // All sensitive child data erased cleanly — now revoke all active sessions & delete the user record
+  clearExnessDirectCaches(cleanUserId);
   try {
     await revokeAllUserSessions(env, cleanUserId);
   } catch {

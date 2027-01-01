@@ -49,11 +49,22 @@ import {
   type MobileSymbolEntry,
 } from '../mobile/mobileMarketFeed';
 import {
-  hasUnexpectedCandleTimeGap,
   loadCachedWebCandles,
+  loadCachedWebSeriesWithMeta,
+  markWebSeriesExhaustedBefore,
   mergeAndDedupeCandles,
+  planPanLeftFetchFromCache,
+  purgeAllCachedWebCandles,
+  purgeCachedWebCandlesByBroker,
+  resolveCacheBrokerId,
   saveCachedWebCandles,
 } from '../mobile/webHistoryCache';
+import {
+  resolveBrokerQueueKey,
+  sharedBrokerRequestQueue,
+} from '../services/brokerRequestQueue';
+import { sharedExnessDirectChartStream } from '../services/exness/exnessDirectChartStream';
+import { historicalDataManager } from '../services/historical-data-manager';
 import { sanitizeAndAlignMobileCandles } from '../mobile/mobileTimeframeAlign';
 import { isSecondsTimeframe } from '../utils/timeframe';
 import type {
@@ -86,6 +97,10 @@ import type {
 } from '../types/market';
 import { mergeCandlePreservingRange } from '../utils/candle-merge';
 import { isSimulationModeActive } from '../services/simulationFeedEngine';
+import {
+  classifyExnessBrokerInstrument,
+  fetchAndBuildLiveExnessInstruments,
+} from '../services/exness/exnessCatalogBuilder';
 
 import {
   APP_VERSION,
@@ -678,6 +693,7 @@ export function createWebBridge(): InsiderviewBridge {
   >();
   let eventSeq = 1;
   let fullCatalogSyncedOnce = false;
+  let exnessCatalogHydrated = false;
   let linkChannel: BroadcastChannel | null = null;
   const linkListeners = new Set<(payload: Record<string, unknown>) => void>();
 
@@ -726,8 +742,46 @@ export function createWebBridge(): InsiderviewBridge {
     }
   };
 
-  // Tear down any active live WebSockets immediately if the user disconnects a BYO broker
+  // Tear down any active live WebSockets and purge broker-scoped caches immediately on BYO broker disconnect
+  let prevAuthorizedFamilies = {
+    BINANCE: isFamilyAuthorizedForData('BINANCE'),
+    COINDCX: isFamilyAuthorizedForData('COINDCX'),
+    FOREX: isFamilyAuthorizedForData('FOREX'),
+    INDIAN: isFamilyAuthorizedForData('INDIAN'),
+  };
   subscribeByoAuthPolicy(() => {
+    const nextAuthorizedFamilies = {
+      BINANCE: isFamilyAuthorizedForData('BINANCE'),
+      COINDCX: isFamilyAuthorizedForData('COINDCX'),
+      FOREX: isFamilyAuthorizedForData('FOREX'),
+      INDIAN: isFamilyAuthorizedForData('INDIAN'),
+    };
+    const brokerFamilies: Array<keyof typeof nextAuthorizedFamilies> = [
+      'BINANCE',
+      'COINDCX',
+      'FOREX',
+      'INDIAN',
+    ];
+    for (const fam of brokerFamilies) {
+      if (prevAuthorizedFamilies[fam] && !nextAuthorizedFamilies[fam]) {
+        const purgeBrokerTargets = fam === 'FOREX' ? ['EXNESS', 'MT5', 'CTRADER'] : [resolveCacheBrokerId(fam)];
+        const purgeSet = new Set(purgeBrokerTargets);
+        for (const k of Array.from(latestCandleCache.keys())) {
+          if (purgeSet.has(resolveCacheBrokerId(k.split('::')[0] || k))) {
+            latestCandleCache.delete(k);
+          }
+        }
+        historicalDataManager.clearBrokerSeries(fam);
+        for (const targetB of purgeBrokerTargets) {
+          void purgeCachedWebCandlesByBroker(targetB);
+        }
+        if (fam === 'FOREX') {
+          sharedExnessDirectChartStream.stopAll();
+        }
+      }
+    }
+    prevAuthorizedFamilies = nextAuthorizedFamilies;
+
     let stoppedAny = false;
     for (const [streamKey, streamObj] of Array.from(activeStreams.entries())) {
       if (!isInstrumentAuthorizedForData(streamObj.entry.id, streamObj.entry.symbol, streamObj.entry.provider)) {
@@ -746,6 +800,11 @@ export function createWebBridge(): InsiderviewBridge {
         transport: activeStreams.size > 0 ? 'WEBSOCKET' : 'BYO_BROKER',
         activeStreams: activeStreams.size,
       });
+    }
+    if (!nextAuthorizedFamilies.FOREX) {
+      exnessCatalogHydrated = false;
+    } else if (!exnessCatalogHydrated && !isTestEnv) {
+      void syncFullCloudCatalog(false);
     }
   });
 
@@ -847,8 +906,24 @@ export function createWebBridge(): InsiderviewBridge {
       );
     }
 
-    // Synthesize Forex pair cleanly without polluting catalog (supports arbitrary 6-char Dukascopy pairs)
+    // Synthesize Forex/CFD instrument cleanly without polluting catalog (supports Exness Indices, Metals, Energies, Crypto CFDs & Exotics)
     if (wantsForex || /^[A-Z]{6}$/.test(cleanSym)) {
+      const meta = classifyExnessBrokerInstrument(cleanSym);
+      if (meta) {
+        return makeInst(
+          rawId || `EXNESS:FOREX:${meta.cleanSymbol}`,
+          meta.cleanSymbol,
+          meta.displayName,
+          'FOREX',
+          meta.baseCurrency,
+          meta.quoteCurrency,
+          'EXNESS_API',
+          'FOREX',
+          meta.brokerSymbol,
+          meta.pipSize,
+          meta.pricePrecision,
+        );
+      }
       const isJpy = cleanSym.endsWith('JPY');
       const isMetal = cleanSym.startsWith('XAU') || cleanSym.startsWith('XAG') || cleanSym === 'USOIL';
       return makeInst(
@@ -966,10 +1041,48 @@ export function createWebBridge(): InsiderviewBridge {
     }
   }
 
-  // Strict BYO-Broker Mode: unauthenticated public catalog scraping (/api/market/instruments) retired.
-  const syncFullCloudCatalog = (_forceRefresh = false): Promise<number> => {
+  // Strict BYO-Broker Mode: unauthenticated public catalog scraping (/api/market/instruments) is retired.
+  // When the user's OWN Exness Direct API account is connected, hydrate ALL live account instruments
+  // via authenticated GET /api/exness/instruments (Forex, Metals, Energies, Indices, Crypto CFDs).
+  const syncFullCloudCatalog = async (forceRefresh = false): Promise<number> => {
     fullCatalogSyncedOnce = true;
-    return Promise.resolve(catalog.length);
+    if (!isTestEnv && isFamilyAuthorizedForData('FOREX')) {
+      try {
+        const liveExness = await fetchAndBuildLiveExnessInstruments({ forceRefresh });
+        if (liveExness && liveExness.desktopInstruments.length > 0) {
+          exnessCatalogHydrated = true;
+          let changed = false;
+          for (const inst of liveExness.desktopInstruments) {
+            const idKey = inst.id.toUpperCase();
+            const existing = catalogById.get(idKey);
+            if (existing) {
+              if (existing.providerSymbol !== inst.providerSymbol || existing.feedStatus !== 'CONNECTED') {
+                existing.providerSymbol = inst.providerSymbol;
+                existing.feedStatus = 'CONNECTED';
+                existing.isActive = true;
+                changed = true;
+              }
+            } else {
+              registerCatalogInstrument(inst, true);
+              changed = true;
+            }
+          }
+          if (changed && typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
+            try {
+              localStorage.setItem(
+                WEB_CATALOG_CACHE_KEY,
+                JSON.stringify({ savedAtMs: Date.now(), instruments: catalog }),
+              );
+            } catch {
+              // Ignore private browsing / storage quota errors
+            }
+          }
+        }
+      } catch {
+        // Retain seed catalog on transient broker fetch error
+      }
+    }
+    return catalog.length;
   };
 
   const emptyBrokerSummary = (broker: LiveBrokerId): TradingBrokerAccountSummary => ({
@@ -1405,11 +1518,12 @@ export function createWebBridge(): InsiderviewBridge {
 
     instruments: {
       list: async (filter) => {
-        if (!fullCatalogSyncedOnce && !isTestEnv) {
+        const needsExnessHydration = !exnessCatalogHydrated && isFamilyAuthorizedForData('FOREX');
+        if ((!fullCatalogSyncedOnce || needsExnessHydration) && !isTestEnv) {
           const syncTask = syncFullCloudCatalog(false);
-          // Never block initial chart/splash boot waiting on full ~2,000-script catalog;
-          // only await briefly (up to 1.2s) if user actively entered a search query while catalog is still hydrating.
-          if (catalog.length < 200 && Boolean(filter?.search?.trim())) {
+          // Never block initial chart/splash boot waiting on full catalog;
+          // await briefly (up to 1.2s) if user actively searched or Exness live scripts are hydrating.
+          if (catalog.length < 200 && (Boolean(filter?.search?.trim()) || needsExnessHydration)) {
             await Promise.race([
               syncTask,
               new Promise((resolve) => setTimeout(resolve, 1_200)),
@@ -1492,23 +1606,36 @@ export function createWebBridge(): InsiderviewBridge {
           // Historical left-scroll backfill request (`endTimeMs` set!)
           if (hasEndTime) {
             const endMs = Math.floor(params.endTimeMs!);
-            // Fast 0ms RAM/IndexedDB hit if we already cached a full page strictly older than endMs
+            // Gap-aware pan-left check: inspect RAM/IndexedDB + coverage metadata before hitting broker API
             let memSeries = getCachedCandleSeries(cacheKey) || [];
-            if (memSeries.length === 0) {
-              memSeries = await loadCachedWebCandles(inst.id, tf).catch(() => [] as CanonicalCandle[]);
-              if (memSeries.length > 0) setCachedCandleSeries(cacheKey, memSeries);
+            const idbLoaded = await loadCachedWebSeriesWithMeta(inst.id, tf).catch(() => ({
+              candles: [] as CanonicalCandle[],
+              meta: null,
+            }));
+            if (memSeries.length === 0 && idbLoaded.candles.length > 0) {
+              memSeries = idbLoaded.candles;
+              setCachedCandleSeries(cacheKey, memSeries);
             }
-            const olderCached = memSeries.filter((c) => c.openTimeMs <= endMs);
-            const cacheContiguousWithEnd =
-              olderCached.length > 0 &&
-              !hasUnexpectedCandleTimeGap(
-                olderCached[olderCached.length - 1].openTimeMs,
-                endMs,
-                tf,
-                inst.id,
-              );
-            if (cacheContiguousWithEnd && olderCached.length >= Math.min(limit, 80)) {
-              const page = olderCached.slice(-limit);
+            const panPlan = planPanLeftFetchFromCache(
+              memSeries.length >= idbLoaded.candles.length ? memSeries : idbLoaded.candles,
+              idbLoaded.meta,
+              endMs,
+              tf,
+              limit,
+            );
+            if (panPlan.action === 'exhausted') {
+              return {
+                instrumentId: inst.id,
+                symbol: inst.symbol,
+                timeframe: tf,
+                count: 0,
+                candles: [],
+                gaps: [],
+                hasMoreBefore: false,
+              };
+            }
+            if (panPlan.action === 'cache_hit') {
+              const page = panPlan.page;
               return {
                 instrumentId: inst.id,
                 symbol: inst.symbol,
@@ -1516,7 +1643,7 @@ export function createWebBridge(): InsiderviewBridge {
                 count: page.length,
                 candles: page,
                 gaps: [],
-                hasMoreBefore: true,
+                hasMoreBefore: panPlan.hasMoreBefore,
                 coverage: {
                   instrumentId: inst.id,
                   symbol: inst.symbol,
@@ -1535,21 +1662,50 @@ export function createWebBridge(): InsiderviewBridge {
             }
 
             try {
-              const hist = await fetchMobileOhlcCandles(
-                entry,
-                tf,
-                getWorkerUrl(),
-                limit,
-                undefined,
-                endMs,
-              );
-              const normalized = hist.candles.map((c) => ({
+              const brokerKey = resolveBrokerQueueKey(entry.provider || inst.id);
+              // EXNESS_API already routes through sharedBrokerRequestQueue inside tryFetchExnessDirectCandlesForChart —
+              // avoid re-entrant double-enqueuing on the same 'EXNESS' broker queue (which can deadlock all 3 slots!).
+              const hist =
+                entry.provider === 'EXNESS_API'
+                  ? await fetchMobileOhlcCandles(
+                      entry,
+                      tf,
+                      getWorkerUrl(),
+                      panPlan.fetchLimit,
+                      undefined,
+                      panPlan.fetchEndMs,
+                    )
+                  : await sharedBrokerRequestQueue.enqueue({
+                      broker: brokerKey,
+                      dedupeKey: `${brokerKey}::${inst.id}::${tf}::before::${panPlan.fetchEndMs}::${panPlan.fetchLimit}`,
+                      priority: params.priority === 'low' ? 'low' : 'normal',
+                      laneKey: params.ownerId,
+                      execute: (queuedSignal) =>
+                        fetchMobileOhlcCandles(
+                          entry,
+                          tf,
+                          getWorkerUrl(),
+                          panPlan.fetchLimit,
+                          undefined,
+                          panPlan.fetchEndMs,
+                          queuedSignal,
+                        ),
+                    });
+              const normalizedFetched = hist.candles.map((c) => ({
                 ...c,
                 instrumentId: inst.id,
                 symbol: inst.symbol,
                 provider: inst.dataProvider,
                 productType: inst.productType,
               }));
+              const normalized =
+                panPlan.cachedPrefix.length > 0
+                  ? mergeAndDedupeCandles(normalizedFetched, panPlan.cachedPrefix, 8_000, {
+                      timeframe: tf,
+                      instrumentId: inst.id,
+                    }).merged
+                  : normalizedFetched;
+              const exhaustedNow = normalizedFetched.length === 0;
               const prev = getCachedCandleSeries(cacheKey) || [];
               const { merged: rawMerged } = mergeAndDedupeCandles(normalized, prev, 8_000, {
                 timeframe: tf,
@@ -1557,7 +1713,13 @@ export function createWebBridge(): InsiderviewBridge {
               });
               const merged = sanitizeAndAlignMobileCandles(rawMerged, entry, tf);
               setCachedCandleSeries(cacheKey, merged);
-              void saveCachedWebCandles(inst.id, tf, merged);
+              if (merged.length > 0) {
+                void saveCachedWebCandles(inst.id, tf, merged, {
+                  ...(exhaustedNow ? { exhaustedBefore: true } : {}),
+                });
+              } else if (exhaustedNow) {
+                void markWebSeriesExhaustedBefore(inst.id, tf, endMs);
+              }
               return {
                 instrumentId: inst.id,
                 symbol: inst.symbol,
@@ -1565,7 +1727,7 @@ export function createWebBridge(): InsiderviewBridge {
                 count: normalized.length,
                 candles: normalized,
                 gaps: [],
-                hasMoreBefore: normalized.length >= 5,
+                hasMoreBefore: !exhaustedNow && normalizedFetched.length >= 5,
                 coverage: {
                   instrumentId: inst.id,
                   symbol: inst.symbol,
@@ -1582,6 +1744,9 @@ export function createWebBridge(): InsiderviewBridge {
                 },
               };
             } catch (err) {
+              if (err instanceof Error && err.name === 'AbortError') {
+                throw err;
+              }
               // Keep hasMoreBefore: true on transient network errors so next scroll can retry!
               return {
                 instrumentId: inst.id,
@@ -1639,7 +1804,18 @@ export function createWebBridge(): InsiderviewBridge {
             : await loadCachedWebCandles(inst.id, tf).catch(() => [] as CanonicalCandle[]);
           const cached = rawCached.length > 0 ? sanitizeAndAlignMobileCandles(rawCached, entry, tf) : [];
           try {
-            const fresh = await fetchMobileOhlcCandles(entry, tf, getWorkerUrl(), limit);
+            const brokerKey = resolveBrokerQueueKey(entry.provider || inst.id);
+            const fresh =
+              entry.provider === 'EXNESS_API'
+                ? await fetchMobileOhlcCandles(entry, tf, getWorkerUrl(), limit)
+                : await sharedBrokerRequestQueue.enqueue({
+                    broker: brokerKey,
+                    dedupeKey: `${brokerKey}::${inst.id}::${tf}::latest::${limit}`,
+                    priority: params.priority === 'low' ? 'low' : 'high',
+                    laneKey: params.ownerId,
+                    execute: (queuedSignal) =>
+                      fetchMobileOhlcCandles(entry, tf, getWorkerUrl(), limit, undefined, undefined, queuedSignal),
+                  });
             const normalizedFresh = fresh.candles.map((c) => ({
               ...c,
               instrumentId: inst.id,
@@ -1690,6 +1866,9 @@ export function createWebBridge(): InsiderviewBridge {
               },
             };
           } catch (err) {
+            if (err instanceof Error && err.name === 'AbortError') {
+              throw err;
+            }
             if (cached.length > 0) {
               setCachedCandleSeries(cacheKey, cached);
               return {
@@ -2574,6 +2753,10 @@ export function createWebBridge(): InsiderviewBridge {
         }
         latestCandleCache.clear();
         quotesBatchCache.clear();
+        historicalDataManager.clearAll();
+        sharedExnessDirectChartStream.stopAll();
+        sharedBrokerRequestQueue.clearAll('User logged out');
+        void purgeAllCachedWebCandles();
         emitStreamEvent('stream_status_changed', {
           state: 'DISCONNECTED',
           transport: 'BYO_BROKER',

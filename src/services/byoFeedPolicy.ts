@@ -215,7 +215,7 @@ export function isFamilyAuthorizedForData(family: MarketFeedFamily): boolean {
       if (desktopBrokerAuth.mt5Local && brokerPurposeAllowsData(getSavedBrokerPurpose('mt5', 'both'))) return true;
       if (desktopBrokerAuth.exnessGateway) return true;
       if (cloud?.activeDataBrokers?.forex) return true;
-      if (cloud?.exnessApi?.connected && brokerPurposeAllowsData(getSavedBrokerPurpose('mt5', 'both'))) return true;
+      if (cloud?.exnessApi?.connected && brokerPurposeAllowsData(getSavedBrokerPurpose('exness', 'both'))) return true;
       if (cloud?.mt5?.connected && brokerPurposeAllowsData(getSavedBrokerPurpose('mt5', 'both'))) return true;
       if (cloud?.ctrader?.connected && brokerPurposeAllowsData(getSavedBrokerPurpose('ctrader', 'both'))) return true;
       return false;
@@ -288,7 +288,7 @@ export function getConnectedDataBrokerLabel(): string {
     active.push('FYERS (Personal)');
   }
 
-  if (cloud?.activeDataBrokers?.forex === 'exness_api' || (cloud?.exnessApi?.connected && brokerPurposeAllowsData(getSavedBrokerPurpose('mt5', 'both')))) {
+  if (cloud?.activeDataBrokers?.forex === 'exness_api' || (cloud?.exnessApi?.connected && brokerPurposeAllowsData(getSavedBrokerPurpose('exness', 'both')))) {
     active.push('Exness Direct API');
   } else if (desktopBrokerAuth.mt5Local && brokerPurposeAllowsData(getSavedBrokerPurpose('mt5', 'both'))) {
     active.push('MT5 Local EA');
@@ -351,8 +351,9 @@ export function getConnectedBrokersSummary(): ConnectedBrokersSummary {
     addBroker('fyers', 'FYERS');
   }
   if (cloud?.exnessApi?.connected) {
-    addBroker('mt5', 'Exness API');
-  } else if (desktopBrokerAuth.mt5Local || cloud?.mt5?.connected) {
+    addBroker('exness', 'Exness API');
+  }
+  if (desktopBrokerAuth.mt5Local || cloud?.mt5?.connected) {
     addBroker('mt5', 'MT5');
   }
   if (cloud?.ctrader?.connected) {

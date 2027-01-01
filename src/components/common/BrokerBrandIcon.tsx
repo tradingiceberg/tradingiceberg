@@ -297,12 +297,12 @@ const BrokerBrandIconComponent: React.FC<BrokerBrandIconProps> = ({
         </svg>
       );
 
-    case 'mt5':
+    case 'exness':
       return (
         <svg {...svgProps}>
           <rect width="40" height="40" rx="10" fill="#FFCF01" />
           <rect x="0.75" y="0.75" width="38.5" height="38.5" rx="9.25" stroke="rgba(15,23,42,0.14)" strokeWidth="1.25" />
-          {/* Exness signature bright yellow tile with bold black angular ex mark */}
+          {/* Official Exness signature bright yellow tile with bold black angular ex mark */}
           <path
             d="M7.8 20.6C7.8 15.8 11.1 12.6 15.7 12.6C20 12.6 22.8 15.6 22.8 20.3V21.7H12.4C12.7 23.6 14 24.7 16.2 24.7C17.8 24.7 19 24.1 19.9 23.1L22.4 25.5C20.8 27.3 18.6 28.2 15.8 28.2C10.9 28.2 7.8 25.1 7.8 20.6ZM18.3 18.8C18.1 17 17 15.9 15.5 15.9C13.9 15.9 12.8 17 12.5 18.8H18.3Z"
             fill="#111827"
@@ -311,6 +311,32 @@ const BrokerBrandIconComponent: React.FC<BrokerBrandIconProps> = ({
             d="M23.1 13.1H27.3L29.1 16.7L30.9 13.1H34.9L31.4 20.2L35.2 27.7H31L29 23.7L27 27.7H22.9L26.7 20.2L23.1 13.1Z"
             fill="#111827"
           />
+        </svg>
+      );
+
+    case 'mt5':
+      return (
+        <svg {...svgProps}>
+          <defs>
+            <linearGradient id={id('bg')} x1="0" y1="0" x2="40" y2="40" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#1D4ED8" />
+              <stop offset="100%" stopColor="#0F172A" />
+            </linearGradient>
+          </defs>
+          <rect width="40" height="40" rx="10" fill={`url(#${id('bg')})`} />
+          <rect x="0.75" y="0.75" width="38.5" height="38.5" rx="9.25" stroke="rgba(147,197,253,0.28)" strokeWidth="1.25" />
+          {/* MetaTrader 5 signature tri-color trader network ring + crisp 5 badge */}
+          <circle cx="20" cy="18.5" r="10.2" stroke="#38BDF8" strokeWidth="2.1" strokeDasharray="16 5" opacity="0.9" />
+          <circle cx="20" cy="8.8" r="2.6" fill="#34D399" />
+          <circle cx="11.2" cy="23.2" r="2.6" fill="#60A5FA" />
+          <circle cx="28.8" cy="23.2" r="2.6" fill="#FBBF24" />
+          {/* Center crisp geometric "5" emblem */}
+          <path
+            d="M24.2 13.2H16.6L15.7 18.6L17.9 19.2C18.6 18.5 19.5 18.2 20.6 18.4C22.1 18.6 23 19.6 22.8 20.9C22.6 22.2 21.5 23 19.9 22.9C18.5 22.8 17.3 22.2 16.5 21.3L14.6 23.3C15.9 24.7 17.8 25.5 20.1 25.5C23.5 25.5 25.8 23.6 26.1 20.8C26.3 18.1 24.4 16.2 21.4 16C20.4 15.9 19.5 16.1 18.7 16.6L19 15.5H24.2V13.2Z"
+            fill="#FFFFFF"
+          />
+          <rect x="13" y="29.5" width="14" height="3.2" rx="1.6" fill="rgba(56,189,248,0.28)" />
+          <rect x="15.5" y="30.3" width="9" height="1.6" rx="0.8" fill="#93C5FD" />
         </svg>
       );
 

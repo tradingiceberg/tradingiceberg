@@ -65,9 +65,9 @@ describe('Unified 13-Broker Hub (Desktop, Web & Mobile) + Security Hardening', (
     });
   });
 
-  it('registers all 15 requested brokers (including Binance Read-Only & cTrader Open API) with accurate symbol category inference', () => {
+  it('registers all 16 requested brokers (including Binance Read-Only, cTrader Open API, dedicated Exness & MetaTrader 5) with accurate symbol category inference', () => {
     const ids = UNIFIED_BROKER_CATALOG.map((b) => b.id);
-    expect(ids).toHaveLength(15);
+    expect(ids).toHaveLength(16);
     expect(ids).toEqual(
       expect.arrayContaining([
         'angelone',
@@ -80,6 +80,7 @@ describe('Unified 13-Broker Hub (Desktop, Web & Mobile) + Security Hardening', (
         'delta',
         'binance',
         'ctrader',
+        'exness',
         'mt5',
         'samco',
         'fivepaisa',

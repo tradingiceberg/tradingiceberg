@@ -17,6 +17,7 @@ import {
   resolveChartDataSourceLabel,
   resolveChartMarketTypeLabel,
 } from '../../utils/liveDataSource';
+import { isSameTimeframe } from '../../utils/timeframe';
 import type {
   CanonicalCandle,
   ChartSettings,
@@ -105,6 +106,7 @@ export const OhlcHeader: React.FC<OhlcHeaderProps> = React.memo(({
   }
 
   const storeCandles = useAppStore((s) => s.candles);
+  const storeIsLoadingCandles = useAppStore((s) => s.isLoadingCandles);
   const storeLatestLive = useAppStore((s) => s.latestLiveCandle);
   const storeIsReplayActive = useAppStore((s) => s.isReplayActive);
   const storeCrosshair = useAppStore((s) => s.crosshairData);
@@ -268,6 +270,15 @@ export const OhlcHeader: React.FC<OhlcHeaderProps> = React.memo(({
     if (!isDerivedMode) {
       const liveValid = latestLiveCandle && isValidCanonicalCandle(latestLiveCandle) ? latestLiveCandle : null;
       const lastCandle = liveValid ?? (candles.length > 0 ? candles[candles.length - 1] : null);
+      // Never display stale previous-timeframe OHLC values under a newly selected timeframe while loading
+      if (
+        storeIsLoadingCandles &&
+        !propCandles &&
+        lastCandle?.timeframe &&
+        !isSameTimeframe(lastCandle.timeframe, timeframe)
+      ) {
+        return null;
+      }
       if (lastCandle && isValidCanonicalCandle(lastCandle)) {
         return computeOhlcLegendFromCandle(lastCandle);
       }
@@ -287,7 +298,7 @@ export const OhlcHeader: React.FC<OhlcHeaderProps> = React.memo(({
       last = val;
     }
     return last;
-  }, [crosshairData, isDerivedMode, latestLiveCandle, candles, derivedSummary]);
+  }, [crosshairData, isDerivedMode, latestLiveCandle, candles, derivedSummary, storeIsLoadingCandles, propCandles, timeframe]);
 
   const activeSourceCandle = useMemo(() => {
     if (!activeReadout) {
@@ -759,7 +770,10 @@ export const OhlcHeader: React.FC<OhlcHeaderProps> = React.memo(({
                   ? typeof window !== 'undefined' &&
                     Boolean(window.insiderview?.__isWebRuntime) &&
                     (brokerName.toUpperCase().includes('BINANCE') ||
-                      Boolean(streamChannel && streamChannel.includes('@kline_')))
+                      Boolean(
+                        streamChannel &&
+                          (streamChannel.includes('@kline_') || streamChannel.includes('_ws')),
+                      ))
                     ? 'LIVE WS'
                     : 'LIVE REST'
                   : streamState}

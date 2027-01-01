@@ -157,7 +157,7 @@ export const ChartDateRangeBar: React.FC<ChartDateRangeBarProps> = React.memo(
           data-testid="go-to-date-btn"
           aria-label="Go to specific date"
           aria-expanded={popoverOpen}
-          title="Go to Date (up to 2Y)"
+          title="Go to Date (up to 3Y)"
           style={{
             ...btnStyle(popoverOpen),
             minWidth: 20,
@@ -207,7 +207,7 @@ export const ChartDateRangeBar: React.FC<ChartDateRangeBarProps> = React.memo(
                 Go to Date
               </span>
               <span style={{ fontSize: 9.5, color: inactiveColor }}>
-                {isReplayActive ? 'Replay cap' : 'Max 2Y'}
+                {isReplayActive ? 'Replay cap' : 'Max 3Y'}
               </span>
             </div>
 

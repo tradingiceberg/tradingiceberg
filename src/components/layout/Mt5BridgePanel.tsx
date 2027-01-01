@@ -86,6 +86,8 @@ interface Mt5BridgePanelProps {
   onBeforeLiveTrade?: (actionLabel: string) => Promise<string | null>;
   /** Initial Exness connection tab: MT5 EA Bridge or Official Exness Direct API (24/7 Cloud). */
   initialModeTab?: 'bridge' | 'api';
+  /** When set, locks the panel exclusively to MT5 EA Bridge or Exness Direct API and hides the dual switcher. */
+  lockedMode?: 'bridge' | 'api';
 }
 
 export const Mt5BridgePanel: React.FC<Mt5BridgePanelProps> = ({
@@ -99,9 +101,10 @@ export const Mt5BridgePanel: React.FC<Mt5BridgePanelProps> = ({
   onStatusChange,
   onBeforeLiveTrade,
   initialModeTab = 'bridge',
+  lockedMode,
 }) => {
   const isDesktopLocalAvailable = hasDesktopLocalMt5Bridge();
-  const [modeTab, setModeTab] = useState<'bridge' | 'api'>(initialModeTab);
+  const [modeTab, setModeTab] = useState<'bridge' | 'api'>(lockedMode ?? initialModeTab);
   const [exnessApiConnected, setExnessApiConnected] = useState(false);
   const userToggledModeRef = useRef(false);
   const [transport, setTransport] = useState<'local' | 'cloud'>(
@@ -224,20 +227,21 @@ export const Mt5BridgePanel: React.FC<Mt5BridgePanelProps> = ({
 
   // Probe Exness Direct API connection once on mount so the 24/7 API tab badge reflects live status
   useEffect(() => {
+    if (lockedMode === 'bridge') return;
     let active = true;
     void resolveWorker().then(async ({ baseUrl, token }) => {
       if (!active || !baseUrl || !token) return;
       const st = await fetchExnessDirectStatus(baseUrl, token);
       if (!active || !st) return;
       setExnessApiConnected(Boolean(st.connected));
-      if (st.connected && !userToggledModeRef.current && initialModeTab === 'bridge') {
+      if (!lockedMode && st.connected && !userToggledModeRef.current && initialModeTab === 'bridge') {
         setModeTab('api');
       }
     });
     return () => {
       active = false;
     };
-  }, [resolveWorker, initialModeTab]);
+  }, [resolveWorker, initialModeTab, lockedMode]);
 
   useEffect(() => {
     if (modeTab !== 'bridge') return;
@@ -664,7 +668,8 @@ export const Mt5BridgePanel: React.FC<Mt5BridgePanelProps> = ({
         border: `1px solid ${theme.border}`,
       }}
     >
-      {/* Top-Level Connection Mode Tabs: MT5 EA Bridge vs Exness Direct API (24/7 Cloud) */}
+      {/* Top-Level Connection Mode Tabs: hidden when locked to dedicated Exness or MT5 card */}
+      {!lockedMode && (
       <div
         role="tablist"
         aria-label="Exness connection mode"
@@ -759,8 +764,9 @@ export const Mt5BridgePanel: React.FC<Mt5BridgePanelProps> = ({
           </span>
         </button>
       </div>
+      )}
 
-      {modeTab === 'api' ? (
+      {(lockedMode ?? modeTab) === 'api' ? (
         <ExnessDirectApiPanel
           theme={theme}
           connectionPurpose={connectionPurpose}

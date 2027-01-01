@@ -42,9 +42,23 @@ import {
 } from './mt5/mt5ChartStream';
 import {
   isExnessDirectEligibleInstrument,
+  resolveActiveExnessDirectChartFeed,
   sharedExnessDirectChartStream,
   tryFetchExnessDirectCandlesForChart,
 } from './exness/exnessDirectChartStream';
+import {
+  getWebHistoryCacheUserId,
+  loadCachedWebCandles,
+  loadCachedWebSeriesWithMeta,
+  markWebSeriesExhaustedBefore,
+  mergeAndDedupeCandles,
+  planPanLeftFetchFromCache,
+  purgeAllCachedWebCandles,
+  purgeCachedWebCandlesByBroker,
+  resolveCacheBrokerId,
+  saveCachedWebCandles,
+} from '../mobile/webHistoryCache';
+import { sharedBrokerRequestQueue } from './brokerRequestQueue';
 import {
   isIndianCloudEligibleInstrument,
   sharedIndianCloudChartStream,
@@ -332,6 +346,16 @@ export class BackendCommunicationClient {
     }
   }
 
+  public invalidateBrokerCache(brokerIdOrFamily: string): void {
+    const targetBroker = resolveCacheBrokerId(brokerIdOrFamily);
+    for (const key of Array.from(this.seriesCache.keys())) {
+      const instPart = key.split(':')[0] || key;
+      if (resolveCacheBrokerId(instPart) === targetBroker || resolveCacheBrokerId(key) === targetBroker) {
+        this.seriesCache.delete(key);
+      }
+    }
+  }
+
   public async getHealthStatus(): Promise<BackendStatus> {
     if (!window.insiderview) {
       throw new Error('Electron contextBridge is not available');
@@ -406,6 +430,8 @@ export class BackendCommunicationClient {
     staleWhileRevalidate?: boolean;
     priority?: 'high' | 'low';
     ownerId?: string;
+    fast?: boolean;
+    signal?: AbortSignal;
   }): Promise<{
     instrumentId?: string;
     symbol: string;
@@ -527,12 +553,18 @@ export class BackendCommunicationClient {
         latestCandleMs > 0 &&
         (latestCandleMs >= nowMs - maxFreshLagMs ||
           (isForex && isForexMarketClosedAt(nowMs, latestCandleMs, identityKey)));
-      const isContinuous = isCandleSeriesContinuous(
-        entry.candles,
-        params.timeframe,
-        identityKey,
-        entry.gaps,
-      );
+      const isExnessDirectCached =
+        entry.candles.length > 0 &&
+        (entry.candles[entry.candles.length - 1]?.source === 'exness_direct_api' ||
+          entry.candles[0]?.source === 'exness_direct_api');
+      const isContinuous =
+        isExnessDirectCached ||
+        isCandleSeriesContinuous(
+          entry.candles,
+          params.timeframe,
+          identityKey,
+          entry.gaps,
+        );
 
       const requestedLimit = params.limit ?? 350;
       const parsedTf = parseTimeframeInput(params.timeframe);
@@ -619,6 +651,34 @@ export class BackendCommunicationClient {
             }
           } catch {
             // Fall through cleanly to 1m OHLC base seed
+          }
+        }
+
+        if (tickCandles.length === 0 && isExnessDirectEligibleInstrument(identityKey, params.symbol)) {
+          try {
+            const exnBase = await tryFetchExnessDirectCandlesForChart({
+              instrumentId: identityKey,
+              symbol: params.symbol,
+              timeframe: '1m',
+              limit: Math.min(300, Math.max(150, params.limit ?? 300)),
+              fast: true,
+              signal: params.signal,
+            });
+            if (exnBase && exnBase.candles.length > 0) {
+              tickAggregator.seedFromCandles(
+                identityKey,
+                params.timeframe,
+                exnBase.candles,
+                {
+                  symbol: params.symbol,
+                  instrumentId: identityKey,
+                },
+                { forceReset: true },
+              );
+              tickCandles = tickAggregator.getCandles(identityKey, params.timeframe);
+            }
+          } catch {
+            // Fall through cleanly
           }
         }
 
@@ -930,35 +990,240 @@ export class BackendCommunicationClient {
     // Personal Exness Direct Trader API Historical Candles (24/7 Cloud, no laptop/MT5 needed)
     if (isExnessDirectEligibleInstrument(identityKey, params.symbol)) {
       try {
+        const requestedExnLimit = params.limit ?? 700;
+        const isSecondsSeries = isSecondsTimeframe(params.timeframe);
+        const canUseBrowserIdb = typeof indexedDB !== 'undefined' && !isSecondsSeries;
+        const cacheUserAtStart = getWebHistoryCacheUserId();
+
+        // Verify Exness Direct API is actively connected & authorized for data BEFORE serving warm IDB cache
+        const activeExnFeed = canUseBrowserIdb
+          ? await resolveActiveExnessDirectChartFeed().catch(() => null)
+          : null;
+
+        // Instant IndexedDB warm-cache hit + tiny delta top-up for ultra-fast timeframe switching
+        if (!isRangeQuery && !params.bypassCache && canUseBrowserIdb && activeExnFeed) {
+          const { candles: cachedIdb, meta: cachedMeta } = await loadCachedWebSeriesWithMeta(
+            identityKey,
+            params.timeframe,
+          ).catch(() => ({ candles: [] as CanonicalCandle[], meta: null }));
+          const isValidExnessIdb =
+            cachedIdb.length >= 20 &&
+            (cachedIdb[cachedIdb.length - 1]?.source === 'exness_direct_api' ||
+              cachedIdb[0]?.source === 'exness_direct_api');
+          const hasEnoughCachedBars =
+            cachedIdb.length >= Math.min(requestedExnLimit, 150) ||
+            Boolean(cachedMeta?.exhaustedBefore);
+          if (isValidExnessIdb && hasEnoughCachedBars) {
+            const nowMs = Date.now();
+            const tfMs = Math.max(1_000, (getNominalTimeframeDurationSec(params.timeframe) ?? 60) * 1000);
+            const lastCachedMs = cachedIdb[cachedIdb.length - 1].openTimeMs;
+            const gapMs = Math.max(0, nowMs - lastCachedMs);
+            const cacheAgeMs =
+              cachedMeta?.updatedAtMs && cachedMeta.updatedAtMs > 0
+                ? Math.max(0, nowMs - cachedMeta.updatedAtMs)
+                : Number.POSITIVE_INFINITY;
+            const marketClosedNow = isForexMarketClosedAt(nowMs, lastCachedMs, identityKey);
+            const maxWarmAgeMs = Math.min(20_000, Math.max(4_000, Math.floor(tfMs * 0.5)));
+            // Use `meta.updatedAtMs` (actual fetch recency) so 4h/1D/1M forming candles are NEVER served hours stale!
+            if (cacheAgeMs <= maxWarmAgeMs || (marketClosedNow && cacheAgeMs <= 6 * 3_600_000)) {
+              const idbResp = {
+                instrumentId: identityKey,
+                symbol: params.symbol.toUpperCase(),
+                timeframe: params.timeframe,
+                count: cachedIdb.length,
+                candles: cachedIdb,
+                gaps: [] as DataGap[],
+                hasMoreBefore: !cachedMeta?.exhaustedBefore,
+              };
+              sharedExnessDirectChartStream.seedCurrentCandle(
+                identityKey,
+                params.timeframe,
+                cachedIdb[cachedIdb.length - 1],
+              );
+              this.seriesCache.set(key, {
+                candles: idbResp.candles,
+                gaps: idbResp.gaps,
+                hasMoreBefore: idbResp.hasMoreBefore,
+                requestedLimit: Math.max(requestedExnLimit, cachedIdb.length),
+                cachedAtMs: nowMs,
+              });
+              return idbResp;
+            }
+            // Recent gap (<= 120 bars): fetch ONLY the tiny delta (1 fast hop!) and merge with full cached history!
+            if (gapMs <= tfMs * 120) {
+              const deltaLimit = Math.max(15, Math.min(200, Math.ceil(gapMs / tfMs) + 6));
+              const deltaHistory = await tryFetchExnessDirectCandlesForChart({
+                instrumentId: identityKey,
+                symbol: params.symbol,
+                timeframe: params.timeframe,
+                limit: deltaLimit,
+                fast: true,
+                priority: params.priority,
+                laneKey: params.ownerId,
+                signal: params.signal,
+              });
+              if (deltaHistory && deltaHistory.candles.length > 0) {
+                const { merged } = mergeAndDedupeCandles(cachedIdb, deltaHistory.candles, 5_000, {
+                  timeframe: params.timeframe,
+                  instrumentId: identityKey,
+                });
+                void saveCachedWebCandles(identityKey, params.timeframe, merged, {
+                  expectedUserId: cacheUserAtStart,
+                });
+                sharedExnessDirectChartStream.seedCurrentCandle(
+                  identityKey,
+                  params.timeframe,
+                  merged[merged.length - 1],
+                );
+                const mergedResp = {
+                  instrumentId: identityKey,
+                  symbol: params.symbol.toUpperCase(),
+                  timeframe: params.timeframe,
+                  count: merged.length,
+                  candles: merged,
+                  gaps: [] as DataGap[],
+                  hasMoreBefore: !cachedMeta?.exhaustedBefore,
+                };
+                this.seriesCache.set(key, {
+                  candles: mergedResp.candles,
+                  gaps: mergedResp.gaps,
+                  hasMoreBefore: mergedResp.hasMoreBefore,
+                  requestedLimit: Math.max(requestedExnLimit, merged.length),
+                  cachedAtMs: Date.now(),
+                });
+                return mergedResp;
+              }
+            }
+          }
+        }
+
+        let effectiveExnEndMs = params.endTimeMs;
+        let effectiveExnFetchLimit = requestedExnLimit;
+        let panLeftCachedPrefix: CanonicalCandle[] = [];
+
+        // Gap-Aware Pan-Left Check: inspect IndexedDB coverage/gap metadata before hitting Exness REST
+        if (isRangeQuery && typeof params.endTimeMs === 'number' && params.endTimeMs > 0 && canUseBrowserIdb && activeExnFeed) {
+          const { candles: cachedIdb, meta: cachedMeta } = await loadCachedWebSeriesWithMeta(
+            identityKey,
+            params.timeframe,
+          ).catch(() => ({ candles: [] as CanonicalCandle[], meta: null }));
+          const plan = planPanLeftFetchFromCache(
+            cachedIdb,
+            cachedMeta,
+            Math.floor(params.endTimeMs),
+            params.timeframe,
+            requestedExnLimit,
+          );
+          if (plan.action === 'exhausted') {
+            return {
+              instrumentId: identityKey,
+              symbol: params.symbol.toUpperCase(),
+              timeframe: params.timeframe,
+              count: 0,
+              candles: [],
+              gaps: [] as DataGap[],
+              hasMoreBefore: false,
+            };
+          }
+          if (plan.action === 'cache_hit') {
+            return {
+              instrumentId: identityKey,
+              symbol: params.symbol.toUpperCase(),
+              timeframe: params.timeframe,
+              count: plan.page.length,
+              candles: plan.page,
+              gaps: [] as DataGap[],
+              hasMoreBefore: plan.hasMoreBefore,
+            };
+          }
+          effectiveExnEndMs = plan.fetchEndMs;
+          effectiveExnFetchLimit = plan.fetchLimit;
+          panLeftCachedPrefix = plan.cachedPrefix;
+        }
+
         const exnHistory = await tryFetchExnessDirectCandlesForChart({
           instrumentId: identityKey,
           symbol: params.symbol,
           timeframe: params.timeframe,
-          limit: params.limit ?? 350,
-          endTimeMs: params.endTimeMs,
+          limit: effectiveExnFetchLimit,
+          endTimeMs: effectiveExnEndMs,
+          fast: params.fast,
+          priority: params.priority,
+          laneKey: params.ownerId,
+          signal: params.signal,
         });
-        if (exnHistory && exnHistory.candles.length > 0) {
+        const combinedExnCandles =
+          exnHistory && (exnHistory.candles.length > 0 || panLeftCachedPrefix.length > 0)
+            ? mergeAndDedupeCandles(exnHistory.candles, panLeftCachedPrefix, 5_000, {
+                timeframe: params.timeframe,
+                instrumentId: identityKey,
+              }).merged
+            : [];
+        if (exnHistory && combinedExnCandles.length > 0) {
           const exnResp = {
             instrumentId: identityKey,
             symbol: params.symbol.toUpperCase(),
             timeframe: params.timeframe,
-            count: exnHistory.candles.length,
-            candles: exnHistory.candles,
+            count: combinedExnCandles.length,
+            candles: combinedExnCandles,
             gaps: [] as DataGap[],
-            hasMoreBefore: exnHistory.candles.length >= Math.min(20, params.limit ?? 350),
+            hasMoreBefore:
+              typeof exnHistory.hasMoreBefore === 'boolean'
+                ? exnHistory.hasMoreBefore
+                : combinedExnCandles.length > 0,
           };
           if (!isRangeQuery && !params.bypassCache) {
+            sharedExnessDirectChartStream.seedCurrentCandle(
+              identityKey,
+              params.timeframe,
+              exnResp.candles[exnResp.candles.length - 1],
+            );
             this.seriesCache.set(key, {
               candles: exnResp.candles,
               gaps: exnResp.gaps,
               hasMoreBefore: exnResp.hasMoreBefore,
-              requestedLimit: params.limit ?? 350,
+              requestedLimit: requestedExnLimit,
               cachedAtMs: Date.now(),
             });
           }
+          if (canUseBrowserIdb) {
+            const exhaustedFlag = exnHistory.hasMoreBefore === false && !exnHistory.error;
+            void loadCachedWebCandles(identityKey, params.timeframe)
+              .then((prevIdb) => {
+                const { merged } = mergeAndDedupeCandles(prevIdb, exnResp.candles, 5_000, {
+                  timeframe: params.timeframe,
+                  instrumentId: identityKey,
+                });
+                return saveCachedWebCandles(identityKey, params.timeframe, merged, {
+                  ...(exhaustedFlag ? { exhaustedBefore: true } : {}),
+                  expectedUserId: cacheUserAtStart,
+                });
+              })
+              .catch(() => {});
+          }
           return exnResp;
         }
-      } catch {
+        // When Exness Direct API IS actively connected, return its authoritative status directly
+        // instead of falling through to /api/market/candles (which would double-call Exness or lock pagination).
+        if (exnHistory !== null) {
+          if (canUseBrowserIdb && !exnHistory.error && exnHistory.hasMoreBefore === false) {
+            void markWebSeriesExhaustedBefore(identityKey, params.timeframe, params.endTimeMs);
+          }
+          return {
+            instrumentId: identityKey,
+            symbol: params.symbol.toUpperCase(),
+            timeframe: params.timeframe,
+            count: 0,
+            candles: [],
+            gaps: [] as DataGap[],
+            hasMoreBefore: exnHistory.error ? true : Boolean(exnHistory.hasMoreBefore),
+            ...(exnHistory.error ? { error: exnHistory.error } : {}),
+          };
+        }
+      } catch (err) {
+        if (params.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          throw err;
+        }
         // Silent fallback to MT5 EA Bridge or cTrader
       }
     }
@@ -1327,6 +1592,9 @@ export class BackendCommunicationClient {
 
   public async logoutUser(): Promise<void> {
     this.invalidateCache();
+    sharedExnessDirectChartStream.stopAll();
+    sharedBrokerRequestQueue.clearAll('User logged out');
+    void purgeAllCachedWebCandles();
     // On Web runtime, window.insiderview.auth.logout() handles sharedCloudSyncClient.logout() once (avoid double racing revocation)
     const isWeb = typeof window !== 'undefined' && Boolean(window.insiderview?.__isWebRuntime);
     if (!isWeb || !window.insiderview?.auth) {
@@ -1692,10 +1960,16 @@ export class BackendCommunicationClient {
         },
       });
       if (exnStarted) {
+        // Release any leftover webBridge/Electron stream owned by this chart so a stale competing poller
+        // can never emit conflicting CONNECTING / RECONNECTING status events over the live Exness feed.
+        if (params.ownerId && window.insiderview?.stream?.releaseOwner) {
+          void window.insiderview.stream.releaseOwner({ ownerId: params.ownerId }).catch(() => {});
+        }
         return {
           status: 'SUBSCRIBED',
           streamState: 'CONNECTED',
           channel: 'exness_direct_api_live',
+          channelName: 'exness_direct_api_live',
           source: 'exness_direct_api',
         };
       }
@@ -3489,6 +3763,9 @@ export class BackendCommunicationClient {
   }
 
   public async disconnectExness(): Promise<ExnessConfigView | null> {
+    this.invalidateBrokerCache('EXNESS');
+    sharedExnessDirectChartStream.stopAll();
+    void purgeCachedWebCandlesByBroker('EXNESS');
     if (!window.insiderview?.exness?.disconnect) {
       return null;
     }

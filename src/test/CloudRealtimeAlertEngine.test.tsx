@@ -428,7 +428,7 @@ describe('24/7 Cloud Real-Time Alert Engine (Per-User SQLite DO + Multi-Channel 
         return new Response(JSON.stringify({ id: 'em_1' }), { status: 200 });
       }
       if (url === 'https://hooks.example.com/alerts') {
-        expect(init?.redirect).toBe('error');
+        expect(init?.redirect).toBe('manual');
         deliveredUrls.push('webhook');
         return new Response(JSON.stringify({ ok: true }), { status: 200 });
       }

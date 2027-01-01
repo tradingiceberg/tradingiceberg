@@ -49,6 +49,7 @@ import {
   isFamilyAuthorizedForData,
   isInstrumentAuthorizedForData,
 } from '../services/byoFeedPolicy';
+import { tryFetchExnessDirectCandlesForChart } from '../services/exness/exnessDirectChartStream';
 
 export interface MobileSymbolEntry {
   id: string;
@@ -329,6 +330,28 @@ export async function fetchMobileOhlcCandles(
   // Strict BYO-Broker Mode: refuse to fetch unauthenticated public market candles.
   if (!isInstrumentAuthorizedForData(entry.id, entry.symbol, entry.provider)) {
     return { source: 'cloudflare_proxy', candles: [] };
+  }
+
+  // Direct Exness Trader API path for Mobile (supports ALL standard + derived timeframes like 12h/6h/8h/45m/3M/12M)
+  if (entry.provider === 'EXNESS_API') {
+    const exnDirect = await tryFetchExnessDirectCandlesForChart({
+      instrumentId: entry.id,
+      symbol: entry.symbol,
+      timeframe,
+      limit,
+      endTimeMs: safeEndTimeMs,
+      signal,
+    });
+    if (exnDirect) {
+      if (exnDirect.candles.length > 0) {
+        return { source: 'cloudflare_proxy', candles: exnDirect.candles };
+      }
+      if (exnDirect.error) {
+        throw new Error(exnDirect.error);
+      }
+      // Clean end-of-history from Exness Direct API — return empty without falling through to /api/market/candles
+      return { source: 'cloudflare_proxy', candles: [] };
+    }
   }
 
   // Custom Mobile timeframes (e.g. 2m, 7m, 10m, 45m, 3h, 2D, 2W):
@@ -1418,7 +1441,9 @@ export function subscribeMobileLiveCandle(
               ? Math.max(5_000, Math.min(120_000, retryAfterSec * 1_000))
               : 15_000;
           nextAllowedPollMs = Date.now() + waitMs;
-          callbacks?.onStateChange?.('RECONNECTING', 'REST_FALLBACK');
+          if (consecutiveErrors >= 3) {
+            callbacks?.onStateChange?.('RECONNECTING', 'REST_FALLBACK');
+          }
           return;
         }
         if (!res.ok) {
@@ -1461,7 +1486,7 @@ export function subscribeMobileLiveCandle(
     void pollOnce();
     pollTimer = window.setInterval(
       () => void pollOnce(),
-      isDukascopyTickCommodity ? 3_000 : isNse ? 2_500 : 750,
+      isDukascopyTickCommodity ? 3_000 : isNse ? 2_500 : entry.provider === 'EXNESS_API' ? 2_000 : 1_200,
     );
   };
 

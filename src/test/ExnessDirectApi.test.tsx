@@ -26,9 +26,24 @@ import {
   invalidateExnessDirectChartFeedCache,
   isExness24x7CryptoCfd,
   isExnessDirectEligibleInstrument,
+  resolveExnessBaseTimeframeForTarget,
+  tryFetchExnessDirectCandlesForChart,
 } from '../services/exness/exnessDirectChartStream';
 import { Mt5BridgePanel } from '../components/layout/Mt5BridgePanel';
 import { sharedCloudSyncClient } from '../services/cloudSyncClient';
+import {
+  buildExnessDesktopInstruments,
+  buildExnessMobileSymbols,
+  mergeExnessInstrumentsIfChanged,
+  mergeExnessInstrumentsIntoCatalog,
+  stripExnessAccountSuffix,
+} from '../services/exness/exnessCatalogBuilder';
+import { filterDiscoveryInstruments } from '../utils/instrument-discovery';
+import { HistoricalDataManager } from '../services/historical-data-manager';
+import {
+  mergeAndDedupeCandles,
+  sanitizeCachedCandlesForSeries,
+} from '../mobile/webHistoryCache';
 
 function createExnessMockDb() {
   const userBrokers = new Map<string, Record<string, unknown>>();
@@ -661,11 +676,9 @@ describe('Exness Direct Trader API v1 (Ed25519 Cloud + Dual-Tab UI)', () => {
     );
     expect(conn.status).toBe(200);
 
-    // 2. Concurrent quote calls deduplicate into ONE upstream fetch
-    const [q1, q2] = await Promise.all([
-      fetchExnessDirectQuote(env, userId, 'XAUUSD', mockFetch as unknown as typeof fetch),
-      fetchExnessDirectQuote(env, userId, 'XAUUSD', mockFetch as unknown as typeof fetch),
-    ]);
+    // 2. Quote micro-cache serves repeat reads within TTL via pure data (zero cross-request Promise sharing on CF Workers)
+    const q1 = await fetchExnessDirectQuote(env, userId, 'XAUUSD', mockFetch as unknown as typeof fetch);
+    const q2 = await fetchExnessDirectQuote(env, userId, 'XAUUSD', mockFetch as unknown as typeof fetch);
     expect(q1.status).toBe(200);
     expect(q2.status).toBe(200);
     expect(quoteFetchCount).toBe(1);
@@ -756,5 +769,622 @@ describe('Exness Direct Trader API v1 (Ed25519 Cloud + Dual-Tab UI)', () => {
     } finally {
       globalThis.fetch = prevFetch;
     }
+  });
+
+  it('uses Cloudflare-compatible redirect: "manual" and explicitly rejects HTTP 3xx redirects without following', async () => {
+    const { db } = createExnessMockDb();
+    const env = {
+      DB: db,
+      JWT_SECRET: 'test-jwt-secret-0123456789abcdef',
+      VAULT_MASTER_KEY: 'test-vault-master-key-0123456789abcdef',
+    } as unknown as WorkerEnv;
+    const { exness128Hex } = await generateTestExnessKeyPair();
+
+    const redirectFetch = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      expect(init?.redirect).toBe('manual');
+      return new Response('', { status: 302, headers: { Location: 'https://evil.example.com/steal' } });
+    });
+
+    const res = await connectExnessDirectApi(
+      env,
+      'user_exn_redir',
+      {
+        accountId: '20000183519',
+        apiKey: 'exnsk-test-redirect-guard',
+        privateKey: exness128Hex,
+        discoveryBaseUrl: 'api.exness.com',
+        connectionPurpose: 'data',
+      },
+      redirectFetch as unknown as typeof fetch,
+    );
+
+    expect(res.status).toBe(502);
+    expect(res.body.ok).toBe(false);
+    expect(res.body.error).toMatch(/redirect/i);
+    expect(redirectFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('matches official Exness RFC 8032 test vector byte-for-byte for both 128-hex and PKCS#8 PEM keys', async () => {
+    const rfcHex = [
+      '9d61b19deffd5a60ba844af492ec2cc4',
+      '4449c5697b326919703bac031cae7f60',
+      'd75a980182b10ab7d54bfed3c964073a',
+      '0ee172f3daa62325af021a68f707511a',
+    ].join('');
+    const rfcPem = [
+      '-----BEGIN PRIVATE KEY-----',
+      'MC4CAQAwBQYDK2VwBCIEIJ1hsZ3v/VpguoRK9JLsLMREScVpezJpGXA7rAMcrn9g',
+      '-----END PRIVATE KEY-----',
+    ].join('\n');
+
+    const kHex = await importExnessEd25519PrivateKey(rfcHex, { verifyPublicHalf: true });
+    const kPem = await importExnessEd25519PrivateKey(rfcPem, { verifyPublicHalf: true });
+
+    const expectedData =
+      'eyJhcGlfa2V5IjoiZXhuc2stc3ludGhldGljLWV4YW1wbGUiLCJpZGVtcG90ZW5jeV9rZXkiOiIiLCJ0aW1lc3RhbXAiOjE3NzM2NTYwNzAxMjMsInNpZ25fdmVyc2lvbiI6MSwibWV0aG9kIjoiR0VUIiwicGF0aCI6Ii92MS90cmFkaW5nL2FjY2Vzcy1wb2ludD9hY2NvdW50X2lkPTEyMzQ1NiIsImJvZHlfaGFzaCI6IjQ3REVRcGo4SEJTYS1fVEltVy01SkNldVFlUmttNU5NcEpXWkczaFN1RlUifQ';
+    const expectedSign =
+      'l-H_Acia8YoTjKFMg-3fon3NOEX8TalNVA7c01DQ9dHb7pVBJC4y06qC-DbpETzh1KToiOprqEV6uzN3t69ICQ';
+
+    for (const key of [kHex, kPem]) {
+      const hdrs = await buildExnessSignedHeaders({
+        apiKey: 'exnsk-synthetic-example',
+        privateKey: key,
+        method: 'GET',
+        pathWithQuery: '/v1/trading/access-point?account_id=123456',
+        timestampMs: 1773656070123,
+      });
+      expect(hdrs['EXN-DATA']).toBe(expectedData);
+      expect(hdrs['EXN-SIGN']).toBe(expectedSign);
+    }
+  });
+
+  it('chains multi-page historical candles using account limits and stabilizes stream status without single-error flapping', async () => {
+    const { db } = createExnessMockDb();
+    const env = {
+      DB: db,
+      JWT_SECRET: 'test-jwt-secret-0123456789abcdef',
+      VAULT_MASTER_KEY: 'test-vault-master-key-0123456789abcdef',
+    } as unknown as WorkerEnv;
+    const { exness128Hex } = await generateTestExnessKeyPair();
+    const userId = 'user_exn_chain';
+
+    // Generate 450 synthetic 15m bars (newest at 2027-01-01T09:00:00Z)
+    const newestMs = Date.parse('2027-01-01T09:00:00Z');
+    const stepMs = 15 * 60_000;
+    const allBars = Array.from({ length: 450 }, (_, idx) => {
+      const tMs = newestMs - (449 - idx) * stepMs;
+      return {
+        time: new Date(tMs).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+        open: 49000 + idx,
+        high: 49050 + idx,
+        low: 48950 + idx,
+        close: 49020 + idx,
+        volume: 100 + idx,
+      };
+    });
+
+    let candlePageCalls = 0;
+    const chainFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/v1/trading/access-point')) {
+        return new Response(JSON.stringify({ access_point: 'https://ap-chain.exness.com' }), { status: 200 });
+      }
+      if (url.includes('/configuration/accounts/152706877/account')) {
+        return new Response(
+          JSON.stringify({
+            account_id: '152706877',
+            account_type: 'Standard',
+            is_demo: false,
+            settings: { currency: 'USD', leverage: '200', trade_mode: 'enabled', account_status: 'active', execution_mode: 'market' },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/configuration/accounts/152706877/instruments')) {
+        return new Response(JSON.stringify({ instruments: ['BTCUSDm'] }), { status: 200 });
+      }
+      if (url.includes('/configuration/accounts/152706877/limits')) {
+        return new Response(
+          JSON.stringify({
+            limits: {
+              rest: {
+                methods: [
+                  { api_operation_id: 'getCandleHistory', path: '/v1/market-data/accounts/{account_id}/candles', limits: { max_candles_per_request: 200 } },
+                ],
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/market-data/accounts/152706877/candles')) {
+        candlePageCalls += 1;
+        const parsed = new URL(url);
+        const fromMs = Date.parse(parsed.searchParams.get('from') || '');
+        const count = Math.abs(Number(parsed.searchParams.get('count') || '200'));
+        expect(count).toBeLessThanOrEqual(200);
+        const eligible = allBars.filter((b) => Date.parse(b.time) <= fromMs);
+        const slice = eligible.slice(-count);
+        return new Response(JSON.stringify({ candles: slice }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const conn = await connectExnessDirectApi(
+      env,
+      userId,
+      {
+        accountId: '152706877',
+        apiKey: 'exnsk-chain-test-key',
+        privateKey: exness128Hex,
+        discoveryBaseUrl: 'api.exness.com',
+        connectionPurpose: 'data',
+      },
+      chainFetch as unknown as typeof fetch,
+    );
+    expect(conn.status).toBe(200);
+
+    // Ask for 420 bars when Exness account limit is 200/req -> Worker chains 3 pages and returns 420 bars in 1 response!
+    const deepRes = await fetchExnessDirectCandles(
+      env,
+      userId,
+      { symbol: 'BTCUSD', timeframe: '15m', limit: 420, endTimeMs: newestMs },
+      chainFetch as unknown as typeof fetch,
+    );
+    expect(deepRes.status).toBe(200);
+    expect(deepRes.body.ok).toBe(true);
+    expect(deepRes.body.candles).toHaveLength(420);
+    expect(candlePageCalls).toBe(3);
+    expect(deepRes.body.candles[0].openTimeMs).toBeLessThan(deepRes.body.candles[419].openTimeMs);
+
+    // Concurrent startStream calls never return false and never emit RECONNECTING on a single transient 429
+    const baseSync = sharedCloudSyncClient.getState();
+    vi.spyOn(sharedCloudSyncClient, 'getState').mockReturnValue({
+      ...baseSync,
+      serverUrl: 'https://api.tradingiceberg.com',
+      token: 'jwt_test_token',
+    });
+    const mgr = new ExnessDirectChartStreamManager();
+    const emittedStates: string[] = [];
+    mgr.onStreamEvent((ev) => {
+      if (ev.type === 'stream_status_changed' && typeof ev.payload.state === 'string') {
+        emittedStates.push(ev.payload.state);
+      }
+    });
+    const flakyFetch = vi.fn(async (input: string | URL | Request) => {
+      const u = String(input);
+      if (u.includes('/api/exness/status')) {
+        return new Response(
+          JSON.stringify({ ok: true, status: { connected: true, accountId: '152706877', connectionPurpose: 'data' } }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ ok: false, error: 'rate limit' }), { status: 429 });
+    });
+    const [r1, r2] = await Promise.all([
+      mgr.startStream({ instrumentId: 'EXNESS:FOREX:BTCUSD', symbol: 'BTCUSD', timeframe: '15m', ownerId: 'p1', fetchFn: flakyFetch as unknown as typeof fetch }),
+      mgr.startStream({ instrumentId: 'EXNESS:FOREX:BTCUSD', symbol: 'BTCUSD', timeframe: '15m', ownerId: 'p2', fetchFn: flakyFetch as unknown as typeof fetch }),
+    ]);
+    expect(r1).toBe(true);
+    expect(r2).toBe(true);
+    expect(emittedStates).toContain('CONNECTED');
+    expect(emittedStates).not.toContain('RECONNECTING');
+    mgr.stopAll();
+  });
+
+  it('loads 3+ years of daily history across silent server page caps and falls back to from+to across weekend gaps', async () => {
+    const { db } = createExnessMockDb();
+    const env = {
+      DB: db,
+      JWT_SECRET: 'test-jwt-secret-0123456789abcdef',
+      VAULT_MASTER_KEY: 'test-vault-master-key-0123456789abcdef',
+    } as unknown as WorkerEnv;
+    const { exness128Hex } = await generateTestExnessKeyPair();
+    const userId = 'user_exn_deep_3y';
+
+    // 1. Simulate 1,250 daily bars (~3.4 years) where Exness silently returns at most 200 candles per page
+    //    even though /limits reports 500 — Worker must keep chaining without breaking early!
+    const dayMs = 86_400_000;
+    const newestDayMs = Math.floor(Date.now() / dayMs) * dayMs;
+    const dailyCandles = Array.from({ length: 1_250 }, (_, i) => {
+      const openTimeMs = newestDayMs - (1_249 - i) * dayMs;
+      return {
+        time: new Date(openTimeMs).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+        open: 40_000 + i,
+        high: 40_100 + i,
+        low: 39_900 + i,
+        close: 40_050 + i,
+        volume: 250,
+      };
+    });
+
+    let rangeFallbackCalls = 0;
+    const deepFetch = vi.fn(async (input: string | URL | Request) => {
+      const u = new URL(typeof input === 'string' ? input : input.toString());
+      if (u.pathname === '/v1/trading/access-point') {
+        return new Response(JSON.stringify({ access_point: 'https://ap-deep3y.exness.com', account_id: '152706878' }), { status: 200 });
+      }
+      if (u.pathname.endsWith('/account')) {
+        return new Response(JSON.stringify({ account_id: '152706878', is_demo: true, settings: { currency: 'USD', leverage: '200' } }), { status: 200 });
+      }
+      if (u.pathname.endsWith('/instruments')) {
+        return new Response(JSON.stringify({ instruments: ['BTCUSD', 'XAUUSD'] }), { status: 200 });
+      }
+      if (u.pathname.endsWith('/limits')) {
+        return new Response(
+          JSON.stringify({
+            limits: {
+              rest: {
+                methods: [{ api_operation_id: 'getCandleHistory', path: '/v1/market-data/accounts/{account_id}/candles', limits: { max_candles_per_request: 500 } }],
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.pathname.endsWith('/candles')) {
+        const tf = u.searchParams.get('timeframe');
+        const fromIso = u.searchParams.get('from') || '';
+        const toIso = u.searchParams.get('to');
+        const countRaw = u.searchParams.get('count');
+
+        if (tf === 'D1') {
+          const fromMs = Date.parse(fromIso);
+          const eligible = dailyCandles.filter((c) => Date.parse(c.time) <= fromMs);
+          // Silently cap at 200 per response even if count=-500
+          const slice = eligible.slice(-200);
+          return new Response(JSON.stringify({ candles: slice }), { status: 200 });
+        }
+
+        // For M15 test: simulate negative-count returning empty at endTimeMs, requiring `from + to` fallback across a 48h weekend gap!
+        if (tf === 'M15') {
+          if (countRaw) {
+            return new Response(JSON.stringify({ candles: [] }), { status: 200 });
+          }
+          if (toIso) {
+            rangeFallbackCalls += 1;
+            const toMs = Date.parse(toIso);
+            const fromMs = Date.parse(fromIso);
+            // Data exists before a 48h weekend gap
+            const gapEnd = newestDayMs - 6 * 3_600_000;
+            const gapStart = gapEnd - 50 * 3_600_000;
+            if (toMs > gapStart && fromMs >= gapStart) {
+              return new Response(JSON.stringify({ candles: [] }), { status: 200 });
+            }
+            const recovered = Array.from({ length: 40 }, (_, i) => {
+              const t = Math.min(toMs - 900_000, gapStart) - (39 - i) * 900_000;
+              return {
+                time: new Date(t).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+                open: 2_650 + i * 0.5,
+                high: 2_652 + i * 0.5,
+                low: 2_648 + i * 0.5,
+                close: 2_651 + i * 0.5,
+                volume: 40,
+              };
+            }).filter((c) => Date.parse(c.time) >= fromMs && Date.parse(c.time) < toMs);
+            return new Response(JSON.stringify({ candles: recovered }), { status: 200 });
+          }
+        }
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const conn = await connectExnessDirectApi(
+      env,
+      userId,
+      {
+        accountId: '152706878',
+        apiKey: 'exnsk-deep3y-key',
+        privateKey: exness128Hex,
+        discoveryBaseUrl: 'api.exness.com',
+        connectionPurpose: 'data',
+      },
+      deepFetch as unknown as typeof fetch,
+    );
+    expect(conn.status).toBe(200);
+
+    // 1,150 daily bars (> 3 full years) loaded in ONE call even under silent 200-bar server cap!
+    const threeYearDaily = await fetchExnessDirectCandles(
+      env,
+      userId,
+      { symbol: 'BTCUSD', timeframe: '1D', limit: 1_150, endTimeMs: newestDayMs },
+      deepFetch as unknown as typeof fetch,
+    );
+    expect(threeYearDaily.status).toBe(200);
+    expect(threeYearDaily.body.ok).toBe(true);
+    expect(threeYearDaily.body.candles).toHaveLength(1_150);
+    expect(threeYearDaily.body.hasMoreBefore).toBe(true);
+    const spanDays = (threeYearDaily.body.candles[1_149].openTimeMs - threeYearDaily.body.candles[0].openTimeMs) / dayMs;
+    expect(spanDays).toBeGreaterThanOrEqual(1_140);
+
+    // Fallback from negative count -> `from + to` across a 50-hour weekend gap recovers older candles cleanly!
+    const recoveredM15 = await fetchExnessDirectCandles(
+      env,
+      userId,
+      { symbol: 'XAUUSD', timeframe: '15m', limit: 100, endTimeMs: newestDayMs - 7 * 3_600_000 },
+      deepFetch as unknown as typeof fetch,
+    );
+    expect(recoveredM15.status).toBe(200);
+    expect(recoveredM15.body.ok).toBe(true);
+    expect(rangeFallbackCalls).toBeGreaterThanOrEqual(1);
+    expect(recoveredM15.body.candles.length).toBeGreaterThan(0);
+
+    // Worker short-TTL candle cache deduplicates identical calls with zero extra Exness API quota!
+    const callsBeforeCacheHit = deepFetch.mock.calls.length;
+    const cachedRepeat = await fetchExnessDirectCandles(
+      env,
+      userId,
+      { symbol: 'BTCUSD', timeframe: '1D', limit: 1_150, endTimeMs: newestDayMs },
+      deepFetch as unknown as typeof fetch,
+    );
+    expect(cachedRepeat.status).toBe(200);
+    expect(cachedRepeat.body.candles).toHaveLength(1_150);
+    expect(deepFetch.mock.calls.length).toBe(callsBeforeCacheHit);
+
+    // Fast first-page mode returns immediately after 1 single Exness candle hop while keeping hasMoreBefore: true
+    clearExnessDirectCaches(userId);
+    let fastHops = 0;
+    const fastCountingFetch = vi.fn(async (input: string | URL | Request) => {
+      const u = new URL(typeof input === 'string' ? input : input.toString());
+      if (u.pathname.endsWith('/candles')) fastHops += 1;
+      return deepFetch(input);
+    });
+    const fastRes = await fetchExnessDirectCandles(
+      env,
+      userId,
+      { symbol: 'BTCUSD', timeframe: '1D', limit: 300, endTimeMs: newestDayMs, fast: true },
+      fastCountingFetch as unknown as typeof fetch,
+    );
+    expect(fastRes.status).toBe(200);
+    expect(fastRes.body.ok).toBe(true);
+    expect(fastRes.body.candles).toHaveLength(200);
+    expect(fastRes.body.hasMoreBefore).toBe(true);
+    expect(fastHops).toBe(1);
+  });
+
+  it('hydrates ALL live Exness Direct API instruments (Forex, Metals, Energies, Indices, Crypto CFDs) into Search without duplicates', () => {
+    expect(stripExnessAccountSuffix('XAUUSDm')).toBe('XAUUSD');
+    expect(stripExnessAccountSuffix('USTECc')).toBe('USTEC');
+    expect(stripExnessAccountSuffix('BTCUSDz')).toBe('BTCUSD');
+    expect(stripExnessAccountSuffix('EURUSD.m')).toBe('EURUSD');
+    expect(stripExnessAccountSuffix('US30_m')).toBe('US30');
+    expect(stripExnessAccountSuffix('DE30')).toBe('DE30');
+
+    const liveRawSymbols = [
+      'EURUSDm',
+      'XAUUSDm',
+      'XPTUSDm',
+      'USOILm',
+      'UKOILm',
+      'XNGUSDm',
+      'USTECm',
+      'US30m',
+      'US500m',
+      'DE30m',
+      'UK100m',
+      'JP225m',
+      'BTCUSDm',
+      'SOLUSDm',
+      'XRPUSDm',
+      'DOGEUSDm',
+      'BTCJPYm',
+      'USDZARm',
+      'USDINRm',
+      // Duplicate suffix variant for same canonical symbol must dedupe cleanly
+      'EURUSDc',
+    ];
+
+    const builtDesktop = buildExnessDesktopInstruments(liveRawSymbols);
+    const builtMobile = buildExnessMobileSymbols(liveRawSymbols);
+    expect(builtDesktop).toHaveLength(19);
+    expect(builtMobile).toHaveLength(19);
+
+    const ustec = builtDesktop.find((i) => i.symbol === 'USTEC');
+    expect(ustec?.id).toBe('EXNESS:FOREX:USTEC');
+    expect(ustec?.providerSymbol).toBe('USTECm');
+    expect(ustec?.displayName).toContain('Nasdaq');
+    expect(isExnessDirectEligibleInstrument(ustec?.id, ustec?.symbol)).toBe(true);
+
+    const sol = builtDesktop.find((i) => i.symbol === 'SOLUSD');
+    expect(sol?.providerSymbol).toBe('SOLUSDm');
+    expect(isExnessDirectEligibleInstrument(sol?.id, sol?.symbol)).toBe(true);
+    expect(isExness24x7CryptoCfd('SOLUSD')).toBe(true);
+    expect(isExness24x7CryptoCfd('DOGEUSD')).toBe(true);
+    expect(isExness24x7CryptoCfd('BTCJPY')).toBe(true);
+
+    // Merge into seed catalog updates existing providerSymbol and adds all new live scripts
+    const seed = [
+      {
+        id: 'EXNESS:FOREX:EURUSD',
+        symbol: 'EURUSD',
+        displayName: 'Euro / US Dollar',
+        assetCategory: 'FOREX' as const,
+        baseCurrency: 'EUR',
+        quoteCurrency: 'USD',
+        dataProvider: 'EXNESS_API',
+        productType: 'FOREX' as const,
+        providerSymbol: 'EURUSD',
+        pipSize: 0.0001,
+        pricePrecision: 5,
+        isActive: true,
+        feedStatus: 'DISCONNECTED' as const,
+      },
+    ];
+    const merged = mergeExnessInstrumentsIntoCatalog(seed, builtDesktop);
+    expect(merged).toHaveLength(19);
+    expect(merged.find((i) => i.symbol === 'EURUSD')?.providerSymbol).toBe('EURUSDm');
+    expect(merged.find((i) => i.symbol === 'EURUSD')?.feedStatus).toBe('CONNECTED');
+    // Second merge with identical live list returns null (zero wasted React re-renders)
+    expect(mergeExnessInstrumentsIfChanged(merged, builtDesktop)).toBeNull();
+
+    // Verify Search Box discovery returns ALL 19 live scripts + matches natural keywords
+    const allExness = filterDiscoveryInstruments(merged, {
+      query: '',
+      exchange: 'EXNESS_API',
+      category: 'ALL',
+      limit: 1000,
+    });
+    expect(allExness.totalMatches).toBe(19);
+    expect(allExness.items.map((i) => i.symbol)).toEqual(
+      expect.arrayContaining(['USTEC', 'US30', 'US500', 'DE30', 'UK100', 'JP225', 'UKOIL', 'XNGUSD', 'XPTUSD', 'SOLUSD', 'XRPUSD', 'DOGEUSD', 'USDZAR', 'USDINR']),
+    );
+
+    const nasdaqHit = filterDiscoveryInstruments(merged, {
+      query: 'nasdaq',
+      exchange: 'EXNESS_API',
+      category: 'ALL',
+      limit: 50,
+    });
+    expect(nasdaqHit.items.some((i) => i.symbol === 'USTEC')).toBe(true);
+
+    const daxHit = filterDiscoveryInstruments(merged, {
+      query: 'dax',
+      exchange: 'EXNESS_API',
+      category: 'ALL',
+      limit: 50,
+    });
+    expect(daxHit.items.some((i) => i.symbol === 'DE30')).toBe(true);
+
+    const solHit = filterDiscoveryInstruments(merged, {
+      query: 'sol',
+      exchange: 'EXNESS_API',
+      category: 'ALL',
+      limit: 50,
+    });
+    expect(solHit.items.some((i) => i.symbol === 'SOLUSD')).toBe(true);
+  });
+
+  it('preserves Exness 1m RAM & IndexedDB cache across quiet broker gaps, resamples 1m -> 15m instantly, and seeds forming bar', () => {
+    const nowMinMs = Math.floor(Date.now() / 60_000) * 60_000;
+    const base1m = Array.from({ length: 120 }, (_, i) => {
+      // Simulate a 6-minute quiet tick gap in the middle of BTCUSD 1m bars
+      const gapOffset = i >= 60 ? 5 * 60_000 : 0;
+      const openTimeMs = nowMinMs - (125 - i) * 60_000 + gapOffset;
+      return {
+        instrumentId: 'EXNESS:FOREX:BTCUSD',
+        symbol: 'BTCUSD',
+        provider: 'EXNESS_API',
+        productType: 'FOREX' as const,
+        timeframe: '1m' as const,
+        openTimeMs,
+        open: 49_500 + i,
+        high: 49_520 + i,
+        low: 49_490 + i,
+        close: 49_510 + i,
+        volume: 25,
+        isComplete: i < 119,
+        source: 'exness_direct_api',
+        ingestedAt: new Date(openTimeMs).toISOString(),
+      };
+    });
+
+    // IndexedDB sanitizer & merger must NEVER chop Exness broker-authoritative 1m history on quiet gaps
+    const sanitized = sanitizeCachedCandlesForSeries(base1m, 'EXNESS:FOREX:BTCUSD', '1m');
+    expect(sanitized).toHaveLength(120);
+    const { merged } = mergeAndDedupeCandles(base1m.slice(0, 70), base1m.slice(50), 5_000, {
+      timeframe: '1m',
+      instrumentId: 'EXNESS:FOREX:BTCUSD',
+    });
+    expect(merged).toHaveLength(120);
+
+    // HistoricalDataManager SWR & getSeriesWindow must preserve Exness 1m and resample 15m in <3ms!
+    const hdm = new HistoricalDataManager();
+    (hdm as unknown as { seriesMap: Map<string, unknown> }).seriesMap.set('EXNESS:FOREX:BTCUSD::1m', {
+      key: 'EXNESS:FOREX:BTCUSD::1m',
+      instrumentId: 'EXNESS:FOREX:BTCUSD',
+      symbol: 'BTCUSD',
+      timeframe: '1m',
+      candles: base1m,
+      gaps: [],
+      coverage: null,
+      hasMoreBefore: true,
+      hasMoreAfter: false,
+      liveCandle: base1m[base1m.length - 1],
+      isLoadingMore: false,
+      lastError: null,
+      lastAccessedAtMs: Date.now(),
+    });
+
+    const swr1m = hdm.peekSwrSeriesWindow('EXNESS:FOREX:BTCUSD', '1m');
+    expect(swr1m).not.toBeNull();
+    expect(swr1m?.candles).toHaveLength(120);
+
+    const direct1m = hdm.getSeriesWindow('EXNESS:FOREX:BTCUSD', '1m');
+    expect(direct1m).not.toBeNull();
+    expect(direct1m?.candles).toHaveLength(120);
+
+    const swr15m = hdm.peekSwrSeriesWindow('EXNESS:FOREX:BTCUSD', '15m');
+    expect(swr15m).not.toBeNull();
+    expect(swr15m!.candles.length).toBeGreaterThanOrEqual(7);
+    expect(swr15m!.candles[0].timeframe).toBe('15m');
+  });
+
+  it('supports ALL non-native Exness timeframes (12h, 8h, 6h, 3h, 45m, 2m, 30s, 3M, 6M, 12M) via exact-divisor resampling', async () => {
+    expect(resolveExnessBaseTimeframeForTarget('12h')).toEqual({ baseTf: '4h', ratio: 3, needsResample: true });
+    expect(resolveExnessBaseTimeframeForTarget('8h')).toEqual({ baseTf: '4h', ratio: 2, needsResample: true });
+    expect(resolveExnessBaseTimeframeForTarget('6h')).toEqual({ baseTf: '2h', ratio: 3, needsResample: true });
+    expect(resolveExnessBaseTimeframeForTarget('3h')).toEqual({ baseTf: '1h', ratio: 3, needsResample: true });
+    expect(resolveExnessBaseTimeframeForTarget('45m')).toEqual({ baseTf: '15m', ratio: 3, needsResample: true });
+    expect(resolveExnessBaseTimeframeForTarget('2m')).toEqual({ baseTf: '1m', ratio: 2, needsResample: true });
+    expect(resolveExnessBaseTimeframeForTarget('30s')).toEqual({ baseTf: '15s', ratio: 2, needsResample: true });
+    expect(resolveExnessBaseTimeframeForTarget('3M')).toEqual({ baseTf: '1M', ratio: 3, needsResample: true });
+    expect(resolveExnessBaseTimeframeForTarget('6M')).toEqual({ baseTf: '1M', ratio: 6, needsResample: true });
+    expect(resolveExnessBaseTimeframeForTarget('12M')).toEqual({ baseTf: '1M', ratio: 12, needsResample: true });
+    expect(resolveExnessBaseTimeframeForTarget('15m')).toEqual({ baseTf: '15m', ratio: 1, needsResample: false });
+
+    // End-to-end 12h fetch on USTEC requests native 4h from Worker and resamples cleanly into 12h OHLCV bars!
+    invalidateExnessDirectChartFeedCache();
+    const baseSync = sharedCloudSyncClient.getState();
+    vi.spyOn(sharedCloudSyncClient, 'getState').mockReturnValue({
+      ...baseSync,
+      token: 'jwt-12h-test',
+      serverUrl: 'https://api.tradingiceberg.com',
+    });
+    const baseStartMs = Date.UTC(2026, 11, 20, 0, 0, 0);
+    const requestedTfs: string[] = [];
+    const mockFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(typeof input === 'string' ? input : input.toString());
+      if (url.pathname === '/api/exness/status') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            status: { connected: true, accountId: '20000183519', connectionPurpose: 'data' },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === '/api/exness/candles') {
+        requestedTfs.push(url.searchParams.get('timeframe') || '');
+        const bars = Array.from({ length: 18 }, (_, i) => ({
+          openTimeMs: baseStartMs + i * 4 * 3_600_000,
+          open: 27_100 + i * 5,
+          high: 27_130 + i * 5,
+          low: 27_090 + i * 5,
+          close: 27_120 + i * 5,
+          volume: 100,
+          isComplete: true,
+        }));
+        return new Response(
+          JSON.stringify({ ok: true, symbol: 'USTEC', brokerSymbol: 'USTECm', candles: bars, hasMoreBefore: true }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const res12h = await tryFetchExnessDirectCandlesForChart({
+      instrumentId: 'EXNESS:FOREX:USTEC',
+      symbol: 'USTEC',
+      timeframe: '12h',
+      limit: 50,
+      fast: true,
+      fetchFn: mockFetch as unknown as typeof fetch,
+    });
+    expect(requestedTfs).toEqual(['4h']);
+    expect(res12h).not.toBeNull();
+    expect(res12h?.error).toBeUndefined();
+    expect(res12h!.candles.length).toBeGreaterThanOrEqual(6);
+    expect(res12h!.candles[0].timeframe).toBe('12h');
+    expect(res12h!.candles[0].volume).toBeGreaterThanOrEqual(100);
   });
 });

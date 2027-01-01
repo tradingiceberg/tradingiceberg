@@ -7,6 +7,7 @@ import {
 } from '../../../chart-engine';
 import { backendClient } from '../../../services/backend-client';
 import { sharedCTraderChartStream } from '../../../services/ctrader/ctraderChartStream';
+import { sharedExnessDirectChartStream } from '../../../services/exness/exnessDirectChartStream';
 import { sharedMt5ChartStream } from '../../../services/mt5/mt5ChartStream';
 import { sharedIndianCloudChartStream } from '../../../services/indian/indianCloudChartStream';
 import {
@@ -16,6 +17,7 @@ import {
 } from '../../../services/simulationFeedEngine';
 import { CoalescedCandleFlusher, CoalescedQuoteFlusher, liveMarketBus } from '../../../services/live-market-bus';
 import { historicalDataManager } from '../../../services/historical-data-manager';
+import { resolveBrokerQueueKey, sharedBrokerRequestQueue } from '../../../services/brokerRequestQueue';
 import { mergeCandlePreservingRange } from '../../../utils/candle-merge';
 import { getOptionStrikeMeta, isOptionSymbolLike, parseOptionContract } from '../../../services/trading/OptionPricingEngine';
 import { useAppStore } from '../../../store/useAppStore';
@@ -626,7 +628,7 @@ export function useRealtimeChartStream(params: UseRealtimeChartStreamParams): vo
         const evSym = String(payload.symbol || '').trim().toUpperCase();
         const adapterStatus = payload.adapterStatus as
           | {
-              state?: 'DISCONNECTED' | 'CONNECTING' | 'CONNECTED' | 'RECONNECTING' | 'ERROR';
+              state?: 'DISCONNECTED' | 'CONNECTING' | 'CONNECTED' | 'RECONNECTING' | 'STALLED' | 'THROTTLED' | 'ERROR';
               active_channels?: string[];
               last_error?: string | null;
             }
@@ -664,7 +666,7 @@ export function useRealtimeChartStream(params: UseRealtimeChartStreamParams): vo
           const rawState =
             adapterStatus?.state ||
             (typeof payload.state === 'string'
-              ? (payload.state as 'DISCONNECTED' | 'CONNECTING' | 'CONNECTED' | 'RECONNECTING' | 'ERROR')
+              ? (payload.state as 'DISCONNECTED' | 'CONNECTING' | 'CONNECTED' | 'RECONNECTING' | 'STALLED' | 'THROTTLED' | 'ERROR')
               : undefined);
 
           if (rawState) {
@@ -715,6 +717,12 @@ export function useRealtimeChartStream(params: UseRealtimeChartStreamParams): vo
             quoteFlusher.enqueue(quoteSnap.instrumentId, quoteSnap);
             // Keep price alerts and paper order/position fills exact on every live tick
             if (typeof quoteSnap.lastPrice === 'number' && quoteSnap.lastPrice > 0) {
+              // Keep EVERY cached timeframe of this symbol live-synced in RAM (`0ms` TF switches!)
+              historicalDataManager.applyLiveQuoteTickToAllCachedTimeframes(
+                quoteSnap.instrumentId,
+                quoteSnap.lastPrice,
+                quoteSnap.updatedAtMs || Date.now(),
+              );
               store.evaluatePriceAlerts(quoteSnap.instrumentId, quoteSnap.lastPrice);
               store.evaluatePaperOrdersAndPositions(
                 quoteSnap.lastPrice,
@@ -864,9 +872,28 @@ export function useRealtimeChartStream(params: UseRealtimeChartStreamParams): vo
 
     const unsubscribeBridge = streamApi?.onEvent ? streamApi.onEvent(handleRealStreamEvent) : () => {};
     const unsubscribeCTrader = sharedCTraderChartStream.onStreamEvent(handleRealStreamEvent);
+    const unsubscribeExnessDirect = sharedExnessDirectChartStream.onStreamEvent(handleRealStreamEvent);
     const unsubscribeMt5 = sharedMt5ChartStream.onStreamEvent(handleRealStreamEvent);
     const unsubscribeIndianCloud = sharedIndianCloudChartStream.onStreamEvent(handleRealStreamEvent);
     const unsubscribeSimulation = sharedSimulationFeedEngine.onStreamEvent(handleSimStreamEvent);
+
+    // Surface per-broker HTTP 429 throttle status cleanly without freezing cached candles
+    const activeBrokerQueueKey = resolveBrokerQueueKey(
+      activeInstrument?.dataProvider || effectiveInstrumentId || selectedSymbol,
+    );
+    const applyBrokerThrottleState = (throttleState: ReturnType<typeof sharedBrokerRequestQueue.getThrottleState>) => {
+      if (isEffectDisposed || isSimulationModeActive() || useAppStore.getState().isReplayActive) return;
+      if (throttleState.broker !== activeBrokerQueueKey) return;
+      const currentState = useAppStore.getState().streamState;
+      if (throttleState.throttled) {
+        setStreamStatus('THROTTLED', useAppStore.getState().streamChannel, throttleState.reason);
+      } else if (currentState === 'THROTTLED') {
+        setStreamStatus('CONNECTED', useAppStore.getState().streamChannel, null);
+      }
+    };
+    // Sync initial throttle status immediately on mount / broker switch (clears stale THROTTLED when switching to a healthy broker!)
+    applyBrokerThrottleState(sharedBrokerRequestQueue.getThrottleState(activeBrokerQueueKey));
+    const unsubscribeThrottle = sharedBrokerRequestQueue.onThrottleChange(applyBrokerThrottleState);
 
     return () => {
       isEffectDisposed = true;
@@ -888,9 +915,11 @@ export function useRealtimeChartStream(params: UseRealtimeChartStreamParams): vo
       }
       unsubscribeBridge();
       unsubscribeCTrader();
+      unsubscribeExnessDirect();
       unsubscribeMt5();
       unsubscribeIndianCloud();
       unsubscribeSimulation();
+      unsubscribeThrottle();
     };
   }, [
     effectiveInstrumentId,

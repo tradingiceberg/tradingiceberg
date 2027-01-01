@@ -11,7 +11,7 @@
  *  - Supports BOTH Exness Key Management 128-char hex keys AND unencrypted PKCS#8 PEM keys.
  *  - Encrypts credentials at rest in `user_broker_connections` (`broker_id = 'exness_direct_api'`)
  *    with per-user AES-256-GCM HKDF (`VAULT_MASTER_KEY`) and automatic key-rotation re-encryption.
- *  - Strict HTTPS Exness domain allowlist + `redirect: 'error'` (prevents SSRF & header leakage).
+ *  - Strict HTTPS Exness domain allowlist + `redirect: 'manual'` with 3xx rejection (prevents SSRF & header leakage on Cloudflare Workers).
  *  - Automatic rate-limited Access Point re-discovery if Exness migrates an account's AP node.
  *  - Instrument conditions cache (`point_digits`, `exec_mode`) for compliant price precision and
  *    automatic live quote injection on `exec_mode = 'instant'` accounts.
@@ -31,7 +31,7 @@ import {
 export const EXNESS_DIRECT_BROKER_ID = 'exness_direct_api';
 export type ExnessConnectionPurpose = 'data' | 'trading' | 'both';
 
-const EXNESS_HTTP_TIMEOUT_MS = 12_000;
+const EXNESS_HTTP_TIMEOUT_MS = 10_000;
 const EXNESS_MAX_RESPONSE_BYTES = 2 * 1024 * 1024; // 2 MB bounded response cap
 const EXNESS_USER_AGENT = 'TradingIceberg/1.0';
 const EMPTY_SHA256_B64URL = '47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU';
@@ -58,11 +58,16 @@ const INSTRUMENTS_CACHE_TTL_MS = 5 * 60_000;
 const INSTRUMENTS_CACHE_MAX = 64;
 const CONDITIONS_CACHE_TTL_MS = 5 * 60_000;
 const CONDITIONS_CACHE_MAX = 128;
-const QUOTE_CACHE_TTL_MS = 900;
+const CANDLE_LIMIT_CACHE_TTL_MS = 15 * 60_000;
+const CANDLE_LIMIT_CACHE_MAX = 64;
+const CANDLE_LATEST_CACHE_TTL_MS = 15_000;
+const CANDLE_HISTORY_CACHE_TTL_MS = 90_000;
+const CANDLE_CACHE_MAX = 64;
+const QUOTE_CACHE_TTL_MS = 3_500;
+const QUOTE_STALE_FALLBACK_MAX_MS = 30_000;
 const QUOTE_CACHE_MAX = 128;
-const S1_QUIET_BACKOFF_MS = 15_000;
 const AP_REDISCOVERY_COOLDOWN_MS = 60_000;
-const DEFAULT_429_COOLDOWN_MS = 5_000;
+const DEFAULT_429_COOLDOWN_MS = 3_000;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -187,40 +192,102 @@ interface ExnessInstrumentConditionsLite {
   volumeStep: number | null;
 }
 
-// Bounded in-isolate caches (zero raw private key strings stored)
+interface ExnessCandleLimitsInfo {
+  maxCandles: number;
+  minPageDelayMs: number;
+  historyRangeDays: number | null;
+  historyAgeDays: number | null;
+  expiresAtMs: number;
+}
+
+interface ExnessDirectCandlesResult {
+  status: number;
+  body: {
+    ok: boolean;
+    symbol?: string;
+    brokerSymbol?: string;
+    digits?: number;
+    candles: ExnessDirectCandle[];
+    hasMoreBefore?: boolean;
+    retryAfterSec?: number;
+    error?: string;
+  };
+}
+
+type ExnessDirectCachedCredsMeta = Omit<ExnessDirectStoredCredentials, 'privateKey'>;
+
+interface ExnessDirectReadOnlyContext {
+  creds: ExnessDirectCachedCredsMeta;
+  signingKey: CryptoKey;
+  connectedAtMs: number;
+  updatedAtMs: number;
+}
+
+// Bounded in-isolate pure-data caches (zero raw private keys, ZERO cross-request I/O Promises —
+// Cloudflare Workers forbids awaiting another request's fetch/D1 Promise across isolate requests).
 const signingKeyCache = new Map<string, CryptoKey>();
+const resolvedCredsCache = new Map<
+  string,
+  {
+    creds: ExnessDirectCachedCredsMeta;
+    signingKeyFp: string;
+    connectedAtMs: number;
+    updatedAtMs: number;
+    expiresAtMs: number;
+  }
+>();
+const resolvedBrokerSymbolCache = new Map<string, { brokerSymbol: string; expiresAtMs: number }>();
 const instrumentListCache = new Map<string, { instruments: string[]; expiresAtMs: number }>();
 const instrumentConditionsCache = new Map<string, { cond: ExnessInstrumentConditionsLite; expiresAtMs: number }>();
-const quoteMicroCache = new Map<string, { quote: ExnessDirectQuote; expiresAtMs: number }>();
-const inFlightQuotes = new Map<
-  string,
-  Promise<{ status: number; body: { ok: boolean; quote?: ExnessDirectQuote; error?: string } }>
->();
-const s1QuietUntilMap = new Map<string, number>();
+const accountCandleLimitCache = new Map<string, ExnessCandleLimitsInfo>();
+const candleResponseCache = new Map<string, { result: ExnessDirectCandlesResult; expiresAtMs: number }>();
+const quoteMicroCache = new Map<string, { quote: ExnessDirectQuote; expiresAtMs: number; fetchedAtMs: number }>();
 const rateLimitCooldownMap = new Map<string, number>();
 const apRediscoveryCooldownMap = new Map<string, number>();
+const accountPreferRangeModeCache = new Map<string, number>();
+
+const CREDS_CACHE_TTL_MS = 15_000;
+const CREDS_CACHE_MAX = 64;
+const RESOLVED_SYMBOL_CACHE_TTL_MS = 10 * 60_000;
+const RESOLVED_SYMBOL_CACHE_MAX = 512;
+const PREFER_RANGE_MODE_TTL_MS = 30 * 60_000;
+
+function stripExnessPrivateKey(creds: ExnessDirectStoredCredentials): ExnessDirectCachedCredsMeta {
+  const { privateKey: _omitPrivateKey, ...meta } = creds;
+  return meta;
+}
 
 export function clearExnessDirectCaches(userId?: string): void {
   if (!userId) {
     signingKeyCache.clear();
+    resolvedCredsCache.clear();
+    resolvedBrokerSymbolCache.clear();
     instrumentListCache.clear();
     instrumentConditionsCache.clear();
+    accountCandleLimitCache.clear();
+    candleResponseCache.clear();
     quoteMicroCache.clear();
-    inFlightQuotes.clear();
-    s1QuietUntilMap.clear();
     rateLimitCooldownMap.clear();
     apRediscoveryCooldownMap.clear();
+    accountPreferRangeModeCache.clear();
     return;
   }
+  const cachedMeta = resolvedCredsCache.get(userId);
+  if (cachedMeta?.signingKeyFp) {
+    signingKeyCache.delete(cachedMeta.signingKeyFp);
+  }
+  resolvedCredsCache.delete(userId);
   const prefix = `${userId}::`;
   for (const map of [
+    resolvedBrokerSymbolCache,
     instrumentListCache,
     instrumentConditionsCache,
+    accountCandleLimitCache,
+    candleResponseCache,
     quoteMicroCache,
-    inFlightQuotes,
-    s1QuietUntilMap,
     rateLimitCooldownMap,
     apRediscoveryCooldownMap,
+    accountPreferRangeModeCache,
   ]) {
     for (const k of Array.from(map.keys())) {
       if (k.startsWith(prefix)) map.delete(k);
@@ -251,10 +318,17 @@ function parseIsoMs(raw: unknown): number {
 
 function inferDefaultDigits(symbol: string): number {
   const s = symbol.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (/^(XAU|XAG|USOIL|UKOIL|WTI|BRENT|BTC|ETH|SOL|US30|NAS100|US500|SPX500|USTEC|GER40|DE40|UK100|JP225)/.test(s)) {
+  if (/^(DOGE|TRX|XLM|VET|HBAR|SHIB|PEPE|BONK|FLOKI|KAS|GALA)/.test(s)) return 5;
+  if (/^(XRP|ADA|MATIC|POL|ALGO|EOS|XTZ|ARB|OP|CRV|SAND|MANA|APE|LDO|WIF|FET|WLD|SEI|JUP|PYTH|ENA|ONDO)/.test(s)) {
+    return 4;
+  }
+  if (/^(XAG|XNG|DOT|LINK|UNI|TON|NEAR|ATOM|FIL|ICP|APT|INJ|RUNE|RENDER|RNDR|TIA)/.test(s)) {
+    return 3;
+  }
+  if (/^(XAU|XPT|XPD|USOIL|UKOIL|WTI|BRENT|BTC|ETH|SOL|BNB|LTC|BCH|AVAX|AAVE|ETC|ZEC|DASH|XMR|TAO|US30|NAS100|US500|SPX500|USTEC|DE30|DE40|GER40|UK100|JP225|AUS200|FR40|HK50|STOXX50)/.test(s)) {
     return 2;
   }
-  if (/JPYM?$/.test(s)) return 3;
+  if (/(JPY|HUF|KRW)[MCZRP]?$/.test(s)) return 3;
   return 5;
 }
 
@@ -627,6 +701,7 @@ async function exnessSignedFetchJson<T>(params: {
   body?: Record<string, unknown>;
   idempotencyKey?: string;
   rateLimitKey?: string;
+  waitForCooldownMaxMs?: number;
   fetchFn?: BrokerFetchLike;
 }): Promise<{
   ok: boolean;
@@ -638,16 +713,21 @@ async function exnessSignedFetchJson<T>(params: {
 }> {
   if (params.rateLimitKey) {
     const blockedUntil = rateLimitCooldownMap.get(params.rateLimitKey) ?? 0;
-    if (blockedUntil > Date.now()) {
-      const waitSec = Math.max(1, Math.ceil((blockedUntil - Date.now()) / 1000));
-      return {
-        ok: false,
-        status: 429,
-        data: null,
-        rawError: { code: 3015, error_message: 'REQUEST_RATE_LIMIT' },
-        retryAfterSec: waitSec,
-        error: `Exness rate limit cooldown active (${waitSec}s remaining).`,
-      };
+    const remainingMs = blockedUntil - Date.now();
+    if (remainingMs > 0) {
+      if (params.waitForCooldownMaxMs && remainingMs <= params.waitForCooldownMaxMs) {
+        await new Promise((r) => setTimeout(r, remainingMs + 80));
+      } else {
+        const waitSec = Math.max(1, Math.ceil(remainingMs / 1000));
+        return {
+          ok: false,
+          status: 429,
+          data: null,
+          rawError: { code: 3015, error_message: 'REQUEST_RATE_LIMIT' },
+          retryAfterSec: waitSec,
+          error: `Exness rate limit cooldown active (${waitSec}s remaining).`,
+        };
+      }
     }
   }
 
@@ -669,9 +749,19 @@ async function exnessSignedFetchJson<T>(params: {
       method: params.method,
       headers,
       ...(bodyText ? { body: bodyText } : {}),
-      redirect: 'error',
+      redirect: 'manual',
       signal: controller.signal,
     });
+    if (res.status >= 300 && res.status < 400) {
+      await res.body?.cancel?.().catch(() => {});
+      return {
+        ok: false,
+        status: 502,
+        data: null,
+        rawError: null,
+        error: `Exness API returned an unexpected HTTP ${res.status} redirect (blocked for security). Verify your Gateway Hostname from Exness Personal Area -> API management -> DNS Hostnames.`,
+      };
+    }
     const text = await readBoundedResponseText(res);
     let parsed: unknown = null;
     if (text) {
@@ -739,8 +829,14 @@ async function persistStoredExnessCreds(
   )
     .bind(encrypted, nowMs, userId, EXNESS_DIRECT_BROKER_ID)
     .run();
+  // Invalidate non-secret read-only meta cache so next read picks up fresh state immediately without caching raw privateKey
+  resolvedCredsCache.delete(userId);
 }
 
+/**
+ * Authoritative D1 read for Exness credentials — NEVER served from isolate RAM cache.
+ * Used by status, purpose updates, disconnect, WebSocket auth, snapshots, and ALL trading endpoints.
+ */
 async function loadStoredExnessCreds(
   env: WorkerEnv,
   userId: string,
@@ -760,7 +856,10 @@ async function loadStoredExnessCreds(
     .bind(userId, EXNESS_DIRECT_BROKER_ID)
     .first<{ encrypted_payload: string; connected_at_ms: number; updated_at_ms: number }>();
 
-  if (!row?.encrypted_payload) return null;
+  if (!row?.encrypted_payload) {
+    resolvedCredsCache.delete(userId);
+    return null;
+  }
   const dec = await decryptBrokerCredentialsDetailed(
     env,
     userId,
@@ -783,13 +882,60 @@ async function loadStoredExnessCreds(
 }
 
 /**
+ * Short-lived (15s) read-only market-data context cache holding ONLY non-secret account metadata
+ * plus a reference to the non-extractable WebCrypto Ed25519 `CryptoKey` (zero plaintext private keys in RAM).
+ */
+async function loadReadOnlyExnessContext(
+  env: WorkerEnv,
+  userId: string,
+): Promise<ExnessDirectReadOnlyContext | null> {
+  if (!env.DB || !userId) return null;
+  const nowMs = Date.now();
+  const cached = resolvedCredsCache.get(userId);
+  if (cached && cached.expiresAtMs > nowMs) {
+    const signingKey = signingKeyCache.get(cached.signingKeyFp);
+    if (signingKey) {
+      return {
+        creds: cached.creds,
+        signingKey,
+        connectedAtMs: cached.connectedAtMs,
+        updatedAtMs: cached.updatedAtMs,
+      };
+    }
+  }
+  const full = await loadStoredExnessCreds(env, userId);
+  if (!full) return null;
+  const signingKeyFp = await sha256Hex(full.creds.privateKey.trim());
+  const signingKey = await getCachedSigningKey(full.creds.privateKey);
+  const meta = stripExnessPrivateKey(full.creds);
+  boundedSet(
+    resolvedCredsCache,
+    userId,
+    {
+      creds: meta,
+      signingKeyFp,
+      connectedAtMs: full.connectedAtMs,
+      updatedAtMs: full.updatedAtMs,
+      expiresAtMs: Date.now() + CREDS_CACHE_TTL_MS,
+    },
+    CREDS_CACHE_MAX,
+  );
+  return {
+    creds: meta,
+    signingKey,
+    connectedAtMs: full.connectedAtMs,
+    updatedAtMs: full.updatedAtMs,
+  };
+}
+
+/**
  * Rate-limited automatic Access Point re-discovery when an account's previously cached AP node
  * returns `404 ACCOUNT_NOT_FOUND` or `502/503` (e.g. Exness relocated the account to a new AP).
  */
 async function tryRediscoverAccessPoint(
   env: WorkerEnv,
   userId: string,
-  creds: ExnessDirectStoredCredentials,
+  creds: ExnessDirectCachedCredsMeta,
   signingKey: CryptoKey,
   fetchFn?: BrokerFetchLike,
 ): Promise<string | null> {
@@ -821,7 +967,15 @@ async function tryRediscoverAccessPoint(
 
   creds.accessPointUrl = nextAp;
   creds.savedAtMs = nowMs;
-  await persistStoredExnessCreds(env, userId, creds).catch(() => {});
+  // Always load full encrypted record from D1 before persisting so privateKey is preserved intact
+  const full = await loadStoredExnessCreds(env, userId).catch(() => null);
+  if (full) {
+    await persistStoredExnessCreds(env, userId, {
+      ...full.creds,
+      accessPointUrl: nextAp,
+      savedAtMs: nowMs,
+    }).catch(() => {});
+  }
   return nextAp;
 }
 
@@ -832,9 +986,10 @@ async function tryRediscoverAccessPoint(
 async function exnessAccessPointGet<T>(params: {
   env: WorkerEnv;
   userId: string;
-  creds: ExnessDirectStoredCredentials;
+  creds: ExnessDirectCachedCredsMeta;
   signingKey: CryptoKey;
   pathWithQuery: string;
+  waitForCooldownMaxMs?: number;
   fetchFn?: BrokerFetchLike;
 }) {
   const rateKey = `${params.userId}::${params.creds.accountId}`;
@@ -845,6 +1000,7 @@ async function exnessAccessPointGet<T>(params: {
     apiKey: params.creds.apiKey,
     privateKey: params.signingKey,
     rateLimitKey: rateKey,
+    waitForCooldownMaxMs: params.waitForCooldownMaxMs,
     fetchFn: params.fetchFn,
   });
   if (
@@ -868,6 +1024,7 @@ async function exnessAccessPointGet<T>(params: {
         apiKey: params.creds.apiKey,
         privateKey: params.signingKey,
         rateLimitKey: rateKey,
+        waitForCooldownMaxMs: params.waitForCooldownMaxMs,
         fetchFn: params.fetchFn,
       });
     }
@@ -976,9 +1133,14 @@ export async function connectExnessDirectApi(
   let signingKey: CryptoKey;
   try {
     accountId = validateExnessAccountId(input.accountId);
-    apiKey = String(input.apiKey || '').trim();
+    apiKey = String(input.apiKey || '')
+      .replace(/[\r\n\t\s]+/g, '')
+      .replace(/^['"]+|['"]+$/g, '');
     if (!apiKey || apiKey.length < 8) {
       throw new Error('Exness API Key (EXN-API-KEY) is required.');
+    }
+    if (/^exnsk-exnsk-/i.test(apiKey)) {
+      throw new Error('Exness API Key has a duplicate "exnsk-" prefix. Re-copy it using the Copy button in Exness Details API key.');
     }
     discoveryBaseUrl = normalizeExnessBaseUrl(input.discoveryBaseUrl, 'Exness Gateway Hostname');
     // Strict public-half verification on initial connect
@@ -1001,13 +1163,16 @@ export async function connectExnessDirectApi(
   });
 
   if (!discoveryRes.ok || !discoveryRes.data?.access_point) {
+    const baseErr =
+      discoveryRes.error ||
+      'Exness Host Discovery failed — verify your Gateway Hostname, API Key, Private Key, and Account ID.';
+    const hostLabel = discoveryBaseUrl.replace(/^https?:\/\//, '');
+    const diag = ` [stage: discovery@${hostLabel}, keyLen=${apiKey.length}, exnsk=${apiKey.startsWith('exnsk-') ? 'yes' : 'no'}]`;
     return {
       status: discoveryRes.status >= 400 && discoveryRes.status < 500 ? discoveryRes.status : 502,
       body: {
         ok: false,
-        error:
-          discoveryRes.error ||
-          'Exness Host Discovery failed — verify your Gateway Hostname, API Key, Private Key, and Account ID.',
+        error: `${baseErr}${diag}`,
       },
     };
   }
@@ -1049,11 +1214,13 @@ export async function connectExnessDirectApi(
   });
 
   if (!accountRes.ok || !accountRes.data) {
+    const baseErr = accountRes.error || 'Could not verify Exness account configuration on Access Point.';
+    const apLabel = accessPointUrl.replace(/^https?:\/\//, '');
     return {
       status: accountRes.status >= 400 && accountRes.status < 500 ? accountRes.status : 502,
       body: {
         ok: false,
-        error: accountRes.error || 'Could not verify Exness account configuration on Access Point.',
+        error: `${baseErr} [stage: account@${apLabel}]`,
       },
     };
   }
@@ -1122,9 +1289,22 @@ export async function connectExnessDirectApi(
     .bind(userId, EXNESS_DIRECT_BROKER_ID, `#${accountId} (${creds.isDemo ? 'Demo' : 'Live'})`, encrypted, nowMs, nowMs)
     .run();
 
-  // Warm signing key cache with validated key
-  const keyFp = await sha256Hex(creds.privateKey);
+  // Clear stale per-user caches & warm non-extractable signing key + non-secret metadata cache
+  clearExnessDirectCaches(userId);
+  const keyFp = await sha256Hex(creds.privateKey.trim());
   boundedSet(signingKeyCache, keyFp, signingKey, SIGNING_KEY_CACHE_MAX);
+  boundedSet(
+    resolvedCredsCache,
+    userId,
+    {
+      creds: stripExnessPrivateKey(creds),
+      signingKeyFp: keyFp,
+      connectedAtMs: nowMs,
+      updatedAtMs: nowMs,
+      expiresAtMs: nowMs + CREDS_CACHE_TTL_MS,
+    },
+    CREDS_CACHE_MAX,
+  );
 
   const statusView = buildStatusView({ creds, connectedAtMs: nowMs, updatedAtMs: nowMs });
   return {
@@ -1197,13 +1377,14 @@ function cacheInstrumentsList(userId: string, accountId: string, instruments: st
 async function getAccountInstruments(
   env: WorkerEnv,
   userId: string,
-  creds: ExnessDirectStoredCredentials,
+  creds: ExnessDirectCachedCredsMeta,
   signingKey: CryptoKey,
   fetchFn?: BrokerFetchLike,
+  forceRefresh = false,
 ): Promise<string[]> {
   const key = `${userId}::${creds.accountId}`;
   const cached = instrumentListCache.get(key);
-  if (cached && cached.expiresAtMs > Date.now()) {
+  if (!forceRefresh && cached && cached.expiresAtMs > Date.now() && cached.instruments.length > 0) {
     return cached.instruments;
   }
   const res = await exnessAccessPointGet<{ instruments?: string[] }>({
@@ -1214,17 +1395,17 @@ async function getAccountInstruments(
     pathWithQuery: `/v1/configuration/accounts/${creds.accountId}/instruments?tradable_only=true`,
     fetchFn,
   });
-  if (res.ok && Array.isArray(res.data?.instruments)) {
+  if (res.ok && Array.isArray(res.data?.instruments) && res.data.instruments.length > 0) {
     cacheInstrumentsList(userId, creds.accountId, res.data.instruments);
     return res.data.instruments;
   }
-  return [];
+  return cached?.instruments ?? [];
 }
 
 async function getInstrumentConditions(
   env: WorkerEnv,
   userId: string,
-  creds: ExnessDirectStoredCredentials,
+  creds: ExnessDirectCachedCredsMeta,
   signingKey: CryptoKey,
   brokerSymbol: string,
   fetchFn?: BrokerFetchLike,
@@ -1321,12 +1502,11 @@ export async function fetchExnessDirectInstruments(
   userId: string,
   fetchFn?: BrokerFetchLike,
 ): Promise<{ status: number; body: { ok: boolean; instruments: string[]; error?: string } }> {
-  const loaded = await loadStoredExnessCreds(env, userId);
+  const loaded = await loadReadOnlyExnessContext(env, userId);
   if (!loaded) {
     return { status: 404, body: { ok: false, instruments: [], error: 'Exness Direct API is not connected.' } };
   }
-  const signingKey = await getCachedSigningKey(loaded.creds.privateKey);
-  const instruments = await getAccountInstruments(env, userId, loaded.creds, signingKey, fetchFn);
+  const instruments = await getAccountInstruments(env, userId, loaded.creds, loaded.signingKey, fetchFn);
   return { status: 200, body: { ok: true, instruments } };
 }
 
@@ -1494,6 +1674,161 @@ export async function fetchExnessDirectSnapshot(
   return { status: 200, body: { ok: true, account, positions, orders: pendingOrders } };
 }
 
+function formatExnessIsoSeconds(ms: number): string {
+  const safeSecMs = Math.floor(ms / 1000) * 1000;
+  return new Date(safeSecMs).toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+function getExnessTimeframeDurationMs(exnTf: string): number {
+  switch (exnTf) {
+    case 'S1':
+      return 1_000;
+    case 'S5':
+      return 5_000;
+    case 'S15':
+      return 15_000;
+    case 'M1':
+      return 60_000;
+    case 'M3':
+      return 180_000;
+    case 'M5':
+      return 300_000;
+    case 'M10':
+      return 600_000;
+    case 'M15':
+      return 900_000;
+    case 'M30':
+      return 1_800_000;
+    case 'H1':
+      return 3_600_000;
+    case 'H2':
+      return 7_200_000;
+    case 'H4':
+      return 14_400_000;
+    case 'D1':
+      return 86_400_000;
+    case 'W1':
+      return 7 * 86_400_000;
+    case 'MN':
+      return 30 * 86_400_000;
+    default:
+      return 60_000;
+  }
+}
+
+/**
+ * Official Exness Trader API historical candle retention bounds (with small boundary buffer):
+ * S1: 1d, S5: 5d, S15: 15d, M1/M3: 1Y, M5/M10: 2Y, M15/M30: 3Y, H1+: full multi-year history.
+ */
+function getExnessMaxHistoryRetentionMs(exnTf: string): number {
+  const DAY = 86_400_000;
+  switch (exnTf) {
+    case 'S1':
+      return 2 * DAY;
+    case 'S5':
+      return 7 * DAY;
+    case 'S15':
+      return 18 * DAY;
+    case 'M1':
+    case 'M3':
+      return 370 * DAY;
+    case 'M5':
+    case 'M10':
+      return 736 * DAY;
+    case 'M15':
+    case 'M30':
+      return 1_100 * DAY;
+    default:
+      return 15 * 366 * DAY;
+  }
+}
+
+async function getAccountCandleLimits(
+  env: WorkerEnv,
+  userId: string,
+  creds: ExnessDirectCachedCredsMeta,
+  signingKey: CryptoKey,
+  fetchFn?: BrokerFetchLike,
+): Promise<ExnessCandleLimitsInfo> {
+  const key = `${userId}::${creds.accountId}`;
+  const cached = accountCandleLimitCache.get(key);
+  if (cached && cached.expiresAtMs > Date.now()) {
+    return cached;
+  }
+  const info: ExnessCandleLimitsInfo = {
+    maxCandles: 500,
+    minPageDelayMs: fetchFn ? 0 : 260,
+    historyRangeDays: null,
+    historyAgeDays: null,
+    expiresAtMs: Date.now() + CANDLE_LIMIT_CACHE_TTL_MS,
+  };
+  try {
+    const limitsRes = await exnessAccessPointGet<{
+      limits?: {
+        rest?: {
+          global_account_rate?: { limit?: number; window_seconds?: number };
+          methods?: Array<{
+            api_operation_id?: string;
+            path?: string;
+            rate_limit?: { limit?: number; window_seconds?: number };
+            limits?: {
+              max_candles_per_request?: number;
+              history_range_days?: number;
+              history_age_days?: number;
+            };
+          }>;
+        };
+      };
+    }>({
+      env,
+      userId,
+      creds,
+      signingKey,
+      pathWithQuery: `/v1/configuration/accounts/${creds.accountId}/limits`,
+      fetchFn,
+    });
+    const methods = limitsRes.ok ? limitsRes.data?.limits?.rest?.methods : undefined;
+    const globalRate = limitsRes.ok ? limitsRes.data?.limits?.rest?.global_account_rate : undefined;
+    let resolvedPaceMs = 260;
+    if (globalRate) {
+      const gLim = Number(globalRate.limit);
+      const gWin = Number(globalRate.window_seconds);
+      if (Number.isFinite(gLim) && gLim >= 1 && Number.isFinite(gWin) && gWin >= 1) {
+        resolvedPaceMs = Math.max(resolvedPaceMs, Math.ceil((gWin * 1_000) / Math.max(1, gLim * 0.55)));
+      }
+    }
+    if (Array.isArray(methods)) {
+      const candleMethod = methods.find(
+        (m) =>
+          m?.api_operation_id === 'getCandleHistory' ||
+          (typeof m?.path === 'string' && m.path.includes('/candles')),
+      );
+      const maxC = Number(candleMethod?.limits?.max_candles_per_request);
+      if (Number.isFinite(maxC) && maxC >= 20) {
+        info.maxCandles = Math.min(5_000, Math.floor(maxC));
+      }
+      const rangeDays = Number(candleMethod?.limits?.history_range_days);
+      if (Number.isFinite(rangeDays) && rangeDays >= 1) {
+        info.historyRangeDays = Math.floor(rangeDays);
+      }
+      const ageDays = Number(candleMethod?.limits?.history_age_days);
+      if (Number.isFinite(ageDays) && ageDays >= 1) {
+        info.historyAgeDays = Math.floor(ageDays);
+      }
+      const rlLimit = Number(candleMethod?.rate_limit?.limit);
+      const rlWinSec = Number(candleMethod?.rate_limit?.window_seconds);
+      if (Number.isFinite(rlLimit) && rlLimit >= 1 && Number.isFinite(rlWinSec) && rlWinSec >= 1) {
+        resolvedPaceMs = Math.max(resolvedPaceMs, Math.ceil((rlWinSec * 1_000) / Math.max(1, rlLimit * 0.6)));
+      }
+    }
+    info.minPageDelayMs = fetchFn ? 0 : Math.max(180, Math.min(650, resolvedPaceMs));
+  } catch {
+    // Non-fatal: fall back to adaptive defaults
+  }
+  boundedSet(accountCandleLimitCache, key, info, CANDLE_LIMIT_CACHE_MAX);
+  return info;
+}
+
 export async function fetchExnessDirectCandles(
   env: WorkerEnv,
   userId: string,
@@ -1502,123 +1837,471 @@ export async function fetchExnessDirectCandles(
     timeframe?: string;
     limit?: number;
     endTimeMs?: number;
+    fast?: boolean;
   },
   fetchFn?: BrokerFetchLike,
-): Promise<{
-  status: number;
-  body: {
-    ok: boolean;
-    symbol?: string;
-    brokerSymbol?: string;
-    digits?: number;
-    candles: ExnessDirectCandle[];
-    error?: string;
-  };
-}> {
-  const loaded = await loadStoredExnessCreds(env, userId);
+): Promise<ExnessDirectCandlesResult> {
+  try {
+  const loaded = await loadReadOnlyExnessContext(env, userId);
   if (!loaded) {
-    return { status: 404, body: { ok: false, candles: [], error: 'Exness Direct API is not connected.' } };
+    return { status: 404, body: { ok: false, candles: [], hasMoreBefore: false, error: 'Exness Direct API is not connected.' } };
   }
-  const { creds } = loaded;
+  const { creds, signingKey } = loaded;
   if (creds.connectionPurpose === 'trading') {
     return {
       status: 403,
-      body: { ok: false, candles: [], error: 'Exness Direct API is set to Live Trading Only mode.' },
+      body: { ok: false, candles: [], hasMoreBefore: false, error: 'Exness Direct API is set to Live Trading Only mode.' },
     };
   }
 
   const exnTf = mapTimeframeToExness(params.timeframe || '15m');
   if (!exnTf) {
-    return { status: 400, body: { ok: false, candles: [], error: `Unsupported Exness timeframe: ${params.timeframe}` } };
+    return { status: 400, body: { ok: false, candles: [], hasMoreBefore: false, error: `Unsupported Exness timeframe: ${params.timeframe}` } };
   }
 
-  const signingKey = await getCachedSigningKey(creds.privateKey);
-  const available = await getAccountInstruments(env, userId, creds, signingKey, fetchFn);
-  const brokerSymbol = matchExnessInstrumentName(params.symbol, available);
-  if (!brokerSymbol) {
-    return { status: 400, body: { ok: false, candles: [], error: 'Symbol is required.' } };
+  const isFastFirstPage = Boolean(params.fast);
+  const limitKey = `${userId}::${creds.accountId}`;
+  const symCacheKey = `${userId}::${creds.accountId}::${params.symbol.trim().toUpperCase()}`;
+  const cachedResolvedSym = resolvedBrokerSymbolCache.get(symCacheKey);
+  const hasWarmResolvedSym = Boolean(cachedResolvedSym && cachedResolvedSym.expiresAtMs > Date.now());
+  const cachedLimits = accountCandleLimitCache.get(limitKey);
+  const hasWarmLimits = Boolean(cachedLimits && cachedLimits.expiresAtMs > Date.now());
+  // For interactive `fast=1` timeframe switches, never block the first candle paint waiting on `/limits`
+  // or `/instruments` once the brokerSymbol (`USTEC -> USTECm`) is cached in isolate RAM!
+  let resolvedSym: string | null = null;
+  let limitsInfo: ExnessCandleLimitsInfo;
+  if (isFastFirstPage) {
+    limitsInfo = hasWarmLimits
+      ? cachedLimits!
+      : {
+          maxCandles: 200,
+          minPageDelayMs: fetchFn ? 0 : 220,
+          historyRangeDays: null,
+          historyAgeDays: null,
+          expiresAtMs: 0,
+        };
+    if (hasWarmResolvedSym) {
+      resolvedSym = cachedResolvedSym!.brokerSymbol;
+    } else {
+      const available = await getAccountInstruments(env, userId, creds, signingKey, fetchFn);
+      resolvedSym = matchExnessInstrumentName(params.symbol, available);
+    }
+  } else {
+    const [available, loadedLimits] = await Promise.all([
+      getAccountInstruments(env, userId, creds, signingKey, fetchFn),
+      getAccountCandleLimits(env, userId, creds, signingKey, fetchFn),
+    ]);
+    limitsInfo = loadedLimits;
+    resolvedSym = matchExnessInstrumentName(params.symbol, available);
+  }
+  if (!resolvedSym) {
+    return { status: 400, body: { ok: false, candles: [], hasMoreBefore: false, error: 'Symbol is required.' } };
+  }
+  let brokerSymbol: string = resolvedSym;
+  boundedSet(
+    resolvedBrokerSymbolCache,
+    symCacheKey,
+    { brokerSymbol, expiresAtMs: Date.now() + RESOLVED_SYMBOL_CACHE_TTL_MS },
+    RESOLVED_SYMBOL_CACHE_MAX,
+  );
+
+  const targetLimit = Math.max(1, Math.min(3_000, Math.round(Number(params.limit) || 500)));
+  const tfMs = getExnessTimeframeDurationMs(exnTf);
+  const hasExplicitEnd =
+    typeof params.endTimeMs === 'number' && Number.isFinite(params.endTimeMs) && params.endTimeMs > 0;
+  const baseCachePrefix = `${userId}::${creds.accountId}::${brokerSymbol}::${exnTf}::${
+    hasExplicitEnd ? Math.floor(params.endTimeMs! / tfMs) : 'latest'
+  }`;
+  const candleCacheKey = `${baseCachePrefix}::${targetLimit}::${isFastFirstPage ? 'fast' : 'full'}`;
+
+  const nowCheckMs = Date.now();
+  const cachedCandles = candleResponseCache.get(candleCacheKey);
+  if (cachedCandles && cachedCandles.expiresAtMs > nowCheckMs) {
+    return cachedCandles.result;
+  }
+  // If fast first-page is requested and we already have a warm larger cached slice for the same latest window, return it in 0ms!
+  if (isFastFirstPage && !hasExplicitEnd) {
+    for (const [k, v] of candleResponseCache.entries()) {
+      if (k.startsWith(`${baseCachePrefix}::`) && v.expiresAtMs > nowCheckMs && v.result.body.candles.length >= Math.min(targetLimit, 150)) {
+        return v.result;
+      }
+    }
   }
 
-  const safeLimit = Math.max(1, Math.min(500, Math.round(Number(params.limit) || 300)));
-  const anchorMs =
-    typeof params.endTimeMs === 'number' && Number.isFinite(params.endTimeMs) && params.endTimeMs > 0
-      ? Math.floor(params.endTimeMs)
-      : Date.now();
-  const fromIso = new Date(anchorMs).toISOString();
+  let didRetryInstrumentRefresh = false;
+  const limitCacheKey = `${userId}::${creds.accountId}`;
+    let perPageCap = limitsInfo.maxCandles;
+    const nowMs = Date.now();
+    const retentionMs = limitsInfo.historyAgeDays
+      ? Math.min(getExnessMaxHistoryRetentionMs(exnTf), (limitsInfo.historyAgeDays + 1) * 86_400_000)
+      : getExnessMaxHistoryRetentionMs(exnTf);
+    const earliestRetentionFloorMs = nowMs - retentionMs;
+    const maxRangeDaysMs = limitsInfo.historyRangeDays
+      ? Math.max(tfMs, limitsInfo.historyRangeDays * 86_400_000 - tfMs)
+      : Number.POSITIVE_INFINITY;
 
-  const buildPath = (countVal: number) =>
-    `/v1/market-data/accounts/${creds.accountId}/candles?instrument=${encodeURIComponent(brokerSymbol)}&price_type=bid&timeframe=${encodeURIComponent(exnTf)}&from=${encodeURIComponent(fromIso)}&count=${-countVal}`;
+    let cursorMs = hasExplicitEnd ? Math.floor(params.endTimeMs!) : nowMs;
+    if (cursorMs <= earliestRetentionFloorMs) {
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          symbol: params.symbol.toUpperCase(),
+          brokerSymbol,
+          digits:
+            instrumentConditionsCache.get(`${userId}::${creds.accountId}::${brokerSymbol}`)?.cond.pointDigits ??
+            inferDefaultDigits(brokerSymbol),
+          candles: [],
+          hasMoreBefore: false,
+        },
+      };
+    }
 
-  let res = await exnessAccessPointGet<{
-    candles?: Array<{
+    type RawExnessCandle = {
       time?: string;
       open?: number;
       high?: number;
       low?: number;
       close?: number;
       volume?: number;
-    }>;
-  }>({
-    env,
-    userId,
-    creds,
-    signingKey,
-    pathWithQuery: buildPath(safeLimit),
-    fetchFn,
-  });
+    };
 
-  if (!res.ok && res.rawError?.error_message === 'REQUEST_INVALID_COUNT' && safeLimit > 200) {
-    res = await exnessAccessPointGet({
-      env,
-      userId,
-      creds,
-      signingKey,
-      pathWithQuery: buildPath(200),
-      fetchFn,
-    });
-  }
+    const buildCountPath = (anchorMs: number, countVal: number) =>
+      `/v1/market-data/accounts/${creds.accountId}/candles?instrument=${encodeURIComponent(brokerSymbol)}&price_type=bid&timeframe=${encodeURIComponent(exnTf)}&from=${encodeURIComponent(formatExnessIsoSeconds(anchorMs))}&count=${-countVal}`;
 
-  if (!res.ok || !res.data) {
+    const buildRangePath = (startMs: number, endExclusiveMs: number) =>
+      `/v1/market-data/accounts/${creds.accountId}/candles?instrument=${encodeURIComponent(brokerSymbol)}&price_type=bid&timeframe=${encodeURIComponent(exnTf)}&from=${encodeURIComponent(formatExnessIsoSeconds(startMs))}&to=${encodeURIComponent(formatExnessIsoSeconds(endExclusiveMs))}`;
+
+    const byOpenMs = new Map<number, ExnessDirectCandle>();
+    const MAX_UPSTREAM_HOPS = isFastFirstPage ? 3 : 8;
+    const firstPageCooldownWaitMs = fetchFn ? 0 : isFastFirstPage ? 1_500 : 3_500;
+    const preferRangeKey = `${userId}::${creds.accountId}::${exnTf}`;
+    let upstreamHops = 0;
+    let preferRangeMode = (accountPreferRangeModeCache.get(preferRangeKey) ?? 0) > nowMs;
+    let shouldPersistPreferRange = false;
+    let gapProbesUsed = 0;
+    let initial429Retries = 0;
+    let reachedEndOfHistory = false;
+    let hitRateLimit = false;
+    let retryAfterSec: number | undefined;
+    let lastFailStatus = 502;
+    let lastFailError: string | undefined;
+
+    const ingestRawCandles = (rawList: RawExnessCandle[]) => {
+      let oldestInPageMs = Number.POSITIVE_INFINITY;
+      let newlyAdded = 0;
+      for (let i = 0; i < rawList.length; i += 1) {
+        const item = rawList[i];
+        const openTimeMs = parseIsoMs(item.time);
+        const open = parseFinite(item.open, NaN);
+        const high = parseFinite(item.high, NaN);
+        const low = parseFinite(item.low, NaN);
+        const close = parseFinite(item.close, NaN);
+        if (!openTimeMs || !Number.isFinite(open) || !Number.isFinite(close)) continue;
+        if (hasExplicitEnd && openTimeMs > params.endTimeMs!) {
+          continue;
+        }
+        if (openTimeMs < oldestInPageMs) oldestInPageMs = openTimeMs;
+        if (!byOpenMs.has(openTimeMs)) {
+          newlyAdded += 1;
+          byOpenMs.set(openTimeMs, {
+            openTimeMs,
+            open,
+            high: Number.isFinite(high) ? high : Math.max(open, close),
+            low: Number.isFinite(low) ? low : Math.min(open, close),
+            close,
+            volume: Math.max(0, parseFinite(item.volume, 0)),
+            isComplete: true,
+          });
+        }
+      }
+      return { oldestInPageMs, newlyAdded };
+    };
+
+    const runRangeFallback = async (endAnchorMs: number, desiredBars: number) => {
+      const safeToMs = Math.ceil((endAnchorMs + 1) / 1_000) * 1_000;
+      const maxSpanBars = Math.max(1, Math.min(perPageCap - 1, Math.max(desiredBars, Math.min(perPageCap - 1, 200))));
+      const rawSpanMs = Math.min(maxSpanBars * tfMs, maxRangeDaysMs);
+      const safeSpanMs = Math.max(tfMs, rawSpanMs);
+      const safeFromMs = Math.max(earliestRetentionFloorMs, safeToMs - safeSpanMs);
+      if (safeFromMs >= safeToMs - 1_000) {
+        return {
+          res: { ok: true, status: 200, data: { candles: [] as RawExnessCandle[] }, rawError: null as Record<string, unknown> | null, retryAfterSec: undefined as number | undefined, error: undefined as string | undefined },
+          rangeStartMs: safeFromMs,
+        };
+      }
+      upstreamHops += 1;
+      const res = await exnessAccessPointGet<{ candles?: RawExnessCandle[] }>({
+        env,
+        userId,
+        creds,
+        signingKey,
+        pathWithQuery: buildRangePath(safeFromMs, safeToMs),
+        waitForCooldownMaxMs: byOpenMs.size === 0 ? firstPageCooldownWaitMs : 0,
+        fetchFn,
+      });
+      return { res, rangeStartMs: safeFromMs };
+    };
+
+    const COUNT_FALLBACK_LADDER = [1_000, 500, 300, 200, 100, 50];
+
+    while (upstreamHops < MAX_UPSTREAM_HOPS && byOpenMs.size < targetLimit && cursorMs > earliestRetentionFloorMs) {
+      if (upstreamHops > 0 && limitsInfo.minPageDelayMs > 0) {
+        await new Promise((r) => setTimeout(r, limitsInfo.minPageDelayMs));
+      }
+
+      const remaining = targetLimit - byOpenMs.size;
+      let reqCount = Math.max(1, Math.min(perPageCap, remaining));
+      let res: Awaited<ReturnType<typeof exnessAccessPointGet<{ candles?: RawExnessCandle[] }>>>;
+      let usedRangeStartMs: number | null = null;
+
+      if (preferRangeMode) {
+        const rangeAttempt = await runRangeFallback(cursorMs, reqCount);
+        res = rangeAttempt.res;
+        usedRangeStartMs = rangeAttempt.rangeStartMs;
+      } else {
+        upstreamHops += 1;
+        res = await exnessAccessPointGet<{ candles?: RawExnessCandle[] }>({
+          env,
+          userId,
+          creds,
+          signingKey,
+          pathWithQuery: buildCountPath(cursorMs, reqCount),
+          waitForCooldownMaxMs: byOpenMs.size === 0 ? firstPageCooldownWaitMs : 0,
+          fetchFn,
+        });
+
+        let stepDownTries = 0;
+        while (
+          !res.ok &&
+          (res.rawError?.error_message === 'REQUEST_INVALID_COUNT' || res.rawError?.code === 3005) &&
+          upstreamHops < MAX_UPSTREAM_HOPS &&
+          stepDownTries < 2
+        ) {
+          const nextCap = COUNT_FALLBACK_LADDER.find((c) => c < reqCount);
+          if (!nextCap) break;
+          stepDownTries += 1;
+          perPageCap = nextCap;
+          reqCount = Math.max(1, Math.min(nextCap, remaining));
+          boundedSet(
+            accountCandleLimitCache,
+            limitCacheKey,
+            { ...limitsInfo, maxCandles: nextCap, expiresAtMs: Date.now() + CANDLE_LIMIT_CACHE_TTL_MS },
+            CANDLE_LIMIT_CACHE_MAX,
+          );
+          upstreamHops += 1;
+          res = await exnessAccessPointGet<{ candles?: RawExnessCandle[] }>({
+            env,
+            userId,
+            creds,
+            signingKey,
+            pathWithQuery: buildCountPath(cursorMs, reqCount),
+            waitForCooldownMaxMs: byOpenMs.size === 0 ? firstPageCooldownWaitMs : 0,
+            fetchFn,
+          });
+        }
+      }
+
+      if (!res.ok || !res.data) {
+        if (res.status === 429 || res.rawError?.error_message === 'REQUEST_RATE_LIMIT') {
+          const waitSec = res.retryAfterSec ?? Math.ceil(DEFAULT_429_COOLDOWN_MS / 1000);
+          // If the very first page tripped a brief rate-limit window, wait once and retry cleanly
+          // so the user sees candles load smoothly instead of an empty error banner.
+          if (byOpenMs.size === 0 && !fetchFn && initial429Retries < 1 && waitSec <= 4 && upstreamHops < MAX_UPSTREAM_HOPS) {
+            initial429Retries += 1;
+            await new Promise((r) => setTimeout(r, waitSec * 1_000 + 150));
+            continue;
+          }
+          hitRateLimit = true;
+          retryAfterSec = waitSec;
+          lastFailStatus = 429;
+          lastFailError = res.error;
+          if (byOpenMs.size > 0) break;
+          return {
+            status: 429,
+            body: {
+              ok: false,
+              candles: [],
+              hasMoreBefore: true,
+              retryAfterSec,
+              error: res.error || 'Exness rate limit reached; retrying shortly.',
+            },
+          };
+        }
+
+        const isRecoverable400 =
+          !preferRangeMode &&
+          res.status === 400 &&
+          upstreamHops < MAX_UPSTREAM_HOPS &&
+          (res.rawError?.error_message === 'REQUEST_INVALID_COUNT' ||
+            res.rawError?.error_message === 'REQUEST_INVALID_PARAMETERS');
+        if (isRecoverable400) {
+          preferRangeMode = true;
+          shouldPersistPreferRange = true;
+          continue;
+        }
+
+        if (
+          preferRangeMode &&
+          res.status === 400 &&
+          (res.rawError?.error_message === 'REQUEST_INVALID_TIME_RANGE' || res.rawError?.code === 3004) &&
+          perPageCap > 100 &&
+          upstreamHops < MAX_UPSTREAM_HOPS
+        ) {
+          perPageCap = Math.max(50, Math.floor(perPageCap / 2));
+          boundedSet(
+            accountCandleLimitCache,
+            limitCacheKey,
+            { ...limitsInfo, maxCandles: perPageCap, expiresAtMs: Date.now() + CANDLE_LIMIT_CACHE_TTL_MS },
+            CANDLE_LIMIT_CACHE_MAX,
+          );
+          continue;
+        }
+
+        // If Exness rejected the symbol (e.g. cold isolate lacked account suffix like USTECm),
+        // refresh the instrument catalog once and re-match the exact broker symbol cleanly.
+        if (
+          !didRetryInstrumentRefresh &&
+          byOpenMs.size === 0 &&
+          (res.rawError?.error_message === 'MARKET_INSTRUMENT_NOT_FOUND' || res.status === 404) &&
+          upstreamHops < MAX_UPSTREAM_HOPS
+        ) {
+          didRetryInstrumentRefresh = true;
+          const refreshed = await getAccountInstruments(env, userId, creds, signingKey, fetchFn, true);
+          const rematched = matchExnessInstrumentName(params.symbol, refreshed);
+          if (rematched && rematched !== brokerSymbol) {
+            brokerSymbol = rematched;
+            boundedSet(
+              resolvedBrokerSymbolCache,
+              symCacheKey,
+              { brokerSymbol, expiresAtMs: Date.now() + RESOLVED_SYMBOL_CACHE_TTL_MS },
+              RESOLVED_SYMBOL_CACHE_MAX,
+            );
+            continue;
+          }
+        }
+
+        lastFailStatus = res.status;
+        lastFailError = res.error;
+        if (byOpenMs.size > 0) break;
+        return {
+          status: res.status >= 400 && res.status < 500 ? res.status : 502,
+          body: { ok: false, candles: [], hasMoreBefore: true, error: res.error || 'Could not load Exness historical candles.' },
+        };
+      }
+
+      if (preferRangeMode && shouldPersistPreferRange) {
+        shouldPersistPreferRange = false;
+        boundedSet(
+          accountPreferRangeModeCache,
+          preferRangeKey,
+          Date.now() + PREFER_RANGE_MODE_TTL_MS,
+          128,
+        );
+      }
+
+      const rawList = Array.isArray(res.data.candles) ? res.data.candles : [];
+      const { oldestInPageMs, newlyAdded } = ingestRawCandles(rawList);
+
+      if (newlyAdded > 0 && Number.isFinite(oldestInPageMs)) {
+        // Fast first-page mode: return immediately after 1 successful Exness AP candle page so
+        // timeframe switching paints the full chart in ~250ms with zero inter-page chaining latency!
+        if (isFastFirstPage) {
+          break;
+        }
+        const nextCursor = oldestInPageMs - 1_000;
+        if (nextCursor >= cursorMs) {
+          break;
+        }
+        cursorMs = nextCursor;
+        gapProbesUsed = 0;
+        continue;
+      }
+
+      if (!preferRangeMode && upstreamHops < MAX_UPSTREAM_HOPS) {
+        preferRangeMode = true;
+        continue;
+      }
+
+      const isIntraday = tfMs < 86_400_000;
+      if (
+        preferRangeMode &&
+        isIntraday &&
+        gapProbesUsed < 3 &&
+        upstreamHops < MAX_UPSTREAM_HOPS &&
+        cursorMs > earliestRetentionFloorMs + tfMs
+      ) {
+        gapProbesUsed += 1;
+        // Bound empty-range probe steps to 16-24h so weekends are crossed cleanly without ever skipping an entire trading day
+        const rawStepMs =
+          usedRangeStartMs !== null ? Math.max(tfMs, cursorMs - usedRangeStartMs) : perPageCap * tfMs;
+        const stepBackMs = Math.min(24 * 3_600_000, Math.max(16 * 3_600_000, rawStepMs));
+        cursorMs = Math.max(earliestRetentionFloorMs, (usedRangeStartMs ?? cursorMs) - stepBackMs);
+        continue;
+      }
+
+      reachedEndOfHistory = true;
+      break;
+    }
+
+    if (byOpenMs.size === 0 && lastFailError) {
+      return {
+        status: lastFailStatus >= 400 && lastFailStatus < 500 ? lastFailStatus : 502,
+        body: {
+          ok: false,
+          candles: [],
+          hasMoreBefore: true,
+          ...(retryAfterSec ? { retryAfterSec } : {}),
+          error: lastFailError,
+        },
+      };
+    }
+
+    const sortedCandles = Array.from(byOpenMs.values()).sort((a, b) => a.openTimeMs - b.openTimeMs);
+    const candles =
+      sortedCandles.length > targetLimit ? sortedCandles.slice(-targetLimit) : sortedCandles;
+    if (candles.length > 0 && !hasExplicitEnd) {
+      candles[candles.length - 1] = { ...candles[candles.length - 1], isComplete: false };
+    }
+
+    const oldestLoadedMs = candles.length > 0 ? candles[0].openTimeMs : cursorMs;
+    const hitRetentionFloor = oldestLoadedMs <= earliestRetentionFloorMs + tfMs;
+    const hasMoreBefore = hitRateLimit
+      ? true
+      : !reachedEndOfHistory && !hitRetentionFloor;
+
+    const condCached = instrumentConditionsCache.get(`${userId}::${creds.accountId}::${brokerSymbol}`);
+    const digits = condCached?.cond.pointDigits ?? inferDefaultDigits(brokerSymbol);
+
+    const out: ExnessDirectCandlesResult = {
+      status: 200,
+      body: {
+        ok: true,
+        symbol: params.symbol.toUpperCase(),
+        brokerSymbol,
+        digits,
+        candles,
+        hasMoreBefore,
+        ...(retryAfterSec ? { retryAfterSec } : {}),
+      },
+    };
+    if (candles.length > 0 && !hitRateLimit) {
+      const ttl = hasExplicitEnd ? CANDLE_HISTORY_CACHE_TTL_MS : CANDLE_LATEST_CACHE_TTL_MS;
+      boundedSet(candleResponseCache, candleCacheKey, { result: out, expiresAtMs: Date.now() + ttl }, CANDLE_CACHE_MAX);
+    }
+    return out;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unexpected Exness candle error.';
     return {
-      status: res.status >= 400 && res.status < 500 ? res.status : 502,
-      body: { ok: false, candles: [], error: res.error || 'Could not load Exness historical candles.' },
+      status: 502,
+      body: {
+        ok: false,
+        candles: [],
+        hasMoreBefore: true,
+        error: `Exness history error: ${msg.slice(0, 180)}`,
+      },
     };
   }
-
-  const rawList = Array.isArray(res.data.candles) ? res.data.candles : [];
-  const candles: ExnessDirectCandle[] = [];
-  for (let i = 0; i < rawList.length; i += 1) {
-    const item = rawList[i];
-    const openTimeMs = parseIsoMs(item.time);
-    const open = parseFinite(item.open, NaN);
-    const high = parseFinite(item.high, NaN);
-    const low = parseFinite(item.low, NaN);
-    const close = parseFinite(item.close, NaN);
-    if (!openTimeMs || !Number.isFinite(open) || !Number.isFinite(close)) continue;
-    candles.push({
-      openTimeMs,
-      open,
-      high: Number.isFinite(high) ? high : Math.max(open, close),
-      low: Number.isFinite(low) ? low : Math.min(open, close),
-      close,
-      volume: Math.max(0, parseFinite(item.volume, 0)),
-      isComplete: i < rawList.length - 1,
-    });
-  }
-
-  const condCached = instrumentConditionsCache.get(`${userId}::${creds.accountId}::${brokerSymbol}`);
-  const digits = condCached?.cond.pointDigits ?? inferDefaultDigits(brokerSymbol);
-
-  return {
-    status: 200,
-    body: {
-      ok: true,
-      symbol: params.symbol.toUpperCase(),
-      brokerSymbol,
-      digits,
-      candles,
-    },
-  };
 }
 
 export async function fetchExnessDirectQuote(
@@ -1630,11 +2313,12 @@ export async function fetchExnessDirectQuote(
   status: number;
   body: { ok: boolean; quote?: ExnessDirectQuote; error?: string };
 }> {
-  const loaded = await loadStoredExnessCreds(env, userId);
+  try {
+  const loaded = await loadReadOnlyExnessContext(env, userId);
   if (!loaded) {
     return { status: 404, body: { ok: false, error: 'Exness Direct API is not connected.' } };
   }
-  const { creds } = loaded;
+  const { creds, signingKey } = loaded;
   if (creds.connectionPurpose === 'trading') {
     return { status: 403, body: { ok: false, error: 'Exness Direct API is set to Live Trading Only mode.' } };
   }
@@ -1646,94 +2330,88 @@ export async function fetchExnessDirectQuote(
     return { status: 200, body: { ok: true, quote: cached.quote } };
   }
 
-  // Deduplicate concurrent quote requests for the same account+symbol
-  const existingInFlight = inFlightQuotes.get(cacheKey);
-  if (existingInFlight) {
-    return existingInFlight;
+  const available = await getAccountInstruments(env, userId, creds, signingKey, fetchFn);
+  const brokerSymbol = matchExnessInstrumentName(symbol, available);
+  if (!brokerSymbol) {
+    return { status: 400, body: { ok: false, error: 'Symbol is required.' } };
   }
 
-  const task = (async (): Promise<{ status: number; body: { ok: boolean; quote?: ExnessDirectQuote; error?: string } }> => {
-    const signingKey = await getCachedSigningKey(creds.privateKey);
-    const available = await getAccountInstruments(env, userId, creds, signingKey, fetchFn);
-    const brokerSymbol = matchExnessInstrumentName(symbol, available);
-    if (!brokerSymbol) {
-      return { status: 400, body: { ok: false, error: 'Symbol is required.' } };
-    }
+  const nowMs = Date.now();
+  const nowIso = formatExnessIsoSeconds(nowMs);
+  type BidAskCandle = {
+    time?: string;
+    bid?: { close?: number };
+    ask?: { close?: number };
+    close?: number;
+    volume?: number;
+  };
 
-    const nowMs = Date.now();
-    const nowIso = new Date(nowMs).toISOString();
-    type BidAskCandle = {
-      time?: string;
-      bid?: { close?: number };
-      ask?: { close?: number };
-      close?: number;
-      volume?: number;
+  // Query M1 directly in 1 single request: M1 count=-1 price_type=both ALWAYS contains the live forming
+  // minute's latest tick Bid/Ask close — cutting Exness REST quota consumption by 50% vs S1->M1 fallback.
+  let candle: BidAskCandle | null = null;
+  const res = await exnessAccessPointGet<{ candles?: BidAskCandle[] }>({
+    env,
+    userId,
+    creds,
+    signingKey,
+    pathWithQuery: `/v1/market-data/accounts/${creds.accountId}/candles?instrument=${encodeURIComponent(brokerSymbol)}&price_type=both&timeframe=M1&from=${encodeURIComponent(nowIso)}&count=-1`,
+    fetchFn,
+  });
+  if (res.ok && Array.isArray(res.data?.candles) && res.data.candles.length > 0) {
+    candle = res.data.candles[res.data.candles.length - 1];
+  } else if (!res.ok && res.status === 429) {
+    // Serve recent cached quote smoothly while rate-limit cooldown settles so live display never flickers
+    const stale = quoteMicroCache.get(cacheKey);
+    if (stale && Date.now() - stale.fetchedAtMs <= QUOTE_STALE_FALLBACK_MAX_MS) {
+      return { status: 200, body: { ok: true, quote: stale.quote } };
+    }
+    return {
+      status: res.status,
+      body: { ok: false, error: res.error || 'Exness API request failed.' },
     };
-
-    // During quiet windows (where S1 recently returned empty), query M1 directly in 1 single request
-    const s1QuietUntil = s1QuietUntilMap.get(cacheKey) ?? 0;
-    const timeframesToTry: Array<'S1' | 'M1'> = s1QuietUntil > nowMs ? ['M1'] : ['S1', 'M1'];
-
-    let candle: BidAskCandle | null = null;
-    for (const tf of timeframesToTry) {
-      const res = await exnessAccessPointGet<{ candles?: BidAskCandle[] }>({
-        env,
-        userId,
-        creds,
-        signingKey,
-        pathWithQuery: `/v1/market-data/accounts/${creds.accountId}/candles?instrument=${encodeURIComponent(brokerSymbol)}&price_type=both&timeframe=${tf}&from=${encodeURIComponent(nowIso)}&count=-1`,
-        fetchFn,
-      });
-      if (res.ok && Array.isArray(res.data?.candles) && res.data.candles.length > 0) {
-        candle = res.data.candles[res.data.candles.length - 1];
-        if (tf === 'S1') s1QuietUntilMap.delete(cacheKey);
-        break;
-      }
-      if (res.ok && tf === 'S1') {
-        boundedSet(s1QuietUntilMap, cacheKey, nowMs + S1_QUIET_BACKOFF_MS, QUOTE_CACHE_MAX);
-      }
-      if (!res.ok && (res.status === 401 || res.status === 429)) {
-        return {
-          status: res.status,
-          body: { ok: false, error: res.error || 'Exness API request failed.' },
-        };
-      }
-    }
-
-    if (!candle) {
-      return { status: 404, body: { ok: false, error: `No recent Exness quote for ${brokerSymbol}.` } };
-    }
-
-    const bid = parseFinite(candle.bid?.close ?? candle.close, NaN);
-    const ask = parseFinite(candle.ask?.close ?? bid, bid);
-    if (!Number.isFinite(bid) || bid <= 0) {
-      return { status: 404, body: { ok: false, error: `Invalid Exness quote payload for ${brokerSymbol}.` } };
-    }
-    const safeAsk = Number.isFinite(ask) && ask > 0 ? ask : bid;
-    const mid = (bid + safeAsk) / 2;
-    const spread = safeAsk >= bid ? safeAsk - bid : 0;
-    const condCached = instrumentConditionsCache.get(`${userId}::${creds.accountId}::${brokerSymbol}`);
-    const quote: ExnessDirectQuote = {
-      symbol: symKey,
-      brokerSymbol,
-      bid,
-      ask: safeAsk,
-      mid,
-      spread,
-      volume: Math.max(0, parseFinite(candle.volume, 0)),
-      timeMs: parseIsoMs(candle.time) || nowMs,
-      digits: condCached?.cond.pointDigits ?? inferDefaultDigits(brokerSymbol),
+  } else if (!res.ok && res.status === 401) {
+    return {
+      status: res.status,
+      body: { ok: false, error: res.error || 'Exness API request failed.' },
     };
+  }
 
-    boundedSet(quoteMicroCache, cacheKey, { quote, expiresAtMs: Date.now() + QUOTE_CACHE_TTL_MS }, QUOTE_CACHE_MAX);
-    return { status: 200, body: { ok: true, quote } };
-  })();
+  if (!candle) {
+    return { status: 404, body: { ok: false, error: `No recent Exness quote for ${brokerSymbol}.` } };
+  }
 
-  inFlightQuotes.set(cacheKey, task);
-  try {
-    return await task;
-  } finally {
-    inFlightQuotes.delete(cacheKey);
+  const bid = parseFinite(candle.bid?.close ?? candle.close, NaN);
+  const ask = parseFinite(candle.ask?.close ?? bid, bid);
+  if (!Number.isFinite(bid) || bid <= 0) {
+    return { status: 404, body: { ok: false, error: `Invalid Exness quote payload for ${brokerSymbol}.` } };
+  }
+  const safeAsk = Number.isFinite(ask) && ask > 0 ? ask : bid;
+  const mid = (bid + safeAsk) / 2;
+  const spread = safeAsk >= bid ? safeAsk - bid : 0;
+  const condCached = instrumentConditionsCache.get(`${userId}::${creds.accountId}::${brokerSymbol}`);
+  const quote: ExnessDirectQuote = {
+    symbol: symKey,
+    brokerSymbol,
+    bid,
+    ask: safeAsk,
+    mid,
+    spread,
+    volume: Math.max(0, parseFinite(candle.volume, 0)),
+    timeMs: parseIsoMs(candle.time) || nowMs,
+    digits: condCached?.cond.pointDigits ?? inferDefaultDigits(brokerSymbol),
+  };
+
+  const savedAt = Date.now();
+  boundedSet(
+    quoteMicroCache,
+    cacheKey,
+    { quote, expiresAtMs: savedAt + QUOTE_CACHE_TTL_MS, fetchedAtMs: savedAt },
+    QUOTE_CACHE_MAX,
+  );
+  return { status: 200, body: { ok: true, quote } };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unexpected Exness quote error.';
+    return { status: 502, body: { ok: false, error: `Exness quote error: ${msg.slice(0, 180)}` } };
   }
 }
 
@@ -2318,7 +2996,7 @@ export async function fetchPersonalExnessDirectCandlesIfEnabled(
 ): Promise<{ symbol: string; digits: number; candles: ExnessDirectCandle[]; source: string } | null> {
   if (!env.DB || !userId) return null;
   if (!mapTimeframeToExness(params.timeframe)) return null;
-  const loaded = await loadStoredExnessCreds(env, userId);
+  const loaded = await loadReadOnlyExnessContext(env, userId);
   if (!loaded || normalizeExnessPurpose(loaded.creds.connectionPurpose) === 'trading') {
     return null;
   }
@@ -2344,7 +3022,7 @@ export async function fetchPersonalExnessDirectQuoteIfEnabled(
   fetchFn?: BrokerFetchLike,
 ): Promise<Record<string, unknown> | null> {
   if (!env.DB || !userId) return null;
-  const loaded = await loadStoredExnessCreds(env, userId);
+  const loaded = await loadReadOnlyExnessContext(env, userId);
   if (!loaded || normalizeExnessPurpose(loaded.creds.connectionPurpose) === 'trading') {
     return null;
   }
@@ -2368,4 +3046,428 @@ export async function fetchPersonalExnessDirectQuoteIfEnabled(
     timestampMs: q.timeMs,
     source: 'exness_direct_api',
   };
+}
+
+/**
+ * Real-Time Exness Official WebSocket Ticks Proxy (`GET /api/exness/ws/ticks`).
+ *
+ * Bridges browser clients to Exness's official signed tick stream
+ * (`GET /v1/server-events/accounts/{account_id}/ws/ticks` with Ed25519 `EXN-*` handshake headers),
+ * delivering real-time sub-second Bid/Ask ticks while consuming ZERO `/candles` REST quota.
+ *
+ * Security:
+ *  - Client authenticates on the first WebSocket JSON frame (`{ type: 'auth', token, symbols }`),
+ *    keeping JWT tokens strictly out of URLs, logs, and browser history.
+ *  - Exness API Key & Ed25519 Private Key never leave the Cloudflare Worker isolate.
+ */
+interface CfWorkerWebSocket {
+  accept?: () => void;
+  send: (data: string) => void;
+  close: (code?: number, reason?: string) => void;
+  addEventListener: (type: string, listener: (ev: { data?: unknown }) => void) => void;
+}
+
+export function handleExnessDirectTicksWebSocket(
+  env: WorkerEnv,
+  verifyJwtToken: (token: string) => Promise<string | null>,
+  fetchFn?: BrokerFetchLike,
+): Response {
+  const PairCtor = (
+    globalThis as unknown as { WebSocketPair?: new () => Record<number, CfWorkerWebSocket> }
+  ).WebSocketPair;
+  if (!PairCtor) {
+    return new Response(JSON.stringify({ ok: false, error: 'WebSocketPair unavailable in this runtime.' }), {
+      status: 501,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+  const pair = new PairCtor();
+  const client = pair[0];
+  const server = pair[1];
+  server.accept?.();
+
+  let authenticatedUserId: string | null = null;
+  let authStarted = false;
+  let activeCreds: ExnessDirectCachedCredsMeta | null = null;
+  let availableInstruments: string[] = [];
+  let upstreamWs: CfWorkerWebSocket | null = null;
+  let closed = false;
+  let subSeq = 0;
+  const subscribedBrokerToCanonical = new Map<string, string>();
+  const pendingCanonicalSymbols = new Set<string>();
+
+  const safeSendClient = (payload: Record<string, unknown>) => {
+    if (closed) return;
+    try {
+      server.send(JSON.stringify(payload));
+    } catch {
+      // Ignore send on closing socket
+    }
+  };
+
+  const cleanup = (closeCode?: number, closeReason?: string) => {
+    if (closed) return;
+    closed = true;
+    clearTimeout(authTimer);
+    if (upstreamWs) {
+      try {
+        upstreamWs.close(1000, 'Client disconnected');
+      } catch {
+        // ignore
+      }
+      upstreamWs = null;
+    }
+    if (closeCode !== undefined) {
+      try {
+        server.close(closeCode, closeReason || 'Closed');
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const authTimer = setTimeout(() => {
+    if (!authenticatedUserId && !closed) {
+      safeSendClient({ type: 'error', fallbackRest: true, error: 'WebSocket auth timeout.' });
+      cleanup(1008, 'Auth timeout');
+    }
+  }, 6_000);
+
+  const sendSubscribeBatch = (canonicalList: string[]) => {
+    if (!upstreamWs || closed || canonicalList.length === 0) return;
+    const brokerBatch: string[] = [];
+    for (const rawSym of canonicalList) {
+      const cleanCanonical = String(rawSym || '').trim().toUpperCase();
+      if (!cleanCanonical) continue;
+      const matched = matchExnessInstrumentName(cleanCanonical, availableInstruments);
+      if (!matched) continue;
+      if (!subscribedBrokerToCanonical.has(matched.toUpperCase())) {
+        subscribedBrokerToCanonical.set(matched.toUpperCase(), cleanCanonical);
+        brokerBatch.push(matched);
+      }
+    }
+    if (brokerBatch.length === 0) return;
+    subSeq += 1;
+    try {
+      upstreamWs.send(
+        JSON.stringify({
+          id: `ti-ticks-${subSeq}`,
+          subscribe: {
+            event: 'ticks',
+            instruments: brokerBatch,
+            'send-last-ticks-on-subscribe': true,
+          },
+        }),
+      );
+    } catch {
+      // Ignore transient send errors
+    }
+  };
+
+  const sendUnsubscribeBatch = (canonicalList: string[]) => {
+    if (!upstreamWs || closed || canonicalList.length === 0) return;
+    const brokerBatch: string[] = [];
+    for (const rawSym of canonicalList) {
+      const cleanCanonical = String(rawSym || '').trim().toUpperCase();
+      if (!cleanCanonical) continue;
+      for (const [bKey, cVal] of Array.from(subscribedBrokerToCanonical.entries())) {
+        if (cVal === cleanCanonical) {
+          subscribedBrokerToCanonical.delete(bKey);
+          const orig = availableInstruments.find((a) => a.toUpperCase() === bKey) || bKey;
+          brokerBatch.push(orig);
+        }
+      }
+    }
+    if (brokerBatch.length === 0) return;
+    subSeq += 1;
+    try {
+      upstreamWs.send(
+        JSON.stringify({
+          id: `ti-unsub-${subSeq}`,
+          unsubscribe: {
+            event: 'ticks',
+            instruments: brokerBatch,
+          },
+        }),
+      );
+    } catch {
+      // Ignore transient send errors
+    }
+  };
+
+  const parseAndForwardUpstreamTick = (rawText: string) => {
+    let parsed: Record<string, unknown> | null = null;
+    try {
+      parsed = JSON.parse(rawText) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    if (!parsed || typeof parsed !== 'object') return;
+
+    // Surface upstream WS policy/restriction error so client immediately falls back to REST
+    if (typeof parsed.error_message === 'string' || typeof parsed.error === 'string') {
+      const errMsg = String(parsed.error_message || parsed.error || 'Exness WS error');
+      if (/trading_disabled|AUTH_|PERMISSION/i.test(errMsg)) {
+        safeSendClient({ type: 'error', fallbackRest: true, error: errMsg });
+        cleanup(1011, 'Upstream policy error');
+      }
+      return;
+    }
+
+    const candidates: Array<Record<string, unknown>> = [];
+    if (typeof parsed.instrument === 'string' && (parsed.bid !== undefined || parsed.ask !== undefined)) {
+      candidates.push(parsed);
+    } else if (parsed.tick && typeof parsed.tick === 'object') {
+      candidates.push(parsed.tick as Record<string, unknown>);
+    } else if (parsed.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data)) {
+      candidates.push(parsed.data as Record<string, unknown>);
+    } else if (Array.isArray(parsed.ticks)) {
+      for (const item of parsed.ticks) {
+        if (item && typeof item === 'object') candidates.push(item as Record<string, unknown>);
+      }
+    } else if (parsed.payload && typeof parsed.payload === 'object') {
+      candidates.push(parsed.payload as Record<string, unknown>);
+    }
+
+    for (const item of candidates) {
+      const brokerSym = String(item.instrument || item.symbol || '').trim();
+      if (!brokerSym) continue;
+      const bid = parseFinite(item.bid, NaN);
+      const ask = parseFinite(item.ask, bid);
+      if (!Number.isFinite(bid) || bid <= 0) continue;
+      const safeAsk = Number.isFinite(ask) && ask > 0 ? ask : bid;
+      const mid = (bid + safeAsk) / 2;
+      const spread = safeAsk >= bid ? safeAsk - bid : 0;
+      const timeMs = parseIsoMs(item.timestamp ?? item.time) || Date.now();
+      const canonicalSym =
+        subscribedBrokerToCanonical.get(brokerSym.toUpperCase()) ||
+        brokerSym.replace(/(?:[._](?:m|c|z|r|p|pro)|[mczrp])$/, '').toUpperCase();
+
+      // Opportunistically warm quoteMicroCache so watchlist/API quote reads stay fresh with 0 REST calls
+      if (authenticatedUserId && activeCreds) {
+        const qKey = `${authenticatedUserId}::${activeCreds.accountId}::${canonicalSym}`;
+        const savedAt = Date.now();
+        boundedSet(
+          quoteMicroCache,
+          qKey,
+          {
+            quote: {
+              symbol: canonicalSym,
+              brokerSymbol: brokerSym,
+              bid,
+              ask: safeAsk,
+              mid,
+              spread,
+              volume: Math.max(0, parseFinite(item.volume, 0)),
+              timeMs,
+              digits: inferDefaultDigits(brokerSym),
+            },
+            expiresAtMs: savedAt + QUOTE_CACHE_TTL_MS,
+            fetchedAtMs: savedAt,
+          },
+          QUOTE_CACHE_MAX,
+        );
+      }
+
+      safeSendClient({
+        type: 'tick',
+        symbol: canonicalSym,
+        brokerSymbol: brokerSym,
+        bid,
+        ask: safeAsk,
+        mid,
+        spread,
+        timeMs,
+      });
+    }
+  };
+
+  const openUpstreamExnessWs = async (userId: string, initialSymbols: string[]) => {
+    const loaded = await loadStoredExnessCreds(env, userId);
+    if (!loaded) {
+      safeSendClient({ type: 'error', fallbackRest: true, error: 'Exness Direct API is not connected.' });
+      cleanup(1008, 'Not connected');
+      return;
+    }
+    const { creds } = loaded;
+    if (normalizeExnessPurpose(creds.connectionPurpose) === 'trading') {
+      safeSendClient({ type: 'error', fallbackRest: true, error: 'Exness Direct API is set to Live Trading Only mode.' });
+      cleanup(1008, 'Trading only');
+      return;
+    }
+    if (String(creds.tradeMode || '').toLowerCase() === 'trading_disabled') {
+      safeSendClient({ type: 'error', fallbackRest: true, error: 'Exness tick WebSocket unavailable in trading_disabled mode.' });
+      cleanup(1008, 'Trading disabled');
+      return;
+    }
+
+    activeCreds = stripExnessPrivateKey(creds);
+    const signingKey = await getCachedSigningKey(creds.privateKey);
+    availableInstruments = await getAccountInstruments(env, userId, activeCreds, signingKey, fetchFn);
+    if (closed) return;
+
+    const wsPath = `/v1/server-events/accounts/${creds.accountId}/ws/ticks`;
+    const dialUpstream = async (baseUrl: string) => {
+      const signedHeaders = await buildExnessSignedHeaders({
+        apiKey: creds.apiKey,
+        privateKey: signingKey,
+        method: 'GET',
+        pathWithQuery: wsPath,
+        bodyText: '',
+        idempotencyKey: '',
+      });
+      const fetchImpl = fetchFn ?? fetch;
+      return fetchImpl(`${baseUrl}${wsPath}`, {
+        method: 'GET',
+        headers: {
+          ...signedHeaders,
+          Upgrade: 'websocket',
+        },
+        redirect: 'manual',
+      });
+    };
+
+    let upRes = await dialUpstream(creds.accessPointUrl);
+    if (upRes.status === 404 || upRes.status === 502 || upRes.status === 503) {
+      await upRes.body?.cancel?.().catch(() => {});
+      const newAp = await tryRediscoverAccessPoint(env, userId, activeCreds, signingKey, fetchFn);
+      if (newAp && !closed) {
+        upRes = await dialUpstream(newAp);
+      }
+    }
+    const ws = (upRes as Response & { webSocket?: CfWorkerWebSocket | null }).webSocket;
+    if (closed) {
+      if (ws) {
+        try {
+          ws.accept?.();
+          ws.close(1000, 'Client disconnected');
+        } catch {
+          // ignore
+        }
+      } else {
+        await upRes.body?.cancel?.().catch(() => {});
+      }
+      return;
+    }
+
+    if (upRes.status !== 101 || !ws) {
+      await upRes.body?.cancel?.().catch(() => {});
+      safeSendClient({
+        type: 'error',
+        fallbackRest: true,
+        error: `Exness tick WebSocket handshake failed (HTTP ${upRes.status}).`,
+      });
+      cleanup(1011, 'Upstream handshake failed');
+      return;
+    }
+
+    ws.accept?.();
+    upstreamWs = ws;
+    ws.addEventListener('message', (ev: { data?: unknown }) => {
+      if (closed) return;
+      if (typeof ev.data === 'string') {
+        parseAndForwardUpstreamTick(ev.data);
+      }
+    });
+    ws.addEventListener('close', () => {
+      if (!closed) {
+        safeSendClient({ type: 'error', fallbackRest: true, error: 'Exness tick stream closed.' });
+        cleanup(1000, 'Upstream closed');
+      }
+    });
+    ws.addEventListener('error', () => {
+      if (!closed) {
+        safeSendClient({ type: 'error', fallbackRest: true, error: 'Exness tick stream error.' });
+        cleanup(1011, 'Upstream error');
+      }
+    });
+
+    const allSyms = Array.from(new Set([...initialSymbols, ...Array.from(pendingCanonicalSymbols)]));
+    pendingCanonicalSymbols.clear();
+    sendSubscribeBatch(allSyms);
+    safeSendClient({
+      type: 'ready',
+      accountId: creds.accountId,
+      symbols: allSyms,
+    });
+  };
+
+  server.addEventListener('message', (ev: { data?: unknown }) => {
+    if (closed || typeof ev.data !== 'string') return;
+    let msg: Record<string, unknown> | null = null;
+    try {
+      msg = JSON.parse(ev.data) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    if (!msg || typeof msg !== 'object') return;
+    const type = String(msg.type || '').trim();
+
+    if (type === 'ping') {
+      safeSendClient({ type: 'pong', timeMs: Date.now() });
+      return;
+    }
+
+    if (type === 'auth') {
+      if (authenticatedUserId || authStarted) return;
+      authStarted = true;
+      const token = String(msg.token || '').trim();
+      const syms = Array.isArray(msg.symbols)
+        ? msg.symbols.map((s) => String(s || '').trim().toUpperCase()).filter(Boolean)
+        : [];
+      if (!token) {
+        safeSendClient({ type: 'error', fallbackRest: true, error: 'Missing auth token.' });
+        cleanup(1008, 'Unauthorized');
+        return;
+      }
+      void verifyJwtToken(token)
+        .then(async (uid) => {
+          if (closed) return;
+          if (!uid) {
+            safeSendClient({ type: 'error', fallbackRest: true, error: 'Unauthorized' });
+            cleanup(1008, 'Unauthorized');
+            return;
+          }
+          clearTimeout(authTimer);
+          authenticatedUserId = uid;
+          await openUpstreamExnessWs(uid, syms);
+        })
+        .catch(() => {
+          if (!closed) {
+            safeSendClient({ type: 'error', fallbackRest: true, error: 'Exness WebSocket init failed.' });
+            cleanup(1011, 'Init error');
+          }
+        });
+      return;
+    }
+
+    if (!authenticatedUserId) return;
+
+    if (type === 'subscribe') {
+      const syms = Array.isArray(msg.symbols)
+        ? msg.symbols.map((s) => String(s || '').trim().toUpperCase()).filter(Boolean)
+        : [];
+      if (upstreamWs) {
+        sendSubscribeBatch(syms);
+      } else {
+        for (const s of syms) pendingCanonicalSymbols.add(s);
+      }
+      return;
+    }
+
+    if (type === 'unsubscribe') {
+      const syms = Array.isArray(msg.symbols)
+        ? msg.symbols.map((s) => String(s || '').trim().toUpperCase()).filter(Boolean)
+        : [];
+      for (const s of syms) pendingCanonicalSymbols.delete(s);
+      if (upstreamWs) {
+        sendUnsubscribeBatch(syms);
+      }
+    }
+  });
+
+  server.addEventListener('close', () => cleanup());
+  server.addEventListener('error', () => cleanup());
+
+  return new Response(null, { status: 101, webSocket: client } as ResponseInit);
 }

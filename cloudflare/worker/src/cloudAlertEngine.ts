@@ -1203,11 +1203,15 @@ export async function dispatchWebhookCloudAlert(
           'Content-Type': 'application/json',
           'User-Agent': 'TradingIceberg-Cloud-Alerts/1.0',
         },
-        redirect: 'error',
+        redirect: 'manual',
         body: JSON.stringify(payload),
       },
       6_000,
     );
+    if (res.status >= 300 && res.status < 400) {
+      await res.body?.cancel?.().catch(() => {});
+      return { channel: 'webhook', ok: false, detail: `http_redirect_${res.status}` };
+    }
     if (res.ok) {
       await res.body?.cancel?.().catch(() => {});
       return { channel: 'webhook', ok: true, detail: `http_${res.status}` };

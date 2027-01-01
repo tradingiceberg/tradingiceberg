@@ -1,12 +1,12 @@
 /**
  * Unified Per-User Cross-Platform Broker Cloud Sync Module
  *
- * Powers "1-Login = Desktop + Web + Android Mobile" across ALL 15 brokers in Insiderview:
+ * Powers "1-Login = Desktop + Web + Android Mobile" across ALL 16 brokers in Insiderview:
  *  - Persists each user's per-broker mode (`data` | `trading` | `both`) in D1 (`user_broker_purposes`),
  *    strictly scoped to `user_id` (zero cross-user data leakage).
  *  - Enforces server-side `403 READ_ONLY_DATA_MODE` on live order endpoints when a broker is set to
  *    `Data Feed Only` on ANY device.
- *  - Exposes a single-call `GET /api/brokers/sync-state` aggregation returning all 15 brokers'
+ *  - Exposes a single-call `GET /api/brokers/sync-state` aggregation returning all 16 brokers'
  *    connected status, synced modes, and active personal chart data feeds across Desktop, Web & Mobile.
  */
 
@@ -57,6 +57,7 @@ export type UnifiedCloudBrokerId =
   | 'delta'
   | 'binance'
   | 'ctrader'
+  | 'exness'
   | 'mt5';
 
 export type CloudBrokerPurpose = 'data' | 'trading' | 'both';
@@ -76,6 +77,7 @@ const VALID_UNIFIED_BROKER_IDS = new Set<string>([
   'delta',
   'binance',
   'ctrader',
+  'exness',
   'mt5',
 ]);
 
@@ -215,14 +217,13 @@ export async function setUserBrokerPurpose(
     .bind(userId, cleanId, cleanPurpose, Date.now())
     .run();
 
-  // Mirror cleanly into cTrader / MT5 / Exness Direct API dedicated state tables if already configured
+  // Mirror cleanly into cTrader / MT5 / Exness Direct API dedicated state tables independently
   if (cleanId === 'ctrader') {
     await updateCTraderConnectionPurpose(env, userId, cleanPurpose).catch(() => {});
   } else if (cleanId === 'mt5') {
-    await Promise.all([
-      updateMt5CloudPurpose(env, userId, originUrl, cleanPurpose).catch(() => {}),
-      updateExnessDirectPurpose(env, userId, cleanPurpose).catch(() => {}),
-    ]);
+    await updateMt5CloudPurpose(env, userId, originUrl, cleanPurpose).catch(() => {});
+  } else if (cleanId === 'exness') {
+    await updateExnessDirectPurpose(env, userId, cleanPurpose).catch(() => {});
   }
 
   const purposes = await listUserBrokerPurposes(env, userId);
@@ -380,15 +381,16 @@ export async function buildUnifiedBrokerSyncState(
     })),
   ]);
 
-  // Merge dedicated cTrader, MT5 & Exness Direct API purposes so callers see one canonical map
+  // Merge dedicated cTrader, MT5 & Exness Direct API purposes independently so callers see one canonical map
   const mergedPurposes: Record<string, CloudBrokerPurpose> = { ...purposes };
   if (ctrader.connected && ctrader.connectionPurpose && !mergedPurposes.ctrader) {
     mergedPurposes.ctrader = ctrader.connectionPurpose;
   }
   if (mt5.connected && mt5.connectionPurpose && !mergedPurposes.mt5) {
     mergedPurposes.mt5 = mt5.connectionPurpose;
-  } else if (exnessApi.connected && exnessApi.connectionPurpose && !mergedPurposes.mt5) {
-    mergedPurposes.mt5 = exnessApi.connectionPurpose;
+  }
+  if (exnessApi.connected && exnessApi.connectionPurpose && !mergedPurposes.exness) {
+    mergedPurposes.exness = exnessApi.connectionPurpose;
   }
 
   const connectedBrokerIds: UnifiedCloudBrokerId[] = [];
@@ -401,7 +403,8 @@ export async function buildUnifiedBrokerSyncState(
   if (delta.connected) connectedBrokerIds.push('delta');
   if (binance.connected) connectedBrokerIds.push('binance');
   if (ctrader.connected) connectedBrokerIds.push('ctrader');
-  if (mt5.connected || exnessApi.connected) connectedBrokerIds.push('mt5');
+  if (exnessApi.connected) connectedBrokerIds.push('exness');
+  if (mt5.connected) connectedBrokerIds.push('mt5');
 
   // Resolve active personal Indian data broker (must be connected AND not restricted to 'trading' only)
   const dataEligibleIndian = indian.filter(
@@ -414,7 +417,7 @@ export async function buildUnifiedBrokerSyncState(
 
   // Resolve active personal Forex/Metals data broker
   let activeForexData: 'exness_api' | 'mt5' | 'ctrader' | null = null;
-  if (exnessApi.connected && (mergedPurposes.mt5 ?? exnessApi.connectionPurpose) !== 'trading') {
+  if (exnessApi.connected && (mergedPurposes.exness ?? exnessApi.connectionPurpose) !== 'trading') {
     activeForexData = 'exness_api';
   } else if (mt5.connected && mt5.eaOnline && (mergedPurposes.mt5 ?? mt5.connectionPurpose) !== 'trading') {
     activeForexData = 'mt5';

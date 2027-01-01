@@ -19,12 +19,17 @@ const MONDAY_EPOCH_MS = Date.UTC(1970, 0, 5, 0, 0, 0);
 const IST_OFFSET_MS = 19_800_000;
 
 function isForex247CryptoSymbol(raw: string): boolean {
-  const s = String(raw || '').trim().toUpperCase().split(':').pop() || '';
-  return s === 'BTCUSD' || s === 'ETHUSD' || s === 'BTCUSDT' || s === 'ETHUSDT';
+  const s = (String(raw || '').trim().toUpperCase().split(':').pop() || '').replace(/[^A-Z0-9]/g, '');
+  return /^(BTC|ETH|SOL|XRP|LTC|BCH|DOGE|ADA|BNB|DOT|AVAX|LINK|MATIC|POL|TRX|UNI|TON|SHIB|PEPE|NEAR|SUI|XLM|ATOM|FIL|AAVE|APT|ARB|OP|INJ)(USD|USDT|USDC|JPY|AUD|EUR|GBP|ZAR|THB|KRW|CNH|XAU|XAG)[MCZRP]?$/.test(
+    s,
+  );
 }
 
 export function resolveLocalResampleSchedule(instrumentIdOrSymbol: string): LocalResampleSchedule {
   const upper = String(instrumentIdOrSymbol || '').trim().toUpperCase();
+  if (upper.startsWith('EXNESS:CRYPTO:')) {
+    return 'UTC';
+  }
   if (
     (upper.startsWith('EXNESS:') || upper.includes(':FOREX:')) &&
     !isForex247CryptoSymbol(upper)
@@ -178,7 +183,7 @@ export function getCandidateFinerSourceTimeframes(targetTimeframe: string): Time
   }
 
   if (parsed.unit === 'h') {
-    const candidates: Timeframe[] = ['2h', '1h', '30m', '15m', '5m', '1m'];
+    const candidates: Timeframe[] = ['8h', '6h', '4h', '2h', '1h', '30m', '15m', '5m', '1m'];
     return candidates.filter((tf) => {
       const sec = getNominalTimeframeDurationSec(tf);
       return sec !== null && sec < targetSec && targetSec % sec === 0;
@@ -206,17 +211,32 @@ export function resampleCanonicalCandlesLocally(
   targetTimeframe: Timeframe,
   instrumentIdOrSymbol: string,
   nowMs = Date.now(),
+  options?: { dropIncompleteLeading?: boolean },
 ): CanonicalCandle[] {
   if (sourceCandles.length === 0) return [];
   const targetSec = getNominalTimeframeDurationSec(targetTimeframe);
   if (!targetSec || targetSec <= 0) return [];
   const targetBucketMs = targetSec * 1000;
-  const schedule = resolveLocalResampleSchedule(instrumentIdOrSymbol);
+  const firstBar = sourceCandles[0];
+  const srcSec = firstBar?.timeframe ? getNominalTimeframeDurationSec(firstBar.timeframe) : null;
+  const srcBucketMs = srcSec && srcSec > 0 ? srcSec * 1000 : 0;
+  // Exness Direct API native intraday bars (H2/H4) are strictly UTC-aligned; keep sub-daily
+  // resampling UTC-aligned whenever source candles are UTC-aligned Exness bars so H4 bars are never split!
+  const isUtcAlignedExnessIntraday =
+    targetBucketMs < 86_400_000 &&
+    (firstBar?.source === 'exness_direct_api' ||
+      sourceCandles[sourceCandles.length - 1]?.source === 'exness_direct_api') &&
+    (srcBucketMs <= 0 || firstBar.openTimeMs % srcBucketMs === 0);
+  const schedule = isUtcAlignedExnessIntraday
+    ? 'UTC'
+    : resolveLocalResampleSchedule(instrumentIdOrSymbol);
 
   const buckets = new Map<number, CanonicalCandle>();
+  let earliestSourceMs = Number.POSITIVE_INFINITY;
   for (let i = 0; i < sourceCandles.length; i += 1) {
     const c = sourceCandles[i];
     if (!Number.isFinite(c.openTimeMs) || c.openTimeMs <= 0) continue;
+    if (c.openTimeMs < earliestSourceMs) earliestSourceMs = c.openTimeMs;
     const bucketOpen = alignLocalCandleBucketOpenMs(
       c.openTimeMs,
       targetTimeframe,
@@ -249,5 +269,14 @@ export function resampleCanonicalCandlesLocally(
     }
   }
 
-  return Array.from(buckets.values()).sort((a, b) => a.openTimeMs - b.openTimeMs);
+  const sorted = Array.from(buckets.values()).sort((a, b) => a.openTimeMs - b.openTimeMs);
+  if (
+    options?.dropIncompleteLeading &&
+    sorted.length > 1 &&
+    Number.isFinite(earliestSourceMs) &&
+    earliestSourceMs > sorted[0].openTimeMs
+  ) {
+    return sorted.slice(1);
+  }
+  return sorted;
 }

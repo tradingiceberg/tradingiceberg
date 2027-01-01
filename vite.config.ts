@@ -171,6 +171,7 @@ export default defineConfig({
             normalized.includes('/src/services/trading/CoinDcxRealMath') ||
             normalized.includes('/src/services/simulationFeedEngine') ||
             normalized.includes('/src/services/live-market-bus') ||
+            normalized.includes('/src/services/brokerRequestQueue') ||
             normalized.includes('/src/utils/marketHours') ||
             normalized.includes('/src/utils/marketHolidays') ||
             normalized.includes('/src/utils/timeframe') ||

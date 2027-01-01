@@ -29,6 +29,7 @@ import {
   isLiveBrokerExecutionEnabled,
 } from '../../config/featureFlags';
 import { Mt5BridgePanel } from './Mt5BridgePanel';
+import { ExnessDirectApiPanel } from './ExnessDirectApiPanel';
 import { sharedCloudBrokerSyncManager } from '../../services/trading/cloudBrokerSyncManager';
 import { disconnectCoinDcxLiveApi } from '../../services/coindcxLiveClient';
 import { sharedCloudSyncClient, DEFAULT_CLOUD_SYNC_URL } from '../../services/cloudSyncClient';
@@ -271,6 +272,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
   const useDeltaFlow = Boolean(broker?.id === 'delta' && badge === 'LIVE');
   const useBinanceFlow = Boolean(broker?.id === 'binance');
   const useCTraderFlow = Boolean(broker?.id === 'ctrader' && (badge === 'LIVE' || badge === 'DATA'));
+  const useExnessDirectFlow = Boolean(broker?.id === 'exness' && (badge === 'LIVE' || badge === 'DATA'));
   const useMt5CloudFlow = Boolean(!useDesktopLiveFlow && broker?.id === 'mt5' && (badge === 'LIVE' || badge === 'DATA'));
   const liveIndianExecId: LiveIndianExecutionBrokerId | null = indianMeta ? indianMeta.id : null;
   const effectiveCTraderPurpose: BrokerConnectionPurpose = ctraderStatus?.connected
@@ -292,6 +294,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
     !useDeltaFlow &&
     !useBinanceFlow &&
     !useCTraderFlow &&
+    !useExnessDirectFlow &&
     !useMt5CloudFlow;
 
   // Escape key dismissal (a11y)
@@ -3122,6 +3125,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
                   {liveBrokerId === 'EXNESS' && (
                     <>
                       <Mt5BridgePanel
+                        lockedMode="bridge"
                         theme={{
                           bg: palette.bg,
                           surface: palette.surface,
@@ -4709,10 +4713,36 @@ export const TradingBrokerLoginModal: React.FC = () => {
                 </form>
               )}
 
+              {/* ---------------- BRANCH B3.5: EXNESS DIRECT TRADER API (24/7 CLOUD) ---------------- */}
+              {useExnessDirectFlow && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
+                  <ExnessDirectApiPanel
+                    theme={{
+                      bg: palette.bg,
+                      surface: palette.surface,
+                      border: palette.border,
+                      text: palette.text,
+                      subText: palette.subText,
+                      inputBg: palette.inputBg,
+                      inputBorder: palette.border,
+                      accent: broker.accentColor,
+                      green: isLight ? '#059669' : '#34D399',
+                      red: isLight ? '#DC2626' : '#F87171',
+                    }}
+                    connectionPurpose={connectionPurpose}
+                    allowLiveExecution={badge === 'LIVE'}
+                    defaultSymbol={selectedSymbol || 'XAUUSD'}
+                    onPurposeChange={(next) => setConnectionPurpose(next)}
+                    onStatusChange={() => bumpTradingBrokerVaultVersion()}
+                  />
+                </div>
+              )}
+
               {/* ---------------- BRANCH B4: METATRADER 5 (CLOUD RELAY ON WEB) ---------------- */}
               {useMt5CloudFlow && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
                   <Mt5BridgePanel
+                    lockedMode="bridge"
                     theme={{
                       bg: palette.bg,
                       surface: palette.surface,

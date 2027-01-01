@@ -13,15 +13,15 @@ import {
 } from '../chart-engine/date-range-presets';
 import { ChartDateRangeBar } from '../components/chart/ChartDateRangeBar';
 
-describe('Bottom-Left 2Y Date Range Quick-Jump Bar & Go to Date', () => {
+describe('Bottom-Left 3Y Date Range Quick-Jump Bar & Go to Date', () => {
   afterEach(() => {
     cleanup();
   });
 
-  it('caps presets strictly at 2Y (1D..2Y, no 5Y/All) and resolves smart timeframes & YTD cleanly', () => {
+  it('caps presets at 3Y (1D..3Y, no 5Y/All) and resolves smart timeframes & YTD cleanly', () => {
     const ids = DATE_RANGE_PRESETS.map((p) => p.id);
-    expect(ids).toEqual(['1D', '5D', '1M', '3M', '6M', 'YTD', '1Y', '2Y']);
-    expect(MAX_DATE_RANGE_DAYS).toBe(730);
+    expect(ids).toEqual(['1D', '5D', '1M', '3M', '6M', 'YTD', '1Y', '2Y', '3Y']);
+    expect(MAX_DATE_RANGE_DAYS).toBe(1_096);
 
     const anchorMs = Date.UTC(2026, 11, 20, 12, 0, 0); // 2026-12-20T12:00:00Z
 
@@ -42,18 +42,23 @@ describe('Bottom-Left 2Y Date Range Quick-Jump Bar & Go to Date', () => {
     expect(rYtd.targetTimeframe).toBe('1D');
     expect(rYtd.shouldSwitchTimeframe).toBe(true);
 
-    // 2Y caps exactly at 730 days and switches 5m -> 1D while keeping 1D/1W
+    // 2Y resolves to 730 days and 3Y resolves to MAX_DATE_RANGE_MS (1096 days)
     const r2y = resolveDateRangeTarget('2Y', '5m', anchorMs);
-    expect(r2y.endMs - r2y.startMs).toBe(MAX_DATE_RANGE_MS);
+    expect(r2y.endMs - r2y.startMs).toBe(730 * DATE_RANGE_DAY_MS);
     expect(r2y.targetTimeframe).toBe('1D');
     expect(r2y.shouldSwitchTimeframe).toBe(true);
+
+    const r3y = resolveDateRangeTarget('3Y', '15m', anchorMs);
+    expect(r3y.endMs - r3y.startMs).toBe(MAX_DATE_RANGE_MS);
+    expect(r3y.targetTimeframe).toBe('1D');
+    expect(r3y.shouldSwitchTimeframe).toBe(true);
 
     const r2yWeekly = resolveDateRangeTarget('2Y', '1W', anchorMs);
     expect(r2yWeekly.targetTimeframe).toBe('1W');
     expect(r2yWeekly.shouldSwitchTimeframe).toBe(false);
   });
 
-  it('clamps Go-to-Date strictly to [anchorMs - 2Y, anchorMs] (Bar Replay safe) and auto-adjusts fine timeframes', () => {
+  it('clamps Go-to-Date strictly to [anchorMs - 3Y, anchorMs] (Bar Replay safe) and auto-adjusts fine timeframes', () => {
     const replayAnchorMs = Date.UTC(2026, 5, 15, 10, 0, 0); // 2026-06-15
 
     // Attempt to jump 5 years back -> clamped to exact 2Y floor + switches 1m -> 1D
@@ -124,6 +129,7 @@ describe('Bottom-Left 2Y Date Range Quick-Jump Bar & Go to Date', () => {
     expect(screen.getByTestId('chart-date-range-footer')).toBeTruthy();
     expect(screen.getByTestId('date-range-btn-1D')).toBeTruthy();
     expect(screen.getByTestId('date-range-btn-2Y')).toBeTruthy();
+    expect(screen.getByTestId('date-range-btn-3Y')).toBeTruthy();
     expect(screen.queryByTestId('date-range-btn-5Y')).toBeNull();
     expect(screen.queryByTestId('date-range-btn-All')).toBeNull();
 

@@ -8,6 +8,7 @@
 
 import type { BrokerConnectionPurpose } from './trading/brokerConnectionPurpose';
 import { isSimulationModeActive } from './simulationFeedEngine';
+import { purgeCachedWebCandlesByBroker } from '../mobile/webHistoryCache';
 
 const SIM_EXNESS_BLOCK_ERR =
   'Simulation Mode uses synthetic prices — real Exness Direct API execution is blocked. Exit Simulation Mode to trade live.';
@@ -127,16 +128,21 @@ export async function fetchExnessDirectStatus(
   fetchFn: typeof fetch = fetch,
 ): Promise<ExnessDirectStatus | null> {
   if (!workerUrl || !authToken) return null;
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 8_000) : null;
   try {
     const res = await fetchFn(`${cleanBase(workerUrl)}/api/exness/status`, {
       method: 'GET',
       headers: authHeaders(authToken),
+      ...(ctrl ? { signal: ctrl.signal } : {}),
     });
     if (!res.ok) return null;
     const data = (await res.json()) as { ok?: boolean; status?: ExnessDirectStatus };
     return data.ok && data.status ? data.status : null;
   } catch {
     return null;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
   }
 }
 
@@ -222,7 +228,11 @@ export async function disconnectExnessDirectApiClient(
       headers: authHeaders(authToken),
     });
     const data = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string; error?: string };
-    return { ok: Boolean(res.ok && data.ok), message: data.message, error: data.error };
+    const ok = Boolean(res.ok && data.ok);
+    if (ok) {
+      void purgeCachedWebCandlesByBroker('EXNESS');
+    }
+    return { ok, message: data.message, error: data.error };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Network error.' };
   }
@@ -260,6 +270,37 @@ export async function fetchExnessDirectSnapshotClient(
   }
 }
 
+export async function fetchExnessDirectInstrumentsClient(
+  workerUrl: string,
+  authToken: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<{ ok: boolean; httpStatus?: number; instruments: string[]; error?: string }> {
+  if (!workerUrl || !authToken) return { ok: false, instruments: [], error: 'Sign in required.' };
+  try {
+    const res = await fetchFn(`${cleanBase(workerUrl)}/api/exness/instruments`, {
+      method: 'GET',
+      headers: authHeaders(authToken),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      instruments?: string[];
+      error?: string;
+    };
+    return {
+      ok: Boolean(res.ok && data.ok && Array.isArray(data.instruments)),
+      httpStatus: res.status,
+      instruments: Array.isArray(data.instruments) ? data.instruments : [],
+      error: data.error,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      instruments: [],
+      error: err instanceof Error ? err.message : 'Instruments fetch failed.',
+    };
+  }
+}
+
 export async function fetchExnessDirectQuoteClient(
   workerUrl: string,
   authToken: string,
@@ -267,10 +308,16 @@ export async function fetchExnessDirectQuoteClient(
   fetchFn: typeof fetch = fetch,
 ): Promise<{ ok: boolean; httpStatus?: number; quote?: ExnessDirectQuoteItem; error?: string }> {
   if (!workerUrl || !authToken || !symbol) return { ok: false, error: 'Missing arguments.' };
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 6_000) : null;
   try {
     const res = await fetchFn(
       `${cleanBase(workerUrl)}/api/exness/quote?symbol=${encodeURIComponent(symbol)}`,
-      { method: 'GET', headers: authHeaders(authToken) },
+      {
+        method: 'GET',
+        headers: authHeaders(authToken),
+        ...(ctrl ? { signal: ctrl.signal } : {}),
+      },
     );
     const data = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
@@ -285,43 +332,94 @@ export async function fetchExnessDirectQuoteClient(
     };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Quote fetch failed.' };
+  } finally {
+    if (timer !== null) clearTimeout(timer);
   }
 }
 
 export async function fetchExnessDirectCandlesClient(
   workerUrl: string,
   authToken: string,
-  params: { symbol: string; timeframe: string; limit?: number; endTimeMs?: number },
+  params: { symbol: string; timeframe: string; limit?: number; endTimeMs?: number; fast?: boolean; signal?: AbortSignal },
   fetchFn: typeof fetch = fetch,
-): Promise<{ ok: boolean; candles: ExnessDirectCandleItem[]; brokerSymbol?: string; digits?: number; error?: string }> {
+): Promise<{
+  ok: boolean;
+  httpStatus?: number;
+  candles: ExnessDirectCandleItem[];
+  brokerSymbol?: string;
+  digits?: number;
+  hasMoreBefore?: boolean;
+  retryAfterSec?: number;
+  error?: string;
+}> {
   if (!workerUrl || !authToken) return { ok: false, candles: [], error: 'Sign in required.' };
+  const timeoutCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  let timedOut = false;
+  const onCallerAbort = () => timeoutCtrl?.abort();
+  if (params.signal && timeoutCtrl) {
+    if (params.signal.aborted) {
+      const abortErr = new Error('The operation was aborted');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+    params.signal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+  const timeoutTimer = timeoutCtrl
+    ? setTimeout(() => {
+        timedOut = true;
+        timeoutCtrl.abort();
+      }, 14_000)
+    : null;
   try {
     const qs = new URLSearchParams({
       symbol: params.symbol,
       timeframe: params.timeframe,
-      limit: String(params.limit ?? 300),
+      limit: String(params.limit ?? 700),
     });
     if (params.endTimeMs) qs.set('endTimeMs', String(Math.floor(params.endTimeMs)));
+    if (params.fast) qs.set('fast', '1');
     const res = await fetchFn(`${cleanBase(workerUrl)}/api/exness/candles?${qs.toString()}`, {
       method: 'GET',
       headers: authHeaders(authToken),
+      ...(timeoutCtrl ? { signal: timeoutCtrl.signal } : params.signal ? { signal: params.signal } : {}),
     });
     const data = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
       candles?: ExnessDirectCandleItem[];
       brokerSymbol?: string;
       digits?: number;
+      hasMoreBefore?: boolean;
+      retryAfterSec?: number;
       error?: string;
     };
     return {
       ok: Boolean(res.ok && data.ok),
+      httpStatus: res.status,
       candles: Array.isArray(data.candles) ? data.candles : [],
       brokerSymbol: data.brokerSymbol,
       digits: data.digits,
+      hasMoreBefore: typeof data.hasMoreBefore === 'boolean' ? data.hasMoreBefore : undefined,
+      retryAfterSec: typeof data.retryAfterSec === 'number' ? data.retryAfterSec : undefined,
       error: data.error,
     };
   } catch (err) {
-    return { ok: false, candles: [], error: err instanceof Error ? err.message : 'Candles fetch failed.' };
+    if (!timedOut && (params.signal?.aborted || (err instanceof Error && err.name === 'AbortError'))) {
+      const abortErr = new Error('The operation was aborted');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+    return {
+      ok: false,
+      candles: [],
+      error: timedOut
+        ? 'Exness candle history request timed out; retrying shortly.'
+        : err instanceof Error
+          ? err.message
+          : 'Candles fetch failed.',
+    };
+  } finally {
+    if (timeoutTimer !== null) clearTimeout(timeoutTimer);
+    if (params.signal) params.signal.removeEventListener('abort', onCallerAbort);
   }
 }
 

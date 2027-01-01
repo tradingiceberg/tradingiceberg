@@ -34,6 +34,10 @@ import {
   type Mt5LocalBridgeStatus,
 } from '../../services/mt5BridgeClient';
 import {
+  fetchExnessDirectStatus,
+  type ExnessDirectStatus,
+} from '../../services/exnessDirectClient';
+import {
   sharedCloudBrokerSyncManager,
   type UnifiedCloudBrokerSyncState,
 } from '../../services/trading/cloudBrokerSyncManager';
@@ -97,12 +101,7 @@ function getBadgeVisual(
     };
   }
   if (badge === 'DATA') {
-    return {
-      label: 'DATA',
-      bg: isLight ? 'rgba(14, 165, 233, 0.12)' : 'rgba(56, 189, 248, 0.14)',
-      border: 'rgba(56, 189, 248, 0.4)',
-      color: isLight ? '#0369A1' : '#38BDF8',
-    };
+    return null;
   }
   return {
     label: 'SOON',
@@ -150,6 +149,9 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
   const [ctraderStatus, setCtraderStatus] = useState<CTraderLiveStatus | null>(null);
   const [mt5LocalStatus, setMt5LocalStatus] = useState<Mt5LocalBridgeStatus | null>(null);
   const [mt5CloudStatus, setMt5CloudStatus] = useState<Mt5CloudStatus | null>(null);
+  const [exnessApiStatus, setExnessApiStatus] = useState<ExnessDirectStatus | null>(
+    () => sharedCloudBrokerSyncManager.getSnapshot()?.exnessApi ?? null,
+  );
   const [binanceDesktopConfigured, setBinanceDesktopConfigured] = useState(false);
   const [cloudSyncSnapshot, setCloudSyncSnapshot] = useState<UnifiedCloudBrokerSyncState | null>(
     () => sharedCloudBrokerSyncManager.getSnapshot(),
@@ -192,6 +194,7 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
         setDeltaStatus(snap.delta);
         setCtraderStatus(snap.ctrader);
         setMt5CloudStatus(snap.mt5);
+        setExnessApiStatus(snap.exnessApi ?? null);
       }
       setBrokerPurposes(getAllSavedBrokerPurposes());
     });
@@ -248,13 +251,15 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
             setDeltaStatus(unified.delta);
             setCtraderStatus(unified.ctrader);
             setMt5CloudStatus(unified.mt5);
+            setExnessApiStatus(unified.exnessApi ?? null);
             setBrokerPurposes(getAllSavedBrokerPurposes());
           } else {
-            const [list, deltaSt, ctraderSt, mt5CloudSt, binanceSt] = await Promise.all([
+            const [list, deltaSt, ctraderSt, mt5CloudSt, exnessSt, binanceSt] = await Promise.all([
               fetchUserBrokerConnections(base, token),
               fetchDeltaLiveStatus(base, token),
               fetchCTraderLiveStatus(base, token),
               fetchMt5CloudStatus(base, token),
+              fetchExnessDirectStatus(base, token),
               fetchBinanceByoStatus({ workerUrl: base, authToken: token }),
             ]);
             if (active) {
@@ -262,6 +267,7 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
               setDeltaStatus(deltaSt);
               setCtraderStatus(ctraderSt);
               setMt5CloudStatus(mt5CloudSt);
+              setExnessApiStatus(exnessSt);
               if (binanceSt?.connected) {
                 sharedCloudBrokerSyncManager.patchBinanceStatus(binanceSt);
               }
@@ -298,19 +304,34 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
         : connectedTradingAccount === 'COINDCX'
           ? 'CoinDCX Live'
           : connectedTradingAccount === 'EXNESS'
-            ? 'MT5 / Exness Live'
+            ? 'MetaTrader 5 Live'
             : '';
+
+  const effectiveExnessApi = cloudSyncSnapshot?.exnessApi ?? exnessApiStatus;
+  const exnessDataEnabled = Boolean(
+    effectiveExnessApi?.connected &&
+      (brokerPurposes.exness ?? effectiveExnessApi.connectionPurpose) !== 'trading',
+  );
+  const mt5DataEnabled = Boolean(
+    ((mt5LocalStatus?.running && mt5LocalStatus.eaOnline) ||
+      (mt5CloudStatus?.connected && mt5CloudStatus.eaOnline)) &&
+      (brokerPurposes.mt5 ?? mt5CloudStatus?.connectionPurpose) !== 'trading',
+  );
+  const ctraderDataEnabled = Boolean(
+    ctraderStatus?.connected &&
+      (brokerPurposes.ctrader ?? ctraderStatus.connectionPurpose) !== 'trading',
+  );
 
   const primaryCloudDataFeed = cloudConnections.find((c) => c.connected && c.isPrimary) ?? null;
   const activeDataFeedLabel = primaryCloudDataFeed
     ? `${primaryCloudDataFeed.shortName} (Personal NSE)`
-    : cloudSyncSnapshot?.exnessApi?.connected && brokerPurposes.mt5 !== 'trading'
-      ? `Exness Direct API (${cloudSyncSnapshot.exnessApi.isDemo ? 'Demo' : 'Live'} · 24/7)`
+    : exnessDataEnabled && effectiveExnessApi
+      ? `Exness Direct API (${effectiveExnessApi.isDemo ? 'Demo' : 'Live'} · 24/7)`
       : mt5LocalStatus?.running && mt5LocalStatus.eaOnline && brokerPurposes.mt5 !== 'trading'
         ? `MT5 Local EA (${mt5LocalStatus.account?.server || 'Online'})`
-        : mt5CloudStatus?.connected && mt5CloudStatus.eaOnline && mt5CloudStatus.connectionPurpose !== 'trading'
+        : mt5CloudStatus?.connected && mt5CloudStatus.eaOnline && mt5DataEnabled
           ? `MT5 Cloud EA (${mt5CloudStatus.account?.server || 'Online'})`
-          : ctraderStatus?.connected && ctraderStatus.connectionPurpose !== 'trading'
+          : ctraderDataEnabled && ctraderStatus
             ? `cTrader (${ctraderStatus.environment.toUpperCase()})`
             : binanceDesktopConfigured || cloudSyncSnapshot?.binance?.connected
               ? 'Binance (Read-Only API)'
@@ -379,11 +400,12 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
     if (broker.id === 'ctrader' && ctraderStatus?.connected) {
       return true;
     }
+    if (broker.id === 'exness' && effectiveExnessApi?.connected) {
+      return true;
+    }
     if (
       broker.id === 'mt5' &&
-      ((mt5LocalStatus?.running && mt5LocalStatus.eaOnline) ||
-        mt5CloudStatus?.connected ||
-        cloudSyncSnapshot?.exnessApi?.connected)
+      ((mt5LocalStatus?.running && mt5LocalStatus.eaOnline) || mt5CloudStatus?.connected)
     ) {
       return true;
     }
@@ -434,7 +456,8 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
 
   const getPrimaryTestId = (broker: UnifiedBrokerCatalogItem): string => {
     if (broker.id === 'fyers') return 'broker-connect-fyers-btn';
-    if (broker.id === 'mt5') return 'broker-connect-exness-btn';
+    if (broker.id === 'exness') return 'broker-connect-exness-btn';
+    if (broker.id === 'mt5') return 'broker-connect-mt5-btn';
     if (broker.id === 'coindcx') return 'broker-login-coindcx-btn';
     return `broker-connect-${broker.id}-btn`;
   };
@@ -934,7 +957,27 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
                     <div style={{ fontSize: 10.5, fontWeight: 600, color: '#F0B90B' }}>Crypto Spot &amp; USD-M Futures</div>
                   </div>
                 )}
-                {((mt5LocalStatus?.running && mt5LocalStatus.eaOnline) || (mt5CloudStatus?.connected && mt5CloudStatus.eaOnline)) && (
+                {exnessDataEnabled && (
+                  <div
+                    data-testid="data-feed-byo-exness"
+                    style={{
+                      padding: '9px 11px',
+                      borderRadius: 9,
+                      border: `1px solid ${modalTheme.border}`,
+                      background: modalTheme.cardBg,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 3,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontSize: 11.5, fontWeight: 800, color: modalTheme.text }}>Exness Direct API</span>
+                      <span style={{ fontSize: 9, fontWeight: 800, color: isLight ? '#047857' : '#34D399' }}>ACTIVE</span>
+                    </div>
+                    <div style={{ fontSize: 10.5, fontWeight: 600, color: '#FFCF01' }}>24/7 Cloud Forex · Gold · Crypto CFDs</div>
+                  </div>
+                )}
+                {mt5DataEnabled && (
                   <div
                     data-testid="data-feed-byo-mt5"
                     style={{
@@ -954,7 +997,7 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
                     <div style={{ fontSize: 10.5, fontWeight: 600, color: '#3B82F6' }}>Forex · Gold · Indices</div>
                   </div>
                 )}
-                {ctraderStatus?.connected && (
+                {ctraderDataEnabled && (
                   <div
                     data-testid="data-feed-byo-ctrader"
                     style={{
@@ -977,9 +1020,9 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
                 {!cloudConnections.some((c) => c.connected) &&
                   !binanceDesktopConfigured &&
                   !cloudSyncSnapshot?.binance?.connected &&
-                  !(mt5LocalStatus?.running && mt5LocalStatus.eaOnline) &&
-                  !(mt5CloudStatus?.connected && mt5CloudStatus.eaOnline) &&
-                  !ctraderStatus?.connected && (
+                  !exnessDataEnabled &&
+                  !mt5DataEnabled &&
+                  !ctraderDataEnabled && (
                     <div style={{ fontSize: 11.5, color: modalTheme.textMuted }}>
                       Active feeds: <strong>{getConnectedDataBrokerLabel()}</strong>. Connect any personal broker below for live market data.
                     </div>
@@ -1216,7 +1259,7 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
                             opacity: badge === 'SOON' ? 0.88 : 1,
                           }}
                         >
-                          {/* Top-left Honest Capability Badge (hidden when Live Soon notice lives inside modal) */}
+                          {/* Top-left Status Badge: CONNECTED when linked; no DATA/DATA ONLY clutter on front cards */}
                           {badgeStyle && (
                             <span
                               data-testid={`broker-badge-${broker.id}`}
@@ -1234,17 +1277,7 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
                                 letterSpacing: '0.04em',
                               }}
                             >
-                              {linked
-                                ? (broker.id === 'ctrader'
-                                    ? ctraderStatus?.connectionPurpose
-                                    : brokerPurposes[broker.id]) === 'data'
-                                  ? 'DATA ONLY'
-                                  : (broker.id === 'ctrader'
-                                        ? ctraderStatus?.connectionPurpose
-                                        : brokerPurposes[broker.id]) === 'trading'
-                                    ? 'LIVE ONLY'
-                                    : badgeStyle.label
-                                : badgeStyle.label}
+                              {linked ? 'CONNECTED' : badgeStyle.label}
                             </span>
                           )}
 
@@ -1312,7 +1345,11 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
                                   : broker.actionHint}
                           </button>
 
-                          {linked && broker.desktopLiveBrokerId && (
+                          {linked &&
+                            isDesktopRuntime &&
+                            isLiveBrokerExecutionEnabled() &&
+                            broker.desktopLiveBrokerId &&
+                            Boolean(vaultSummaries[broker.desktopLiveBrokerId]?.connected) && (
                             <button
                               type="button"
                               onClick={(e) => handleBrokerConfigure(e, broker)}
@@ -1395,7 +1432,8 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
               </thead>
               <tbody>
                 {UNIFIED_BROKER_CATALOG.map((b) => {
-                  const badge = getBrokerStatusBadge(b, platform);
+                  const rawBadge = getBrokerStatusBadge(b, platform);
+                  const badge = !isLiveBrokerExecutionEnabled() && rawBadge === 'LIVE' ? 'DATA' : rawBadge;
                   return (
                     <tr
                       key={b.id}

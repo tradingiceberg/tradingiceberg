@@ -1048,7 +1048,9 @@ body,
 }
 
 .chart-stream-badge[data-state='RECONNECTING'],
-.chart-stream-badge[data-state='CONNECTING'] {
+.chart-stream-badge[data-state='CONNECTING'],
+.chart-stream-badge[data-state='STALLED'],
+.chart-stream-badge[data-state='THROTTLED'] {
   color: #f59e0b !important;
 }
 
@@ -2321,7 +2323,9 @@ body,
 }
 
 .app-shell[data-theme='light'] .chart-stream-badge[data-state='RECONNECTING'],
-.app-shell[data-theme='light'] .chart-stream-badge[data-state='CONNECTING'] {
+.app-shell[data-theme='light'] .chart-stream-badge[data-state='CONNECTING'],
+.app-shell[data-theme='light'] .chart-stream-badge[data-state='STALLED'],
+.app-shell[data-theme='light'] .chart-stream-badge[data-state='THROTTLED'] {
   background: #fef3c7 !important;
   border: 1px solid #f59e0b !important;
   color: #b45309 !important;

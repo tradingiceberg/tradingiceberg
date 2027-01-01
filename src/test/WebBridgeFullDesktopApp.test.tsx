@@ -149,6 +149,7 @@ describe('Full Insiderview Desktop App Running Natively on Web Browser (TradingV
     const { setDesktopBrokerAuthSnapshot } = await import('../services/byoFeedPolicy');
     setDesktopBrokerAuthSnapshot({ binance: true });
     let candlesRes!: Awaited<ReturnType<typeof bridge.candles.get>>;
+    let vp!: { hasData: boolean; pocPrice: number; rows: unknown[] };
     try {
       candlesRes = await bridge.candles.get({
         instrumentId: 'BINANCE:SPOT:BTCUSDT',
@@ -156,18 +157,17 @@ describe('Full Insiderview Desktop App Running Natively on Web Browser (TradingV
         timeframe: '15m',
         limit: 20,
       });
+      vp = (await bridge.volumeProfile!.get({
+        instrumentId: 'BINANCE:SPOT:BTCUSDT',
+        symbol: 'BTCUSDT',
+        timeframe: '15m',
+        rows: 24,
+      })) as { hasData: boolean; pocPrice: number; rows: unknown[] };
     } finally {
       setDesktopBrokerAuthSnapshot({ binance: false });
     }
     expect(candlesRes.candles.length).toBe(20);
     expect(candlesRes.hasMoreBefore).toBe(true);
-
-    const vp = (await bridge.volumeProfile!.get({
-      instrumentId: 'BINANCE:SPOT:BTCUSDT',
-      symbol: 'BTCUSDT',
-      timeframe: '15m',
-      rows: 24,
-    })) as { hasData: boolean; pocPrice: number; rows: unknown[] };
     expect(vp.hasData).toBe(true);
     expect(vp.pocPrice).toBeGreaterThan(40_000);
     expect(vp.rows).toHaveLength(24);

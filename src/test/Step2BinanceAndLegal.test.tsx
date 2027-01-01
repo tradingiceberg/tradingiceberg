@@ -369,7 +369,7 @@ describe('Step 2 — Binance Personal Read-Only API Key & Commercial Legal Compl
       />,
     );
 
-    expect(screen.getByTestId('mobile-hub-badge-binance')).toHaveTextContent('DATA');
+    expect(screen.queryByTestId('mobile-hub-badge-binance')).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId('mobile-hub-broker-card-binance'));
     expect(screen.getByTestId('mobile-binance-connect-sheet')).toBeInTheDocument();
     expect(screen.getByTestId('mobile-binance-api-key-input')).toBeInTheDocument();

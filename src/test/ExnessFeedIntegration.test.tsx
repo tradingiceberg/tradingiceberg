@@ -419,7 +419,24 @@ describe('Exness Pure TypeScript HTTP REST Feed — Exact 33 Scripts', () => {
       limit: 80,
     });
     expect(discovery.totalMatches).toBe(33);
-    expect(discovery.items.map((i) => i.symbol)).toEqual([...EXPECTED_31_SYMBOLS]);
+    // Majors & metals stay prioritized at the top, and all 33 approved Exness scripts are present
+    expect(discovery.items.slice(0, 14).map((i) => i.symbol)).toEqual([
+      'BTCUSD',
+      'ETHUSD',
+      'XAUUSD',
+      'XAGUSD',
+      'USOIL',
+      'EURUSD',
+      'GBPUSD',
+      'USDJPY',
+      'GBPJPY',
+      'EURJPY',
+      'AUDUSD',
+      'USDCAD',
+      'USDCHF',
+      'NZDUSD',
+    ]);
+    expect([...discovery.items.map((i) => i.symbol)].sort()).toEqual([...EXPECTED_31_SYMBOLS].sort());
 
     const goldMeta = formatInstrumentFeedMeta(discovery.items.find((i) => i.symbol === 'XAUUSD'));
     expect(goldMeta).toMatchObject({ provider: 'Forex (BYO)', product: 'Forex', isLiveSupported: true });

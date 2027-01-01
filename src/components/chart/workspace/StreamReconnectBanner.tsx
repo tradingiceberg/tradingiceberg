@@ -5,24 +5,42 @@ import { formatFriendlyFeedMessage } from './chartWorkspaceHelpers';
 export const StreamReconnectBanner: React.FC = React.memo(() => {
   const streamState = useAppStore((s) => s.streamState);
   const streamError = useAppStore((s) => s.streamError);
+  const isReplayActive = useAppStore((s) => s.isReplayActive);
   const selectedSymbol = useAppStore((s) => s.selectedSymbol);
   const activeTimeframe = useAppStore((s) => s.activeTimeframe);
   const appTheme = useAppStore((s) => s.appTheme);
 
-  if (streamState !== 'RECONNECTING' && streamState !== 'ERROR') {
+  if (
+    isReplayActive ||
+    (streamState !== 'RECONNECTING' &&
+      streamState !== 'STALLED' &&
+      streamState !== 'THROTTLED' &&
+      streamState !== 'ERROR')
+  ) {
     return null;
   }
 
   const friendlyErr = formatFriendlyFeedMessage(streamError);
-  const isReconnecting = streamState === 'RECONNECTING';
+  const isAmberNotice =
+    streamState === 'RECONNECTING' ||
+    streamState === 'STALLED' ||
+    streamState === 'THROTTLED';
   const isLight = appTheme === 'light';
+  const statusTitle =
+    streamState === 'STALLED'
+      ? 'Feed Stalled — Auto-Resyncing'
+      : streamState === 'THROTTLED'
+        ? 'Broker Rate Limit (Cached View Active)'
+        : streamState === 'RECONNECTING'
+          ? 'Reconnecting Live Feed'
+          : 'Feed Notice';
 
   return (
     <div
       data-testid="chart-stream-reconnect-banner"
       role="status"
       style={{
-        background: isReconnecting
+        background: isAmberNotice
           ? isLight
             ? '#FEF3C7'
             : 'rgba(245, 158, 11, 0.14)'
@@ -30,7 +48,7 @@ export const StreamReconnectBanner: React.FC = React.memo(() => {
             ? '#FEE2E2'
             : 'rgba(242, 54, 69, 0.14)',
         borderBottom: `1px solid ${
-          isReconnecting
+          isAmberNotice
             ? isLight
               ? '#F59E0B'
               : 'rgba(251, 191, 36, 0.36)'
@@ -38,7 +56,7 @@ export const StreamReconnectBanner: React.FC = React.memo(() => {
               ? '#EF4444'
               : 'rgba(242, 54, 69, 0.38)'
         }`,
-        color: isReconnecting
+        color: isAmberNotice
           ? isLight
             ? '#92400E'
             : '#FCD34D'
@@ -61,14 +79,14 @@ export const StreamReconnectBanner: React.FC = React.memo(() => {
           width: 7,
           height: 7,
           borderRadius: 99,
-          background: isReconnecting
+          background: isAmberNotice
             ? isLight
               ? '#D97706'
               : '#FBBF24'
             : isLight
               ? '#DC2626'
               : '#F87171',
-          boxShadow: isReconnecting
+          boxShadow: isAmberNotice
             ? isLight
               ? '0 0 0 2px rgba(217, 119, 6, 0.18)'
               : '0 0 6px rgba(251, 191, 36, 0.65)'
@@ -79,7 +97,7 @@ export const StreamReconnectBanner: React.FC = React.memo(() => {
         }}
       />
       <span>
-        {isReconnecting ? 'Reconnecting Live Feed' : 'Feed Notice'} ({selectedSymbol} · {activeTimeframe})
+        {statusTitle} ({selectedSymbol} · {activeTimeframe})
         {friendlyErr ? ` — ${friendlyErr}` : ''}
       </span>
     </div>

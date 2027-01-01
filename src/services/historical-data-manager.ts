@@ -16,6 +16,12 @@ import {
   parseTimeframeInput,
 } from '../utils/timeframe';
 import { backendClient } from './backend-client';
+import { resolveBrokerQueueKey, sharedBrokerRequestQueue } from './brokerRequestQueue';
+import {
+  isExnessDirectEligibleInstrument,
+  resolveExnessBaseTimeframeForTarget,
+} from './exness/exnessDirectChartStream';
+import { resolveCacheBrokerId } from '../mobile/webHistoryCache';
 import { sharedLicenseManager } from './licenseManager';
 import { isSimulationModeActive } from './simulationFeedEngine';
 import { isSameInstrumentId } from './cloudSyncClient';
@@ -73,9 +79,12 @@ export interface HistoricalSeriesWindow {
   isLoadingMore: boolean;
   consecutiveEmptyOlderPages?: number;
   maxActiveCandles?: number;
+  /** Copy-on-write flag: set true once `candles` array reference has been exposed to UI/Zustand. */
+  candlesShared?: boolean;
   lastError: string | null;
   lastErrorAtMs?: number;
   lastAccessedAtMs: number;
+  fetchedAtMs?: number;
 }
 
 export interface FootprintSeriesWindow {
@@ -195,6 +204,9 @@ export class HistoricalDataManager {
   private idlePrewarmAbort: AbortController | null = null;
   private idlePrewarmVisibilityCleanup: (() => void) | null = null;
   private idlePrewarmSeq = 0;
+  private hoverPrefetchTimer: ReturnType<typeof setTimeout> | null = null;
+  private hoverPrefetchAbort: AbortController | null = null;
+  private hoverPrefetchSeq = 0;
   private totalEvictedCandles = 0;
   private totalPaginationRequests = 0;
 
@@ -216,6 +228,44 @@ export class HistoricalDataManager {
 
   public makeSeriesKey(instrumentIdOrSymbol: string, timeframe: string): string {
     return `${instrumentIdOrSymbol.trim().toUpperCase()}::${timeframe}`;
+  }
+
+  /**
+   * Wipes all in-memory market-data series windows (invoked on logout or session switch).
+   */
+  public clearAll(): void {
+    this.cancelIdlePrewarm();
+    this.cancelHoverPrefetch();
+    this.seriesMap.clear();
+    this.footprintMap.clear();
+    this.inFlightInitialLoads.clear();
+    this.inFlightCandleLoads.clear();
+    this.inFlightFootprintLoads.clear();
+    this.pendingLiveUpdates.clear();
+    this.providerRateLimitUntilMs.clear();
+  }
+
+  /**
+   * Selectively removes in-memory market-data series belonging to a disconnected broker family.
+   */
+  public clearBrokerSeries(brokerIdOrFamily: string): number {
+    const targetBroker = resolveCacheBrokerId(brokerIdOrFamily);
+    let removed = 0;
+    for (const [k, win] of Array.from(this.seriesMap.entries())) {
+      if (resolveCacheBrokerId(win.instrumentId) === targetBroker) {
+        this.seriesMap.delete(k);
+        this.pendingLiveUpdates.delete(k);
+        removed += 1;
+      }
+    }
+    for (const k of Array.from(this.footprintMap.keys())) {
+      const bare = k.startsWith('inner::') ? k.slice('inner::'.length) : k;
+      const instPart = bare.split('::')[0] || '';
+      if (resolveCacheBrokerId(instPart) === targetBroker) {
+        this.footprintMap.delete(k);
+      }
+    }
+    return removed;
   }
 
   /**
@@ -261,12 +311,17 @@ export class HistoricalDataManager {
       candidateTf: string,
     ): candidate is HistoricalSeriesWindow => {
       if (!candidate || candidate.candles.length === 0) return false;
-      const isContinuous = isCandleSeriesContinuous(
-        candidate.candles,
-        candidateTf,
-        instrumentIdOrSymbol,
-        candidate.gaps,
-      );
+      const isExnessDirectSeries =
+        candidate.candles[candidate.candles.length - 1]?.source === 'exness_direct_api' ||
+        candidate.candles[0]?.source === 'exness_direct_api';
+      const isContinuous =
+        isExnessDirectSeries ||
+        isCandleSeriesContinuous(
+          candidate.candles,
+          candidateTf,
+          instrumentIdOrSymbol,
+          candidate.gaps,
+        );
       if (!isContinuous) return false;
       const tfSec = getNominalTimeframeDurationSec(candidateTf) ?? 60;
       const tfMs = tfSec * 1000;
@@ -366,12 +421,18 @@ export class HistoricalDataManager {
       (latestCandleMs > 0 &&
         (latestCandleMs >= nowMs - (2 * tfMs + 60_000) ||
           (isForex && isForexMarketClosedAt(nowMs, latestCandleMs, instrumentIdOrSymbol))));
-    const isContinuous = isCandleSeriesContinuous(
-      entry.candles,
-      timeframe,
-      instrumentIdOrSymbol,
-      entry.gaps,
-    );
+    const isExnessDirectSeries =
+      entry.candles.length > 0 &&
+      (entry.candles[entry.candles.length - 1]?.source === 'exness_direct_api' ||
+        entry.candles[0]?.source === 'exness_direct_api');
+    const isContinuous =
+      isExnessDirectSeries ||
+      isCandleSeriesContinuous(
+        entry.candles,
+        timeframe,
+        instrumentIdOrSymbol,
+        entry.gaps,
+      );
     if (!isFresh || !isContinuous) {
       this.seriesMap.delete(key);
       return null;
@@ -408,6 +469,7 @@ export class HistoricalDataManager {
 
   public clear(): void {
     this.cancelIdlePrewarm();
+    this.cancelHoverPrefetch();
     this.seriesMap.clear();
     this.footprintMap.clear();
     this.inFlightInitialLoads.clear();
@@ -479,12 +541,34 @@ export class HistoricalDataManager {
     timeframe: Timeframe;
     limit?: number;
     delayMs?: number;
+    fast?: boolean;
+    preferredTimeframes?: readonly Timeframe[];
     isReplayActive?: () => boolean;
     isRateLimitActive?: () => boolean;
   }): () => void {
     this.cancelIdlePrewarm();
 
-    const adjacent = getAdjacentTimeframes(params.timeframe);
+    const activeCanonical = parseTimeframeInput(params.timeframe)?.canonical ?? params.timeframe;
+    const candidateSet = new Set<Timeframe>();
+    for (const tf of getAdjacentTimeframes(params.timeframe)) {
+      if (tf !== activeCanonical && !isSecondsTimeframe(tf) && !isTickTimeframe(tf)) {
+        candidateSet.add(tf);
+      }
+    }
+    if (Array.isArray(params.preferredTimeframes)) {
+      for (const rawTf of params.preferredTimeframes) {
+        const tf = String(rawTf || '').trim() as Timeframe;
+        if (
+          tf &&
+          tf !== activeCanonical &&
+          !isSecondsTimeframe(tf) &&
+          !isTickTimeframe(tf)
+        ) {
+          candidateSet.add(tf);
+        }
+      }
+    }
+    const adjacent = Array.from(candidateSet);
     if (adjacent.length === 0) {
       return () => {};
     }
@@ -492,6 +576,7 @@ export class HistoricalDataManager {
     if (!identity) {
       return () => {};
     }
+    const brokerQueueKey = resolveBrokerQueueKey(identity);
 
     const mySeq = this.idlePrewarmSeq;
     const abortCtrl = new AbortController();
@@ -515,8 +600,9 @@ export class HistoricalDataManager {
       if (typeof document !== 'undefined' && document.hidden) return true;
       if (params.isReplayActive?.()) return true;
       if (params.isRateLimitActive?.()) return true;
-      // Skip if ANY upstream feed is in HTTP 429 rate-limit cooldown
+      // Skip if ANY upstream feed is in HTTP 429 rate-limit cooldown or broker queue is throttled
       if (this.isRateLimitCooldownActive()) return true;
+      if (sharedBrokerRequestQueue.getThrottleState(brokerQueueKey).throttled) return true;
       return false;
     };
 
@@ -530,7 +616,7 @@ export class HistoricalDataManager {
       for (let i = 0; i < targets.length; i += 1) {
         const adjTf = targets[i];
         if (shouldSkip()) break;
-        if (this.getSeriesWindow(identity, adjTf)) {
+        if (this.peekSwrSeriesWindow(identity, adjTf)) {
           continue;
         }
         try {
@@ -541,6 +627,7 @@ export class HistoricalDataManager {
             limit: params.limit,
             staleWhileRevalidate: true,
             priority: 'low',
+            ...(params.fast ? { fast: true } : {}),
             signal: abortCtrl.signal,
           });
         } catch {
@@ -576,6 +663,107 @@ export class HistoricalDataManager {
     return () => {
       if (this.idlePrewarmSeq === mySeq) {
         this.cancelIdlePrewarm();
+      } else {
+        abortCtrl.abort();
+      }
+    };
+  }
+
+  public cancelHoverPrefetch(): void {
+    this.hoverPrefetchSeq += 1;
+    if (this.hoverPrefetchTimer) {
+      clearTimeout(this.hoverPrefetchTimer);
+      this.hoverPrefetchTimer = null;
+    }
+    if (this.hoverPrefetchAbort) {
+      this.hoverPrefetchAbort.abort();
+      this.hoverPrefetchAbort = null;
+    }
+  }
+
+  /**
+   * TradingView-style Hover Pre-Fetching (`150-250ms` head start before click):
+   * Debounces pointer hover (default 110ms) and warms a fast 200-bar viewport slice at low priority.
+   * Because `sharedBrokerRequestQueue` coalesces identical in-flight requests, clicking 100ms later
+   * joins the already-running fetch with zero duplicate broker calls.
+   */
+  public prefetchSeriesOnHover(params: {
+    instrumentId?: string;
+    symbol: string;
+    timeframe: Timeframe;
+    delayMs?: number;
+    limit?: number;
+    isReplayActive?: () => boolean;
+  }): () => void {
+    this.cancelHoverPrefetch();
+    const identity = (params.instrumentId || params.symbol).trim().toUpperCase();
+    const tf = String(params.timeframe || '').trim() as Timeframe;
+    if (!identity || !tf || isSecondsTimeframe(tf) || isTickTimeframe(tf)) {
+      return () => {};
+    }
+    if (params.isReplayActive?.() || isSimulationModeActive()) {
+      return () => {};
+    }
+    // 0ms short-circuit when exact series is already warm in RAM
+    if (this.peekSeriesWindow(identity, tf)) {
+      const existing = this.peekSeriesWindow(identity, tf);
+      if (existing && existing.candles.length >= 20 && Date.now() - existing.lastAccessedAtMs < 60_000) {
+        return () => {};
+      }
+    }
+    const brokerKey = resolveBrokerQueueKey(identity);
+    const brokerDiag = sharedBrokerRequestQueue.getDiagnostics()[brokerKey];
+    if (
+      this.isRateLimitCooldownActive(identity) ||
+      sharedBrokerRequestQueue.getThrottleState(brokerKey).throttled ||
+      (brokerKey === 'EXNESS' && Boolean(brokerDiag && (brokerDiag.active > 0 || brokerDiag.queued > 0)))
+    ) {
+      return () => {};
+    }
+
+    const mySeq = this.hoverPrefetchSeq;
+    const abortCtrl = new AbortController();
+    this.hoverPrefetchAbort = abortCtrl;
+    const waitMs = Math.max(0, params.delayMs ?? (brokerKey === 'EXNESS' ? 180 : 110));
+
+    this.hoverPrefetchTimer = setTimeout(() => {
+      this.hoverPrefetchTimer = null;
+      if (abortCtrl.signal.aborted || this.hoverPrefetchSeq !== mySeq) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (params.isReplayActive?.()) return;
+      if (sharedBrokerRequestQueue.getThrottleState(brokerKey).throttled) return;
+      // Re-check live Exness queue occupancy and in-flight interactive loads at dispatch time
+      const liveDiag = sharedBrokerRequestQueue.getDiagnostics()[brokerKey];
+      if (brokerKey === 'EXNESS' && liveDiag && (liveDiag.active > 0 || liveDiag.queued > 0)) return;
+      const targetKeyPrefix = `${this.makeSeriesKey(identity, tf)}::`;
+      for (const k of this.inFlightInitialLoads.keys()) {
+        if (k.startsWith(targetKeyPrefix) && k.endsWith('::high')) {
+          return;
+        }
+      }
+      const warmNow = this.peekSeriesWindow(identity, tf);
+      if (warmNow && warmNow.candles.length >= 20 && Date.now() - warmNow.lastAccessedAtMs < 60_000) {
+        return;
+      }
+
+      void this.loadInitialWindow({
+        instrumentId: params.instrumentId,
+        symbol: params.symbol,
+        timeframe: tf,
+        limit: params.limit ?? 200,
+        staleWhileRevalidate: true,
+        priority: 'low',
+        ownerId: 'hover-prefetch',
+        fast: true,
+        signal: abortCtrl.signal,
+      }).catch(() => {
+        // Hover prefetch never surfaces transient/abort errors
+      });
+    }, waitMs);
+
+    return () => {
+      if (this.hoverPrefetchSeq === mySeq) {
+        this.cancelHoverPrefetch();
       } else {
         abortCtrl.abort();
       }
@@ -703,13 +891,35 @@ export class HistoricalDataManager {
     staleWhileRevalidate?: boolean;
     priority?: 'high' | 'low';
     ownerId?: string;
+    fast?: boolean;
     signal?: AbortSignal;
   }): Promise<HistoricalPageResult> {
     if (params.priority !== 'low') {
       this.cancelIdlePrewarm();
+      this.cancelHoverPrefetch();
     }
     const identity = (params.instrumentId || params.symbol).trim().toUpperCase();
     const key = this.makeSeriesKey(identity, params.timeframe);
+    if (params.priority === 'low') {
+      // Never let a background hover/idle prefetch compete with or invalidate an active interactive load!
+      const highPrefix = `${key}::`;
+      for (const k of this.inFlightInitialLoads.keys()) {
+        if (k.startsWith(highPrefix) && k.endsWith('::high')) {
+          const current = this.seriesMap.get(key);
+          return {
+            candles: current?.candles ?? [],
+            gaps: current?.gaps ?? [],
+            coverage: current?.coverage ?? null,
+            hasMoreBefore: current?.hasMoreBefore ?? false,
+            hasMoreAfter: current?.hasMoreAfter ?? false,
+            addedCount: 0,
+            evictedCount: 0,
+            fetchDurationMs: 0,
+            error: current?.lastError ?? null,
+          };
+        }
+      }
+    }
     if (params.signal?.aborted) {
       const current = this.seriesMap.get(key);
       return {
@@ -725,15 +935,15 @@ export class HistoricalDataManager {
       };
     }
 
-    // Ensure higher timeframes (including custom multi-day/week/month) load deep historical windows immediately
+    // Ensure higher timeframes (including custom multi-day/week/month) load deep 3+ year windows immediately
     const parsedTf = parseTimeframeInput(params.timeframe);
     const minThreeYearLimit =
       parsedTf?.unit === 'D'
-        ? Math.max(50, Math.ceil(1100 / parsedTf.count))
+        ? Math.max(50, Math.ceil(1_150 / parsedTf.count))
         : parsedTf?.unit === 'W'
-          ? Math.max(24, Math.ceil(200 / parsedTf.count))
+          ? Math.max(24, Math.ceil(260 / parsedTf.count))
           : parsedTf?.unit === 'M'
-            ? Math.max(12, Math.ceil(96 / parsedTf.count))
+            ? Math.max(12, Math.ceil(120 / parsedTf.count))
             : this.config.initialLimit;
     const minTargetFloor = parsedTf?.unit === 'M' && parsedTf.count >= 3 ? 12 : 50;
     const targetLimit = Math.max(
@@ -759,11 +969,25 @@ export class HistoricalDataManager {
           existing.hasMoreBefore &&
           existing.candles.length <= 10 &&
           targetLimit >= 50;
+        const isExnessDirectSeries =
+          existing.candles[existing.candles.length - 1]?.source === 'exness_direct_api' ||
+          existing.candles[0]?.source === 'exness_direct_api';
+        const exnResamplePlan = isExnessDirectSeries
+          ? resolveExnessBaseTimeframeForTarget(params.timeframe)
+          : null;
+        const exnessMinSatisfiedBars =
+          parsedTf?.unit === 'M' || parsedTf?.unit === 'W'
+            ? baseMinBars
+            : exnResamplePlan?.needsResample
+              ? Math.max(24, Math.floor(Math.min(targetLimit, 150) / Math.max(1, exnResamplePlan.ratio)))
+              : Math.min(targetLimit, 150);
         const satisfiesRequestedLimit =
           !isTinyTruncatedWindow &&
-          (params.limit
-            ? existing.candles.length >= Math.min(params.limit, Math.max(20, Math.floor(params.limit * 0.85))) || !existing.hasMoreBefore
-            : existing.candles.length >= minUnboundedBars || !existing.hasMoreBefore);
+          (isExnessDirectSeries
+            ? existing.candles.length >= exnessMinSatisfiedBars || !existing.hasMoreBefore
+            : params.limit
+              ? existing.candles.length >= Math.min(params.limit, Math.max(20, Math.floor(params.limit * 0.85))) || !existing.hasMoreBefore
+              : existing.candles.length >= minUnboundedBars || !existing.hasMoreBefore);
         const tfSec = getNominalTimeframeDurationSec(params.timeframe) ?? 60;
         const tfMs = tfSec * 1000;
         const nowMs = Date.now();
@@ -796,15 +1020,20 @@ export class HistoricalDataManager {
           (isRecentlyAccessed ||
             (latestCandleMs > 0 &&
               (latestCandleMs >= nowMs - maxFreshLagMs || isClosedForex)));
-        const isContinuous = isCandleSeriesContinuous(
-          existing.candles,
-          params.timeframe,
-          identity,
-          existing.gaps,
-        );
+        // Direct authenticated Exness broker candles reflect real broker ticks/holidays;
+        // never evict them from RAM cache on a quiet broker minute or holiday gap.
+        const isContinuous =
+          isExnessDirectSeries ||
+          isCandleSeriesContinuous(
+            existing.candles,
+            params.timeframe,
+            identity,
+            existing.gaps,
+          );
 
         if (satisfiesRequestedLimit && isFresh && isContinuous) {
           existing.lastAccessedAtMs = Date.now();
+          existing.candlesShared = true;
           this.touchSeries(key, existing);
           return {
             candles: existing.candles,
@@ -825,10 +1054,105 @@ export class HistoricalDataManager {
           }
         }
       }
+
+      // 0ms Derived Exness Timeframe Return:
+      // Non-native Exness timeframes (12h <- 4h, 8h <- 4h, 6h <- 2h, 3h <- 1h, 45m <- 15m, 3M/6M/12M <- 1M)
+      // are computed from Exness's native base TF anyway — if that exact native base TF is ALREADY warm
+      // & fresh in RAM with sufficient bars, derive & cache it locally in < 2ms with ZERO network calls!
+      if (isExnessDirectEligibleInstrument(identity, params.symbol)) {
+        const exnPlan = resolveExnessBaseTimeframeForTarget(params.timeframe);
+        if (exnPlan && exnPlan.needsResample) {
+          const baseWin = this.peekSeriesWindow(identity, exnPlan.baseTf);
+          const isWarmExnessBase =
+            Boolean(
+              baseWin &&
+                !baseWin.hasMoreAfter &&
+                baseWin.candles.length >= Math.max(exnPlan.ratio * 3, 24),
+            ) &&
+            (baseWin!.candles[baseWin!.candles.length - 1]?.source === 'exness_direct_api' ||
+              baseWin!.candles[0]?.source === 'exness_direct_api');
+          if (isWarmExnessBase && baseWin) {
+            const baseTfMs = (getNominalTimeframeDurationSec(exnPlan.baseTf) ?? 60) * 1000;
+            const nowMs = Date.now();
+            const baseTailMs = baseWin.candles[baseWin.candles.length - 1].openTimeMs;
+            const isBaseClosedForex = isForexMarketClosedAt(nowMs, baseTailMs, identity);
+            const isRecentlySynced =
+              typeof baseWin.fetchedAtMs === 'number' &&
+              baseWin.fetchedAtMs > 0 &&
+              nowMs - baseWin.fetchedAtMs < 60_000;
+            const maxBaseStaleLagMs = Math.min(Math.max(3 * baseTfMs, 10 * 60_000), 3 * 86_400_000);
+            const isBaseSeverelyStale =
+              !isRecentlySynced &&
+              baseTailMs > 0 &&
+              !isBaseClosedForex &&
+              nowMs - baseTailMs > maxBaseStaleLagMs;
+            const isBaseFresh =
+              !isBaseSeverelyStale &&
+              (isRecentlySynced ||
+                nowMs - baseWin.lastAccessedAtMs < 60_000 ||
+                baseTailMs >= nowMs - (2 * baseTfMs + 60_000) ||
+                isBaseClosedForex);
+            const minBaseBarsForDerived =
+              parsedTf?.unit === 'M' || parsedTf?.unit === 'W'
+                ? Math.max(exnPlan.ratio * 4, 18)
+                : Math.min(targetLimit * exnPlan.ratio, 150);
+            const hasEnoughBaseBars =
+              baseWin.candles.length >= minBaseBarsForDerived || !baseWin.hasMoreBefore;
+            if (isBaseFresh && hasEnoughBaseBars) {
+              const derivedBars = resampleCanonicalCandlesLocally(
+                baseWin.candles,
+                params.timeframe,
+                identity,
+                nowMs,
+                { dropIncompleteLeading: baseWin.hasMoreBefore },
+              );
+              if (derivedBars.length >= Math.min(12, Math.max(3, Math.floor(baseWin.candles.length / exnPlan.ratio) - 1))) {
+                derivedBars[derivedBars.length - 1] = {
+                  ...derivedBars[derivedBars.length - 1],
+                  isComplete: false,
+                };
+                const derivedEntry: HistoricalSeriesWindow = {
+                  key,
+                  instrumentId: identity,
+                  symbol: params.symbol.toUpperCase(),
+                  timeframe: params.timeframe,
+                  candles: derivedBars,
+                  gaps: [],
+                  coverage: null,
+                  hasMoreBefore: baseWin.hasMoreBefore,
+                  hasMoreAfter: false,
+                  liveCandle: derivedBars[derivedBars.length - 1],
+                  isLoadingMore: false,
+                  candlesShared: true,
+                  lastError: null,
+                  lastAccessedAtMs: nowMs,
+                };
+                this.seriesMap.delete(key);
+                this.seriesMap.set(key, derivedEntry);
+                this.evictInactiveSeriesIfNeeded(key);
+                return {
+                  candles: derivedEntry.candles,
+                  gaps: [],
+                  coverage: null,
+                  hasMoreBefore: derivedEntry.hasMoreBefore,
+                  hasMoreAfter: false,
+                  addedCount: derivedBars.length,
+                  evictedCount: 0,
+                  fetchDurationMs: 0,
+                  error: null,
+                };
+              }
+            }
+          }
+        }
+      }
     }
 
     const effectiveBypassCache = Boolean(params.bypassCache);
-    const inflightInitKey = `${key}::${targetLimit}`;
+    // Keep low-priority (cancellable hover/idle prefetch) separate from interactive high-priority loads
+    // so aborting a hover prefetch on mouseleave can NEVER cancel an actively clicked chart load;
+    // underlying HTTP deduplication is handled safely by `sharedBrokerRequestQueue`'s ref-counted AbortController!
+    const inflightInitKey = `${key}::${targetLimit}::${params.priority === 'low' ? 'low' : 'high'}`;
     if (!effectiveBypassCache) {
       const existingLoad = this.inFlightInitialLoads.get(inflightInitKey);
       if (existingLoad) {
@@ -836,8 +1160,17 @@ export class HistoricalDataManager {
       }
     }
 
-    const reqSeq = (this.initialLoadSeq.get(key) ?? 0) + 1;
-    this.initialLoadSeq.set(key, reqSeq);
+    const reqSeq =
+      params.priority === 'low'
+        ? (this.initialLoadSeq.get(key) ?? 0)
+        : (this.initialLoadSeq.get(key) ?? 0) + 1;
+    if (params.priority !== 'low') {
+      this.initialLoadSeq.set(key, reqSeq);
+    }
+
+    if (params.ownerId && params.priority !== 'low') {
+      sharedBrokerRequestQueue.cancelLane(params.ownerId, { includeActive: false });
+    }
 
     const executeLoad = async (): Promise<HistoricalPageResult> => {
       const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -872,6 +1205,8 @@ export class HistoricalDataManager {
             : {}),
           ...(params.priority ? { priority: params.priority } : {}),
           ...(params.ownerId ? { ownerId: params.ownerId } : {}),
+          ...(params.fast ? { fast: true } : {}),
+          ...(params.signal ? { signal: params.signal } : {}),
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -961,6 +1296,7 @@ export class HistoricalDataManager {
         isLoadingMore: false,
         lastError: resp.error ?? null,
         lastAccessedAtMs: resp.error ? 0 : Date.now(),
+        fetchedAtMs: resp.error ? 0 : Date.now(),
       };
       // If a low-priority idle prewarm received a severely stale Forex series (e.g. skipped under 429),
       // do not pollute the active RAM seriesMap with stale candles.
@@ -1014,6 +1350,23 @@ export class HistoricalDataManager {
       }
     }
     return promise;
+  }
+
+  public getOlderRetryDelayMs(
+    instrumentIdOrSymbol: string,
+    timeframe: string,
+  ): number | null {
+    const key = this.makeSeriesKey(instrumentIdOrSymbol, timeframe);
+    const entry = this.seriesMap.get(key);
+    if (!entry || !entry.hasMoreBefore || entry.isLoadingMore || entry.candles.length === 0) {
+      return null;
+    }
+    if (!entry.lastError || !entry.lastErrorAtMs) {
+      return null;
+    }
+    const elapsed = Date.now() - entry.lastErrorAtMs;
+    if (elapsed >= 5_000) return 0;
+    return Math.max(250, 5_100 - elapsed);
   }
 
   public shouldPrefetchOlder(
@@ -1071,6 +1424,7 @@ export class HistoricalDataManager {
     visibleRange?: { from: number; to: number } | null;
     pageSize?: number;
     maxActiveCandles?: number;
+    signal?: AbortSignal;
   }): Promise<HistoricalPageResult | null> {
     const identity = (params.instrumentId || params.symbol).trim().toUpperCase();
     const key = this.makeSeriesKey(identity, params.timeframe);
@@ -1105,6 +1459,7 @@ export class HistoricalDataManager {
           limit: pageLimit,
           endTimeMs: oldestMs - 1,
           autoBackfill: true,
+          ...(params.signal ? { signal: params.signal } : {}),
         });
         const fetchDurationMs =
           (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
@@ -1469,14 +1824,25 @@ export class HistoricalDataManager {
       const targetSec = getNominalTimeframeDurationSec(sibling.timeframe);
       if (!targetSec || targetSec <= srcSec || targetSec % srcSec !== 0) continue;
       const targetBucketMs = targetSec * 1000;
-      const bucketOpen = alignLocalCandleBucketOpenMs(
-        liveBar.openTimeMs,
-        sibling.timeframe,
-        targetBucketMs,
-        schedule,
-      );
       const last = sibling.candles[sibling.candles.length - 1];
-      if (!last || bucketOpen < last.openTimeMs) continue;
+      if (!last) continue;
+      const effectiveSchedule =
+        last.source === 'exness_direct_api' &&
+        targetBucketMs < 86_400_000 &&
+        last.openTimeMs % targetBucketMs === 0
+          ? 'UTC'
+          : schedule;
+      const isInsideTailBar =
+        liveBar.openTimeMs >= last.openTimeMs && liveBar.openTimeMs < last.openTimeMs + targetBucketMs;
+      const bucketOpen = isInsideTailBar
+        ? last.openTimeMs
+        : alignLocalCandleBucketOpenMs(
+            liveBar.openTimeMs,
+            sibling.timeframe,
+            targetBucketMs,
+            effectiveSchedule,
+          );
+      if (bucketOpen < last.openTimeMs) continue;
 
       if (bucketOpen === last.openTimeMs) {
         if (last.isComplete) continue;
@@ -1489,6 +1855,7 @@ export class HistoricalDataManager {
         };
         sibling.candles = [...sibling.candles.slice(0, -1), updated];
         sibling.liveCandle = updated;
+        sibling.lastAccessedAtMs = nowMs;
       } else if (bucketOpen > last.openTimeMs && bucketOpen <= last.openTimeMs + targetBucketMs * 2) {
         const closedPrev: CanonicalCandle = last.isComplete ? last : { ...last, isComplete: true };
         const rolled: CanonicalCandle = {
@@ -1499,8 +1866,115 @@ export class HistoricalDataManager {
         };
         sibling.candles = [...sibling.candles.slice(0, -1), closedPrev, rolled];
         sibling.liveCandle = rolled;
+        sibling.lastAccessedAtMs = nowMs;
       }
     }
+  }
+
+  /**
+   * TradingView-style Multi-Timeframe RAM Live Sync:
+   * Updates EVERY cached timeframe (`1m`, `5m`, `15m`, `1h`, `4h`, `12h`, `1D`, etc.)
+   * of an instrument on every incoming live quote tick (`~0.01ms`, zero network calls),
+   * so switching back to any previously viewed timeframe is 0ms instant & 100% live!
+   */
+  public applyLiveQuoteTickToAllCachedTimeframes(
+    instrumentIdOrSymbol: string,
+    price: number,
+    timestampMs = Date.now(),
+  ): number {
+    if (!Number.isFinite(price) || price <= 0) return 0;
+    const normInst = instrumentIdOrSymbol.trim().toUpperCase();
+    if (!normInst) return 0;
+    const schedule = resolveLocalResampleSchedule(normInst);
+    const nowMs = Number.isFinite(timestampMs) && timestampMs > 0 ? timestampMs : Date.now();
+    const isoNow = new Date(nowMs).toISOString();
+    let updatedCount = 0;
+
+    for (const sibling of this.seriesMap.values()) {
+      if (sibling.hasMoreAfter || sibling.candles.length === 0) continue;
+      if (isTickTimeframe(sibling.timeframe)) continue;
+      const sibInst = (sibling.instrumentId || sibling.symbol).trim().toUpperCase();
+      if (sibInst !== normInst && !isSameInstrumentId(sibInst, normInst)) continue;
+
+      const targetSec = getNominalTimeframeDurationSec(sibling.timeframe);
+      if (!targetSec || targetSec <= 0) continue;
+      const targetBucketMs = targetSec * 1000;
+      const last = sibling.candles[sibling.candles.length - 1];
+      if (!last) continue;
+
+      const isInsideTailBar =
+        nowMs >= last.openTimeMs && nowMs < last.openTimeMs + targetBucketMs;
+      const effectiveSchedule =
+        last.source === 'exness_direct_api' &&
+        targetBucketMs < 86_400_000 &&
+        last.openTimeMs % targetBucketMs === 0
+          ? 'UTC'
+          : schedule;
+      const bucketOpen = isInsideTailBar
+        ? last.openTimeMs
+        : alignLocalCandleBucketOpenMs(
+            nowMs,
+            sibling.timeframe,
+            targetBucketMs,
+            effectiveSchedule,
+          );
+      if (bucketOpen < last.openTimeMs) continue;
+
+      if (bucketOpen === last.openTimeMs) {
+        const nextHigh = Math.max(last.high, price);
+        const nextLow = Math.min(last.low, price);
+        if (last.close === price && last.high === nextHigh && last.low === nextLow) {
+          sibling.lastAccessedAtMs = nowMs;
+          continue;
+        }
+        const updated: CanonicalCandle = {
+          ...last,
+          high: nextHigh,
+          low: nextLow,
+          close: price,
+          isComplete: false,
+          ingestedAt: isoNow,
+        };
+        // Copy-on-write: shallow-clone once if `candles` reference was previously shared with Zustand/React
+        if (sibling.candlesShared) {
+          sibling.candles = [...sibling.candles.slice(0, -1), updated];
+          sibling.candlesShared = false;
+        } else {
+          sibling.candles[sibling.candles.length - 1] = updated;
+        }
+        sibling.liveCandle = updated;
+        sibling.lastAccessedAtMs = nowMs;
+        updatedCount += 1;
+      } else if (
+        bucketOpen > last.openTimeMs &&
+        (bucketOpen === last.openTimeMs + targetBucketMs ||
+          (targetBucketMs >= 86_400_000 && bucketOpen <= last.openTimeMs + targetBucketMs * 1.5))
+      ) {
+        const closedPrev: CanonicalCandle = last.isComplete ? last : { ...last, isComplete: true };
+        const rolled: CanonicalCandle = {
+          instrumentId: last.instrumentId,
+          symbol: last.symbol,
+          provider: last.provider,
+          productType: last.productType,
+          timeframe: sibling.timeframe,
+          openTimeMs: bucketOpen,
+          open: price,
+          high: price,
+          low: price,
+          close: price,
+          volume: 0,
+          isComplete: false,
+          source: last.source,
+          ingestedAt: isoNow,
+        };
+        sibling.candles = [...sibling.candles.slice(0, -1), closedPrev, rolled];
+        sibling.candlesShared = false;
+        sibling.liveCandle = rolled;
+        sibling.lastAccessedAtMs = nowMs;
+        updatedCount += 1;
+      }
+    }
+    return updatedCount;
   }
 
   public reconcileCandles(

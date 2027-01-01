@@ -84,6 +84,7 @@ import { getConnectedDataBrokerLabel } from '../services/byoFeedPolicy';
 import { isSimulationModeActive, setSimulationModeActive } from '../services/simulationFeedEngine';
 import { sharedCloudBrokerSyncManager } from '../services/trading/cloudBrokerSyncManager';
 import { Mt5BridgePanel } from '../components/layout/Mt5BridgePanel';
+import { ExnessDirectApiPanel } from '../components/layout/ExnessDirectApiPanel';
 import {
   BROKER_PURPOSE_OPTIONS,
   brokerPurposeAllowsTrading,
@@ -148,12 +149,7 @@ function getMobileBadgeColors(
     };
   }
   if (badge === 'DATA') {
-    return {
-      label: 'DATA',
-      bg: 'rgba(56,189,248,0.14)',
-      border: 'rgba(56,189,248,0.4)',
-      color: P.accentText,
-    };
+    return null;
   }
   return {
     label: 'SOON',
@@ -230,6 +226,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
   const [ctraderDirectToken, setCtraderDirectToken] = useState('');
   const [ctraderBusy, setCtraderBusy] = useState(false);
   const [ctraderFeedback, setCtraderFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [exnessConnectOpen, setExnessConnectOpen] = useState(false);
   const [mt5ConnectOpen, setMt5ConnectOpen] = useState(false);
   const [mt5Status, setMt5Status] = useState<Mt5CloudStatus | null>(() => initialCloudSnap?.mt5 ?? null);
   const [exnessApiStatus, setExnessApiStatus] = useState<ExnessDirectStatus | null>(
@@ -237,6 +234,9 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
   );
   const [mt5Purpose, setMt5Purpose] = useState<BrokerConnectionPurpose>(() =>
     getSavedBrokerPurpose('mt5', allowCoinDcxRealTrading ? 'both' : 'data'),
+  );
+  const [exnessPurpose, setExnessPurpose] = useState<BrokerConnectionPurpose>(() =>
+    getSavedBrokerPurpose('exness', allowCoinDcxRealTrading ? 'both' : 'data'),
   );
   // Mobile Binance Personal Read-Only API Key (allowed on both Direct APK & Google Play since Read-Only Market Data)
   const [binanceConnectOpen, setBinanceConnectOpen] = useState(false);
@@ -265,7 +265,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
   const sheetSwipe = useSheetSwipeDismiss(
     () => onClose(),
     {
-      resetKey: `mobile-broker-hub:${open}:${previewBrokerId ?? (binanceConnectOpen ? 'binance' : mt5ConnectOpen ? 'mt5' : ctraderConnectOpen ? 'ctrader' : deltaConnectOpen ? 'delta' : 'root')}`,
+      resetKey: `mobile-broker-hub:${open}:${previewBrokerId ?? (binanceConnectOpen ? 'binance' : exnessConnectOpen ? 'exness' : mt5ConnectOpen ? 'mt5' : ctraderConnectOpen ? 'ctrader' : deltaConnectOpen ? 'delta' : 'root')}`,
       onWillDismiss: () => triggerMobileHaptic('light', hapticsEnabled),
     },
   );
@@ -292,6 +292,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
     setCtraderDirectToken('');
     setCtraderByokOpen(false);
     setCtraderFeedback(null);
+    setExnessConnectOpen(false);
     setMt5ConnectOpen(false);
     setBinanceConnectOpen(false);
     setBinanceTab('connect');
@@ -353,9 +354,9 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
         }
         if (unified.exnessApi) {
           setExnessApiStatus(unified.exnessApi);
-          const exPurp = unified.purposes?.mt5 ?? unified.exnessApi.connectionPurpose;
+          const exPurp = unified.purposes?.exness ?? unified.exnessApi.connectionPurpose;
           if (unified.exnessApi.connected && exPurp) {
-            setMt5Purpose(allowCoinDcxRealTrading ? exPurp : 'data');
+            setExnessPurpose(allowCoinDcxRealTrading ? exPurp : 'data');
           }
         }
         if (unified.binance && binanceMutationEpochRef.current === hydrateBinanceEpoch) {
@@ -363,10 +364,11 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
         }
         return;
       }
-      const [deltaSt, ctraderSt, mt5St, binanceSt] = await Promise.all([
+      const [deltaSt, ctraderSt, mt5St, exnessSt, binanceSt] = await Promise.all([
         allowCoinDcxRealTrading ? fetchDeltaLiveStatus(baseUrl, token) : Promise.resolve(null),
         fetchCTraderLiveStatus(baseUrl, token),
         fetchMt5CloudStatus(baseUrl, token),
+        fetchExnessDirectStatus(baseUrl, token),
         fetchBinanceByoStatus({ workerUrl: baseUrl, authToken: token }),
       ]);
       if (!active) return;
@@ -389,6 +391,12 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
           setMt5Purpose(allowCoinDcxRealTrading ? mt5St.connectionPurpose : 'data');
         }
       }
+      if (exnessSt) {
+        setExnessApiStatus(exnessSt);
+        if (exnessSt.connected && exnessSt.connectionPurpose) {
+          setExnessPurpose(allowCoinDcxRealTrading ? exnessSt.connectionPurpose : 'data');
+        }
+      }
     });
     return () => {
       active = false;
@@ -401,6 +409,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (binanceConnectOpen) setBinanceConnectOpen(false);
+        else if (exnessConnectOpen) setExnessConnectOpen(false);
         else if (mt5ConnectOpen) setMt5ConnectOpen(false);
         else if (ctraderConnectOpen) setCtraderConnectOpen(false);
         else if (deltaConnectOpen) setDeltaConnectOpen(false);
@@ -410,7 +419,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, binanceConnectOpen, mt5ConnectOpen, ctraderConnectOpen, deltaConnectOpen, previewBrokerId, onClose]);
+  }, [open, binanceConnectOpen, exnessConnectOpen, mt5ConnectOpen, ctraderConnectOpen, deltaConnectOpen, previewBrokerId, onClose]);
 
   const filteredBrokers = useMemo(
     () =>
@@ -441,6 +450,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
   const deltaMeta = getUnifiedBrokerById('delta');
   const binanceMeta = getUnifiedBrokerById('binance');
   const ctraderMeta = getUnifiedBrokerById('ctrader');
+  const exnessMeta = getUnifiedBrokerById('exness');
   const mt5Meta = getUnifiedBrokerById('mt5');
 
   const isBrokerConnected = (broker: UnifiedBrokerCatalogItem): boolean => {
@@ -456,8 +466,11 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
     if (broker.id === 'ctrader') {
       return Boolean(ctraderStatus?.connected);
     }
+    if (broker.id === 'exness') {
+      return Boolean(exnessApiStatus?.connected);
+    }
     if (broker.id === 'mt5') {
-      return Boolean(mt5Status?.connected || exnessApiStatus?.connected);
+      return Boolean(mt5Status?.connected);
     }
     if (broker.cloudIndianBrokerId) {
       return Boolean(brokerConnections.find((c) => c.brokerId === broker.cloudIndianBrokerId)?.connected);
@@ -475,7 +488,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
       broker.id === 'binance' ||
       (broker.id === 'coindcx' && badge === 'LIVE' && Boolean(onOpenCoinDcxConnect)) ||
       (broker.id === 'delta' && badge === 'LIVE' && allowCoinDcxRealTrading) ||
-      ((broker.id === 'ctrader' || broker.id === 'mt5') && (badge === 'LIVE' || badge === 'DATA')) ||
+      ((broker.id === 'ctrader' || broker.id === 'exness' || broker.id === 'mt5') && (badge === 'LIVE' || badge === 'DATA')) ||
       (Boolean(broker.cloudIndianBrokerId) && (badge === 'DATA' || badge === 'LIVE'));
     if (isConnectable && !alreadyConnected) {
       const connectedCount = getConnectedBrokersSummary().count;
@@ -515,6 +528,10 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
       setCtraderConnectOpen(true);
       setCtraderTab('connect');
       setCtraderFeedback(null);
+      return;
+    }
+    if (broker.id === 'exness' && (badge === 'LIVE' || badge === 'DATA')) {
+      setExnessConnectOpen(true);
       return;
     }
     if (broker.id === 'mt5' && (badge === 'LIVE' || badge === 'DATA')) {
@@ -2137,6 +2154,165 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
             </>
             )}
           </div>
+        ) : exnessConnectOpen && exnessMeta ? (
+          <div
+            data-testid="mobile-exness-connect-sheet"
+            style={{ display: 'flex', flexDirection: 'column', gap: 11, overflowY: 'auto', flex: 1 }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <button
+                  type="button"
+                  data-testid="mobile-exness-back-btn"
+                  aria-label="Back to brokers"
+                  onClick={() => setExnessConnectOpen(false)}
+                  style={{
+                    width: 30,
+                    height: 30,
+                    borderRadius: 8,
+                    border: `1px solid ${P.border}`,
+                    backgroundColor: P.inputBg,
+                    color: P.textStrong,
+                    display: 'grid',
+                    placeItems: 'center',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <ArrowLeft size={15} />
+                </button>
+                <BrokerBrandIcon brokerId={exnessMeta.id} size={34} />
+                <div>
+                  <div style={{ fontSize: 14.5, fontWeight: 800, color: P.textStrong }}>
+                    {exnessMeta.name}
+                  </div>
+                  <div style={{ fontSize: 10.5, color: exnessApiStatus?.connected ? P.green : P.muted, fontWeight: 600 }}>
+                    {exnessApiStatus?.connected
+                      ? `Connected · #${exnessApiStatus.accountId || 'Exness'}`
+                      : exnessMeta.apiLabel}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Close Broker Hub"
+                onClick={onClose}
+                style={{
+                  width: 32,
+                  height: 32,
+                  borderRadius: 8,
+                  border: `1px solid ${P.border}`,
+                  backgroundColor: P.inputBg,
+                  color: P.muted,
+                  display: 'grid',
+                  placeItems: 'center',
+                  cursor: 'pointer',
+                }}
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            {/* Unified Data Feed / Live Trading / Both Selector for Exness Direct API */}
+            <div
+              data-testid="mobile-exness-purpose-selector"
+              style={{
+                padding: 8,
+                borderRadius: 10,
+                backgroundColor: P.inputBg,
+                border: `1px solid ${P.border}`,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}
+            >
+              <div style={{ fontSize: 10, fontWeight: 800, color: P.muted, textTransform: 'uppercase' }}>
+                Use Exness Direct API for
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 5 }}>
+                {(['data', 'trading', 'both'] as const).map((pMode) => {
+                  const locked = !allowCoinDcxRealTrading && pMode !== 'data';
+                  const active = (allowCoinDcxRealTrading ? exnessPurpose : 'data') === pMode;
+                  return (
+                    <button
+                      key={pMode}
+                      type="button"
+                      disabled={locked}
+                      onClick={() => {
+                        setExnessPurpose(pMode);
+                        void sharedCloudBrokerSyncManager.syncBrokerPurpose('exness', pMode, {
+                          workerUrl,
+                          authToken,
+                        });
+                      }}
+                      style={{
+                        padding: '6px 4px',
+                        borderRadius: 7,
+                        border: `1px solid ${active ? exnessMeta.accentColor : P.border}`,
+                        backgroundColor: active ? `${exnessMeta.accentColor}22` : 'transparent',
+                        color: active ? exnessMeta.accentColor : P.muted,
+                        fontSize: 11,
+                        fontWeight: 700,
+                        opacity: locked ? 0.45 : 1,
+                        cursor: locked ? 'not-allowed' : 'pointer',
+                      }}
+                    >
+                      {pMode === 'data' ? 'Data Feed' : pMode === 'trading' ? 'Live Trading' : 'Both'}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <ExnessDirectApiPanel
+              theme={{
+                bg: P.bg,
+                surface: P.surfaceAlt,
+                border: P.border,
+                text: P.textStrong,
+                subText: P.muted,
+                inputBg: P.inputBg,
+                inputBorder: P.borderStrong,
+                accent: exnessMeta.accentColor,
+                green: P.green,
+                red: P.red,
+              }}
+              connectionPurpose={allowCoinDcxRealTrading ? exnessPurpose : 'data'}
+              allowLiveExecution={allowCoinDcxRealTrading}
+              defaultSymbol={activeSymbol || 'XAUUSD'}
+              workerUrl={workerUrl}
+              authToken={authToken}
+              onPurposeChange={(next) => setExnessPurpose(next)}
+              onBeforeLiveTrade={async (actionLabel) => {
+                const integrity = await getNativeDeviceIntegrityStatus();
+                if (integrity && (!integrity.ok || integrity.liveTradingBlocked)) {
+                  const why =
+                    (integrity.reasons || []).map(formatIntegrityReasonLabel).join(', ') ||
+                    'device integrity check failed';
+                  return `Live Exness trading blocked on this device (${why}).`;
+                }
+                const bioStatus = await getNativeBiometricStatus();
+                if (bioStatus?.available) {
+                  const bioRes = await authenticateNativeBiometric({
+                    title: 'Confirm Live Exness Trade',
+                    subtitle: actionLabel,
+                  });
+                  if (!bioRes.authenticated) {
+                    return bioRes.errorMessage || 'Biometric verification cancelled.';
+                  }
+                }
+                return null;
+              }}
+              onStatusChange={() => {
+                void resolveFreshWorkerContext().then(({ baseUrl, token }) => {
+                  if (baseUrl && token) {
+                    void fetchExnessDirectStatus(baseUrl, token).then((st) => {
+                      if (st) setExnessApiStatus(st);
+                    });
+                  }
+                });
+              }}
+            />
+          </div>
         ) : mt5ConnectOpen && mt5Meta ? (
           <div
             data-testid="mobile-mt5-connect-sheet"
@@ -2247,6 +2423,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
             </div>
 
             <Mt5BridgePanel
+              lockedMode="bridge"
               theme={{
                 bg: P.bg,
                 surface: P.surfaceAlt,
@@ -2290,9 +2467,6 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                   if (baseUrl && token) {
                     void fetchMt5CloudStatus(baseUrl, token).then((st) => {
                       if (st) setMt5Status(st);
-                    });
-                    void fetchExnessDirectStatus(baseUrl, token).then((st) => {
-                      if (st) setExnessApiStatus(st);
                     });
                   }
                 });
@@ -2635,9 +2809,9 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                       brokerConnections.find((c) => c.connected && c.isPrimary);
                     if (activePrimary) return `${activePrimary.shortName} (NSE)`;
                     if (binanceStatus?.connected) return 'Binance API';
-                    if (exnessApiStatus?.connected) return 'Exness Direct API';
-                    if (mt5Status?.connected) return 'MT5 Cloud EA';
-                    if (ctraderStatus?.connected) return 'cTrader Open API';
+                    if (exnessApiStatus?.connected && exnessPurpose !== 'trading') return 'Exness Direct API';
+                    if (mt5Status?.connected && mt5Purpose !== 'trading') return 'MT5 Cloud EA';
+                    if (ctraderStatus?.connected && ctraderPurpose !== 'trading') return 'cTrader Open API';
                     if (allowCoinDcxRealTrading && coinDcxLiveStatus?.connected) return 'CoinDCX API';
                     if (allowCoinDcxRealTrading && deltaStatus?.connected) return 'Delta API';
                     const policyLabel = getConnectedDataBrokerLabel();
@@ -2812,7 +2986,24 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                       <span style={{ fontSize: 9.5, fontWeight: 800, color: P.green }}>ACTIVE</span>
                     </div>
                   )}
-                  {mt5Status?.connected && (
+                  {exnessApiStatus?.connected && exnessPurpose !== 'trading' && (
+                    <div
+                      data-testid="mobile-data-feed-exness"
+                      style={{
+                        padding: '7px 9px',
+                        borderRadius: 8,
+                        border: `1px solid ${P.border}`,
+                        backgroundColor: P.surface,
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <strong style={{ fontSize: 11.5, color: P.textStrong }}>Exness Direct API (24/7 Cloud)</strong>
+                      <span style={{ fontSize: 9.5, fontWeight: 800, color: P.green }}>ACTIVE</span>
+                    </div>
+                  )}
+                  {mt5Status?.connected && mt5Purpose !== 'trading' && (
                     <div
                       style={{
                         padding: '7px 9px',
@@ -2828,7 +3019,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                       <span style={{ fontSize: 9.5, fontWeight: 800, color: P.green }}>ACTIVE</span>
                     </div>
                   )}
-                  {ctraderStatus?.connected && (
+                  {ctraderStatus?.connected && ctraderPurpose !== 'trading' && (
                     <div
                       style={{
                         padding: '7px 9px',

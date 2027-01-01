@@ -3371,6 +3371,8 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
       const shouldAutoHealStream =
         isForActiveChart &&
         (prev.streamState === 'RECONNECTING' ||
+          prev.streamState === 'STALLED' ||
+          prev.streamState === 'THROTTLED' ||
           prev.streamState === 'DISCONNECTED' ||
           prev.streamState === 'ERROR');
       const prevCandle = prev.latestLiveCandle;

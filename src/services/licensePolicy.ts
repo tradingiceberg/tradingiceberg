@@ -135,8 +135,8 @@ export function getLicenseHintBannerMeta(
       title: `Connected Broker Limit Reached (${curLimits.maxBrokers} on ${currentTier})`,
       description:
         currentTier === 'FREE'
-          ? 'Free allows 1 connected broker (with free real-time data). Upgrade to Lite (5 brokers) or Pro (all 15 brokers).'
-          : 'Lite allows 5 connected brokers. Upgrade to Pro to connect all 15 brokers simultaneously.',
+          ? 'Free allows 1 connected broker (with free real-time data). Upgrade to Lite (5 brokers) or Pro (all 16 brokers).'
+          : 'Lite allows 5 connected brokers. Upgrade to Pro to connect all 16 brokers simultaneously.',
       requiredTier: nextTier,
     };
   }
@@ -429,7 +429,7 @@ export function getLicenseLimitsForTier(tier: LicenseTier, maxDevicesOverride?: 
       maxMultiChartPanes: 6,
       maxActiveIndicators: 10,
       maxActiveAlerts: 50,
-      maxBrokers: 15,
+      maxBrokers: 16,
       maxHistoricBars: 20_000,
       maxWatchlistSymbols: 50,
       monthlyAiScans: 200,
@@ -439,7 +439,7 @@ export function getLicenseLimitsForTier(tier: LicenseTier, maxDevicesOverride?: 
       maxMultiChartPanes: 8,
       maxActiveIndicators: 50,
       maxActiveAlerts: 100,
-      maxBrokers: 15,
+      maxBrokers: 16,
       maxHistoricBars: 20_000,
       maxWatchlistSymbols: 50,
       monthlyAiScans: 200,
@@ -449,7 +449,7 @@ export function getLicenseLimitsForTier(tier: LicenseTier, maxDevicesOverride?: 
       maxMultiChartPanes: 8,
       maxActiveIndicators: 50,
       maxActiveAlerts: 100,
-      maxBrokers: 15,
+      maxBrokers: 16,
       maxHistoricBars: 20_000,
       maxWatchlistSymbols: 50,
       monthlyAiScans: 200,
@@ -585,7 +585,7 @@ export const TRADINGVIEW_PLAN_COMPARISON_GROUPS: readonly PlanComparisonGroup[] 
         lite: 'FREE',
         pro: 'FREE',
       },
-      { id: 'connected-brokers', label: 'Connected Brokers Simultaneously', free: '1 broker', lite: '5 brokers', pro: '15 brokers' },
+      { id: 'connected-brokers', label: 'Connected Brokers Simultaneously', free: '1 broker', lite: '5 brokers', pro: '16 brokers' },
       { id: 'charts-per-tab', label: 'Charts per Tab', free: '1 chart', lite: '3 charts', pro: '6 charts' },
       { id: 'drawings', label: 'Chart Drawings & Templates', free: 'Unlimited', lite: 'Unlimited', pro: 'Unlimited' },
       {

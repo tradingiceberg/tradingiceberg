@@ -11,9 +11,11 @@ import {
   getNominalTimeframeDurationSec,
   isForexMarketClosedAt,
   isTickTimeframe,
+  parseTimeframeInput,
 } from '../../utils/timeframe';
 import {
   alignLocalCandleBucketOpenMs,
+  resampleCanonicalCandlesLocally,
   resolveLocalResampleSchedule,
 } from '../../utils/local-candle-resampler';
 import { tickAggregator } from '../../chart-engine/tick-aggregator';
@@ -29,9 +31,14 @@ import {
   fetchExnessDirectStatus,
   type ExnessDirectStatus,
 } from '../exnessDirectClient';
-import { sharedCloudBrokerSyncManager } from '../trading/cloudBrokerSyncManager';
+import {
+  registerCloudBrokerStreamResetHook,
+  sharedCloudBrokerSyncManager,
+} from '../trading/cloudBrokerSyncManager';
+import { sharedBrokerRequestQueue } from '../brokerRequestQueue';
 
-const EXNESS_24_7_CRYPTO_CFD_REGEX = /^(BTC|ETH|SOL|XRP|LTC|BCH|DOGE|ADA|BNB|DOT|AVAX|LINK|MATIC|TRX|UNI)USD[MCZ]?$/;
+const EXNESS_24_7_CRYPTO_CFD_REGEX =
+  /^(BTC|ETH|SOL|XRP|LTC|BCH|DOGE|ADA|BNB|DOT|AVAX|LINK|MATIC|POL|TRX|UNI|TON|SHIB|PEPE|NEAR|SUI|XLM|ATOM|FIL|AAVE|APT|ARB|OP|INJ|ETC|ALGO|VET|HBAR|ICP|EOS|XTZ|ZEC|DASH|XMR|MKR|CRV|SAND|MANA|AXS|APE|GALA|LDO|RUNE|FTM|WIF|BONK|FLOKI|FET|RNDR|RENDER|TAO|WLD|SEI|TIA|JUP|PYTH|ENA|ONDO|KAS)(USD|USDT|USDC|JPY|AUD|EUR|GBP|ZAR|THB|KRW|CNH|XAU|XAG)[MCZRP]?$/;
 
 const EXNESS_DIRECT_NATIVE_TFS = new Set<string>([
   '1s', '5s', '15s',
@@ -42,10 +49,16 @@ const EXNESS_DIRECT_NATIVE_TFS = new Set<string>([
 const EXNESS_DIRECT_ELIGIBLE_REGEX =
   /^(XAUUSD|XAGUSD|USOIL|UKOIL|WTI|BRENT|EURUSD|GBPUSD|USDJPY|AUDUSD|USDCAD|USDCHF|NZDUSD|EURGBP|EURJPY|GBPJPY|AUDJPY|EURAUD|GBPAUD|EURCAD|GBPCAD|AUDCAD|NZDCAD|CADJPY|CHFJPY|NZDJPY|EURCHF|GBPCHF|AUDCHF|CADCHF|NZDCHF|EURNZD|GBPNZD|AUDNZD|US30|NAS100|SPX500|US500|USTEC|GER40|DE40|UK100|JP225|DXY)$/;
 
-const STATUS_CACHE_TTL_MS = 20_000;
-const DEFAULT_POLL_INTERVAL_MS = 1_200;
-const MAX_BACKOFF_INTERVAL_MS = 10_000;
+const STATUS_CACHE_TTL_MS = 120_000;
+const DEFAULT_POLL_INTERVAL_MS = 4_000;
+const MAX_BACKOFF_INTERVAL_MS = 15_000;
 const WEEKEND_SLEEP_INTERVAL_MS = 60_000;
+const WS_HEARTBEAT_INTERVAL_MS = 25_000;
+const WS_STALL_TIMEOUT_MS = 45_000;
+const WS_WATCHDOG_CHECK_MS = 15_000;
+const WS_RECONNECT_BASE_MS = 4_000;
+const WS_RECONNECT_MAX_MS = 30_000;
+const GAP_RESYNC_COOLDOWN_MS = 15_000;
 
 export interface ActiveExnessDirectFeedConfig {
   workerUrl: string;
@@ -68,13 +81,15 @@ export interface ExnessDirectStreamStartParams {
 }
 
 export interface ExnessDirectStreamEventEnvelope {
-  type: 'live_quote_update' | 'live_candle_update' | 'stream_status_changed';
+  type: 'live_quote_update' | 'live_candle_update' | 'stream_status_changed' | 'candles_reconciled';
   seq: number;
   timestampMs: number;
   payload: Record<string, unknown>;
 }
 
 export type ExnessDirectStreamEventListener = (event: ExnessDirectStreamEventEnvelope) => void;
+
+type ExnessStreamLifecycleState = 'CONNECTED' | 'RECONNECTING' | 'STALLED' | 'THROTTLED';
 
 interface ActiveExnessDirectStreamEntry {
   key: string;
@@ -86,16 +101,22 @@ interface ActiveExnessDirectStreamEntry {
   currentCandle: CanonicalCandle | null;
   basePollMs: number;
   consecutiveErrors: number;
+  historyYieldCount: number;
+  lastEmittedState: ExnessStreamLifecycleState | null;
+  lastHealthyTickMs: number;
+  lastGapResyncAtMs: number;
   inFlight: boolean;
   stopped: boolean;
   timer: ReturnType<typeof setTimeout> | null;
   fetchFn: typeof fetch;
+  useLiveWebSocket: boolean;
   onLiveCandle?: (candle: CanonicalCandle, completed?: CanonicalCandle) => void;
   onLiveQuote?: (snapshot: InstrumentTickerSnapshot) => void;
   visibilityHandler?: () => void;
 }
 
 let cachedResolution: { fetchedAtMs: number; key: string; feed: ActiveExnessDirectFeedConfig | null } | null = null;
+let activeExnessHistoryLoads = 0;
 
 export function invalidateExnessDirectChartFeedCache(): void {
   cachedResolution = null;
@@ -123,16 +144,18 @@ export function isExnessDirectEligibleInstrument(
   ) {
     return false;
   }
+  if (idUpper.startsWith('EXNESS:')) {
+    // Exness Direct API natively serves Forex, Metals, Energies, Indices AND 24/7 Crypto CFDs
+    return true;
+  }
   if (/(USDT|USDC)$/.test(symClean)) return false;
 
   if (
-    idUpper.startsWith('EXNESS:') ||
     idUpper.startsWith('MT5:') ||
     idUpper.startsWith('FOREX:') ||
     idUpper.includes(':FOREX:')
   ) {
-    // Exness Direct API natively trades Forex, Metals, Indices AND 24/7 Crypto CFDs (BTCUSD, ETHUSD, SOLUSD)
-    return idUpper.startsWith('EXNESS:') ? true : !/(BTCUSD|ETHUSD|SOLUSD)$/.test(symClean);
+    return !/(BTCUSD|ETHUSD|SOLUSD)$/.test(symClean);
   }
   return EXNESS_DIRECT_ELIGIBLE_REGEX.test(symClean);
 }
@@ -154,7 +177,7 @@ export async function resolveActiveExnessDirectChartFeed(opts?: {
   forceRefresh?: boolean;
   fetchFn?: typeof fetch;
 }): Promise<ActiveExnessDirectFeedConfig | null> {
-  const savedPurpose = getSavedBrokerPurpose('mt5', 'both');
+  const savedPurpose = getSavedBrokerPurpose('exness', 'both');
   if (!brokerPurposeAllowsData(savedPurpose) && !opts?.forceRefresh) {
     return null;
   }
@@ -170,8 +193,9 @@ export async function resolveActiveExnessDirectChartFeed(opts?: {
 
   const cs = sharedCloudSyncClient.getState();
   let token = cs.token;
-  if (!token && cs.refreshToken) {
-    token = await sharedCloudSyncClient.ensureFreshAccessToken();
+  if (cs.refreshToken) {
+    const refreshed = await sharedCloudSyncClient.ensureFreshAccessToken();
+    if (refreshed) token = refreshed;
   }
   const workerUrl = (cs.serverUrl || DEFAULT_CLOUD_SYNC_URL).trim();
   if (!token || !workerUrl) return null;
@@ -185,6 +209,28 @@ export async function resolveActiveExnessDirectChartFeed(opts?: {
     nowMs - cachedResolution.fetchedAtMs < STATUS_CACHE_TTL_MS
   ) {
     return cachedResolution.feed;
+  }
+
+  // Zero-network fast-path: if Cloud Broker Sync already hydrated an active Exness Direct API
+  // session with accountId at boot, reuse it in 0ms instead of burning an extra /api/exness/status hop!
+  if (!opts?.forceRefresh && !opts?.fetchFn) {
+    const cloudSnap = sharedCloudBrokerSyncManager.getSnapshot();
+    const exnSnap = cloudSnap?.exnessApi;
+    if (
+      exnSnap &&
+      exnSnap.connected &&
+      exnSnap.accountId &&
+      brokerPurposeAllowsData(exnSnap.connectionPurpose || 'both')
+    ) {
+      const feed: ActiveExnessDirectFeedConfig = {
+        workerUrl,
+        token,
+        accountId: exnSnap.accountId,
+        status: exnSnap,
+      };
+      cachedResolution = { fetchedAtMs: nowMs, key: cacheKey, feed };
+      return feed;
+    }
   }
 
   const status = await fetchExnessDirectStatus(workerUrl, token, opts?.fetchFn ?? fetch);
@@ -208,41 +254,186 @@ export async function resolveActiveExnessDirectChartFeed(opts?: {
   return null;
 }
 
+export interface ExnessBaseTimeframePlan {
+  baseTf: Timeframe;
+  ratio: number;
+  needsResample: boolean;
+}
+
+/**
+ * Maps ANY standard or custom TradingIceberg timeframe (`1s`..`12M`) onto Exness Direct API's
+ * native REST timeframes (`1s`, `5s`, `15s`, `1m`, `3m`, `5m`, `10m`, `15m`, `30m`, `1h`, `2h`,
+ * `4h`, `1D`, `1W`, `1M`) using the coarsest exact integer divisor so derived timeframes like
+ * `12h`, `8h`, `6h`, `3h`, `45m`, `2m`, `30s`, `45s`, `2D`, `3M`, `6M`, `12M` work seamlessly
+ * with exact OHLCV aggregation and zero unauthorized fallback errors.
+ */
+export function resolveExnessBaseTimeframeForTarget(rawTimeframe: string): ExnessBaseTimeframePlan | null {
+  const tf = String(rawTimeframe || '').trim();
+  if (!tf || isTickTimeframe(tf)) return null;
+  if (EXNESS_DIRECT_NATIVE_TFS.has(tf)) {
+    return { baseTf: tf as Timeframe, ratio: 1, needsResample: false };
+  }
+  const parsed = parseTimeframeInput(tf);
+  if (!parsed || parsed.unit === 'T') return null;
+  const { count, unit } = parsed;
+
+  if (unit === 's') {
+    if (count % 15 === 0) return { baseTf: '15s', ratio: count / 15, needsResample: true };
+    if (count % 5 === 0) return { baseTf: '5s', ratio: count / 5, needsResample: true };
+    return { baseTf: '1s', ratio: count, needsResample: true };
+  }
+  if (unit === 'm') {
+    for (const [div, base] of [
+      [30, '30m'],
+      [15, '15m'],
+      [10, '10m'],
+      [5, '5m'],
+      [3, '3m'],
+      [1, '1m'],
+    ] as const) {
+      if (count % div === 0) {
+        return { baseTf: base, ratio: count / div, needsResample: true };
+      }
+    }
+    return { baseTf: '1m', ratio: count, needsResample: true };
+  }
+  if (unit === 'h') {
+    if (count % 4 === 0) return { baseTf: '4h', ratio: count / 4, needsResample: true };
+    if (count % 2 === 0) return { baseTf: '2h', ratio: count / 2, needsResample: true };
+    return { baseTf: '1h', ratio: count, needsResample: true };
+  }
+  if (unit === 'D') {
+    return { baseTf: '1D', ratio: count, needsResample: count > 1 };
+  }
+  if (unit === 'W') {
+    return { baseTf: '1W', ratio: count, needsResample: count > 1 };
+  }
+  if (unit === 'M') {
+    return { baseTf: '1M', ratio: count, needsResample: count > 1 };
+  }
+  return null;
+}
+
 export async function tryFetchExnessDirectCandlesForChart(params: {
   instrumentId?: string;
   symbol: string;
   timeframe: Timeframe;
   limit?: number;
   endTimeMs?: number;
+  fast?: boolean;
+  priority?: 'high' | 'normal' | 'low';
+  laneKey?: string;
+  signal?: AbortSignal;
   provider?: string;
   fetchFn?: typeof fetch;
 }): Promise<{
   candles: CanonicalCandle[];
   source: string;
   brokerSymbol: string;
+  hasMoreBefore?: boolean;
+  retryAfterSec?: number;
+  error?: string;
+  httpStatus?: number;
 } | null> {
   if (!isExnessDirectEligibleInstrument(params.instrumentId, params.symbol)) {
     return null;
   }
-  if (isTickTimeframe(params.timeframe) || !isExnessDirectNativeTimeframe(params.timeframe)) {
+  const tfPlan = resolveExnessBaseTimeframeForTarget(params.timeframe);
+  if (!tfPlan) {
     return null;
   }
 
   const activeFeed = await resolveActiveExnessDirectChartFeed({ fetchFn: params.fetchFn });
   if (!activeFeed) return null;
 
-  const res = await fetchExnessDirectCandlesClient(
-    activeFeed.workerUrl,
-    activeFeed.token,
-    {
-      symbol: params.symbol,
-      timeframe: params.timeframe,
-      limit: params.limit ?? 350,
-      ...(params.endTimeMs ? { endTimeMs: params.endTimeMs } : {}),
-    },
-    params.fetchFn ?? fetch,
-  );
-  if (!res.ok || res.candles.length === 0) return null;
+  const requestedTargetLimit = Math.max(1, params.limit ?? 700);
+  const effectiveFetchLimit = tfPlan.needsResample
+    ? params.fast
+      ? Math.min(400, Math.max(200, Math.ceil(Math.min(requestedTargetLimit, 120) * tfPlan.ratio) + tfPlan.ratio))
+      : Math.min(1_800, Math.max(60, Math.ceil(requestedTargetLimit * tfPlan.ratio) + tfPlan.ratio))
+    : requestedTargetLimit;
+
+  const dedupeKey = `EXNESS::${activeFeed.accountId}::${params.symbol.trim().toUpperCase()}::${tfPlan.baseTf}::${params.endTimeMs ? Math.floor(params.endTimeMs) : 'latest'}::${effectiveFetchLimit}::${params.fast ? 'fast' : 'full'}`;
+
+  activeExnessHistoryLoads += 1;
+  let res: Awaited<ReturnType<typeof fetchExnessDirectCandlesClient>>;
+  try {
+    res = await sharedBrokerRequestQueue.enqueue({
+      broker: 'EXNESS',
+      dedupeKey: params.fetchFn ? undefined : dedupeKey,
+      priority: params.priority ?? (params.fast ? 'high' : 'normal'),
+      laneKey: params.laneKey,
+      signal: params.signal,
+      inspectResult: (r) => {
+        if (!r.ok && r.httpStatus === 429) {
+          return {
+            isRateLimited: true,
+            retryAfterSec: r.retryAfterSec,
+            reason: r.error || 'Exness API rate limit active',
+          };
+        }
+      },
+      execute: async (queuedSignal) => {
+        let fetched = await fetchExnessDirectCandlesClient(
+          activeFeed.workerUrl,
+          activeFeed.token,
+          {
+            symbol: params.symbol,
+            timeframe: tfPlan.baseTf,
+            limit: effectiveFetchLimit,
+            ...(params.endTimeMs ? { endTimeMs: params.endTimeMs } : {}),
+            ...(params.fast ? { fast: true } : {}),
+            signal: queuedSignal,
+          },
+          params.fetchFn ?? fetch,
+        );
+        // Automatic single recovery if the short-lived 1h access JWT expired mid-session
+        if (!fetched.ok && fetched.httpStatus === 401 && !params.fetchFn && !queuedSignal.aborted) {
+          const freshToken = await sharedCloudSyncClient.ensureFreshAccessToken();
+          if (freshToken && freshToken !== activeFeed.token) {
+            invalidateExnessDirectChartFeedCache();
+            fetched = await fetchExnessDirectCandlesClient(
+              activeFeed.workerUrl,
+              freshToken,
+              {
+                symbol: params.symbol,
+                timeframe: tfPlan.baseTf,
+                limit: effectiveFetchLimit,
+                ...(params.endTimeMs ? { endTimeMs: params.endTimeMs } : {}),
+                ...(params.fast ? { fast: true } : {}),
+                signal: queuedSignal,
+              },
+              fetch,
+            );
+          }
+        }
+        return fetched;
+      },
+    });
+  } finally {
+    activeExnessHistoryLoads = Math.max(0, activeExnessHistoryLoads - 1);
+  }
+  if (!res.ok) {
+    return {
+      candles: [],
+      source: 'exness_direct_api',
+      brokerSymbol: res.brokerSymbol || params.symbol.toUpperCase(),
+      hasMoreBefore: res.hasMoreBefore ?? true,
+      retryAfterSec: res.retryAfterSec,
+      error: res.error || (res.httpStatus === 429 ? 'Exness rate limit reached; retrying shortly' : 'Exness history error'),
+      httpStatus: res.httpStatus,
+    };
+  }
+  if (res.candles.length === 0) {
+    return {
+      candles: [],
+      source: 'exness_direct_api',
+      brokerSymbol: res.brokerSymbol || params.symbol.toUpperCase(),
+      hasMoreBefore: typeof res.hasMoreBefore === 'boolean' ? res.hasMoreBefore : false,
+      retryAfterSec: res.retryAfterSec,
+      httpStatus: res.httpStatus,
+    };
+  }
 
   const identity = (params.instrumentId || `EXNESS:FOREX:${params.symbol.toUpperCase()}`)
     .trim()
@@ -250,12 +441,12 @@ export async function tryFetchExnessDirectCandlesForChart(params: {
   const provider = params.provider || 'EXNESS_API';
   const ingestedAt = new Date().toISOString();
 
-  const candles: CanonicalCandle[] = res.candles.map((c) => ({
+  const baseCandles: CanonicalCandle[] = res.candles.map((c) => ({
     instrumentId: identity,
     symbol: params.symbol.toUpperCase(),
     provider,
     productType: 'FOREX',
-    timeframe: params.timeframe,
+    timeframe: tfPlan.baseTf,
     openTimeMs: c.openTimeMs,
     open: c.open,
     high: c.high,
@@ -267,10 +458,32 @@ export async function tryFetchExnessDirectCandlesForChart(params: {
     ingestedAt,
   }));
 
+  let candles = baseCandles;
+  if (tfPlan.needsResample) {
+    const resampled = resampleCanonicalCandlesLocally(
+      baseCandles,
+      params.timeframe,
+      identity,
+      Date.now(),
+      { dropIncompleteLeading: res.hasMoreBefore !== false },
+    );
+    const filtered =
+      typeof params.endTimeMs === 'number' && Number.isFinite(params.endTimeMs) && params.endTimeMs > 0
+        ? resampled.filter((c) => c.openTimeMs <= params.endTimeMs!)
+        : resampled;
+    candles =
+      filtered.length > requestedTargetLimit ? filtered.slice(-requestedTargetLimit) : filtered;
+    if (candles.length > 0 && !params.endTimeMs) {
+      candles[candles.length - 1] = { ...candles[candles.length - 1], isComplete: false };
+    }
+  }
+
   return {
     candles,
     source: 'exness_direct_api',
     brokerSymbol: res.brokerSymbol || params.symbol.toUpperCase(),
+    hasMoreBefore: typeof res.hasMoreBefore === 'boolean' ? res.hasMoreBefore : true,
+    retryAfterSec: res.retryAfterSec,
   };
 }
 
@@ -284,6 +497,433 @@ export class ExnessDirectChartStreamManager {
   private readonly pendingStartGenerations = new Map<string, number>();
   private startGenSeq = 0;
   private eventSeq = 0;
+  private resetHookRegistered = false;
+
+  // Shared real-time Exness WebSocket client (`wss://<worker>/api/exness/ws/ticks`)
+  // Consumes ZERO `/candles` REST quota while open, with seamless REST fallback if unavailable.
+  private liveWs: WebSocket | null = null;
+  private liveWsReady = false;
+  private liveWsConnecting = false;
+  private liveWsDisabled = false;
+  private liveWsReconnectAttempts = 0;
+  private liveWsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private liveWsHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private liveWsWatchdogTimer: ReturnType<typeof setInterval> | null = null;
+  private lastWsTickAtMs = 0;
+  private liveWsSubscribedSymbols = new Set<string>();
+  private liveWsAccountId: string | null = null;
+
+  /**
+   * Silent-Stall Watchdog: detects zombie WebSockets (still reporting OPEN with zero actual market
+   * ticks during active market hours — NOT reset by synthetic Worker pongs), transitions affected
+   * streams to `STALLED`, recycles the socket with jittered backoff, and wakes REST fallback pollers.
+   */
+  public checkSilentStall(nowMs = Date.now()): boolean {
+    if (!this.liveWsReady || !this.liveWs || this.lastWsTickAtMs <= 0) {
+      return false;
+    }
+    if (nowMs - this.lastWsTickAtMs < WS_STALL_TIMEOUT_MS) {
+      return false;
+    }
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      return false;
+    }
+    let hasOpenMarketStream = false;
+    for (const entry of this.activeStreams.values()) {
+      if (entry.stopped || !entry.useLiveWebSocket) continue;
+      const marketClosed =
+        !isExness24x7CryptoCfd(entry.symbol) &&
+        isForexMarketClosedAt(nowMs, entry.currentCandle?.openTimeMs ?? 0, entry.instrumentId);
+      if (!marketClosed) {
+        hasOpenMarketStream = true;
+        break;
+      }
+    }
+    if (!hasOpenMarketStream) {
+      return false;
+    }
+
+    for (const entry of this.activeStreams.values()) {
+      if (!entry.stopped && entry.useLiveWebSocket) {
+        this.emitStatus(
+          entry,
+          'STALLED',
+          'No live ticks received for 45s — recycling WebSocket and syncing missing bars...',
+        );
+      }
+    }
+    this.closeSharedWebSocket(true);
+    this.wakeRestFallbackPollers(150);
+    return true;
+  }
+
+  /**
+   * Targeted Gap-Only Re-Sync: patches ONLY the missing recent candle range after a silent stall,
+   * reconnect, or mid-session tick jump without blanking or flushing the active chart canvas.
+   */
+  private triggerGapReconciliation(
+    entry: ActiveExnessDirectStreamEntry,
+    gapFromMs: number,
+    gapToMs: number,
+  ): void {
+    if (entry.stopped || isTickTimeframe(entry.timeframe)) return;
+    const tfSec = getNominalTimeframeDurationSec(entry.timeframe) ?? 60;
+    if (tfSec < 60) return;
+    const tfMs = tfSec * 1000;
+    const gapMs = gapToMs - gapFromMs;
+    if (!Number.isFinite(gapMs) || gapMs < tfMs * 1.5) return;
+
+    const nowMs = Date.now();
+    if (nowMs - entry.lastGapResyncAtMs < GAP_RESYNC_COOLDOWN_MS) return;
+
+    // Never fire gap backfill across normal Forex weekend closures for non-crypto CFDs
+    if (
+      !isExness24x7CryptoCfd(entry.symbol) &&
+      (isForexMarketClosedAt(gapFromMs + tfMs, gapFromMs, entry.instrumentId) ||
+        (tfMs < 86_400_000 && gapMs > 40 * 3_600_000))
+    ) {
+      return;
+    }
+
+    entry.lastGapResyncAtMs = nowMs;
+    const missingBars = Math.max(4, Math.min(180, Math.ceil(gapMs / tfMs) + 3));
+    void tryFetchExnessDirectCandlesForChart({
+      instrumentId: entry.instrumentId,
+      symbol: entry.symbol,
+      timeframe: entry.timeframe,
+      limit: missingBars,
+      fast: true,
+      priority: 'normal',
+      provider: entry.provider,
+      fetchFn: entry.fetchFn,
+    })
+      .then((res) => {
+        if (entry.stopped || !res || res.candles.length === 0) return;
+        const latest = res.candles[res.candles.length - 1];
+        if (!entry.currentCandle || latest.openTimeMs > entry.currentCandle.openTimeMs) {
+          entry.currentCandle = { ...latest };
+        } else if (latest.openTimeMs === entry.currentCandle.openTimeMs) {
+          // Merge reconciled bar with live-ticked forming candle so intrabar extremes & live close are preserved
+          const live = entry.currentCandle;
+          entry.currentCandle = {
+            ...live,
+            open: latest.open,
+            high: Math.max(live.high, latest.high),
+            low: Math.min(live.low, latest.low),
+            volume: Math.max(live.volume, latest.volume),
+          };
+        }
+        this.emitStreamEvent('candles_reconciled', {
+          instrumentId: entry.instrumentId,
+          symbol: entry.symbol,
+          provider: entry.provider,
+          productType: 'FOREX',
+          timeframe: entry.timeframe,
+          candles: res.candles,
+          source: 'exness_direct_api',
+          gapResync: true,
+        });
+      })
+      .catch(() => {
+        // Non-fatal: live ticks continue unaffected
+      });
+  }
+
+  private canUseLiveWebSocket(): boolean {
+    if (this.liveWsDisabled) return false;
+    if (typeof WebSocket === 'undefined') return false;
+    if (typeof process !== 'undefined' && (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test')) {
+      return false;
+    }
+    return true;
+  }
+
+  private collectWantedWsSymbols(): string[] {
+    const syms = new Set<string>();
+    for (const entry of this.activeStreams.values()) {
+      if (!entry.stopped && entry.useLiveWebSocket) {
+        syms.add(entry.symbol.toUpperCase());
+      }
+    }
+    return Array.from(syms);
+  }
+
+  private syncWsSubscriptions(): void {
+    const wanted = new Set(this.collectWantedWsSymbols());
+    if (wanted.size === 0) {
+      this.closeSharedWebSocket(false);
+      return;
+    }
+    if (!this.liveWs || !this.liveWsReady || this.liveWs.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    const toSub: string[] = [];
+    for (const s of wanted) {
+      if (!this.liveWsSubscribedSymbols.has(s)) {
+        toSub.push(s);
+        this.liveWsSubscribedSymbols.add(s);
+      }
+    }
+    const toUnsub: string[] = [];
+    for (const s of Array.from(this.liveWsSubscribedSymbols)) {
+      if (!wanted.has(s)) {
+        toUnsub.push(s);
+        this.liveWsSubscribedSymbols.delete(s);
+      }
+    }
+    try {
+      if (toSub.length > 0) {
+        this.liveWs.send(JSON.stringify({ type: 'subscribe', symbols: toSub }));
+      }
+      if (toUnsub.length > 0) {
+        this.liveWs.send(JSON.stringify({ type: 'unsubscribe', symbols: toUnsub }));
+      }
+    } catch {
+      // Ignore send on closing socket; close listener handles reconnect
+    }
+  }
+
+  private closeSharedWebSocket(scheduleReconnect: boolean): void {
+    if (this.liveWsHeartbeatTimer) {
+      clearInterval(this.liveWsHeartbeatTimer);
+      this.liveWsHeartbeatTimer = null;
+    }
+    if (this.liveWsWatchdogTimer) {
+      clearInterval(this.liveWsWatchdogTimer);
+      this.liveWsWatchdogTimer = null;
+    }
+    if (this.liveWsReconnectTimer) {
+      clearTimeout(this.liveWsReconnectTimer);
+      this.liveWsReconnectTimer = null;
+    }
+    const ws = this.liveWs;
+    this.liveWs = null;
+    this.liveWsReady = false;
+    this.liveWsConnecting = false;
+    this.lastWsTickAtMs = 0;
+    this.liveWsSubscribedSymbols.clear();
+    if (ws) {
+      try {
+        ws.close(1000, 'Idle');
+      } catch {
+        // ignore
+      }
+    }
+    if (scheduleReconnect && this.canUseLiveWebSocket() && this.collectWantedWsSymbols().length > 0) {
+      const baseDelay = Math.min(
+        WS_RECONNECT_MAX_MS,
+        WS_RECONNECT_BASE_MS * Math.pow(1.8, Math.min(this.liveWsReconnectAttempts, 4)),
+      );
+      const jitter = Math.round(baseDelay * (Math.random() * 0.4 - 0.2));
+      const delay = Math.max(1_000, baseDelay + jitter);
+      this.liveWsReconnectAttempts += 1;
+      this.liveWsReconnectTimer = setTimeout(() => {
+        this.liveWsReconnectTimer = null;
+        void this.ensureSharedWebSocket();
+      }, delay);
+    }
+  }
+
+  private wakeRestFallbackPollers(immediateDelayMs = 150): void {
+    for (const entry of this.activeStreams.values()) {
+      if (!entry.stopped && !entry.inFlight) {
+        this.scheduleNextPoll(entry, immediateDelayMs);
+      }
+    }
+  }
+
+  private async ensureSharedWebSocket(feedOverride?: ActiveExnessDirectFeedConfig): Promise<void> {
+    if (!this.canUseLiveWebSocket()) return;
+    const wanted = this.collectWantedWsSymbols();
+    if (wanted.length === 0) return;
+    if (this.liveWsReady && this.liveWs && this.liveWs.readyState === WebSocket.OPEN) {
+      this.syncWsSubscriptions();
+      return;
+    }
+    if (this.liveWsConnecting) return;
+
+    this.liveWsConnecting = true;
+    try {
+      const activeFeed = feedOverride ?? (await resolveActiveExnessDirectChartFeed());
+      if (!activeFeed || this.collectWantedWsSymbols().length === 0) {
+        this.liveWsConnecting = false;
+        return;
+      }
+      if (this.liveWsAccountId && this.liveWsAccountId !== activeFeed.accountId) {
+        this.closeSharedWebSocket(false);
+      }
+      this.liveWsAccountId = activeFeed.accountId;
+      const baseWsUrl = activeFeed.workerUrl.replace(/\/+$/, '').replace(/^http/i, 'ws');
+      const ws = new WebSocket(`${baseWsUrl}/api/exness/ws/ticks`);
+      this.liveWs = ws;
+
+      ws.addEventListener('open', () => {
+        if (this.liveWs !== ws) return;
+        const initialSymbols = this.collectWantedWsSymbols();
+        if (initialSymbols.length === 0) {
+          this.closeSharedWebSocket(false);
+          return;
+        }
+        try {
+          ws.send(
+            JSON.stringify({
+              type: 'auth',
+              token: activeFeed.token,
+              symbols: initialSymbols,
+            }),
+          );
+          this.liveWsSubscribedSymbols = new Set(initialSymbols);
+        } catch {
+          this.closeSharedWebSocket(true);
+          this.wakeRestFallbackPollers(250);
+        }
+      });
+
+      ws.addEventListener('message', (ev) => {
+        if (this.liveWs !== ws || typeof ev.data !== 'string') return;
+        let msg: Record<string, unknown> | null = null;
+        try {
+          msg = JSON.parse(ev.data) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+        if (!msg || typeof msg !== 'object') return;
+        const type = String(msg.type || '');
+
+        if (type === 'ready') {
+          this.liveWsConnecting = false;
+          this.liveWsReady = true;
+          this.liveWsReconnectAttempts = 0;
+          this.lastWsTickAtMs = Date.now();
+          // Cancel REST quote timers while live WS is pushing real-time ticks (zero `/candles` quota burn!)
+          for (const entry of this.activeStreams.values()) {
+            if (!entry.stopped && entry.useLiveWebSocket && entry.timer) {
+              clearTimeout(entry.timer);
+              entry.timer = null;
+            }
+            if (!entry.stopped && entry.useLiveWebSocket) {
+              const wasDegraded =
+                entry.lastEmittedState === 'RECONNECTING' || entry.lastEmittedState === 'STALLED';
+              entry.consecutiveErrors = 0;
+              this.emitStatus(entry, 'CONNECTED', null);
+              if (wasDegraded && entry.currentCandle) {
+                this.triggerGapReconciliation(entry, entry.currentCandle.openTimeMs, Date.now());
+              }
+            }
+          }
+          this.syncWsSubscriptions();
+          if (this.liveWsHeartbeatTimer) clearInterval(this.liveWsHeartbeatTimer);
+          this.liveWsHeartbeatTimer = setInterval(() => {
+            if (this.liveWs === ws && ws.readyState === WebSocket.OPEN) {
+              try {
+                ws.send(JSON.stringify({ type: 'ping' }));
+              } catch {
+                // ignore
+              }
+            }
+          }, WS_HEARTBEAT_INTERVAL_MS);
+          if (this.liveWsWatchdogTimer) clearInterval(this.liveWsWatchdogTimer);
+          this.liveWsWatchdogTimer = setInterval(() => {
+            this.checkSilentStall(Date.now());
+          }, WS_WATCHDOG_CHECK_MS);
+          return;
+        }
+
+        if (type === 'pong') {
+          // Heartbeat keeps Cloudflare Worker WebSocket alive, but MUST NOT reset lastWsTickAtMs
+          // so upstream tick silence is caught by checkSilentStall()!
+          return;
+        }
+
+        if (type === 'tick') {
+          this.lastWsTickAtMs = Date.now();
+          const tickSym = String(msg.symbol || '').trim().toUpperCase();
+          const bid = Number(msg.bid);
+          const ask = Number(msg.ask);
+          const timeMs = Number(msg.timeMs) || Date.now();
+          if (!tickSym || !Number.isFinite(bid) || bid <= 0) return;
+          const safeAsk = Number.isFinite(ask) && ask > 0 ? ask : bid;
+          for (const entry of this.activeStreams.values()) {
+            if (entry.stopped || entry.symbol.toUpperCase() !== tickSym) continue;
+            const wasDegraded =
+              entry.lastEmittedState === 'RECONNECTING' || entry.lastEmittedState === 'STALLED';
+            const prevOpenMs = entry.currentCandle?.openTimeMs ?? 0;
+            entry.consecutiveErrors = 0;
+            entry.lastHealthyTickMs = timeMs;
+            if (entry.lastEmittedState !== 'CONNECTED') {
+              this.emitStatus(entry, 'CONNECTED', null);
+            }
+            this.ingestLiveTick(entry.instrumentId, entry.timeframe, {
+              price: bid,
+              bid,
+              ask: safeAsk,
+              volume: 1,
+              timestampMs: timeMs,
+            });
+            if (wasDegraded && prevOpenMs > 0) {
+              this.triggerGapReconciliation(entry, prevOpenMs, timeMs);
+            }
+          }
+          return;
+        }
+
+        if (type === 'error') {
+          const errText = String(msg.error || '');
+          if (/trading_disabled|Trading only/i.test(errText)) {
+            this.liveWsDisabled = true;
+          } else if (/Unauthorized|token|auth/i.test(errText)) {
+            invalidateExnessDirectChartFeedCache();
+            void sharedCloudSyncClient.ensureFreshAccessToken().catch(() => {});
+          }
+          this.closeSharedWebSocket(!this.liveWsDisabled);
+          this.wakeRestFallbackPollers(200);
+        }
+      });
+
+      ws.addEventListener('close', () => {
+        if (this.liveWs !== ws) return;
+        const hadStreams = this.collectWantedWsSymbols().length > 0;
+        this.closeSharedWebSocket(hadStreams && !this.liveWsDisabled);
+        if (hadStreams) {
+          this.wakeRestFallbackPollers(400);
+        }
+      });
+
+      ws.addEventListener('error', () => {
+        if (this.liveWs !== ws) return;
+        const hadStreams = this.collectWantedWsSymbols().length > 0;
+        this.closeSharedWebSocket(hadStreams && !this.liveWsDisabled);
+        if (hadStreams) {
+          this.wakeRestFallbackPollers(400);
+        }
+      });
+    } catch {
+      this.liveWsConnecting = false;
+      this.wakeRestFallbackPollers(300);
+    }
+  }
+
+  public seedCurrentCandle(
+    instrumentId: string,
+    timeframe: Timeframe,
+    candle: CanonicalCandle | null | undefined,
+  ): void {
+    if (!candle || !Number.isFinite(candle.openTimeMs) || !Number.isFinite(candle.close)) return;
+    const entry = this.activeStreams.get(makeStreamKey(instrumentId, timeframe));
+    if (!entry || entry.stopped) return;
+    if (!entry.currentCandle || candle.openTimeMs > entry.currentCandle.openTimeMs) {
+      entry.currentCandle = { ...candle };
+    } else if (candle.openTimeMs === entry.currentCandle.openTimeMs) {
+      const live = entry.currentCandle;
+      entry.currentCandle = {
+        ...live,
+        open: candle.open,
+        high: Math.max(live.high, candle.high),
+        low: Math.min(live.low, candle.low),
+        volume: Math.max(live.volume, candle.volume),
+      };
+    }
+  }
 
   public onStreamEvent(listener: ExnessDirectStreamEventListener): () => void {
     this.streamEventListeners.add(listener);
@@ -323,6 +963,22 @@ export class ExnessDirectChartStreamManager {
   }
 
   public async startStream(params: ExnessDirectStreamStartParams): Promise<boolean> {
+    if (!this.resetHookRegistered) {
+      this.resetHookRegistered = true;
+      registerCloudBrokerStreamResetHook((reason, brokerId) => {
+        if (reason === 'clear') {
+          invalidateExnessDirectChartFeedCache();
+          this.stopAll();
+          return;
+        }
+        if (reason === 'purpose_changed' && brokerId === 'exness') {
+          invalidateExnessDirectChartFeedCache();
+          if (!brokerPurposeAllowsData(getSavedBrokerPurpose('exness', 'both'))) {
+            this.stopAll();
+          }
+        }
+      });
+    }
     if (!isExnessDirectEligibleInstrument(params.instrumentId, params.symbol)) {
       return false;
     }
@@ -342,13 +998,23 @@ export class ExnessDirectChartStreamManager {
     this.pendingStartGenerations.set(key, myGen);
 
     const activeFeed = await resolveActiveExnessDirectChartFeed({ fetchFn: params.fetchFn });
+    // If another concurrent startStream for the same key already established an active stream while we awaited,
+    // attach this owner cleanly and return true (never return false and trigger a competing webBridge poller!).
+    const concurrentExisting = this.activeStreams.get(key);
+    if (concurrentExisting && !concurrentExisting.stopped) {
+      concurrentExisting.owners.add(owner);
+      if (params.onLiveCandle) concurrentExisting.onLiveCandle = params.onLiveCandle;
+      if (params.onLiveQuote) concurrentExisting.onLiveQuote = params.onLiveQuote;
+      return true;
+    }
     if (this.pendingStartGenerations.get(key) !== myGen) {
-      return false;
+      return Boolean(activeFeed);
     }
     this.pendingStartGenerations.delete(key);
 
     if (!activeFeed) return false;
 
+    const useLiveWebSocket = !params.fetchFn && this.canUseLiveWebSocket();
     const entry: ActiveExnessDirectStreamEntry = {
       key,
       instrumentId: params.instrumentId.trim().toUpperCase(),
@@ -357,12 +1023,17 @@ export class ExnessDirectChartStreamManager {
       provider: params.provider || 'EXNESS_API',
       owners: new Set([owner]),
       currentCandle: params.seedCandle ? { ...params.seedCandle } : null,
-      basePollMs: Math.max(500, params.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS),
+      basePollMs: Math.max(800, params.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS),
       consecutiveErrors: 0,
+      historyYieldCount: 0,
+      lastEmittedState: 'CONNECTED',
+      lastHealthyTickMs: Date.now(),
+      lastGapResyncAtMs: 0,
       inFlight: false,
       stopped: false,
       timer: null,
       fetchFn: params.fetchFn ?? fetch,
+      useLiveWebSocket,
       onLiveCandle: params.onLiveCandle,
       onLiveQuote: params.onLiveQuote,
     };
@@ -370,14 +1041,39 @@ export class ExnessDirectChartStreamManager {
     if (typeof document !== 'undefined') {
       entry.visibilityHandler = () => {
         if (!entry.stopped && document.visibilityState === 'visible') {
-          this.scheduleNextPoll(entry, 50);
+          if (entry.useLiveWebSocket && this.canUseLiveWebSocket()) {
+            void this.ensureSharedWebSocket();
+          }
+          if (!this.liveWsReady) {
+            this.scheduleNextPoll(entry, 150);
+          }
         }
       };
       document.addEventListener('visibilitychange', entry.visibilityHandler);
     }
 
     this.activeStreams.set(key, entry);
-    void this.pollOnce(entry);
+    this.emitStatus(entry, 'CONNECTED', null);
+
+    if (useLiveWebSocket) {
+      // Open or reuse the real-time Exness WebSocket ticks stream (ZERO `/candles` REST quota consumed!).
+      // Schedule a calm 3.5s REST safety fallback ONLY if WS handshake hasn't reached `ready` by then.
+      void this.ensureSharedWebSocket(activeFeed);
+      if (!this.liveWsReady) {
+        this.scheduleNextPoll(entry, 3_500);
+      }
+      return true;
+    }
+
+    // Defer initial REST quote poll slightly when a fresh quote is already on the bus or candles are loading,
+    // so timeframe switching gets immediate uncontested Exness AP bandwidth with zero quote collision!
+    const existingQuote = liveMarketBus.getLatestQuote(entry.instrumentId);
+    const hasFreshQuote = Boolean(existingQuote && Date.now() - existingQuote.updatedAtMs < 4_000);
+    if (hasFreshQuote || activeExnessHistoryLoads > 0) {
+      this.scheduleNextPoll(entry, 900);
+    } else {
+      void this.pollOnce(entry);
+    }
     return true;
   }
 
@@ -398,6 +1094,7 @@ export class ExnessDirectChartStreamManager {
         this.pendingStartGenerations.delete(k);
       }
     }
+    this.syncWsSubscriptions();
   }
 
   public releaseOwner(ownerId: string, instrumentId?: string, timeframe?: string): string[] {
@@ -416,6 +1113,7 @@ export class ExnessDirectChartStreamManager {
         }
       }
     }
+    this.syncWsSubscriptions();
     return released;
   }
 
@@ -425,16 +1123,25 @@ export class ExnessDirectChartStreamManager {
       this.teardownEntry(entry);
     }
     this.activeStreams.clear();
+    this.closeSharedWebSocket(false);
+    this.liveWsDisabled = false;
+    this.liveWsReconnectAttempts = 0;
   }
 
   public notifyOnline(): number {
+    this.liveWsReconnectAttempts = 0;
     let woken = 0;
     for (const entry of this.activeStreams.values()) {
       if (!entry.stopped) {
         entry.consecutiveErrors = 0;
-        this.scheduleNextPoll(entry, 50);
+        if (!this.liveWsReady) {
+          this.scheduleNextPoll(entry, 250);
+        }
         woken += 1;
       }
+    }
+    if (woken > 0 && this.canUseLiveWebSocket()) {
+      void this.ensureSharedWebSocket();
     }
     return woken;
   }
@@ -523,12 +1230,31 @@ export class ExnessDirectChartStreamManager {
     }
 
     const tfMs = Math.max(1_000, (getNominalTimeframeDurationSec(entry.timeframe) ?? 60) * 1000);
-    const schedule = resolveLocalResampleSchedule(normInst);
-    const bucketOpenMs = alignLocalCandleBucketOpenMs(tsMs, entry.timeframe, tfMs, schedule);
     const prev = entry.currentCandle;
+    // Exness native sub-daily candles (`2h`, `4h`, `6h`, `8h`, `12h`) align to UTC epochs (`openTimeMs % tfMs === 0`),
+    // NOT FOREX_NY 21:00/22:00 UTC — align live ticks to the same UTC schedule so no phantom duplicate bar spawns.
+    const isExnessUtcSubDaily =
+      tfMs < 86_400_000 &&
+      (prev?.source === 'exness_direct_api'
+        ? prev.openTimeMs % tfMs === 0
+        : normInst.startsWith('EXNESS:'));
+    const schedule = isExnessUtcSubDaily ? 'UTC' : resolveLocalResampleSchedule(normInst);
+    const isInsidePrevSubDailyBar =
+      Boolean(prev) &&
+      tfMs < 86_400_000 &&
+      tsMs >= prev!.openTimeMs &&
+      tsMs < prev!.openTimeMs + tfMs;
+    const bucketOpenMs = isInsidePrevSubDailyBar
+      ? prev!.openTimeMs
+      : alignLocalCandleBucketOpenMs(tsMs, entry.timeframe, tfMs, schedule);
 
     if (prev && bucketOpenMs < prev.openTimeMs) {
       return prev;
+    }
+
+    if (prev && bucketOpenMs > prev.openTimeMs + tfMs * 1.5) {
+      // Live tick jumped past >= 1 complete bar during active session -> trigger targeted gap-only re-sync
+      this.triggerGapReconciliation(entry, prev.openTimeMs, bucketOpenMs);
     }
 
     let forming: CanonicalCandle;
@@ -624,12 +1350,51 @@ export class ExnessDirectChartStreamManager {
     }, ms);
   }
 
+  private emitStatus(
+    entry: ActiveExnessDirectStreamEntry,
+    state: ExnessStreamLifecycleState,
+    error: string | null,
+  ): void {
+    entry.lastEmittedState = state;
+    const isWs = Boolean(entry.useLiveWebSocket && this.liveWsReady && this.liveWs?.readyState === WebSocket.OPEN);
+    const channelName = isWs ? 'exness_direct_api_ws' : 'exness_direct_api_live';
+    this.emitStreamEvent('stream_status_changed', {
+      instrumentId: entry.instrumentId,
+      symbol: entry.symbol,
+      provider: entry.provider,
+      productType: 'FOREX',
+      timeframe: entry.timeframe,
+      channelName,
+      state,
+      error,
+      adapterStatus: {
+        state,
+        active_channels: [channelName],
+        last_error: error,
+      },
+      source: 'exness_direct_api',
+    });
+  }
+
   private async pollOnce(entry: ActiveExnessDirectStreamEntry): Promise<void> {
     if (entry.stopped || entry.inFlight) return;
+    // Skip REST quote polling completely whenever the real-time Exness WebSocket stream is active!
+    if (entry.useLiveWebSocket && this.liveWsReady && this.liveWs?.readyState === WebSocket.OPEN) {
+      return;
+    }
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
       this.scheduleNextPoll(entry, 4_000);
       return;
     }
+    // Yield Exness REST quota briefly (max 2 yields) while historical candle fetch is running so live price never freezes
+    const exnQueueDiag = sharedBrokerRequestQueue.getDiagnostics().EXNESS;
+    const historyBusy = activeExnessHistoryLoads > 0 || Boolean(exnQueueDiag && (exnQueueDiag.active > 0 || exnQueueDiag.queued > 0));
+    if (historyBusy && entry.historyYieldCount < 3) {
+      entry.historyYieldCount += 1;
+      this.scheduleNextPoll(entry, 1_500);
+      return;
+    }
+    entry.historyYieldCount = 0;
 
     entry.inFlight = true;
     let overrideDelayMs: number | undefined;
@@ -637,6 +1402,9 @@ export class ExnessDirectChartStreamManager {
       const activeFeed = await resolveActiveExnessDirectChartFeed({ fetchFn: entry.fetchFn });
       if (!activeFeed || entry.stopped) {
         entry.consecutiveErrors += 1;
+        if (!entry.stopped && entry.consecutiveErrors >= 3 && entry.lastEmittedState !== 'RECONNECTING') {
+          this.emitStatus(entry, 'RECONNECTING', 'Exness Direct API session refreshing...');
+        }
         overrideDelayMs = 15_000;
         return;
       }
@@ -655,12 +1423,37 @@ export class ExnessDirectChartStreamManager {
           invalidateExnessDirectChartFeedCache();
           overrideDelayMs = 20_000;
         } else if (res.httpStatus === 429) {
-          overrideDelayMs = 6_000;
+          // Back off quote polling itself cleanly WITHOUT locking the interactive candle queue!
+          overrideDelayMs = Math.min(20_000, 8_000 + entry.consecutiveErrors * 2_500);
+          if (entry.consecutiveErrors >= 3 && entry.lastEmittedState !== 'THROTTLED') {
+            this.emitStatus(
+              entry,
+              'THROTTLED',
+              res.error || 'Exness quote rate limit — backing off briefly...',
+            );
+          }
+          return;
+        }
+        const errThreshold = 3;
+        if (entry.consecutiveErrors >= errThreshold && entry.lastEmittedState !== 'RECONNECTING') {
+          this.emitStatus(
+            entry,
+            'RECONNECTING',
+            res.error || 'Reconnecting Exness Direct API live stream...',
+          );
         }
         return;
       }
 
+      const wasDegraded =
+        entry.lastEmittedState === 'RECONNECTING' || entry.lastEmittedState === 'STALLED';
+      const prevOpenMs = entry.currentCandle?.openTimeMs ?? 0;
       entry.consecutiveErrors = 0;
+      entry.lastHealthyTickMs = Date.now();
+      sharedBrokerRequestQueue.markSuccess('EXNESS');
+      if (entry.lastEmittedState !== 'CONNECTED') {
+        this.emitStatus(entry, 'CONNECTED', null);
+      }
       const q = res.quote;
       const price = q.bid > 0 ? q.bid : q.mid;
       const tsMs = q.timeMs > 0 ? q.timeMs : Date.now();
@@ -671,8 +1464,14 @@ export class ExnessDirectChartStreamManager {
         volume: q.volume,
         timestampMs: tsMs,
       });
+      if (wasDegraded && prevOpenMs > 0) {
+        this.triggerGapReconciliation(entry, prevOpenMs, tsMs);
+      }
     } catch {
       entry.consecutiveErrors += 1;
+      if (!entry.stopped && entry.consecutiveErrors >= 3 && entry.lastEmittedState !== 'RECONNECTING') {
+        this.emitStatus(entry, 'RECONNECTING', 'Exness Direct API network retry...');
+      }
     } finally {
       entry.inFlight = false;
       this.scheduleNextPoll(entry, overrideDelayMs);

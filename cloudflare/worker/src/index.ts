@@ -233,6 +233,7 @@ import {
   fetchPersonalExnessDirectCandlesIfEnabled,
   fetchPersonalExnessDirectQuoteIfEnabled,
   getExnessDirectStatus,
+  handleExnessDirectTicksWebSocket,
   modifyExnessDirectOrder,
   placeExnessDirectOrder,
   updateExnessDirectPurpose,
@@ -574,8 +575,7 @@ function getJwtIssuer(env: WorkerEnv): string {
   return (env.JWT_ISSUER || 'insiderview-cloud').trim();
 }
 
-async function authenticateRequest(request: Request, env: WorkerEnv) {
-  const rawToken = extractBearerToken(request);
+async function authenticateRawJwt(rawToken: string, env: WorkerEnv) {
   if (!rawToken) return null;
   const claims = await verifyJwt(rawToken, getJwtSecret(env), getJwtIssuer(env));
   if (!claims) return null;
@@ -585,6 +585,12 @@ async function authenticateRequest(request: Request, env: WorkerEnv) {
     return null;
   }
   return claims;
+}
+
+async function authenticateRequest(request: Request, env: WorkerEnv) {
+  const rawToken = extractBearerToken(request);
+  if (!rawToken) return null;
+  return authenticateRawJwt(rawToken, env);
 }
 
 export async function handleWorkerRequest(
@@ -4171,6 +4177,9 @@ export async function handleWorkerRequest(
     }
     const body = await readJsonBody<{ connectionPurpose?: 'data' | 'trading' | 'both' }>(request);
     const res = await updateMt5CloudPurpose(env, session.sub, url.origin, body?.connectionPurpose);
+    if (res.body.ok && res.body.status?.connectionPurpose) {
+      await setUserBrokerPurpose(env, session.sub, 'mt5', res.body.status.connectionPurpose, url.origin).catch(() => {});
+    }
     return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
   }
   if (pathname === '/api/mt5/disconnect' && request.method === 'DELETE') {
@@ -4180,10 +4189,7 @@ export async function handleWorkerRequest(
     }
     const res = await disconnectMt5CloudBridge(env, session.sub);
     if (res.body.ok) {
-      const exnSt = await getExnessDirectStatus(env, session.sub).catch(() => null);
-      if (!exnSt?.connected) {
-        await clearUserBrokerPurpose(env, session.sub, 'mt5');
-      }
+      await clearUserBrokerPurpose(env, session.sub, 'mt5');
       await appendSecurityAuditEvent(env, {
         userId: session.sub,
         eventType: 'MT5_BRIDGE_DISCONNECTED',
@@ -4502,7 +4508,7 @@ export async function handleWorkerRequest(
     );
     if (res.body.ok) {
       if (body?.connectionPurpose) {
-        await setUserBrokerPurpose(env, session.sub, 'mt5', body.connectionPurpose, url.origin).catch(() => {});
+        await setUserBrokerPurpose(env, session.sub, 'exness', body.connectionPurpose, url.origin).catch(() => {});
       }
       await appendSecurityAuditEvent(env, {
         userId: session.sub,
@@ -4523,7 +4529,7 @@ export async function handleWorkerRequest(
     const body = await readJsonBody<{ purpose?: ExnessConnectionPurpose }>(request);
     const res = await updateExnessDirectPurpose(env, session.sub, body?.purpose);
     if (res.body.ok && res.body.status?.connectionPurpose) {
-      await setUserBrokerPurpose(env, session.sub, 'mt5', res.body.status.connectionPurpose, url.origin).catch(() => {});
+      await setUserBrokerPurpose(env, session.sub, 'exness', res.body.status.connectionPurpose, url.origin).catch(() => {});
     }
     return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
   }
@@ -4534,10 +4540,7 @@ export async function handleWorkerRequest(
     }
     const res = await disconnectExnessDirectApi(env, session.sub);
     if (res.body.ok) {
-      const mt5St = await getMt5CloudStatus(env, session.sub, url.origin).catch(() => null);
-      if (!mt5St?.connected) {
-        await clearUserBrokerPurpose(env, session.sub, 'mt5');
-      }
+      await clearUserBrokerPurpose(env, session.sub, 'exness');
       await appendSecurityAuditEvent(env, {
         userId: session.sub,
         eventType: 'EXNESS_DIRECT_API_DISCONNECTED',
@@ -4572,6 +4575,21 @@ export async function handleWorkerRequest(
     const res = await fetchExnessDirectSnapshot(env, session.sub, fetchFn);
     return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
   }
+  if (pathname === '/api/exness/ws/ticks' && request.method === 'GET') {
+    if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+      return jsonResponse({ ok: false, error: 'WebSocket Upgrade header required.' }, 426, cors, {
+        'Cache-Control': 'no-store',
+      });
+    }
+    return handleExnessDirectTicksWebSocket(
+      env,
+      async (rawToken) => {
+        const claims = await authenticateRawJwt(rawToken, env);
+        return claims?.sub ?? null;
+      },
+      fetchFn,
+    );
+  }
   if (pathname === '/api/exness/quote' && request.method === 'GET') {
     const session = await authenticateRequest(request, env);
     if (!session) {
@@ -4593,10 +4611,11 @@ export async function handleWorkerRequest(
     const lim = Number(url.searchParams.get('limit') || 300);
     const endRaw = url.searchParams.get('endTimeMs');
     const endTimeMs = endRaw && Number.isFinite(Number(endRaw)) ? Number(endRaw) : undefined;
+    const fast = url.searchParams.get('fast') === '1' || url.searchParams.get('fast') === 'true';
     const res = await fetchExnessDirectCandles(
       env,
       session.sub,
-      { symbol: sym, timeframe: tf, limit: lim, endTimeMs },
+      { symbol: sym, timeframe: tf, limit: lim, endTimeMs, fast },
       fetchFn,
     );
     return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
@@ -4637,7 +4656,7 @@ export async function handleWorkerRequest(
         { 'Cache-Control': 'no-store' },
       );
     }
-    const purposeGuard = await checkBrokerTradingPurposeAllowed(env, session.sub, 'mt5');
+    const purposeGuard = await checkBrokerTradingPurposeAllowed(env, session.sub, 'exness');
     if (purposeGuard) {
       return jsonResponse(purposeGuard.body, purposeGuard.status, cors, { 'Cache-Control': 'no-store' });
     }
@@ -4685,7 +4704,7 @@ export async function handleWorkerRequest(
     if (!session) {
       return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
     }
-    const purposeGuard = await checkBrokerTradingPurposeAllowed(env, session.sub, 'mt5');
+    const purposeGuard = await checkBrokerTradingPurposeAllowed(env, session.sub, 'exness');
     if (purposeGuard) {
       return jsonResponse(purposeGuard.body, purposeGuard.status, cors, { 'Cache-Control': 'no-store' });
     }
@@ -4715,7 +4734,7 @@ export async function handleWorkerRequest(
     if (!session) {
       return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
     }
-    const purposeGuard = await checkBrokerTradingPurposeAllowed(env, session.sub, 'mt5');
+    const purposeGuard = await checkBrokerTradingPurposeAllowed(env, session.sub, 'exness');
     if (purposeGuard) {
       return jsonResponse(purposeGuard.body, purposeGuard.status, cors, { 'Cache-Control': 'no-store' });
     }
@@ -4728,7 +4747,7 @@ export async function handleWorkerRequest(
     if (!session) {
       return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, { 'Cache-Control': 'no-store' });
     }
-    const purposeGuard = await checkBrokerTradingPurposeAllowed(env, session.sub, 'mt5');
+    const purposeGuard = await checkBrokerTradingPurposeAllowed(env, session.sub, 'exness');
     if (purposeGuard) {
       return jsonResponse(purposeGuard.body, purposeGuard.status, cors, { 'Cache-Control': 'no-store' });
     }
@@ -4789,7 +4808,7 @@ export async function handleWorkerRequest(
         { 'Cache-Control': 'no-store' },
       );
     }
-    const purposeGuard = await checkBrokerTradingPurposeAllowed(env, session.sub, 'mt5');
+    const purposeGuard = await checkBrokerTradingPurposeAllowed(env, session.sub, 'exness');
     if (purposeGuard) {
       return jsonResponse(purposeGuard.body, purposeGuard.status, cors, { 'Cache-Control': 'no-store' });
     }
