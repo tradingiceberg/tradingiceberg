@@ -258,6 +258,18 @@ jobs:
               exit 1
             fi
             ls -lh android/insiderview-release-upload.jks
+            DECODED_BYTES="$(wc -c < android/insiderview-release-upload.jks | tr -d '[:space:]')"
+            MAGIC_HEX="$(od -An -tx1 -N4 android/insiderview-release-upload.jks | tr -d '[:space:]')"
+            echo "Decoded keystore: bytes=${DECODED_BYTES}, magic=0x${MAGIC_HEX}"
+            if [[ "$MAGIC_HEX" != 3082* && "$MAGIC_HEX" != "feedfeed" ]]; then
+              echo "::error title=Invalid ANDROID_KEYSTORE_BASE64::Decoded file (${DECODED_BYTES} bytes, magic=0x${MAGIC_HEX}) is not a valid PKCS12/JKS keystore (expected 0x3082... or 0xfeedfeed). Re-paste exact Base64 of android/insiderview-release-upload.jks."
+              exit 1
+            fi
+            if ! keytool -list -keystore android/insiderview-release-upload.jks -storepass "$INSIDERVIEW_STORE_PASSWORD" -alias "$INSIDERVIEW_KEY_ALIAS" >/dev/null 2>/tmp/keytool.err; then
+              KT_ERR="$(tr '\n' ' ' < /tmp/keytool.err | cut -c1-260)"
+              echo "::error title=Android Keystore Auth Failed::keytool could not open alias with ANDROID_STORE_PASSWORD/ANDROID_KEY_ALIAS: $KT_ERR"
+              exit 1
+            fi
             export INSIDERVIEW_KEYSTORE_PATH="insiderview-release-upload.jks"
             set +e
             (cd android && ./gradlew assembleDirectRelease bundlePlayRelease --no-daemon) > /tmp/gradle-build.log 2>&1
