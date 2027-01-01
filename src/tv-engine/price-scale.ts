@@ -185,7 +185,16 @@ export class PriceScaleModel implements IPriceScaleApi {
       return;
     }
     const minFloor = this.opts.compactPadding ? 44 : 56;
-    this.measuredWidth = Math.max(this.opts.minimumWidth, minFloor, Math.ceil(w));
+    const floor = Math.max(this.opts.minimumWidth, minFloor);
+    const rawTarget = Math.max(floor, Math.ceil(w));
+    // Quantize above floor to 4px buckets + anti-jitter hysteresis so proportional digit width changes
+    // (e.g. '1' vs '8' during live ticks or Y-axis labels shifting during zoom) never wobble the chart horizontally.
+    const bucketed = rawTarget <= floor ? floor : Math.ceil(rawTarget / 4) * 4;
+    if (bucketed > this.measuredWidth || this.measuredWidth === 0) {
+      this.measuredWidth = bucketed;
+    } else if (this.measuredWidth - bucketed >= 16) {
+      this.measuredWidth = bucketed;
+    }
   }
 
   public setPaneHeight(height: number): void {
@@ -200,7 +209,14 @@ export class PriceScaleModel implements IPriceScaleApi {
 
   public setPriceFormat(format?: PriceFormatOptions): void {
     if (!format) return;
+    const prevPrec = this.priceFormat.precision;
     this.priceFormat = { ...this.priceFormat, ...format };
+    // On precision/instrument change, let measured width shrink cleanly back to the floor
+    // so switching from wide-digit instruments (e.g. BTCUSD) to compact ones (e.g. USOIL) fits snugly.
+    if (format.precision !== undefined && format.precision !== prevPrec && this.opts.visible) {
+      const minFloor = this.opts.compactPadding ? 44 : 56;
+      this.measuredWidth = Math.max(this.opts.minimumWidth, minFloor);
+    }
   }
 
   public getPriceFormat(): Readonly<PriceFormatOptions> {

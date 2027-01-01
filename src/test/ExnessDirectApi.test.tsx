@@ -11,6 +11,7 @@ import {
   fetchExnessDirectCandles,
   fetchExnessDirectQuote,
   fetchExnessDirectSnapshot,
+  fetchPersonalExnessBulkTickers,
   getExnessDirectStatus,
   importExnessEd25519PrivateKey,
   mapTimeframeToExness,
@@ -1386,5 +1387,102 @@ describe('Exness Direct Trader API v1 (Ed25519 Cloud + Dual-Tab UI)', () => {
     expect(res12h!.candles.length).toBeGreaterThanOrEqual(6);
     expect(res12h!.candles[0].timeframe).toBe('12h');
     expect(res12h!.candles[0].volume).toBeGreaterThanOrEqual(100);
+  });
+
+  it('hydrates Exness Watchlist bulk tickers with live price + daily % change in 1 D1 call per symbol and single /instruments warm', async () => {
+    clearExnessDirectCaches();
+    const { db } = createExnessMockDb();
+    const env = {
+      DB: db,
+      JWT_SECRET: 'test-jwt-secret-0123456789abcdef',
+      VAULT_MASTER_KEY: 'test-vault-master-key-0123456789abcdef',
+    } as unknown as WorkerEnv;
+    const { exness128Hex } = await generateTestExnessKeyPair();
+    const userId = 'usr_exness_bulk_tickers';
+
+    let instrumentsHits = 0;
+    const candleCalls: Array<{ instrument: string; tf: string }> = [];
+
+    const mockFetch = vi.fn(async (input: string | URL | Request) => {
+      const u = new URL(typeof input === 'string' ? input : input.toString());
+      if (u.pathname === '/v1/trading/access-point') {
+        return new Response(
+          JSON.stringify({ access_point: 'https://ap-bulk1.exness.com', account_id: '20000183519' }),
+          { status: 200 },
+        );
+      }
+      if (u.pathname.endsWith('/account')) {
+        return new Response(
+          JSON.stringify({ account_id: '20000183519', is_demo: true, settings: { currency: 'USD', leverage: '200' } }),
+          { status: 200 },
+        );
+      }
+      if (u.pathname.endsWith('/instruments')) {
+        instrumentsHits += 1;
+        return new Response(
+          JSON.stringify({ instruments: ['XAUUSDm', 'GBPUSDm', 'USDJPYm'] }),
+          { status: 200 },
+        );
+      }
+      if (u.pathname.endsWith('/candles')) {
+        const inst = u.searchParams.get('instrument') || '';
+        const tf = u.searchParams.get('timeframe') || '';
+        candleCalls.push({ instrument: inst, tf });
+        const byInst: Record<string, { open: number; high: number; low: number; close: number }> = {
+          XAUUSDm: { open: 3500.0, high: 3585.0, low: 3490.0, close: 3570.0 },
+          GBPUSDm: { open: 1.2700, high: 1.2750, low: 1.2620, close: 1.26365 },
+          USDJPYm: { open: 155.00, high: 156.20, low: 154.80, close: 155.775 },
+        };
+        const b = byInst[inst] || { open: 100, high: 101, low: 99, close: 100.5 };
+        return new Response(
+          JSON.stringify({
+            candles: [
+              {
+                time: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+                bid: { open: b.open, high: b.high, low: b.low, close: b.close },
+                ask: { open: b.open, high: b.high, low: b.low, close: b.close },
+                volume: 120,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const conn = await connectExnessDirectApi(
+      env,
+      userId,
+      {
+        accountId: '20000183519',
+        apiKey: 'exn_bulk_key',
+        privateKey: exness128Hex,
+        discoveryBaseUrl: 'https://api.exness.com',
+        connectionPurpose: 'data',
+      },
+      mockFetch as unknown as typeof fetch,
+    );
+    expect(conn.status).toBe(200);
+
+    // Clear caches to test cold-isolate single `/instruments` pre-warm + single D1 call per symbol
+    clearExnessDirectCaches(userId);
+    instrumentsHits = 0;
+    candleCalls.length = 0;
+
+    const bulk = await fetchPersonalExnessBulkTickers(
+      env,
+      userId,
+      ['XAUUSD', 'GBPUSD', 'USDJPY'],
+      mockFetch as unknown as typeof fetch,
+    );
+    expect(bulk.ok).toBe(true);
+    expect(instrumentsHits).toBe(1);
+    expect(candleCalls.length).toBe(3);
+    expect(candleCalls.every((c) => c.tf === 'D1')).toBe(true);
+    expect(bulk.tickers.XAUUSD?.price).toBeCloseTo(3570.0, 2);
+    expect(bulk.tickers.XAUUSD?.changePercent).toBeCloseTo(2.0, 2);
+    expect(bulk.tickers.GBPUSD?.changePercent).toBeCloseTo(-0.5, 2);
+    expect(bulk.tickers.USDJPY?.changePercent).toBeCloseTo(0.5, 2);
   });
 });

@@ -1041,7 +1041,7 @@ export class CandlestickChartController {
         mouseWheel: false, // Single non-passive pointer-centered handler attached on wheelHost
         pressedMouseMove: true,
         horzTouchDrag: true,
-        vertTouchDrag: true,
+        vertTouchDrag: false, // Owned exclusively by CandlestickChartController to prevent dual-handler Y-axis jitter on mobile
       },
       handleScale: {
         axisPressedMouseMove: {
@@ -4988,7 +4988,7 @@ export class CandlestickChartController {
     return Boolean(this.currentSettings.logScale || this.currentSettings.priceScaleMode === 'logarithmic');
   }
 
-  private applyPriceAxisDragScale(totalDy: number): void {
+  private applyPriceAxisDragScale(totalDy: number, isTouch = false): void {
     if (!this.priceAxisDragStartRange) return;
     const h = this.priceAxisDragPlotHeight > 0 ? this.priceAxisDragPlotHeight : 500;
     const startMin = this.priceAxisDragStartRange.minPrice;
@@ -4998,7 +4998,8 @@ export class CandlestickChartController {
       return;
     }
 
-    const scaleMultiplier = Math.exp((totalDy / h) * 2.8);
+    const sensitivity = isTouch ? 1.85 : 2.8;
+    const scaleMultiplier = Math.exp((totalDy / h) * sensitivity);
 
     if (this.priceAxisDragTargetPane === 0) {
       let newMin = 0;
@@ -5187,11 +5188,11 @@ export class CandlestickChartController {
     const relY = touch.clientY - hostRect.top;
     const bounds = this.getPlotAreaBounds();
 
-    // Generous 14px touch-friendly hit margin into the right/left price scale on phones
+    // Clean 4px touch edge margin into the price scale (prevents accidental price-axis grabs when panning right candles)
     const isOverRightPriceScale =
-      bounds.width > 0 && relX >= bounds.left + bounds.width - 14;
+      bounds.width > 0 && relX >= bounds.left + bounds.width - 4;
     const isOverLeftPriceScale =
-      bounds.left > 0 && relX <= bounds.left + 14;
+      bounds.left > 0 && relX <= bounds.left + 4;
 
     if (!isOverRightPriceScale && !isOverLeftPriceScale) {
       // Touch inside chart plot area: arm smooth 2D vertical + horizontal chart panning!
@@ -5346,22 +5347,27 @@ export class CandlestickChartController {
       }
       if (!matched) return;
       event.preventDefault();
+      event.stopPropagation();
       const totalDy = matched.clientY - this.priceAxisDragStartY;
+      if (Math.abs(totalDy) <= 4 && !this.touchPriceAxisMoved) {
+        return;
+      }
       if (Math.abs(totalDy) > 4) {
         this.touchPriceAxisMoved = true;
       }
-      this.pendingAxisZoomDy = totalDy;
+      const effectiveDy = totalDy > 0 ? Math.max(0, totalDy - 4) : Math.min(0, totalDy + 4);
+      this.pendingAxisZoomDy = effectiveDy;
       if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
         if (this.pendingAxisZoomRafId === 0) {
           this.pendingAxisZoomRafId = window.requestAnimationFrame(() => {
             this.pendingAxisZoomRafId = 0;
             if (!this.isDisposed && this.isPriceAxisDragging) {
-              this.applyPriceAxisDragScale(this.pendingAxisZoomDy);
+              this.applyPriceAxisDragScale(this.pendingAxisZoomDy, true);
             }
           });
         }
       } else {
-        this.applyPriceAxisDragScale(totalDy);
+        this.applyPriceAxisDragScale(effectiveDy, true);
       }
       return;
     }
@@ -5607,6 +5613,19 @@ export class CandlestickChartController {
     this.priceAxisDragTargetPane = 0;
     this.priceAxisAutoScaleDisabledOnDrag = false;
     this.cachedDragSpanBounds = null;
+    this.activePriceAxisTouchId = null;
+    this.activeChartPanTouchId = null;
+    this.touchPriceAxisMoved = false;
+    if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+      if (this.pendingAxisZoomRafId !== 0) {
+        window.cancelAnimationFrame(this.pendingAxisZoomRafId);
+        this.pendingAxisZoomRafId = 0;
+      }
+      if (this.pendingTouchPanRafId !== 0) {
+        window.cancelAnimationFrame(this.pendingTouchPanRafId);
+        this.pendingTouchPanRafId = 0;
+      }
+    }
   }
 
   private handlePointerUp(_event: MouseEvent): void {

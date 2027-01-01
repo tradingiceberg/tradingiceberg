@@ -17,6 +17,7 @@ import {
   Plus,
   Save,
   Settings,
+  Star,
   Trash2,
   Unlock,
   X,
@@ -72,6 +73,11 @@ export const MobileChartTopAndDrawingHud: React.FC<{
     isOnline,
     activeTool,
     setActiveTool,
+    favoriteDrawingTools,
+    showFavoriteToolsBar,
+    setShowFavoriteToolsBar,
+    setActiveSheet,
+    chartMainRef,
     setSelectedDrawingId,
     setDrawingSettingsOpen,
     setDrawingAlertModalOpen,
@@ -114,6 +120,123 @@ export const MobileChartTopAndDrawingHud: React.FC<{
   const [newTplName, setNewTplName] = useState('');
   const [simActive, setSimActive] = useState<boolean>(() => isSimulationModeActive());
   const tplInputRef = useRef<HTMLInputElement | null>(null);
+  const favBarRef = useRef<HTMLDivElement | null>(null);
+  const [favBarPos, setFavBarPos] = useState<{ x: number; y: number } | null>(() => {
+    try {
+      const raw = localStorage.getItem('insiderview_mobile_fav_tools_pos_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as { x?: number; y?: number };
+        if (typeof parsed?.x === 'number' && typeof parsed?.y === 'number') {
+          return { x: parsed.x, y: parsed.y };
+        }
+      }
+    } catch {
+      // Ignore
+    }
+    return null;
+  });
+  const favBarDragRef = useRef<{
+    active: boolean;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+  }>({ active: false, startX: 0, startY: 0, originX: 0, originY: 0 });
+
+  useEffect(() => {
+    const onMove = (clientX: number, clientY: number) => {
+      const st = favBarDragRef.current;
+      if (!st.active) return;
+      const host = chartMainRef?.current;
+      const bar = favBarRef.current;
+      const hostW = host?.clientWidth || 360;
+      const hostH = host?.clientHeight || 480;
+      const barW = bar?.offsetWidth || 220;
+      const barH = bar?.offsetHeight || 40;
+      const nextX = Math.max(6, Math.min(Math.max(6, hostW - barW - 6), st.originX + (clientX - st.startX)));
+      const nextY = Math.max(6, Math.min(Math.max(6, hostH - barH - 6), st.originY + (clientY - st.startY)));
+      setFavBarPos({ x: Math.round(nextX), y: Math.round(nextY) });
+    };
+    const handlePointerMove = (e: PointerEvent) => {
+      if (!favBarDragRef.current.active) return;
+      e.preventDefault();
+      onMove(e.clientX, e.clientY);
+    };
+    const handleTouchMove = (e: TouchEvent) => {
+      if (!favBarDragRef.current.active || e.touches.length === 0) return;
+      e.preventDefault();
+      onMove(e.touches[0].clientX, e.touches[0].clientY);
+    };
+    const handleEnd = () => {
+      if (!favBarDragRef.current.active) return;
+      favBarDragRef.current.active = false;
+      setFavBarPos((cur) => {
+        if (cur) {
+          try {
+            localStorage.setItem('insiderview_mobile_fav_tools_pos_v1', JSON.stringify(cur));
+          } catch {
+            // Ignore
+          }
+        }
+        return cur;
+      });
+    };
+    window.addEventListener('pointermove', handlePointerMove, { passive: false });
+    window.addEventListener('pointerup', handleEnd);
+    window.addEventListener('pointercancel', handleEnd);
+    window.addEventListener('touchmove', handleTouchMove, { passive: false });
+    window.addEventListener('touchend', handleEnd);
+    window.addEventListener('touchcancel', handleEnd);
+    const clampToViewport = () => {
+      const host = chartMainRef?.current;
+      const bar = favBarRef.current;
+      if (!host || !bar) return;
+      const hostW = host.clientWidth;
+      const hostH = host.clientHeight;
+      const barW = bar.offsetWidth || 220;
+      const barH = bar.offsetHeight || 40;
+      if (hostW <= 20 || hostH <= 20) return;
+      setFavBarPos((cur) => {
+        if (!cur) return cur;
+        const clampedX = Math.max(6, Math.min(Math.max(6, hostW - barW - 6), cur.x));
+        const clampedY = Math.max(6, Math.min(Math.max(6, hostH - barH - 6), cur.y));
+        if (clampedX === cur.x && clampedY === cur.y) return cur;
+        return { x: Math.round(clampedX), y: Math.round(clampedY) };
+      });
+    };
+    window.addEventListener('resize', clampToViewport);
+    window.addEventListener('orientationchange', clampToViewport);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handleEnd);
+      window.removeEventListener('pointercancel', handleEnd);
+      window.removeEventListener('touchmove', handleTouchMove);
+      window.removeEventListener('touchend', handleEnd);
+      window.removeEventListener('touchcancel', handleEnd);
+      window.removeEventListener('resize', clampToViewport);
+      window.removeEventListener('orientationchange', clampToViewport);
+    };
+  }, [chartMainRef]);
+
+  const startFavBarDrag = (clientX: number, clientY: number) => {
+    const host = chartMainRef?.current;
+    const bar = favBarRef.current;
+    if (!host || !bar) return;
+    const hostRect = host.getBoundingClientRect();
+    const barRect = bar.getBoundingClientRect();
+    favBarDragRef.current = {
+      active: true,
+      startX: clientX,
+      startY: clientY,
+      originX: barRect.left - hostRect.left,
+      originY: barRect.top - hostRect.top,
+    };
+  };
+
+  const safeFavoriteDrawingTools = Array.isArray(favoriteDrawingTools) ? favoriteDrawingTools : [];
+  const favoriteToolDefs = safeFavoriteDrawingTools
+    .map((id) => DRAWING_RAIL_ITEMS.find((item) => item.id === id))
+    .filter((item): item is (typeof DRAWING_RAIL_ITEMS)[number] => Boolean(item));
 
   useEffect(() => {
     setSimActive(isSimulationModeActive());
@@ -1814,6 +1937,177 @@ export const MobileChartTopAndDrawingHud: React.FC<{
                   }}
                 >
                   <Trash2 size={14} />
+                </button>
+              </div>
+            )}
+            {/* Draggable Floating Favorite Drawing Tools Panel over Mobile Chart */}
+            {!isDesktopWeb && showFavoriteToolsBar && favoriteToolDefs.length > 0 && (
+              <div
+                ref={favBarRef}
+                data-testid="mobile-fav-tools-bar"
+                data-interactive-overlay="true"
+                className="chart-favorites-floating-bar"
+                onPointerDown={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
+                onTouchStart={(e) => e.stopPropagation()}
+                style={{
+                  position: 'absolute',
+                  ...(favBarPos
+                    ? { left: favBarPos.x, top: favBarPos.y }
+                    : { left: mobileFullscreen ? 56 : 10, bottom: 38 }),
+                  zIndex: 27,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 2,
+                  maxWidth: mobileFullscreen ? 'calc(100% - 70px)' : 'calc(100% - 20px)',
+                  padding: '3px 5px',
+                  borderRadius: 12,
+                  backgroundColor: isLight
+                    ? 'rgba(255, 255, 255, 0.92)'
+                    : 'rgba(17, 19, 25, 0.90)',
+                  backdropFilter: 'blur(14px)',
+                  WebkitBackdropFilter: 'blur(14px)',
+                  border: `1px solid ${P.borderStrong}`,
+                  boxShadow: isLight
+                    ? '0 8px 24px rgba(15, 23, 42, 0.16)'
+                    : '0 10px 28px rgba(0, 0, 0, 0.55)',
+                  pointerEvents: 'auto',
+                  touchAction: 'none',
+                }}
+              >
+                <div
+                  data-testid="mobile-fav-tools-drag-handle"
+                  aria-label="Drag Favorite Tools Bar"
+                  title="Drag to move"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    startFavBarDrag(e.clientX, e.clientY);
+                  }}
+                  onTouchStart={(e) => {
+                    if (e.touches.length === 1) {
+                      e.stopPropagation();
+                      startFavBarDrag(e.touches[0].clientX, e.touches[0].clientY);
+                    }
+                  }}
+                  style={{
+                    width: 20,
+                    height: 30,
+                    display: 'grid',
+                    placeItems: 'center',
+                    color: P.muted,
+                    cursor: 'grab',
+                    flexShrink: 0,
+                    touchAction: 'none',
+                  }}
+                >
+                  <GripVertical size={13} />
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 2,
+                    overflowX: 'auto',
+                    scrollbarWidth: 'none',
+                    maxWidth: 'calc(100vw - 110px)',
+                  }}
+                >
+                  {favoriteToolDefs.map((tool) => {
+                    const ToolIcon = tool.icon;
+                    const isActive = activeTool === tool.id;
+                    return (
+                      <button
+                        key={tool.id}
+                        type="button"
+                        data-testid={`mobile-fav-bar-tool-${tool.id}`}
+                        aria-label={tool.label}
+                        title={tool.label}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          triggerMobileHaptic('light', hapticsEnabled);
+                          setActiveTool(isActive ? 'cursor' : tool.id);
+                        }}
+                        style={{
+                          width: 31,
+                          height: 31,
+                          borderRadius: 8,
+                          border: isActive ? `1px solid ${P.accent}` : '1px solid transparent',
+                          backgroundColor: isActive ? P.accentSoft : 'transparent',
+                          color: isActive ? P.accentText : P.textStrong,
+                          display: 'grid',
+                          placeItems: 'center',
+                          flexShrink: 0,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <ToolIcon size={16} strokeWidth={1.55} />
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div
+                  aria-hidden="true"
+                  style={{
+                    width: 1,
+                    height: 18,
+                    backgroundColor: P.border,
+                    margin: '0 2px',
+                    flexShrink: 0,
+                  }}
+                />
+
+                <button
+                  type="button"
+                  data-testid="mobile-fav-bar-customize-btn"
+                  aria-label="Manage Favorite Drawing Tools"
+                  title="Edit Favorite Drawing Tools"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    triggerMobileHaptic('light', hapticsEnabled);
+                    setActiveSheet('draw');
+                  }}
+                  style={{
+                    width: 26,
+                    height: 28,
+                    borderRadius: 7,
+                    border: 'none',
+                    background: 'transparent',
+                    color: '#F59E0B',
+                    display: 'grid',
+                    placeItems: 'center',
+                    flexShrink: 0,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Star size={13} fill="#F59E0B" />
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="mobile-fav-bar-close-btn"
+                  aria-label="Hide Favorite Tools Bar"
+                  title="Hide Favorite Tools Bar"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    triggerMobileHaptic('light', hapticsEnabled);
+                    setShowFavoriteToolsBar?.(false);
+                  }}
+                  style={{
+                    width: 24,
+                    height: 28,
+                    borderRadius: 7,
+                    border: 'none',
+                    background: 'transparent',
+                    color: P.muted,
+                    display: 'grid',
+                    placeItems: 'center',
+                    flexShrink: 0,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <X size={13} />
                 </button>
               </div>
             )}

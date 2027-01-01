@@ -553,4 +553,41 @@ describe('Mobile UI Polish Audit — Swipe Physics, Sparklines & Theme Contrast'
 
     expect(container.textContent).toContain('Tue 22 Dec 03:30');
   });
+
+  it('surfaces App Updates as a top-level card directly on MobileMenuScreen outside Preferences & Alerts', () => {
+    const onCheckForUpdates = vi.fn();
+    render(
+      <MobileMenuScreen
+        palette={LIGHT_PALETTE}
+        cloudState={{
+          serverUrl: 'https://api.tradingiceberg.com',
+          token: null,
+          user: null,
+          deviceId: 'dev_test',
+          autoSyncEnabled: true,
+          syncing: false,
+          lastSyncedAtMs: null,
+          lastSyncError: null,
+          tombstones: {},
+        }}
+        theme="dark"
+        onChangeTheme={vi.fn()}
+        hapticsEnabled={true}
+        onToggleHaptics={vi.fn()}
+        drawingsCount={0}
+        indicatorsCount={0}
+        alertsCount={0}
+        favoritesCount={0}
+        onSignOut={vi.fn()}
+        onCheckForUpdates={onCheckForUpdates}
+      />,
+    );
+
+    const card = screen.getByTestId('mobile-menu-updates-card');
+    expect(card).toBeInTheDocument();
+    const checkBtn = screen.getByTestId('mobile-check-updates-btn');
+    expect(checkBtn).toBeVisible();
+    fireEvent.click(checkBtn);
+    expect(onCheckForUpdates).toHaveBeenCalledTimes(1);
+  });
 });

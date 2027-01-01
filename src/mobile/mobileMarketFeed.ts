@@ -769,6 +769,7 @@ function isForexWeekendClosedUtc(tsMs: number): boolean {
 
 const MAX_FAILED_QUOTE_CACHE = 250;
 const unsupportedQuoteFailUntilMs = new Map<string, number>();
+const recentQuoteFetchedAtMs = new Map<string, number>();
 
 function markQuoteFailedTemporarily(instrumentId: string, ttlMs = 60_000): void {
   const now = Date.now();
@@ -785,6 +786,7 @@ function markQuoteFailedTemporarily(instrumentId: string, ttlMs = 60_000): void 
 
 export function clearFailedQuoteCache(): void {
   unsupportedQuoteFailUntilMs.clear();
+  recentQuoteFetchedAtMs.clear();
 }
 
 export function getFailedQuoteCacheSize(): number {
@@ -795,6 +797,7 @@ export interface FetchWatchlistLiveQuotesOptions {
   visibleEntryIds?: readonly string[];
   scopes?: ReadonlyArray<'CRYPTO' | 'FOREX' | 'NSE'>;
   authToken?: string | null;
+  existingQuotes?: Readonly<Record<string, WatchlistQuoteItem>>;
 }
 
 /**
@@ -942,10 +945,78 @@ export async function fetchWatchlistLiveQuotes(
     }
   }
 
-  // 2. Individual personal-broker quote lookup ONLY for visible authorized entries (max 4, with 60s negative cache)
+  // 1c. Authenticated personal Exness Direct API bulk watchlist quotes (hydrates all visible rows with live price + daily % change)
   const visibleSet = options?.visibleEntryIds ? new Set(options.visibleEntryIds) : null;
+  const existingQuotes = options?.existingQuotes ?? null;
   const nowMs = Date.now();
-  const stillMissing = visibleSet
+  const exnessEntries = entries.filter(
+    (e) =>
+      e.provider === 'EXNESS_API' &&
+      (!visibleSet || visibleSet.has(e.id)) &&
+      isInstrumentAuthorizedForData(e.id, e.symbol, e.provider) &&
+      (unsupportedQuoteFailUntilMs.get(e.id) ?? 0) <= nowMs,
+  );
+  if ((!allowedScopes || allowedScopes.has('FOREX')) && exnessEntries.length > 0) {
+    // Prioritize unquoted visible symbols FIRST so GBPUSD, USDJPY, GBPJPY, etc. never starve behind the top 4!
+    const prioritizedExness = [...exnessEntries].sort((a, b) => {
+      const aHas = Boolean(existingQuotes?.[a.id]?.price);
+      const bHas = Boolean(existingQuotes?.[b.id]?.price);
+      if (aHas !== bHas) return aHas ? 1 : -1;
+      return (recentQuoteFetchedAtMs.get(a.id) ?? 0) - (recentQuoteFetchedAtMs.get(b.id) ?? 0);
+    });
+    const batchEntries = prioritizedExness.slice(0, 12);
+    try {
+      const reqSyms = Array.from(new Set(batchEntries.map((e) => e.symbol.toUpperCase())));
+      const res = await fetchAuthedWithRetry(
+        `${cleanWorker}/api/market/tickers?scope=EXNESS&symbols=${encodeURIComponent(reqSyms.join(','))}`,
+        8_000,
+      );
+      if (res.ok) {
+        const json = (await res.json()) as {
+          ok?: boolean;
+          tickers?: Record<
+            string,
+            {
+              price?: number;
+              bid?: number | null;
+              ask?: number | null;
+              open?: number | null;
+              high?: number | null;
+              low?: number | null;
+              changePercent?: number | null;
+            }
+          >;
+        };
+        if (json?.ok && json.tickers) {
+          const stamp = Date.now();
+          for (const e of batchEntries) {
+            const hit = json.tickers[e.symbol.toUpperCase()];
+            if (hit && typeof hit.price === 'number' && Number.isFinite(hit.price) && hit.price > 0) {
+              out[e.id] = {
+                price: hit.price,
+                bid: typeof hit.bid === 'number' && Number.isFinite(hit.bid) ? hit.bid : null,
+                ask: typeof hit.ask === 'number' && Number.isFinite(hit.ask) ? hit.ask : null,
+                open: typeof hit.open === 'number' && Number.isFinite(hit.open) ? hit.open : undefined,
+                high: typeof hit.high === 'number' && Number.isFinite(hit.high) ? hit.high : undefined,
+                low: typeof hit.low === 'number' && Number.isFinite(hit.low) ? hit.low : undefined,
+                changePct:
+                  typeof hit.changePercent === 'number' && Number.isFinite(hit.changePercent)
+                    ? hit.changePercent
+                    : existingQuotes?.[e.id]?.changePct ?? null,
+              };
+              recentQuoteFetchedAtMs.set(e.id, stamp);
+            }
+          }
+        }
+      }
+    } catch {
+      // Non-fatal: falls through to staggered individual quote lookup below
+    }
+  }
+
+  // 2. Individual personal-broker quote lookup for visible authorized entries
+  // Prioritizes unquoted rows FIRST (up to 12 in 3 gentle staggered waves of 4) so every visible row gets quotes!
+  const missingCandidates = visibleSet
     ? entries
         .filter((e) => {
           if (!visibleSet.has(e.id) || out[e.id]) return false;
@@ -953,54 +1024,84 @@ export async function fetchWatchlistLiveQuotes(
           const blockedUntil = unsupportedQuoteFailUntilMs.get(e.id) ?? 0;
           return blockedUntil <= nowMs;
         })
-        .slice(0, 4)
+        .sort((a, b) => {
+          const aHas = Boolean(existingQuotes?.[a.id]?.price);
+          const bHas = Boolean(existingQuotes?.[b.id]?.price);
+          if (aHas !== bHas) return aHas ? 1 : -1;
+          return (recentQuoteFetchedAtMs.get(a.id) ?? 0) - (recentQuoteFetchedAtMs.get(b.id) ?? 0);
+        })
     : [];
+  const hasUnquoted = missingCandidates.some((e) => !existingQuotes?.[e.id]?.price);
+  const stillMissing = missingCandidates.slice(0, hasUnquoted ? 12 : 4);
   if (stillMissing.length > 0) {
-    await Promise.allSettled(
-      stillMissing.map(async (e) => {
-        try {
-          const pairQ =
-            e.providerPair && (e.provider === 'COINDCX_SPOT' || e.provider === 'COINDCX_FUTURES')
-              ? `&pair=${encodeURIComponent(e.providerPair)}`
-              : '';
-          const qHeaders: Record<string, string> = {
-            Accept: 'application/json',
-            Authorization: `Bearer ${cleanAuthToken}`,
-          };
-          const res = await fetchWithTimeout(
-            (i, init) => fetchFn(i, { ...init, headers: qHeaders }),
-            `${cleanWorker}/api/market/quote?provider=${encodeURIComponent(e.provider)}&symbol=${encodeURIComponent(e.symbol)}${pairQ}`,
-            4_500,
-          );
-          if (!res.ok) {
-            markQuoteFailedTemporarily(e.id, 60_000);
-            return;
-          }
-          const q = (await res.json()) as {
-            ok?: boolean;
-            price?: number;
-            bid?: number | null;
-            ask?: number | null;
-            changePercent?: number | null;
-          };
-          if (q.ok && typeof q.price === 'number' && Number.isFinite(q.price) && q.price > 0) {
-            out[e.id] = {
-              price: q.price,
-              bid: typeof q.bid === 'number' && Number.isFinite(q.bid) && q.bid > 0 ? q.bid : null,
-              ask: typeof q.ask === 'number' && Number.isFinite(q.ask) && q.ask > 0 ? q.ask : null,
-              changePct:
+    let hitRateLimit = false;
+    for (let i = 0; i < stillMissing.length; i += 4) {
+      if (hitRateLimit) break;
+      if (i > 0) {
+        await new Promise<void>((r) => setTimeout(r, 90));
+      }
+      const wave = stillMissing.slice(i, i + 4);
+      await Promise.allSettled(
+        wave.map(async (e) => {
+          try {
+            const pairQ =
+              e.providerPair && (e.provider === 'COINDCX_SPOT' || e.provider === 'COINDCX_FUTURES')
+                ? `&pair=${encodeURIComponent(e.providerPair)}`
+                : '';
+            const qHeaders: Record<string, string> = {
+              Accept: 'application/json',
+              Authorization: `Bearer ${cleanAuthToken}`,
+            };
+            const res = await fetchWithTimeout(
+              (iUrl, init) => fetchFn(iUrl, { ...init, headers: qHeaders }),
+              `${cleanWorker}/api/market/quote?provider=${encodeURIComponent(e.provider)}&symbol=${encodeURIComponent(e.symbol)}${pairQ}`,
+              4_500,
+            );
+            if (res.status === 429) {
+              hitRateLimit = true;
+              return;
+            }
+            if (!res.ok) {
+              markQuoteFailedTemporarily(e.id, 60_000);
+              return;
+            }
+            const q = (await res.json()) as {
+              ok?: boolean;
+              price?: number;
+              bid?: number | null;
+              ask?: number | null;
+              open?: number | null;
+              high?: number | null;
+              low?: number | null;
+              changePercent?: number | null;
+            };
+            if (q.ok && typeof q.price === 'number' && Number.isFinite(q.price) && q.price > 0) {
+              const prevQ = existingQuotes?.[e.id];
+              const derivedPct =
                 typeof q.changePercent === 'number' && Number.isFinite(q.changePercent)
                   ? q.changePercent
-                  : out[e.id]?.changePct ?? null,
-            };
-          } else {
-            markQuoteFailedTemporarily(e.id, 60_000);
+                  : typeof q.open === 'number' && Number.isFinite(q.open) && q.open > 0
+                    ? Number((((q.price - q.open) / q.open) * 100).toFixed(2))
+                    : prevQ?.changePct ?? null;
+              out[e.id] = {
+                price: q.price,
+                bid: typeof q.bid === 'number' && Number.isFinite(q.bid) && q.bid > 0 ? q.bid : null,
+                ask: typeof q.ask === 'number' && Number.isFinite(q.ask) && q.ask > 0 ? q.ask : null,
+                open: typeof q.open === 'number' && Number.isFinite(q.open) && q.open > 0 ? q.open : prevQ?.open,
+                high: typeof q.high === 'number' && Number.isFinite(q.high) && q.high > 0 ? q.high : prevQ?.high,
+                low: typeof q.low === 'number' && Number.isFinite(q.low) && q.low > 0 ? q.low : prevQ?.low,
+                changePct: derivedPct,
+              };
+              recentQuoteFetchedAtMs.set(e.id, Date.now());
+            } else {
+              markQuoteFailedTemporarily(e.id, 60_000);
+            }
+          } catch {
+            markQuoteFailedTemporarily(e.id, 30_000);
           }
-        } catch {
-          markQuoteFailedTemporarily(e.id, 30_000);
-        }
-      }),
-    );
+        }),
+      );
+    }
   }
   return out;
 }

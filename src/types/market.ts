@@ -3271,6 +3271,8 @@ export interface UserWorkspacePreferences {
 export type ScannerToolId =
   | 'orderflow-funnel'
   | 'insider-pulse'
+  | 'economic-calendar'
+  | 'cot-report'
   | 'option-walls'
   | 'fo-buildup'
   | 'sector-rotation'

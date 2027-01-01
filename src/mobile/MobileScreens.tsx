@@ -2,13 +2,13 @@ import React, { Suspense, lazy, memo, useDeferredValue, useEffect, useId, useMem
 import { BrokerBrandIcon } from '../components/common/BrokerBrandIcon';
 import { SymbolBrandIcon } from '../components/common/SymbolBrandIcon';
 import { isMobileMarketOpen } from './mobileTimeframeAlign';
+import { isCatalogByoFilteringEnforced, isFamilyAuthorizedForData } from '../services/byoFeedPolicy';
 import {
   ArrowDownToLine,
   Bell,
   Briefcase,
   CalendarDays,
   Check,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -23,7 +23,6 @@ import {
   Lock,
   LogOut,
   MoreHorizontal,
-  Palette,
   Pencil,
   Plus,
   RefreshCw,
@@ -31,7 +30,6 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
-  Smartphone,
   Star,
   Trash2,
   TrendingDown,
@@ -334,7 +332,24 @@ const WatchlistMiniSparkline: React.FC<{
 
   const w = 60;
   const h = 25;
-  const stroke = pct === null || Math.abs(pct) < 0.005 ? P.muted : isUp ? '#2CC990' : '#E5484D';
+  const hasHistDrift =
+    history && history.length >= 2 && Math.abs(history[history.length - 1] - history[0]) > 1e-9;
+  const effectiveUp =
+    pct !== null && Math.abs(pct) >= 0.005
+      ? isUp
+      : hasHistDrift
+        ? history[history.length - 1] >= history[0]
+        : isUp;
+  const stroke =
+    pct !== null && Math.abs(pct) >= 0.005
+      ? effectiveUp
+        ? '#2CC990'
+        : '#E5484D'
+      : hasHistDrift
+        ? effectiveUp
+          ? '#2CC990'
+          : '#E5484D'
+        : '#64748B';
 
   let pts: number[];
   if (history && history.length >= 4) {
@@ -506,6 +521,7 @@ export const MobileWatchlistScreen: React.FC<{
   onOpenSymbolSearch?: () => void;
   onOpenSymbolAlerts?: (instrumentId: string) => void;
   onOpenPaperTrade?: (instrumentId: string) => void;
+  onVisibleSymbolIdsChange?: (ids: string[]) => void;
   onToggleFavorite: (instrumentId: string) => void;
   onSelectSymbol: (instrumentId: string) => void;
   onRefreshQuotes: () => void;
@@ -530,6 +546,7 @@ export const MobileWatchlistScreen: React.FC<{
   onOpenSymbolSearch,
   onOpenSymbolAlerts,
   onOpenPaperTrade,
+  onVisibleSymbolIdsChange,
   onToggleFavorite,
   onSelectSymbol,
   onRefreshQuotes,
@@ -827,6 +844,14 @@ export const MobileWatchlistScreen: React.FC<{
   }, [filteredRows, sortBy, quotes, favSet]);
 
   const visibleRows = useMemo(() => rows.slice(0, visibleLimit), [rows, visibleLimit]);
+  const visibleRowIdsSig = useMemo(
+    () => visibleRows.slice(0, 48).map((r) => r.id).join('|'),
+    [visibleRows],
+  );
+  useEffect(() => {
+    if (!onVisibleSymbolIdsChange) return;
+    onVisibleSymbolIdsChange(visibleRows.slice(0, 48).map((r) => r.id));
+  }, [visibleRowIdsSig, onVisibleSymbolIdsChange]); // eslint-disable-line react-hooks/exhaustive-deps
   const isNoBrokerEmpty = noBrokerConnected && category !== 'FAV';
   const showBrokerTagInRows = realBrokerCount >= 2 && (category === 'ALL' || category === 'FAV');
   const obsidianBg = P.surface;
@@ -2088,7 +2113,11 @@ export const MobileScannerScreen: React.FC<{
   onRefreshQuotes,
   isRefreshing = false,
 }) => {
-  const [scannerTab, setScannerTab] = useState<MobileScannerTab>(initialTab ?? 'sector');
+  const [scannerTab, setScannerTab] = useState<MobileScannerTab>(
+    () =>
+      initialTab ??
+      (!isCatalogByoFilteringEnforced() || isFamilyAuthorizedForData('INDIAN') ? 'sector' : 'calendar'),
+  );
   const [instRefreshSignal, setInstRefreshSignal] = useState(0);
   const [filter, setFilter] = useState<'movers' | 'gainers' | 'losers' | 'forex'>('movers');
   const [visibleLimit, setVisibleLimit] = useState(60);
@@ -2263,12 +2292,12 @@ export const MobileScannerScreen: React.FC<{
         >
           {(
             [
+              { id: 'calendar', label: 'Calendar' },
+              { id: 'cot', label: 'COT Report' },
+              { id: 'movers', label: 'Movers' },
               { id: 'sector', label: 'Sector' },
               { id: 'fii-dii', label: 'FII / DII' },
               { id: 'delivery', label: 'Delivery' },
-              { id: 'calendar', label: 'Calendar' },
-              { id: 'cot', label: 'COT' },
-              { id: 'movers', label: 'Movers' },
             ] as const
           ).map((t) => {
             const active = scannerTab === t.id;
@@ -4015,7 +4044,7 @@ export const MobileMenuScreen: React.FC<{
   const [brokerHubOpen, setBrokerHubOpen] = useState(false);
   const [selectedBrokerId, setSelectedBrokerId] = useState<IndianBrokerId | null>(null);
   const [memberCardFlipped, setMemberCardFlipped] = useState(false);
-  const [openDeck, setOpenDeck] = useState<'brokers' | 'macro' | 'appearance' | 'security' | 'legal' | null>('brokers');
+  const [openDeck, setOpenDeck] = useState<'brokers' | 'macro' | 'font' | 'appearance' | 'security' | 'legal' | null>(null);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
   const [deleteBusy, setDeleteBusy] = useState(false);
@@ -4177,20 +4206,10 @@ export const MobileMenuScreen: React.FC<{
     }
   };
 
-  const initials = (cloudState.user?.displayName || cloudState.user?.email || 'IV')
-    .slice(0, 2)
-    .toUpperCase();
   const sem = resolveSemanticColors(P);
   const hasSyncErr = Boolean(cloudState.lastSyncError);
   const linkedBrokerCount = brokerConnections.filter((b) => b.connected).length;
   const appVersionLabel = telemetrySnapshot?.diagnostics?.versionName || APP_VERSION;
-  const walletGradientMap: Record<MobileThemeMode, string> = {
-    dark: 'linear-gradient(135deg, #0F172A 0%, #1E293B 48%, #0C4A6E 100%)',
-    midnight: 'linear-gradient(135deg, #1E1B4B 0%, #312E81 55%, #0F172A 100%)',
-    black: 'linear-gradient(135deg, #09090B 0%, #18181B 50%, #0C4A6E 100%)',
-    nebula: 'linear-gradient(135deg, #3B0764 0%, #581C87 48%, #831843 100%)',
-    light: 'linear-gradient(135deg, #0F172A 0%, #1D4ED8 60%, #0284C7 100%)',
-  };
   const themeRingOptions: ReadonlyArray<{
     id: MobileThemeMode;
     label: string;
@@ -4208,23 +4227,21 @@ export const MobileMenuScreen: React.FC<{
   const hasCloudFcm = Boolean(cloudPushStatus?.fcmConfigured);
   const hasRegisteredDevice = (cloudPushStatus?.registeredDevices ?? 0) > 0;
   const isFcmFullyActive = notificationsEnabled && hasFirebaseBuild && hasCloudFcm && hasRegisteredDevice;
-  const securityBorderColor =
-    deviceIntegrity?.riskLevel === 'blocked'
-      ? 'rgba(239, 68, 68, 0.55)'
-      : deviceIntegrity?.riskLevel === 'warn'
-        ? 'rgba(245, 158, 11, 0.5)'
-        : openDeck === 'security'
-          ? P.accent
-          : P.border;
+  const isLightMenu = theme === 'light';
+  const menuCardBg = isLightMenu ? '#FFFFFF' : theme === 'nebula' ? '#0B1024' : '#0E1014';
+  const menuCardBorder = isLightMenu ? 'rgba(15, 23, 42, 0.10)' : 'rgba(255, 255, 255, 0.10)';
+  const menuRowDivider = isLightMenu ? 'rgba(15, 23, 42, 0.07)' : 'rgba(255, 255, 255, 0.07)';
+  const menuVersionGreen = isLightMenu ? '#15803D' : '#2ECC71';
   const deckHeaderBtnStyle: React.CSSProperties = {
     width: '100%',
-    padding: '12px',
+    minHeight: 54,
+    padding: '15px 0',
     background: 'transparent',
     border: 'none',
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 10,
+    gap: 12,
     textAlign: 'left',
     cursor: 'pointer',
   };
@@ -4244,19 +4261,19 @@ export const MobileMenuScreen: React.FC<{
     </div>
   );
   const brokersDeckSubtitle = [
-    linkedBrokerCount > 0 ? `${linkedBrokerCount}/${INDIAN_BROKERS_LIST.length} NSE Live` : `${UNIFIED_BROKER_CATALOG.length} Brokers + Paper`,
-    allowCoinDcxRealTrading && coinDcxLiveStatus?.connected ? 'CoinDCX LIVE' : null,
+    linkedBrokerCount > 0 ? `${linkedBrokerCount} Connected` : `${UNIFIED_BROKER_CATALOG.length} Brokers`,
+    allowCoinDcxRealTrading && coinDcxLiveStatus?.connected ? 'CoinDCX' : null,
   ]
     .filter(Boolean)
     .join(' · ');
   const securityDeckSubtitle =
     deviceIntegrity?.riskLevel === 'blocked'
-      ? 'Integrity Blocked · Action Needed'
+      ? 'Blocked'
       : deviceIntegrity?.riskLevel === 'warn'
-        ? 'Runtime Warning · Review Vault'
+        ? 'Review'
         : hardwareKeystoreActive
-          ? 'Keystore Vault · Verified'
-          : 'Encrypted Session · Audit Ready';
+          ? 'Verified'
+          : 'Active';
 
   return (
     <>
@@ -4268,129 +4285,79 @@ export const MobileMenuScreen: React.FC<{
         overflowY: 'auto',
         WebkitOverflowScrolling: 'touch',
         backgroundColor: P.bg,
-        padding: 14,
-        paddingTop: 'calc(14px + env(safe-area-inset-top, 0px))',
-        paddingBottom: 'calc(88px + env(safe-area-inset-bottom, 0px))',
+        padding: '0 14px',
+        paddingTop: 'calc(10px + env(safe-area-inset-top, 0px))',
+        paddingBottom: 'calc(92px + env(safe-area-inset-bottom, 0px))',
       }}
     >
-      <div className="iv-tab-enter" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        {/* 1. Prism Tap-to-Flip Metallic Member Wallet Card */}
+      <div className="iv-tab-enter" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        {/* 0. Minimal Editorial Top Title ("Menu" — matching Watchlist & Reference Header) */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '4px 2px 12px',
+            borderBottom: `1px solid ${menuRowDivider}`,
+            flexShrink: 0,
+          }}
+        >
+          <span
+            style={{
+              fontSize: 22,
+              fontWeight: 800,
+              letterSpacing: '-0.025em',
+              color: P.textStrong,
+              lineHeight: 1.1,
+            }}
+          >
+            Menu
+          </span>
+          <span
+            data-testid="mobile-autosync-status"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              fontSize: 11,
+              fontWeight: 700,
+              color: hasSyncErr ? '#F87171' : menuVersionGreen,
+            }}
+          >
+            <span
+              aria-hidden="true"
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: 999,
+                backgroundColor: hasSyncErr ? '#F87171' : menuVersionGreen,
+              }}
+            />
+            {cloudState.syncing ? 'Syncing…' : hasSyncErr ? 'Sync Error' : 'Auto-Sync ON'}
+          </span>
+        </div>
+
+        {/* 1. Sleek Teal-Obsidian Hero Banner Strip (Reference "Today's Check-in" Style) */}
         <div
           data-testid="mobile-menu-member-card"
           style={{
             position: 'relative',
-            borderRadius: 22,
-            background: walletGradientMap[theme] || walletGradientMap.dark,
-            border: '1px solid rgba(255, 255, 255, 0.18)',
-            boxShadow: '0 14px 30px rgba(0, 0, 0, 0.3)',
-            padding: 16,
+            borderRadius: 11,
+            background: isLightMenu
+              ? 'linear-gradient(105deg, #0F2933 0%, #133945 55%, #0F2933 100%)'
+              : 'linear-gradient(105deg, #173640 0%, #0D1F27 52%, #14323C 100%)',
+            border: '1px solid rgba(94, 234, 212, 0.22)',
+            boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.09)',
             color: '#FFFFFF',
             overflow: 'hidden',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 12,
             flexShrink: 0,
           }}
         >
-          {/* Ambient spatial light orb */}
-          <div
-            aria-hidden="true"
-            style={{
-              position: 'absolute',
-              right: -30,
-              top: -30,
-              width: 126,
-              height: 126,
-              borderRadius: 999,
-              background: 'radial-gradient(circle, rgba(255,255,255,0.16) 0%, rgba(255,255,255,0) 70%)',
-              pointerEvents: 'none',
-            }}
-          />
-
-          {/* Top Card Header Row */}
-          <div
-            style={{
-              position: 'relative',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 8,
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-              <span
-                style={{
-                  fontSize: 10,
-                  fontWeight: 900,
-                  letterSpacing: '0.12em',
-                  color: 'rgba(255, 255, 255, 0.85)',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                TRADINGICEBERG
-              </span>
-              <span
-                style={{
-                  fontSize: 9.5,
-                  fontWeight: 800,
-                  padding: '2px 6px',
-                  borderRadius: 999,
-                  backgroundColor: 'rgba(255, 255, 255, 0.14)',
-                  color: 'rgba(255, 255, 255, 0.92)',
-                  flexShrink: 0,
-                }}
-              >
-                v{appVersionLabel}
-              </span>
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-              <span
-                data-testid="mobile-autosync-status"
-                style={{
-                  padding: '3px 8px',
-                  borderRadius: 999,
-                  border: hasSyncErr
-                    ? '1px solid rgba(252, 165, 165, 0.55)'
-                    : '1px solid rgba(110, 231, 183, 0.45)',
-                  backgroundColor: hasSyncErr ? 'rgba(239, 68, 68, 0.25)' : 'rgba(16, 185, 129, 0.2)',
-                  color: hasSyncErr ? '#FECACA' : '#A7F3D0',
-                  fontSize: 9.5,
-                  fontWeight: 800,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 4,
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                <CheckCircle2 size={10} />
-                {cloudState.syncing ? 'Syncing' : hasSyncErr ? 'Sync Error' : 'Auto-Sync ON'}
-              </span>
-              <span
-                data-testid="mobile-menu-license-tier-badge"
-                style={{
-                  fontSize: 9.5,
-                  fontWeight: 900,
-                  padding: '3px 8px',
-                  borderRadius: 999,
-                  backgroundColor: 'rgba(245, 158, 11, 0.26)',
-                  border: '1px solid rgba(253, 230, 138, 0.48)',
-                  color: '#FDE68A',
-                  letterSpacing: '0.04em',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {licenseTierMeta.shortLabel}
-              </span>
-            </div>
-          </div>
-
-          {/* Interactive Tap-to-Flip Center Body */}
           <div
             role="button"
             tabIndex={0}
             data-testid="mobile-menu-member-card-flip"
-            aria-label={memberCardFlipped ? 'Show profile summary' : 'Show cloud sync telemetry'}
+            aria-label={memberCardFlipped ? 'Hide account summary' : 'Show account & sync stats'}
             onClick={() => setMemberCardFlipped((v) => !v)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
@@ -4399,213 +4366,176 @@ export const MobileMenuScreen: React.FC<{
               }
             }}
             style={{
-              position: 'relative',
+              padding: '13px 14px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
               cursor: 'pointer',
               outline: 'none',
             }}
           >
-            {!memberCardFlipped ? (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '4px 0' }}>
-                <div
-                  style={{
-                    width: 48,
-                    height: 48,
-                    borderRadius: 15,
-                    backgroundColor: 'rgba(255, 255, 255, 0.16)',
-                    border: '1px solid rgba(255, 255, 255, 0.3)',
-                    color: '#FFFFFF',
-                    fontWeight: 900,
-                    fontSize: 17,
-                    display: 'grid',
-                    placeItems: 'center',
-                    flexShrink: 0,
-                  }}
-                >
-                  {initials}
-                </div>
-                <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div
+                style={{
+                  fontSize: 15.5,
+                  fontWeight: 700,
+                  letterSpacing: '-0.01em',
+                  color: '#FFFFFF',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {cloudState.user?.displayName || 'TradingIceberg Trader'}
+              </div>
+              <div
+                style={{
+                  fontSize: 11.5,
+                  color: 'rgba(226, 232, 240, 0.72)',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  marginTop: 2,
+                }}
+              >
+                {cloudState.user?.email || 'Cloud Account Ready'}
+              </div>
+            </div>
+
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+              {/* Circular Gold Medallion Emblem (Tier + Initials) */}
+              <div
+                data-testid="mobile-menu-license-tier-badge"
+                title={licenseTierMeta.label}
+                style={{
+                  width: 40,
+                  height: 40,
+                  borderRadius: 999,
+                  background:
+                    'radial-gradient(circle at 32% 28%, #FEF08A 0%, #EAB308 55%, #A16207 100%)',
+                  border: '2px solid rgba(254, 249, 195, 0.72)',
+                  boxShadow: '0 0 14px rgba(234, 179, 8, 0.34)',
+                  color: '#1C1917',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  lineHeight: 1,
+                }}
+              >
+                <Crown size={13} strokeWidth={2.4} />
+                <span style={{ fontSize: 7.5, fontWeight: 900, letterSpacing: '0.03em', marginTop: 1 }}>
+                  {licenseTierMeta.shortLabel}
+                </span>
+              </div>
+              <ChevronRight
+                size={16}
+                color="rgba(226, 232, 240, 0.75)"
+                style={{
+                  transform: memberCardFlipped ? 'rotate(90deg)' : 'none',
+                  transition: 'transform 160ms ease',
+                }}
+              />
+            </div>
+          </div>
+
+          {memberCardFlipped && (
+            <div
+              style={{
+                padding: '0 14px 13px',
+                borderTop: '1px solid rgba(255, 255, 255, 0.10)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 9,
+              }}
+            >
+              <div
+                style={{
+                  paddingTop: 10,
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+                  gap: 6,
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                {[
+                  { val: drawingsCount, label: 'Draw' },
+                  { val: indicatorsCount, label: 'Ind' },
+                  { val: alertsCount, label: 'Alerts' },
+                  { val: favoritesCount, label: 'Watch' },
+                ].map((item) => (
                   <div
+                    key={item.label}
                     style={{
-                      fontSize: 16,
-                      fontWeight: 900,
-                      color: '#FFFFFF',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
+                      padding: '6px 4px',
+                      borderRadius: 8,
+                      backgroundColor: 'rgba(255, 255, 255, 0.08)',
+                      textAlign: 'center',
                     }}
                   >
-                    {cloudState.user?.displayName || 'TradingIceberg Trader'}
+                    <div style={{ fontSize: 13, fontWeight: 800, color: '#FFFFFF' }}>{item.val}</div>
+                    <div style={{ fontSize: 9.5, color: 'rgba(226, 232, 240, 0.74)' }}>{item.label}</div>
                   </div>
-                  <div
+                ))}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                {onOpenLicenseModal ? (
+                  <button
+                    type="button"
+                    data-testid="mobile-menu-open-license-btn"
+                    onClick={() => onOpenLicenseModal(null)}
                     style={{
-                      fontSize: 11.5,
-                      color: 'rgba(255, 255, 255, 0.78)',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                      marginTop: 2,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      background: 'rgba(255, 255, 255, 0.12)',
+                      border: '1px solid rgba(255, 255, 255, 0.2)',
+                      borderRadius: 999,
+                      padding: '4px 10px',
+                      color: '#FDE68A',
+                      fontSize: 10.5,
+                      fontWeight: 700,
+                      cursor: 'pointer',
                     }}
                   >
-                    {cloudState.user?.email || 'Cloud Account Ready'}
-                  </div>
-                </div>
+                    <Crown size={11} color="#FDE68A" />
+                    <span>
+                      {licenseTierMeta.label} · {licenseSnap.activeDevicesCount}/{licenseSnap.maxDevices} Seats
+                    </span>
+                  </button>
+                ) : (
+                  <span style={{ fontSize: 10.5, color: 'rgba(226,232,240,0.8)' }}>
+                    {licenseSnap.activeDevicesCount}/{licenseSnap.maxDevices} Seats
+                  </span>
+                )}
                 {hasSyncErr && onManualRetrySync ? (
                   <button
                     type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onManualRetrySync();
-                    }}
+                    onClick={onManualRetrySync}
                     style={{
                       padding: '4px 9px',
                       borderRadius: 8,
                       border: '1px solid rgba(252, 165, 165, 0.6)',
-                      backgroundColor: 'rgba(239, 68, 68, 0.28)',
+                      backgroundColor: 'rgba(239, 68, 68, 0.25)',
                       color: '#FEE2E2',
                       fontSize: 10.5,
-                      fontWeight: 800,
-                      cursor: 'pointer',
-                      flexShrink: 0,
-                    }}
-                  >
-                    Retry
-                  </button>
-                ) : null}
-              </div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <span style={{ fontSize: 10, fontWeight: 900, letterSpacing: '0.08em', color: 'rgba(255,255,255,0.84)' }}>
-                    CLOUD SYNC TELEMETRY
-                  </span>
-                  <span style={{ fontSize: 10, fontWeight: 700, color: hasSyncErr ? '#FECACA' : '#6EE7B7' }}>
-                    {cloudState.lastSyncedAtMs
-                      ? `Synced ${new Date(cloudState.lastSyncedAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
-                      : 'Cloud Ready'}
-                  </span>
-                </div>
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-                    gap: 6,
-                    fontVariantNumeric: 'tabular-nums',
-                  }}
-                >
-                  {[
-                    { val: drawingsCount, label: 'Drawings' },
-                    { val: indicatorsCount, label: 'Indicators' },
-                    { val: alertsCount, label: 'Alerts' },
-                    { val: favoritesCount, label: 'Watch ★' },
-                  ].map((item) => (
-                    <div
-                      key={item.label}
-                      style={{
-                        padding: '7px 10px',
-                        borderRadius: 11,
-                        backgroundColor: 'rgba(255, 255, 255, 0.12)',
-                        border: '1px solid rgba(255, 255, 255, 0.14)',
-                        fontSize: 11.5,
-                        color: 'rgba(255, 255, 255, 0.92)',
-                      }}
-                    >
-                      <strong style={{ fontWeight: 900, marginRight: 4 }}>{item.val}</strong>
-                      <span style={{ opacity: 0.85 }}>{item.label}</span>
-                    </div>
-                  ))}
-                </div>
-                {hasSyncErr && onManualRetrySync && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onManualRetrySync();
-                    }}
-                    style={{
-                      alignSelf: 'flex-start',
-                      padding: '4px 10px',
-                      borderRadius: 8,
-                      border: '1px solid rgba(252, 165, 165, 0.6)',
-                      backgroundColor: 'rgba(239, 68, 68, 0.28)',
-                      color: '#FEE2E2',
-                      fontSize: 10.5,
-                      fontWeight: 800,
+                      fontWeight: 700,
                       cursor: 'pointer',
                     }}
                   >
                     Retry Sync
                   </button>
+                ) : (
+                  <span style={{ fontSize: 10, color: '#6EE7B7', fontWeight: 600 }}>
+                    {cloudState.lastSyncedAtMs
+                      ? `Synced ${new Date(cloudState.lastSyncedAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                      : `v${appVersionLabel}`}
+                  </span>
                 )}
               </div>
-            )}
-          </div>
-
-          {/* Bottom Glass Divider Bar */}
-          <div
-            style={{
-              position: 'relative',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 8,
-              paddingTop: 10,
-              borderTop: '1px solid rgba(255, 255, 255, 0.18)',
-            }}
-          >
-            {onOpenLicenseModal ? (
-              <button
-                type="button"
-                data-testid="mobile-menu-open-license-btn"
-                onClick={() => onOpenLicenseModal(null)}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  background: 'rgba(255, 255, 255, 0.1)',
-                  border: '1px solid rgba(255, 255, 255, 0.2)',
-                  borderRadius: 999,
-                  padding: '4px 10px',
-                  color: '#FDE68A',
-                  fontSize: 10.5,
-                  fontWeight: 800,
-                  cursor: 'pointer',
-                  minWidth: 0,
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                <Crown size={12} color="#FDE68A" style={{ flexShrink: 0 }} />
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  {licenseTierMeta.label} · {licenseSnap.activeDevicesCount}/{licenseSnap.maxDevices} Seats
-                </span>
-              </button>
-            ) : (
-              <span style={{ fontSize: 10.5, fontWeight: 700, color: 'rgba(255,255,255,0.85)' }}>
-                {licenseSnap.activeDevicesCount}/{licenseSnap.maxDevices} Active Device Seats
-              </span>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setMemberCardFlipped((v) => !v)}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 4,
-                background: 'transparent',
-                border: 'none',
-                color: 'rgba(255, 255, 255, 0.86)',
-                fontSize: 10.5,
-                fontWeight: 700,
-                cursor: 'pointer',
-                padding: '3px 4px',
-                flexShrink: 0,
-                whiteSpace: 'nowrap',
-              }}
-            >
-              <RotateCcw size={11} />
-              {memberCardFlipped ? 'Profile' : 'Cloud Stats'}
-            </button>
-          </div>
+            </div>
+          )}
         </div>
 
         {/* 2. App Update Alert Banner (Only when a newer version is ready) */}
@@ -4613,10 +4543,10 @@ export const MobileMenuScreen: React.FC<{
           <div
             data-testid="mobile-update-available-banner"
             style={{
-              padding: '12px 13px',
-              borderRadius: 18,
-              border: `1px solid ${P.accent}`,
-              backgroundColor: P.accentSoft,
+              padding: '11px 13px',
+              borderRadius: 11,
+              border: `1px solid rgba(46, 204, 113, 0.42)`,
+              backgroundColor: 'rgba(46, 204, 113, 0.10)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
@@ -4625,13 +4555,13 @@ export const MobileMenuScreen: React.FC<{
             }}
           >
             <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 12.5, fontWeight: 800, color: P.textStrong }}>
+              <div style={{ fontSize: 13, fontWeight: 700, color: P.textStrong }}>
                 Update v{appUpdate.latestVersion} Ready
               </div>
-              <div style={{ fontSize: 10.5, color: P.muted, marginTop: 1 }}>
+              <div style={{ fontSize: 11, color: P.muted, marginTop: 1 }}>
                 {appUpdate.apkSizeBytes > 0 && isNativeCapacitorApp()
                   ? `${(appUpdate.apkSizeBytes / (1024 * 1024)).toFixed(1)} MB · Direct in-app install`
-                  : 'Latest features & performance fixes'}
+                  : 'Latest features & fixes ready'}
               </div>
             </div>
             <button
@@ -4639,11 +4569,11 @@ export const MobileMenuScreen: React.FC<{
               data-testid="mobile-install-update-btn"
               onClick={onInstallAppUpdate}
               style={{
-                padding: '8px 12px',
-                borderRadius: 12,
+                padding: '7px 12px',
+                borderRadius: 9,
                 border: 'none',
-                backgroundColor: P.accent,
-                color: '#FFFFFF',
+                backgroundColor: '#22C55E',
+                color: '#052E16',
                 fontSize: 11.5,
                 fontWeight: 800,
                 display: 'inline-flex',
@@ -4659,85 +4589,68 @@ export const MobileMenuScreen: React.FC<{
           </div>
         )}
 
-        {/* 3. Prism Color-Ring 5-Theme Picker */}
+        {/* 3. Unified Obsidian Matte Framed List Card (Reference Clean Hairline Style) */}
         <div
           style={{
-            borderRadius: 18,
-            backgroundColor: P.surface,
-            border: `1px solid ${P.border}`,
-            padding: '10px 12px',
+            borderRadius: 12,
+            backgroundColor: menuCardBg,
+            border: `1px solid ${menuCardBorder}`,
+            padding: '0 16px',
             display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 10,
+            flexDirection: 'column',
             flexShrink: 0,
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-            <div
-              style={{
-                width: 30,
-                height: 30,
-                borderRadius: 10,
-                backgroundColor: P.accentSoft,
-                color: P.accentText,
-                display: 'grid',
-                placeItems: 'center',
-                flexShrink: 0,
-              }}
-            >
-              <Palette size={15} />
+          {/* Row 0: Theme Swatches Strip (Matches Reference "Community" Icon Row) */}
+          <div
+            style={{
+              padding: '16px 0 14px',
+              borderBottom: `1px solid ${menuRowDivider}`,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <span style={{ fontSize: 14.5, fontWeight: 600, color: P.textStrong }}>Theme</span>
+              <span style={{ fontSize: 12, fontWeight: 500, color: P.muted }}>{activeThemeMeta.label}</span>
             </div>
-            <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 12, fontWeight: 800, color: P.textStrong }}>Theme Ring</div>
-              <div style={{ fontSize: 10, color: P.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {activeThemeMeta.label}
-              </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+              {themeRingOptions.map((t) => {
+                const active = theme === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    data-testid={`mobile-theme-${t.id}`}
+                    aria-label={t.label}
+                    aria-pressed={active}
+                    title={t.label}
+                    onClick={() => onChangeTheme(t.id)}
+                    style={{
+                      width: 32,
+                      height: 32,
+                      borderRadius: 999,
+                      background: t.swatch,
+                      border: active ? `2px solid ${menuVersionGreen}` : '1.5px solid rgba(148, 163, 184, 0.36)',
+                      boxShadow: active ? '0 0 0 3px rgba(46, 204, 113, 0.18)' : 'none',
+                      transform: active ? 'scale(1.08)' : 'scale(1)',
+                      transition: 'transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease',
+                      cursor: 'pointer',
+                      padding: 0,
+                      flexShrink: 0,
+                    }}
+                  />
+                );
+              })}
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexShrink: 0 }}>
-            {themeRingOptions.map((t) => {
-              const active = theme === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  data-testid={`mobile-theme-${t.id}`}
-                  aria-label={t.label}
-                  aria-pressed={active}
-                  title={t.label}
-                  onClick={() => onChangeTheme(t.id)}
-                  style={{
-                    width: 28,
-                    height: 28,
-                    borderRadius: 999,
-                    background: t.swatch,
-                    border: active ? `2px solid ${P.accent}` : '1.5px solid rgba(148, 163, 184, 0.42)',
-                    boxShadow: active ? `0 0 0 3px ${P.accentSoft}` : 'none',
-                    transform: active ? 'scale(1.12)' : 'scale(1)',
-                    transition: 'transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease',
-                    cursor: 'pointer',
-                    padding: 0,
-                    flexShrink: 0,
-                  }}
-                />
-              );
-            })}
-          </div>
-        </div>
-
-        {/* 4. Layered Spatial Accordion Deck */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 9, flexShrink: 0 }}>
-          {/* Deck 1: Brokers & Live Feeds */}
+          {/* Row 1: Brokers & Feeds */}
           <div
             data-testid="mobile-menu-deck-brokers"
             style={{
-              borderRadius: 18,
-              backgroundColor: P.surface,
-              border: `1px solid ${openDeck === 'brokers' ? P.accent : P.border}`,
-              boxShadow: openDeck === 'brokers' ? '0 10px 24px rgba(0, 0, 0, 0.18)' : 'none',
-              transition: 'border-color 0.18s ease, box-shadow 0.18s ease',
+              borderBottom: `1px solid ${menuRowDivider}`,
               flexShrink: 0,
             }}
           >
@@ -4747,38 +4660,22 @@ export const MobileMenuScreen: React.FC<{
               onClick={() => setOpenDeck((d) => (d === 'brokers' ? null : 'brokers'))}
               style={deckHeaderBtnStyle}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-                <div
-                  style={{
-                    width: 34,
-                    height: 34,
-                    borderRadius: 11,
-                    backgroundColor: P.accentSoft,
-                    color: P.accentText,
-                    display: 'grid',
-                    placeItems: 'center',
-                    flexShrink: 0,
-                  }}
-                >
-                  <Briefcase size={16} />
-                </div>
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: 13, fontWeight: 800, color: P.textStrong }}>Brokers &amp; Live Feeds</div>
-                  <div style={{ fontSize: 10.5, color: linkedBrokerCount > 0 ? P.green : P.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {brokersDeckSubtitle}
-                  </div>
-                </div>
-              </div>
-              {openDeck === 'brokers' ? (
-                <ChevronUp size={16} color={P.accentText} style={{ flexShrink: 0 }} />
-              ) : (
-                <ChevronDown size={16} color={P.muted} style={{ flexShrink: 0 }} />
-              )}
+              <span style={{ fontSize: 14.5, fontWeight: 600, color: P.textStrong }}>Brokers &amp; Feeds</span>
+              <span
+                style={{
+                  fontSize: 12.5,
+                  fontWeight: 600,
+                  color: linkedBrokerCount > 0 ? menuVersionGreen : P.muted,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {brokersDeckSubtitle}
+              </span>
             </button>
 
             {renderDeckCollapse(
               openDeck === 'brokers',
-              <div style={{ padding: '0 10px 11px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ padding: '0 0 14px', display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <button
                   type="button"
                   data-testid="mobile-menu-broker-hub-btn"
@@ -5160,16 +5057,12 @@ export const MobileMenuScreen: React.FC<{
             )}
           </div>
 
-          {/* Deck 2: Macro Intelligence */}
+          {/* Row 2: News & Macro (Calendar · COT Report) */}
           {onOpenScannerTab && (
             <div
               data-testid="mobile-menu-deck-macro"
               style={{
-                borderRadius: 18,
-                backgroundColor: P.surface,
-                border: `1px solid ${openDeck === 'macro' ? P.accent : P.border}`,
-                boxShadow: openDeck === 'macro' ? '0 10px 24px rgba(0, 0, 0, 0.18)' : 'none',
-                transition: 'border-color 0.18s ease, box-shadow 0.18s ease',
+                borderBottom: `1px solid ${menuRowDivider}`,
                 flexShrink: 0,
               }}
             >
@@ -5179,69 +5072,33 @@ export const MobileMenuScreen: React.FC<{
                 onClick={() => setOpenDeck((d) => (d === 'macro' ? null : 'macro'))}
                 style={deckHeaderBtnStyle}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-                  <div
-                    style={{
-                      width: 34,
-                      height: 34,
-                      borderRadius: 11,
-                      backgroundColor: 'rgba(245, 158, 11, 0.14)',
-                      color: '#F59E0B',
-                      display: 'grid',
-                      placeItems: 'center',
-                      flexShrink: 0,
-                    }}
-                  >
-                    <CalendarDays size={16} />
-                  </div>
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: 13, fontWeight: 800, color: P.textStrong }}>Macro Intelligence</div>
-                    <div style={{ fontSize: 10.5, color: P.muted }}>Calendar · CFTC COT Report</div>
-                  </div>
-                </div>
-                {openDeck === 'macro' ? (
-                  <ChevronUp size={16} color={P.accentText} style={{ flexShrink: 0 }} />
-                ) : (
-                  <ChevronDown size={16} color={P.muted} style={{ flexShrink: 0 }} />
-                )}
+                <span style={{ fontSize: 14.5, fontWeight: 600, color: P.textStrong }}>News &amp; Macro</span>
+                <span style={{ fontSize: 12.5, fontWeight: 500, color: P.muted }}>Calendar · COT</span>
               </button>
 
               {renderDeckCollapse(
                 openDeck === 'macro',
-                <div style={{ padding: '0 10px 11px', display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
+                <div style={{ padding: '0 0 14px', display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
                   <button
                     type="button"
                     data-testid="mobile-menu-open-calendar"
                     onClick={() => onOpenScannerTab('calendar')}
                     style={{
-                      padding: '11px 10px',
-                      borderRadius: 13,
+                      padding: '10px 11px',
+                      borderRadius: 10,
                       backgroundColor: P.inputBg,
-                      border: `1px solid ${P.borderStrong}`,
+                      border: `1px solid ${P.border}`,
                       display: 'flex',
-                      flexDirection: 'column',
-                      alignItems: 'flex-start',
-                      gap: 7,
+                      alignItems: 'center',
+                      gap: 8,
                       textAlign: 'left',
                       cursor: 'pointer',
                     }}
                   >
-                    <div
-                      style={{
-                        width: 32,
-                        height: 32,
-                        borderRadius: 9,
-                        backgroundColor: 'rgba(245, 158, 11, 0.14)',
-                        color: '#F59E0B',
-                        display: 'grid',
-                        placeItems: 'center',
-                      }}
-                    >
-                      <CalendarDays size={16} />
-                    </div>
+                    <CalendarDays size={15} color="#F59E0B" style={{ flexShrink: 0 }} />
                     <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: 12.5, fontWeight: 800, color: P.textStrong }}>Calendar</div>
-                      <div style={{ fontSize: 10.5, color: P.muted }}>CPI · FOMC · NFP</div>
+                      <div style={{ fontSize: 12.5, fontWeight: 700, color: P.textStrong }}>Calendar</div>
+                      <div style={{ fontSize: 10, color: P.muted }}>CPI · FOMC · NFP</div>
                     </div>
                   </button>
 
@@ -5250,34 +5107,21 @@ export const MobileMenuScreen: React.FC<{
                     data-testid="mobile-menu-open-cot"
                     onClick={() => onOpenScannerTab('cot')}
                     style={{
-                      padding: '11px 10px',
-                      borderRadius: 13,
+                      padding: '10px 11px',
+                      borderRadius: 10,
                       backgroundColor: P.inputBg,
-                      border: `1px solid ${P.borderStrong}`,
+                      border: `1px solid ${P.border}`,
                       display: 'flex',
-                      flexDirection: 'column',
-                      alignItems: 'flex-start',
-                      gap: 7,
+                      alignItems: 'center',
+                      gap: 8,
                       textAlign: 'left',
                       cursor: 'pointer',
                     }}
                   >
-                    <div
-                      style={{
-                        width: 32,
-                        height: 32,
-                        borderRadius: 9,
-                        backgroundColor: P.accentSoft,
-                        color: P.accentText,
-                        display: 'grid',
-                        placeItems: 'center',
-                      }}
-                    >
-                      <Landmark size={16} />
-                    </div>
+                    <Landmark size={15} color={P.accentText} style={{ flexShrink: 0 }} />
                     <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: 12.5, fontWeight: 800, color: P.textStrong }}>COT Report</div>
-                      <div style={{ fontSize: 10.5, color: P.muted }}>CFTC Smart Money</div>
+                      <div style={{ fontSize: 12.5, fontWeight: 700, color: P.textStrong }}>COT Report</div>
+                      <div style={{ fontSize: 10, color: P.muted }}>CFTC Smart Money</div>
                     </div>
                   </button>
                 </div>,
@@ -5285,15 +5129,105 @@ export const MobileMenuScreen: React.FC<{
             </div>
           )}
 
-          {/* Deck 3: Preferences & Alerts */}
+          {/* Row 3: Account (Plan & Device Seats) */}
+          <div style={{ borderBottom: `1px solid ${menuRowDivider}`, flexShrink: 0 }}>
+            <button
+              type="button"
+              onClick={() => {
+                if (onOpenLicenseModal) {
+                  onOpenLicenseModal(null);
+                } else {
+                  setMemberCardFlipped((v) => !v);
+                }
+              }}
+              style={deckHeaderBtnStyle}
+            >
+              <span style={{ fontSize: 14.5, fontWeight: 600, color: P.textStrong }}>Account</span>
+              <span style={{ fontSize: 12.5, fontWeight: 600, color: P.muted }}>
+                {licenseTierMeta.shortLabel} · {licenseSnap.activeDevicesCount}/{licenseSnap.maxDevices} Seats
+              </span>
+            </button>
+          </div>
+
+          {/* Row 4: Display & Font */}
+          {onChangeFont && (
+            <div style={{ borderBottom: `1px solid ${menuRowDivider}`, flexShrink: 0 }}>
+              <button
+                type="button"
+                aria-expanded={openDeck === 'font'}
+                onClick={() => setOpenDeck((d) => (d === 'font' ? null : 'font'))}
+                style={deckHeaderBtnStyle}
+              >
+                <span style={{ fontSize: 14.5, fontWeight: 600, color: P.textStrong }}>Display &amp; Font</span>
+                <span style={{ fontSize: 12.5, fontWeight: 500, color: P.muted }}>{activeFontPreset.shortLabel}</span>
+              </button>
+
+              {renderDeckCollapse(
+                openDeck === 'font',
+                <div
+                  data-testid="mobile-menu-font-switcher"
+                  style={{ padding: '0 0 14px', display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 6 }}
+                >
+                  {MOBILE_FONT_PRESETS.map((preset) => {
+                    const active = fontId === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        data-testid={`mobile-font-${preset.id}`}
+                        aria-pressed={active}
+                        onClick={() => onChangeFont(preset.id)}
+                        style={{
+                          padding: '8px 9px',
+                          borderRadius: 9,
+                          border: `1px solid ${active ? P.accent : P.border}`,
+                          backgroundColor: active ? P.accentSoft : P.inputBg,
+                          textAlign: 'left',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 2,
+                          minWidth: 0,
+                        }}
+                      >
+                        <span
+                          style={{
+                            fontFamily: preset.uiFont,
+                            letterSpacing: preset.tracking,
+                            fontSize: 12,
+                            fontWeight: 700,
+                            color: active ? P.accentText : P.textStrong,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {preset.shortLabel}
+                        </span>
+                        <span
+                          style={{
+                            fontFamily: preset.numFont,
+                            fontVariantNumeric: 'tabular-nums',
+                            fontSize: 10.5,
+                            fontWeight: 600,
+                            color: P.muted,
+                          }}
+                        >
+                          1.98172 · 15m
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>,
+              )}
+            </div>
+          )}
+
+          {/* Row 5: Notification Setting */}
           <div
             data-testid="mobile-menu-deck-appearance"
             style={{
-              borderRadius: 18,
-              backgroundColor: P.surface,
-              border: `1px solid ${openDeck === 'appearance' ? P.accent : P.border}`,
-              boxShadow: openDeck === 'appearance' ? '0 10px 24px rgba(0, 0, 0, 0.18)' : 'none',
-              transition: 'border-color 0.18s ease, box-shadow 0.18s ease',
+              borderBottom: `1px solid ${menuRowDivider}`,
               flexShrink: 0,
             }}
           >
@@ -5303,41 +5237,24 @@ export const MobileMenuScreen: React.FC<{
               onClick={() => setOpenDeck((d) => (d === 'appearance' ? null : 'appearance'))}
               style={deckHeaderBtnStyle}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-                <div
-                  style={{
-                    width: 34,
-                    height: 34,
-                    borderRadius: 11,
-                    backgroundColor: P.surfaceAlt,
-                    color: P.accentText,
-                    display: 'grid',
-                    placeItems: 'center',
-                    flexShrink: 0,
-                  }}
-                >
-                  <Bell size={16} />
-                </div>
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: 13, fontWeight: 800, color: P.textStrong }}>Preferences &amp; Alerts</div>
-                  <div style={{ fontSize: 10.5, color: P.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {activeFontPreset.shortLabel} · {hapticsEnabled ? 'Haptics ON' : 'Haptics OFF'} · {isFcmFullyActive ? 'FCM ON' : notificationsEnabled ? 'Alerts ON' : 'Alerts OFF'}
-                  </div>
-                </div>
-              </div>
-              {openDeck === 'appearance' ? (
-                <ChevronUp size={16} color={P.accentText} style={{ flexShrink: 0 }} />
-              ) : (
-                <ChevronDown size={16} color={P.muted} style={{ flexShrink: 0 }} />
-              )}
+              <span style={{ fontSize: 14.5, fontWeight: 600, color: P.textStrong }}>Notification Setting</span>
+              <span
+                style={{
+                  fontSize: 12.5,
+                  fontWeight: 600,
+                  color: notificationsEnabled ? menuVersionGreen : P.muted,
+                }}
+              >
+                {isFcmFullyActive ? 'FCM ON' : notificationsEnabled ? 'ON' : 'OFF'}
+              </span>
             </button>
 
             {renderDeckCollapse(
               openDeck === 'appearance',
-              <div style={{ padding: '0 10px 11px' }}>
+              <div style={{ padding: '0 0 14px' }}>
                 <div
                   style={{
-                    borderRadius: 14,
+                    borderRadius: 10,
                     backgroundColor: P.inputBg,
                     border: `1px solid ${P.border}`,
                     overflow: 'hidden',
@@ -5345,88 +5262,6 @@ export const MobileMenuScreen: React.FC<{
                     flexDirection: 'column',
                   }}
                 >
-                  {/* 6-Font Live Typography Switcher */}
-                  {onChangeFont && (
-                    <div
-                      data-testid="mobile-menu-font-switcher"
-                      style={{
-                        padding: '12px',
-                        borderBottom: `1px solid ${P.border}`,
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 8,
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                        <div style={{ fontSize: 12.5, fontWeight: 700, color: P.textStrong }}>Font Style</div>
-                        <span
-                          style={{
-                            fontSize: 10,
-                            fontWeight: 800,
-                            color: P.accentText,
-                            backgroundColor: P.accentSoft,
-                            padding: '2px 7px',
-                            borderRadius: 999,
-                          }}
-                        >
-                          {activeFontPreset.shortLabel}
-                        </span>
-                      </div>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 6 }}>
-                        {MOBILE_FONT_PRESETS.map((preset) => {
-                          const active = fontId === preset.id;
-                          return (
-                            <button
-                              key={preset.id}
-                              type="button"
-                              data-testid={`mobile-font-${preset.id}`}
-                              aria-pressed={active}
-                              onClick={() => onChangeFont(preset.id)}
-                              style={{
-                                padding: '8px 9px',
-                                borderRadius: 10,
-                                border: `1px solid ${active ? P.accent : P.border}`,
-                                backgroundColor: active ? P.accentSoft : P.surface,
-                                textAlign: 'left',
-                                cursor: 'pointer',
-                                display: 'flex',
-                                flexDirection: 'column',
-                                gap: 2,
-                                minWidth: 0,
-                              }}
-                            >
-                              <span
-                                style={{
-                                  fontFamily: preset.uiFont,
-                                  letterSpacing: preset.tracking,
-                                  fontSize: 12,
-                                  fontWeight: 800,
-                                  color: active ? P.accentText : P.textStrong,
-                                  overflow: 'hidden',
-                                  textOverflow: 'ellipsis',
-                                  whiteSpace: 'nowrap',
-                                }}
-                              >
-                                {preset.shortLabel}
-                              </span>
-                              <span
-                                style={{
-                                  fontFamily: preset.numFont,
-                                  fontVariantNumeric: 'tabular-nums',
-                                  fontSize: 10.5,
-                                  fontWeight: 700,
-                                  color: P.muted,
-                                }}
-                              >
-                                1.98172 · 15m
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
                   {/* Haptic Feedback */}
                   <button
                     type="button"
@@ -5561,55 +5396,59 @@ export const MobileMenuScreen: React.FC<{
                     );
                   })()}
 
-                  {/* Check for App Updates */}
-                  {onCheckForUpdates && (
-                    <button
-                      type="button"
-                      data-testid="mobile-check-updates-btn"
-                      disabled={isCheckingUpdate}
-                      onClick={onCheckForUpdates}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 10,
-                        padding: '12px',
-                        background: 'transparent',
-                        border: 'none',
-                        textAlign: 'left',
-                        cursor: isCheckingUpdate ? 'wait' : 'pointer',
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                        <Smartphone size={16} color={P.accentText} />
-                        <div>
-                          <div style={{ fontSize: 12.5, fontWeight: 700, color: P.textStrong }}>App Updates</div>
-                          <div style={{ fontSize: 10.5, color: P.muted }}>
-                            {isCheckingUpdate
-                              ? 'Checking for latest release...'
-                              : appUpdate?.status === 'up-to-date'
-                                ? `Up to date (v${appUpdate.latestVersion || appVersionLabel})`
-                                : `Installed v${appVersionLabel} · Tap to check`}
-                          </div>
-                        </div>
-                      </div>
-                      <RefreshCw size={14} color={isCheckingUpdate ? P.accentText : P.muted} />
-                    </button>
-                  )}
                 </div>
               </div>,
             )}
           </div>
 
-          {/* Deck 4: Security Vault & Audit */}
+          {/* Row 6: App Version — Exact Reference Row with Green Version Right-Aligned & Direct Update Check */}
+          <div
+            data-testid="mobile-menu-updates-card"
+            style={{
+              borderBottom: `1px solid ${menuRowDivider}`,
+              flexShrink: 0,
+            }}
+          >
+            <button
+              type="button"
+              data-testid="mobile-check-updates-btn"
+              disabled={isCheckingUpdate}
+              onClick={() => {
+                if (appUpdate?.status === 'update-available' && onInstallAppUpdate) {
+                  onInstallAppUpdate();
+                } else {
+                  onCheckForUpdates?.();
+                }
+              }}
+              style={{
+                ...deckHeaderBtnStyle,
+                cursor: isCheckingUpdate ? 'wait' : onCheckForUpdates || onInstallAppUpdate ? 'pointer' : 'default',
+              }}
+            >
+              <span style={{ fontSize: 14.5, fontWeight: 600, color: P.textStrong }}>App Version</span>
+              <span
+                style={{
+                  fontSize: 14,
+                  fontWeight: 700,
+                  fontVariantNumeric: 'tabular-nums',
+                  color: menuVersionGreen,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {isCheckingUpdate
+                  ? 'Checking…'
+                  : appUpdate?.status === 'update-available' && appUpdate.latestVersion
+                    ? `Update v${appUpdate.latestVersion}`
+                    : `v${appVersionLabel}`}
+              </span>
+            </button>
+          </div>
+
+          {/* Row 7: Security & Vault */}
           <div
             data-testid="mobile-menu-deck-security"
             style={{
-              borderRadius: 18,
-              backgroundColor: P.surface,
-              border: `1px solid ${securityBorderColor}`,
-              boxShadow: openDeck === 'security' ? '0 10px 24px rgba(0, 0, 0, 0.18)' : 'none',
-              transition: 'border-color 0.18s ease, box-shadow 0.18s ease',
+              borderBottom: `1px solid ${menuRowDivider}`,
               flexShrink: 0,
             }}
           >
@@ -5619,68 +5458,29 @@ export const MobileMenuScreen: React.FC<{
               onClick={() => setOpenDeck((d) => (d === 'security' ? null : 'security'))}
               style={deckHeaderBtnStyle}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-                <div
-                  style={{
-                    width: 34,
-                    height: 34,
-                    borderRadius: 11,
-                    backgroundColor:
-                      deviceIntegrity?.riskLevel === 'blocked'
-                        ? 'rgba(239, 68, 68, 0.16)'
-                        : deviceIntegrity?.riskLevel === 'warn'
-                          ? 'rgba(245, 158, 11, 0.16)'
-                          : 'rgba(16, 185, 129, 0.14)',
-                    color:
-                      deviceIntegrity?.riskLevel === 'blocked'
-                        ? '#f87171'
-                        : deviceIntegrity?.riskLevel === 'warn'
-                          ? '#fbbf24'
-                          : P.green,
-                    display: 'grid',
-                    placeItems: 'center',
-                    flexShrink: 0,
-                  }}
-                >
-                  {deviceIntegrity?.riskLevel === 'blocked' || deviceIntegrity?.riskLevel === 'warn' ? (
-                    <ShieldAlert size={16} />
-                  ) : (
-                    <ShieldCheck size={16} />
-                  )}
-                </div>
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: 13, fontWeight: 800, color: P.textStrong }}>Security Vault &amp; Audit</div>
-                  <div
-                    style={{
-                      fontSize: 10.5,
-                      color:
-                        deviceIntegrity?.riskLevel === 'blocked'
-                          ? '#fca5a5'
-                          : deviceIntegrity?.riskLevel === 'warn'
-                            ? '#fbbf24'
-                            : P.green,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {securityDeckSubtitle}
-                  </div>
-                </div>
-              </div>
-              {openDeck === 'security' ? (
-                <ChevronUp size={16} color={P.accentText} style={{ flexShrink: 0 }} />
-              ) : (
-                <ChevronDown size={16} color={P.muted} style={{ flexShrink: 0 }} />
-              )}
+              <span style={{ fontSize: 14.5, fontWeight: 600, color: P.textStrong }}>Security &amp; Vault</span>
+              <span
+                style={{
+                  fontSize: 12.5,
+                  fontWeight: 600,
+                  color:
+                    deviceIntegrity?.riskLevel === 'blocked'
+                      ? '#F87171'
+                      : deviceIntegrity?.riskLevel === 'warn'
+                        ? '#FBBF24'
+                        : menuVersionGreen,
+                }}
+              >
+                {securityDeckSubtitle}
+              </span>
             </button>
 
             {renderDeckCollapse(
               openDeck === 'security',
-              <div style={{ padding: '0 10px 11px' }}>
+              <div style={{ padding: '0 0 14px' }}>
                 <div
                   style={{
-                    borderRadius: 14,
+                    borderRadius: 10,
                     backgroundColor: P.inputBg,
                     border: `1px solid ${P.border}`,
                     overflow: 'hidden',
@@ -6201,15 +6001,10 @@ export const MobileMenuScreen: React.FC<{
             )}
           </div>
 
-          {/* Deck 5: Legal & Account */}
+          {/* Row 8: App Info & Legal (Last row inside unified card — no bottom hairline) */}
           <div
             data-testid="mobile-menu-deck-legal"
             style={{
-              borderRadius: 18,
-              backgroundColor: P.surface,
-              border: `1px solid ${openDeck === 'legal' ? P.accent : P.border}`,
-              boxShadow: openDeck === 'legal' ? '0 10px 24px rgba(0, 0, 0, 0.18)' : 'none',
-              transition: 'border-color 0.18s ease, box-shadow 0.18s ease',
               flexShrink: 0,
             }}
           >
@@ -6219,40 +6014,17 @@ export const MobileMenuScreen: React.FC<{
               onClick={() => setOpenDeck((d) => (d === 'legal' ? null : 'legal'))}
               style={deckHeaderBtnStyle}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-                <div
-                  style={{
-                    width: 34,
-                    height: 34,
-                    borderRadius: 11,
-                    backgroundColor: P.surfaceAlt,
-                    color: P.muted,
-                    display: 'grid',
-                    placeItems: 'center',
-                    flexShrink: 0,
-                  }}
-                >
-                  <FileText size={16} />
-                </div>
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: 13, fontWeight: 800, color: P.textStrong }}>Legal &amp; Account</div>
-                  <div style={{ fontSize: 10.5, color: P.muted }}>Policies · Refund · Delete Data</div>
-                </div>
-              </div>
-              {openDeck === 'legal' ? (
-                <ChevronUp size={16} color={P.accentText} style={{ flexShrink: 0 }} />
-              ) : (
-                <ChevronDown size={16} color={P.muted} style={{ flexShrink: 0 }} />
-              )}
+              <span style={{ fontSize: 14.5, fontWeight: 600, color: P.textStrong }}>App Info</span>
+              <span style={{ fontSize: 12.5, fontWeight: 500, color: P.muted }}>Legal · Data</span>
             </button>
 
             {renderDeckCollapse(
               openDeck === 'legal',
-              <div style={{ padding: '0 10px 11px' }}>
+              <div style={{ padding: '0 0 14px' }}>
                 <div
                   data-testid="mobile-menu-legal-card"
                   style={{
-                    borderRadius: 14,
+                    borderRadius: 10,
                     backgroundColor: P.inputBg,
                     border: `1px solid ${P.border}`,
                     overflow: 'hidden',
@@ -6429,12 +6201,12 @@ export const MobileMenuScreen: React.FC<{
               }}
               style={{
                 padding: '11px 10px',
-                borderRadius: 14,
-                border: `1px solid ${confirmLogoutAll ? 'rgba(245, 158, 11, 0.7)' : P.borderStrong}`,
-                backgroundColor: confirmLogoutAll ? 'rgba(245, 158, 11, 0.14)' : P.surface,
+                borderRadius: 11,
+                border: `1px solid ${confirmLogoutAll ? 'rgba(245, 158, 11, 0.7)' : menuCardBorder}`,
+                backgroundColor: confirmLogoutAll ? 'rgba(245, 158, 11, 0.14)' : menuCardBg,
                 color: confirmLogoutAll ? '#fbbf24' : P.textStrong,
-                fontSize: 11.5,
-                fontWeight: 800,
+                fontSize: 12,
+                fontWeight: 600,
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -6462,12 +6234,12 @@ export const MobileMenuScreen: React.FC<{
             onClick={onSignOut}
             style={{
               padding: '11px 12px',
-              borderRadius: 14,
-              border: '1px solid rgba(239, 68, 68, 0.42)',
-              backgroundColor: 'rgba(239, 68, 68, 0.1)',
+              borderRadius: 11,
+              border: '1px solid rgba(239, 68, 68, 0.34)',
+              backgroundColor: 'rgba(239, 68, 68, 0.08)',
               color: sem.dangerText,
               fontSize: 12.5,
-              fontWeight: 800,
+              fontWeight: 700,
               display: 'inline-flex',
               alignItems: 'center',
               justifyContent: 'center',

@@ -234,6 +234,7 @@ import {
   fetchExnessDirectInstruments,
   fetchExnessDirectQuote,
   fetchExnessDirectSnapshot,
+  fetchPersonalExnessBulkTickers,
   fetchPersonalExnessDirectCandlesIfEnabled,
   fetchPersonalExnessDirectQuoteIfEnabled,
   getExnessDirectStatus,
@@ -2105,6 +2106,35 @@ export async function handleWorkerRequest(
                 ? { 'Retry-After': String(personalBinanceTickers.retryAfterSec) }
                 : {}),
             },
+          );
+        }
+      }
+      if (scope === 'EXNESS' || scope === 'FOREX') {
+        const rawSyms = (url.searchParams.get('symbols') || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const personalExnessTickers = await fetchPersonalExnessBulkTickers(
+          env,
+          claims.sub,
+          rawSyms.length > 0
+            ? rawSyms
+            : ['XAUUSD', 'XAGUSD', 'USOIL', 'EURUSD', 'GBPUSD', 'USDJPY', 'GBPJPY', 'EURJPY', 'AUDUSD', 'USDCAD', 'BTCUSD', 'ETHUSD'],
+          fetchFn,
+        );
+        if (personalExnessTickers.ok) {
+          return jsonResponse(
+            {
+              ok: true,
+              scope: 'EXNESS',
+              source: personalExnessTickers.source,
+              count: Object.keys(personalExnessTickers.tickers).length,
+              tickers: personalExnessTickers.tickers,
+              updatedAtMs: Date.now(),
+            },
+            200,
+            cors,
+            { 'Cache-Control': 'private, no-store, max-age=0' },
           );
         }
       }

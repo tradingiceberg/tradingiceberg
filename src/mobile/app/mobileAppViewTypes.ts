@@ -185,6 +185,11 @@ export interface MobileAppViewContext {
   onSwitchToConnectedBrokerChart?: () => void;
   activeTool: DrawingToolId;
   setActiveTool: React.Dispatch<React.SetStateAction<DrawingToolId>>;
+  favoriteDrawingTools?: DrawingToolId[];
+  toggleFavoriteDrawingTool?: (tool: DrawingToolId) => void;
+  showFavoriteToolsBar?: boolean;
+  setShowFavoriteToolsBar?: React.Dispatch<React.SetStateAction<boolean>>;
+  chartMainRef?: React.RefObject<HTMLElement | null>;
   selectedDrawingId: string | null;
   setSelectedDrawingId: React.Dispatch<React.SetStateAction<string | null>>;
   setDrawingSettingsOpen: React.Dispatch<React.SetStateAction<boolean>>;

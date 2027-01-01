@@ -308,6 +308,8 @@ export function sanitizeScannerPreferences(
   const activeTool: ScannerToolId =
     r.activeTool === 'orderflow-funnel' ||
     r.activeTool === 'insider-pulse' ||
+    r.activeTool === 'economic-calendar' ||
+    r.activeTool === 'cot-report' ||
     r.activeTool === 'option-walls' ||
     r.activeTool === 'fo-buildup' ||
     r.activeTool === 'sector-rotation' ||

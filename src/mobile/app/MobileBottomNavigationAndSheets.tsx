@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -17,6 +17,7 @@ import {
   Pencil,
   Search,
   SlidersHorizontal,
+  Star,
   Trash2,
   Undo2,
   X,
@@ -93,6 +94,10 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
     setIndicatorCatFilter,
     activeTool,
     setActiveTool,
+    favoriteDrawingTools = [],
+    toggleFavoriteDrawingTool,
+    showFavoriteToolsBar = false,
+    setShowFavoriteToolsBar,
     cloudState,
     allowSelfUpdate,
     mobileAppUpdate,
@@ -118,6 +123,24 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
     renderObjectTreeBody,
     renderAlertsBody,
   } = ctx;
+  const [favEditMode, setFavEditMode] = useState(false);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressTriggeredRef = useRef(false);
+  useEffect(() => {
+    if (activeSheet !== 'draw') {
+      setFavEditMode(false);
+      if (longPressTimerRef.current !== null) {
+        window.clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = null;
+      }
+    }
+    return () => {
+      if (longPressTimerRef.current !== null) {
+        window.clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = null;
+      }
+    };
+  }, [activeSheet]);
   return (
     <>
       {/* ==================== BOTTOM BAR: DESKTOP PRO STATUS BAR vs MOBILE 4-TAB DOCK ==================== */}
@@ -325,7 +348,73 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                       </span>
                     </button>
 
-                    {/* All Desktop Drawing Tools — Compact Icon-Only Grid */}
+                    {/* Favorite Tools Bar Controls: ★ Edit Favorites + Show/Hide Floating Panel */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                      <button
+                        type="button"
+                        data-testid="mobile-draw-fav-mode-btn"
+                        aria-pressed={favEditMode}
+                        onClick={() => {
+                          triggerMobileHaptic('light', hapticsEnabled);
+                          setFavEditMode((m) => !m);
+                        }}
+                        style={{
+                          flex: 1,
+                          padding: '7px 10px',
+                          borderRadius: 10,
+                          border: `1px solid ${favEditMode ? '#F59E0B' : P.borderStrong}`,
+                          backgroundColor: favEditMode ? 'rgba(245, 158, 11, 0.16)' : P.surfaceAlt,
+                          color: favEditMode ? '#FBBF24' : P.textStrong,
+                          fontSize: 11.5,
+                          fontWeight: 800,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: 6,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <Star size={13} fill={favEditMode ? '#F59E0B' : 'none'} color={favEditMode ? '#F59E0B' : '#FBBF24'} />
+                        <span>
+                          {favEditMode
+                            ? `Done (${favoriteDrawingTools.length} ★)`
+                            : `Add Favorites (${favoriteDrawingTools.length})`}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="mobile-draw-fav-bar-toggle-btn"
+                        aria-pressed={showFavoriteToolsBar}
+                        onClick={() => {
+                          triggerMobileHaptic('light', hapticsEnabled);
+                          setShowFavoriteToolsBar?.((v) => !v);
+                        }}
+                        style={{
+                          padding: '7px 10px',
+                          borderRadius: 10,
+                          border: `1px solid ${showFavoriteToolsBar ? P.accent : P.borderStrong}`,
+                          backgroundColor: showFavoriteToolsBar ? P.accentSoft : P.surfaceAlt,
+                          color: showFavoriteToolsBar ? P.accentText : P.muted,
+                          fontSize: 11,
+                          fontWeight: 800,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                          cursor: 'pointer',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {showFavoriteToolsBar ? <Eye size={13} /> : <EyeOff size={13} />}
+                        <span>{showFavoriteToolsBar ? 'Floating Bar ON' : 'Floating Bar OFF'}</span>
+                      </button>
+                    </div>
+                    {favEditMode && (
+                      <div style={{ fontSize: 10.5, color: '#FBBF24', textAlign: 'center', fontWeight: 600 }}>
+                        Tap any tool below to add/remove it from your Chart Floating Favorites Panel
+                      </div>
+                    )}
+
+                    {/* All Desktop Drawing Tools — Compact Icon-Only Grid with ★ Favorite Pinning */}
                     <div
                       data-testid="mobile-drawing-icons-grid"
                       style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 7 }}
@@ -333,23 +422,68 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                       {DRAWING_RAIL_ITEMS.map((tool) => {
                         const ToolIcon = tool.icon;
                         const isActive = activeTool === tool.id;
+                        const isFav = favoriteDrawingTools.includes(tool.id);
+                        const clearLongPress = () => {
+                          if (longPressTimerRef.current !== null) {
+                            window.clearTimeout(longPressTimerRef.current);
+                            longPressTimerRef.current = null;
+                          }
+                        };
                         return (
                           <button
                             key={tool.id}
                             type="button"
                             data-testid={`mobile-draw-tool-${tool.id}`}
+                            data-favorited={isFav ? 'true' : 'false'}
                             aria-label={tool.label}
-                            title={tool.label}
+                            title={`${tool.label}${isFav ? ' (Favorited)' : ' — Long-press to Favorite'}`}
+                            onPointerDown={() => {
+                              if (favEditMode) return;
+                              longPressTriggeredRef.current = false;
+                              clearLongPress();
+                              longPressTimerRef.current = window.setTimeout(() => {
+                                longPressTriggeredRef.current = true;
+                                triggerMobileHaptic('medium', hapticsEnabled);
+                                toggleFavoriteDrawingTool?.(tool.id);
+                              }, 380);
+                            }}
+                            onPointerUp={clearLongPress}
+                            onPointerLeave={clearLongPress}
+                            onPointerCancel={clearLongPress}
                             onClick={() => {
+                              if (longPressTriggeredRef.current) {
+                                longPressTriggeredRef.current = false;
+                                return;
+                              }
                               triggerMobileHaptic('light', hapticsEnabled);
+                              if (favEditMode) {
+                                toggleFavoriteDrawingTool?.(tool.id);
+                                return;
+                              }
                               setActiveTool(tool.id);
                               if (tool.id !== 'cursor' && tool.id !== 'crosshair') setActiveSheet('none');
                             }}
                             style={{
+                              position: 'relative',
                               height: 40,
                               borderRadius: 9,
-                              border: `1px solid ${isActive ? P.accent : P.borderStrong}`,
-                              backgroundColor: isActive ? P.accentSoft : P.inputBg,
+                              border: `1px solid ${
+                                favEditMode
+                                  ? isFav
+                                    ? '#F59E0B'
+                                    : P.borderStrong
+                                  : isActive
+                                    ? P.accent
+                                    : isFav
+                                      ? 'rgba(245, 158, 11, 0.45)'
+                                      : P.borderStrong
+                              }`,
+                              backgroundColor:
+                                favEditMode && isFav
+                                  ? 'rgba(245, 158, 11, 0.16)'
+                                  : isActive
+                                    ? P.accentSoft
+                                    : P.inputBg,
                               color: isActive ? P.accentText : P.textStrong,
                               display: 'flex',
                               alignItems: 'center',
@@ -358,6 +492,20 @@ export const MobileBottomNavigationAndSheets: React.FC<{ ctx: MobileAppViewConte
                             }}
                           >
                             <ToolIcon size={19} strokeWidth={1.35} />
+                            {isFav && (
+                              <Star
+                                size={9}
+                                fill="#F59E0B"
+                                color="#F59E0B"
+                                aria-hidden="true"
+                                style={{
+                                  position: 'absolute',
+                                  top: 2.5,
+                                  right: 2.5,
+                                  pointerEvents: 'none',
+                                }}
+                              />
+                            )}
                           </button>
                         );
                       })}

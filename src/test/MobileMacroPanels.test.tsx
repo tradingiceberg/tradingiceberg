@@ -332,4 +332,58 @@ describe('Mobile Economic Calendar & CFTC COT Report Panels', () => {
     fireEvent.click(screen.getByTestId('mobile-menu-open-cot'));
     expect(onOpenScannerTab).toHaveBeenCalledWith('cot');
   });
+
+  it('falls back directly to official public CFTC Socrata API when Edge proxy returns 401 (broker-independent COT)', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/scanner/cot-report')) {
+        return new Response(JSON.stringify({ ok: false, error: 'Unauthorized' }), { status: 401 });
+      }
+      if (url.includes('publicreporting.cftc.gov/resource/6dca-aqww.json')) {
+        return new Response(
+          JSON.stringify([
+            {
+              cftc_contract_market_code: '088691',
+              report_date_as_yyyy_mm_dd: '2026-12-22T00:00:00.000',
+              open_interest_all: '510000',
+              noncomm_positions_long_all: '240000',
+              noncomm_positions_short_all: '65000',
+              comm_positions_long_all: '180000',
+              comm_positions_short_all: '355000',
+              nonrept_positions_long_all: '35000',
+              nonrept_positions_short_all: '30000',
+            },
+            {
+              cftc_contract_market_code: '088691',
+              report_date_as_yyyy_mm_dd: '2026-12-15T00:00:00.000',
+              open_interest_all: '498000',
+              noncomm_positions_long_all: '225000',
+              noncomm_positions_short_all: '70000',
+              comm_positions_long_all: '175000',
+              comm_positions_short_all: '330000',
+              nonrept_positions_long_all: '34000',
+              nonrept_positions_short_all: '29000',
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    });
+
+    render(
+      <MobileMacroPanels
+        mode="cot"
+        palette={TEST_PALETTE}
+        serverUrl="https://test-worker.insiderview.dev"
+        symbols={MOBILE_DEFAULT_SYMBOLS}
+        onSelectSymbol={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('mobile-cot-card-GOLD')).toBeInTheDocument();
+    });
+    expect(screen.getByText('Report: 2026-12-22')).toBeInTheDocument();
+  });
 });

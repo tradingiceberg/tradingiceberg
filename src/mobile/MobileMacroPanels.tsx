@@ -10,7 +10,7 @@ import {
   Landmark,
   TrendingUp,
 } from 'lucide-react';
-import { DEFAULT_CLOUD_SYNC_URL } from '../services/cloudSyncClient';
+import { DEFAULT_CLOUD_SYNC_URL, sharedCloudSyncClient } from '../services/cloudSyncClient';
 import {
   buildOfficialMacroSchedule,
   compareEconomicActualVsForecast,
@@ -24,6 +24,7 @@ import {
 import {
   computeCotMarketSummary,
   computeCotPairBiasMatrix,
+  fetchDirectPublicCftcCotReport,
   formatCotAlignmentLabel,
   formatCotBiasLabel,
   formatCotContracts,
@@ -208,6 +209,11 @@ const MobileEconomicCalendarPanel: React.FC<{
         });
         if (res.status === 410 || res.status === 403) {
           if (!mountedRef.current || reqSeqRef.current !== seq) return;
+          cachedMobileCalendar = {
+            baseUrl,
+            fetchedAtMs: Date.now(),
+            data: { items: [], source: 'UNAVAILABLE' },
+          };
           setLiveItems([]);
           setFeedSource('SCHEDULED');
           setErrorMsg(null);
@@ -829,32 +835,77 @@ const MobileCotReportPanel: React.FC<{
 
       setLoading(true);
       setErrorMsg(null);
-      const timer = controller ? window.setTimeout(() => controller.abort(), 11_000) : null;
+      const timer = controller ? window.setTimeout(() => controller.abort(), 14_000) : null;
       try {
         const qs = forceRefresh ? '?refresh=true' : '';
-        const res = await fetch(`${baseUrl}/api/scanner/cot-report${qs}`, {
-          headers: { Accept: 'application/json' },
-          signal: controller?.signal,
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const json = (await res.json()) as CotReportFeedResponse & { ok?: boolean };
-        if (!mountedRef.current || reqSeqRef.current !== seq) return;
-        const normalized: CotReportFeedResponse = {
-          markets: Array.isArray(json?.markets) ? json.markets : [],
-          latestReportDate: json?.latestReportDate ?? null,
-          source: json?.source === 'CFTC_LIVE' ? 'CFTC_LIVE' : 'UNAVAILABLE',
-          updatedAtMs: json?.updatedAtMs ?? Date.now(),
-        };
-        if (normalized.markets.length > 0) {
-          cachedMobileCot = { baseUrl, fetchedAtMs: Date.now(), data: normalized };
+        const cloudState = sharedCloudSyncClient.getState();
+        let bearerToken = String(
+          (cloudState.refreshToken
+            ? await sharedCloudSyncClient.ensureFreshAccessToken().catch(() => null)
+            : cloudState.token) ||
+            cloudState.token ||
+            '',
+        ).trim();
+
+        const fetchEdge = (tok: string) =>
+          fetch(`${baseUrl}/api/scanner/cot-report${qs}`, {
+            headers: {
+              Accept: 'application/json',
+              ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+            },
+            signal: controller?.signal,
+          });
+
+        let normalized: CotReportFeedResponse | null = null;
+        try {
+          let res = await fetchEdge(bearerToken);
+          if (res.status === 401 && cloudState.refreshToken) {
+            const refreshed = await sharedCloudSyncClient.refreshSession().catch(() => null);
+            if (refreshed && refreshed !== bearerToken) {
+              bearerToken = refreshed;
+              res = await fetchEdge(bearerToken);
+            }
+          }
+          if (res.ok) {
+            const json = (await res.json()) as CotReportFeedResponse & { ok?: boolean };
+            normalized = {
+              markets: Array.isArray(json?.markets) ? json.markets : [],
+              latestReportDate: json?.latestReportDate ?? null,
+              source: json?.source === 'CFTC_LIVE' ? 'CFTC_LIVE' : 'UNAVAILABLE',
+              updatedAtMs: json?.updatedAtMs ?? Date.now(),
+            };
+          }
+        } catch {
+          // Edge proxy failed or unreachable — fall back cleanly to official CFTC public Open Data API below
         }
-        setFeed(normalized);
-        if (normalized.markets.length === 0) {
+
+        // Broker-independent direct fallback to official CORS-enabled CFTC public reporting API
+        if (!normalized || normalized.markets.length === 0) {
+          const direct = await fetchDirectPublicCftcCotReport(fetch, controller?.signal).catch(
+            () => null,
+          );
+          if (direct && direct.markets.length > 0) {
+            normalized = direct;
+          }
+        }
+
+        if (!mountedRef.current || reqSeqRef.current !== seq) return;
+        const finalFeed: CotReportFeedResponse = normalized ?? {
+          markets: [],
+          latestReportDate: null,
+          source: 'UNAVAILABLE',
+          updatedAtMs: Date.now(),
+        };
+        if (finalFeed.markets.length > 0) {
+          cachedMobileCot = { baseUrl, fetchedAtMs: Date.now(), data: finalFeed };
+        }
+        setFeed(finalFeed);
+        if (finalFeed.markets.length === 0) {
           setErrorMsg('Official CFTC COT dataset is temporarily unavailable. Tap refresh to retry.');
         }
       } catch {
         if (!mountedRef.current || reqSeqRef.current !== seq) return;
-        setErrorMsg('Unable to reach CFTC COT Edge proxy. Check your connection and retry.');
+        setErrorMsg('Unable to reach official CFTC COT data. Check your connection and retry.');
       } finally {
         if (timer !== null) window.clearTimeout(timer);
         if (activeAbortRef.current === controller) activeAbortRef.current = null;

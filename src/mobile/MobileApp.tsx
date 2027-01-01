@@ -15,6 +15,7 @@ import {
   extractDrawingStylePayload,
   getDefaultDrawingStyleForTool,
   type ChartDrawingObject,
+  type DrawingToolId,
   type DrawingToolTemplate,
 } from '../chart-engine/drawing-tools';
 import {
@@ -263,6 +264,7 @@ import {
   MOBILE_CATALOG_CACHE_KEY,
   MOBILE_CATALOG_CACHE_TTL_MS,
   DEFAULT_MOBILE_FAVORITES,
+  DRAWING_RAIL_ITEMS,
   MOBILE_INDICATOR_TEMPLATES,
   MOBILE_VP_INDICATORS,
   MOBILE_UNSUPPORTED_INDICATOR_IDS,
@@ -485,7 +487,7 @@ export const MobileApp: React.FC = () => {
     },
     [],
   );
-  const [scannerInitialTab, setScannerInitialTab] = useState<MobileScannerTab>('sector');
+  const [scannerInitialTab, setScannerInitialTab] = useState<MobileScannerTab | undefined>(undefined);
   const mobilePrimaryTabRef = useRef<MobilePrimaryTab>(mobilePrimaryTab);
   mobilePrimaryTabRef.current = mobilePrimaryTab;
   const [favorites, setFavorites] = useState<string[]>(initial.favorites);
@@ -573,6 +575,64 @@ export const MobileApp: React.FC = () => {
   );
   const showMobileVolumeProfile = vpConfig.vrvp;
   const [quickTradeCollapsed, setQuickTradeCollapsed] = useState<boolean>(Boolean(initial.quickTradeCollapsed));
+  const [favoriteDrawingTools, setFavoriteDrawingTools] = useState<DrawingToolId[]>(() => {
+    const defaults: DrawingToolId[] = [
+      'trendline',
+      'hline',
+      'rectangle',
+      'fibRetracement',
+      'longPosition',
+      'text',
+    ];
+    try {
+      const raw = localStorage.getItem('insiderview_mobile_fav_tools_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const validIds = new Set(DRAWING_RAIL_ITEMS.map((item) => item.id));
+          const cleaned = parsed.filter(
+            (id): id is DrawingToolId => typeof id === 'string' && validIds.has(id as DrawingToolId),
+          );
+          return cleaned;
+        }
+      }
+    } catch {
+      // Ignore storage failures
+    }
+    return defaults;
+  });
+  const [showFavoriteToolsBar, setShowFavoriteToolsBar] = useState<boolean>(() => {
+    try {
+      const raw = localStorage.getItem('insiderview_mobile_fav_tools_visible_v1');
+      if (raw === 'false') return false;
+    } catch {
+      // Ignore
+    }
+    return true;
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('insiderview_mobile_fav_tools_v1', JSON.stringify(favoriteDrawingTools));
+    } catch {
+      // Ignore
+    }
+  }, [favoriteDrawingTools]);
+  useEffect(() => {
+    try {
+      localStorage.setItem('insiderview_mobile_fav_tools_visible_v1', showFavoriteToolsBar ? 'true' : 'false');
+    } catch {
+      // Ignore
+    }
+  }, [showFavoriteToolsBar]);
+  const toggleFavoriteDrawingTool = useCallback((tool: DrawingToolId) => {
+    setFavoriteDrawingTools((prev) => {
+      if (prev.includes(tool)) {
+        return prev.filter((t) => t !== tool);
+      }
+      setShowFavoriteToolsBar(true);
+      return [...prev, tool];
+    });
+  }, []);
   const [objectTreeScope, setObjectTreeScope] = useState<'chart' | 'all'>('chart');
   const [drawingBarPos, setDrawingBarPos] = useState<{ x: number; y: number } | null>(null);
   const chartMainRef = useRef<HTMLElement | null>(null);
@@ -2334,6 +2394,8 @@ export const MobileApp: React.FC = () => {
     return mobileCatalog.length > 0 ? mobileCatalog : MOBILE_DEFAULT_SYMBOLS;
   }, [mobileCatalog]);
 
+  const activeWatchlistVisibleIdsRef = useRef<string[]>([]);
+
   const buildVisibleQuoteOptions = useCallback(() => {
     const isListScreen = isDesktopWebRef.current
       ? rightDockOpen
@@ -2346,6 +2408,7 @@ export const MobileApp: React.FC = () => {
     const catalog = mobileCatalogRef.current;
     const visibleIds = Array.from(
       new Set<string>([
+        ...activeWatchlistVisibleIdsRef.current,
         activeSymbolRef.current.id,
         ...favoritesRef.current,
         ...paperPositions.map((p) => p.instrumentId),
@@ -2354,8 +2417,9 @@ export const MobileApp: React.FC = () => {
       ]),
     );
     const authToken = cloudState.token;
+    const existingQuotes = watchlistQuotesRef.current;
     if (isListScreen) {
-      return { visibleEntryIds: visibleIds, authToken };
+      return { visibleEntryIds: visibleIds, authToken, existingQuotes };
     }
     const scopes = new Set<'CRYPTO' | 'FOREX' | 'NSE'>(['CRYPTO']);
     for (const id of visibleIds) {
@@ -2366,7 +2430,7 @@ export const MobileApp: React.FC = () => {
         scopes.add('FOREX');
       }
     }
-    return { visibleEntryIds: visibleIds, scopes: Array.from(scopes), authToken };
+    return { visibleEntryIds: visibleIds, scopes: Array.from(scopes), authToken, existingQuotes };
   }, [rightDockOpen, paperPositions, cloudState.token]);
 
   const buildWatchlistProtectedQuoteKeys = useCallback((): string[] => {
@@ -2427,6 +2491,18 @@ export const MobileApp: React.FC = () => {
     [buildLiveQuoteTargets, buildVisibleQuoteOptions, buildWatchlistProtectedQuoteKeys, effectiveWorkerUrl],
   );
 
+  const handleWatchlistVisibleSymbolIdsChange = useCallback(
+    (ids: string[]) => {
+      activeWatchlistVisibleIdsRef.current = ids;
+      if (!isAuthenticated) return;
+      const missingVisible = ids.some((id) => !watchlistQuotesRef.current[id]?.price);
+      if (missingVisible) {
+        void refreshWatchlistQuotesNow(false);
+      }
+    },
+    [isAuthenticated, refreshWatchlistQuotesNow],
+  );
+
   useEffect(() => {
     if (!isAuthenticated) return;
     let cancelled = false;
@@ -2435,10 +2511,10 @@ export const MobileApp: React.FC = () => {
       : mobilePrimaryTab === 'watchlist' ||
         mobilePrimaryTab === 'scanner' ||
         mobilePrimaryTab === 'trade';
-    const run = async () => {
+    const run = async (forceNow = false) => {
       if (quotesInFlightRef.current) return;
       const now = Date.now();
-      if (now - lastQuotesFetchMsRef.current < 4_000) return;
+      if (!forceNow && now - lastQuotesFetchMsRef.current < 4_000) return;
       quotesInFlightRef.current = true;
       lastQuotesFetchMsRef.current = now;
       try {
@@ -2461,7 +2537,7 @@ export const MobileApp: React.FC = () => {
     };
     let initialQuoteTimer: number | null = null;
     if (isWatchlistVisible) {
-      void run();
+      void run(true);
     } else {
       // Landing on Chart tab: let main chart OHLC fetch & first canvas paint finish before bulk 60-symbol quotes
       initialQuoteTimer = window.setTimeout(() => {
@@ -7275,6 +7351,11 @@ export const MobileApp: React.FC = () => {
     },
     activeTool,
     setActiveTool,
+    favoriteDrawingTools,
+    toggleFavoriteDrawingTool,
+    showFavoriteToolsBar,
+    setShowFavoriteToolsBar,
+    chartMainRef,
     selectedDrawingId,
     setSelectedDrawingId,
     setDrawingSettingsOpen,
@@ -7676,6 +7757,7 @@ export const MobileApp: React.FC = () => {
               setSelectedInstrumentId(id);
               setMobilePrimaryTab('trade');
             }}
+            onVisibleSymbolIdsChange={handleWatchlistVisibleSymbolIdsChange}
             onRefreshQuotes={() => {
               void loadFullMobileCatalog(true);
               void refreshWatchlistQuotesNow(true);

@@ -3438,14 +3438,56 @@ export class BackendCommunicationClient {
       try {
         if (window.insiderview?.scanner?.cotReport) {
           const res = await window.insiderview.scanner.cotReport({ refresh });
-          if (res && Array.isArray(res.markets)) {
+          if (res && Array.isArray(res.markets) && res.markets.length > 0) {
             this.cotReportCache = res;
             return res;
           }
         }
       } catch {
+        // Fall through to Edge proxy & public CFTC Open Data API
+      }
+
+      // Web & fallback path: Cloudflare Worker Edge proxy (authenticated if signed in)
+      try {
+        const { DEFAULT_CLOUD_SYNC_URL, sharedCloudSyncClient } = await import('./cloudSyncClient');
+        const st = sharedCloudSyncClient.getState();
+        const base = (st.serverUrl || DEFAULT_CLOUD_SYNC_URL).trim().replace(/\/+$/, '');
+        const token = String(
+          (st.refreshToken
+            ? await sharedCloudSyncClient.ensureFreshAccessToken().catch(() => null)
+            : st.token) ||
+            st.token ||
+            '',
+        ).trim();
+        if (base && token) {
+          const qs = refresh ? '?refresh=true' : '';
+          const r = await fetch(`${base}/api/scanner/cot-report${qs}`, {
+            headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+          });
+          if (r.ok) {
+            const json = (await r.json()) as import('../chart-engine/cot-report').CotReportFeedResponse;
+            if (json && Array.isArray(json.markets) && json.markets.length > 0) {
+              this.cotReportCache = json;
+              return json;
+            }
+          }
+        }
+      } catch {
+        // Fall through to direct public CFTC API
+      }
+
+      // Broker-independent direct public CFTC Socrata Open Data API fallback
+      try {
+        const { fetchDirectPublicCftcCotReport } = await import('../chart-engine/cot-report');
+        const direct = await fetchDirectPublicCftcCotReport();
+        if (direct && direct.markets.length > 0) {
+          this.cotReportCache = direct;
+          return direct;
+        }
+      } catch {
         // Non-fatal: returns unavailable state with 20s retry cooldown
       }
+
       const fallback: import('../chart-engine/cot-report').CotReportFeedResponse = {
         markets: [],
         latestReportDate: null,

@@ -1,8 +1,10 @@
 import React, { Suspense, useCallback, useEffect, useMemo } from 'react';
 import {
   Activity,
+  CalendarDays,
   Compass,
   Flame,
+  Landmark,
   Layers,
   Lock,
   PackageCheck,
@@ -53,6 +55,14 @@ const DeliveryScannerPanel = lazyWithRetry(
 const FiiDiiFlowPanel = lazyWithRetry(
   () => import('./FiiDiiFlowPanel').then((m) => ({ default: m.FiiDiiFlowPanel })),
   { name: 'FiiDiiFlowPanel' },
+);
+const EconomicCalendarPanel = lazyWithRetry(
+  () => import('../layout/EconomicCalendarPanel').then((m) => ({ default: m.EconomicCalendarPanel })),
+  { name: 'EconomicCalendarPanel' },
+);
+const CotReportPanel = lazyWithRetry(
+  () => import('../layout/CotReportPanel').then((m) => ({ default: m.CotReportPanel })),
+  { name: 'CotReportPanel' },
 );
 
 interface BannerTickerDef {
@@ -890,6 +900,16 @@ export const ScannerWorkspace: React.FC = () => {
               icon: Radio,
             },
             {
+              id: 'economic-calendar' as const,
+              label: 'Economic Calendar',
+              icon: CalendarDays,
+            },
+            {
+              id: 'cot-report' as const,
+              label: 'COT Report',
+              icon: Landmark,
+            },
+            {
               id: 'option-walls' as const,
               label: 'OI & GEX Wall Scanner',
               icon: Shield,
@@ -1017,6 +1037,10 @@ export const ScannerWorkspace: React.FC = () => {
             >
               {effectiveActiveTool === 'orderflow-funnel' ? (
                 <OrderflowFunnelPanel />
+              ) : effectiveActiveTool === 'economic-calendar' ? (
+                <EconomicCalendarPanel />
+              ) : effectiveActiveTool === 'cot-report' ? (
+                <CotReportPanel />
               ) : effectiveActiveTool === 'option-walls' ? (
                 <OptionWallScannerPanel />
               ) : effectiveActiveTool === 'fo-buildup' ? (

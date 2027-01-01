@@ -151,6 +151,10 @@ export interface ExnessDirectQuote {
   volume: number;
   timeMs: number;
   digits?: number;
+  open?: number;
+  high?: number;
+  low?: number;
+  changePercent?: number | null;
 }
 
 export interface ExnessDirectCandle {
@@ -242,6 +246,12 @@ const instrumentConditionsCache = new Map<string, { cond: ExnessInstrumentCondit
 const accountCandleLimitCache = new Map<string, ExnessCandleLimitsInfo>();
 const candleResponseCache = new Map<string, { result: ExnessDirectCandlesResult; expiresAtMs: number }>();
 const quoteMicroCache = new Map<string, { quote: ExnessDirectQuote; expiresAtMs: number; fetchedAtMs: number }>();
+const dailyRefCache = new Map<
+  string,
+  { open: number; high: number; low: number; expiresAtMs: number }
+>();
+const DAILY_REF_CACHE_TTL_MS = 15 * 60_000;
+const DAILY_REF_CACHE_MAX = 192;
 const rateLimitCooldownMap = new Map<string, number>();
 const apRediscoveryCooldownMap = new Map<string, number>();
 const accountPreferRangeModeCache = new Map<string, number>();
@@ -267,6 +277,7 @@ export function clearExnessDirectCaches(userId?: string): void {
     accountCandleLimitCache.clear();
     candleResponseCache.clear();
     quoteMicroCache.clear();
+    dailyRefCache.clear();
     rateLimitCooldownMap.clear();
     apRediscoveryCooldownMap.clear();
     accountPreferRangeModeCache.clear();
@@ -285,6 +296,7 @@ export function clearExnessDirectCaches(userId?: string): void {
     accountCandleLimitCache,
     candleResponseCache,
     quoteMicroCache,
+    dailyRefCache,
     rateLimitCooldownMap,
     apRediscoveryCooldownMap,
     accountPreferRangeModeCache,
@@ -2309,6 +2321,7 @@ export async function fetchExnessDirectQuote(
   userId: string,
   symbol: string,
   fetchFn?: BrokerFetchLike,
+  options?: { includeDailyChange?: boolean },
 ): Promise<{
   status: number;
   body: { ok: boolean; quote?: ExnessDirectQuote; error?: string };
@@ -2340,25 +2353,53 @@ export async function fetchExnessDirectQuote(
   const nowIso = formatExnessIsoSeconds(nowMs);
   type BidAskCandle = {
     time?: string;
-    bid?: { close?: number };
-    ask?: { close?: number };
+    bid?: { open?: number; high?: number; low?: number; close?: number };
+    ask?: { open?: number; high?: number; low?: number; close?: number };
+    open?: number;
+    high?: number;
+    low?: number;
     close?: number;
     volume?: number;
   };
 
-  // Query M1 directly in 1 single request: M1 count=-1 price_type=both ALWAYS contains the live forming
-  // minute's latest tick Bid/Ask close — cutting Exness REST quota consumption by 50% vs S1->M1 fallback.
+  // Query strategy:
+  // - Default single quote: M1 count=-1 price_type=both (1 single REST call -> live Bid/Ask close).
+  // - Watchlist bulk (`includeDailyChange: true`) when daily ref is cold: D1 count=-1 price_type=both
+  //   returns BOTH today's live forming Bid/Ask close AND today's Open/High/Low in 1 SINGLE HTTP call
+  //   (50% less Exness quota & half the Worker subrequests vs M1+D1!). Falls back to M1 only if D1 is empty.
+  const cachedDailyRef = dailyRefCache.get(cacheKey);
+  const useSingleD1Call =
+    Boolean(options?.includeDailyChange) &&
+    (!cachedDailyRef || cachedDailyRef.expiresAtMs <= nowMs);
+
   let candle: BidAskCandle | null = null;
-  const res = await exnessAccessPointGet<{ candles?: BidAskCandle[] }>({
+  let d1Candle: BidAskCandle | null = null;
+  let res = await exnessAccessPointGet<{ candles?: BidAskCandle[] }>({
     env,
     userId,
     creds,
     signingKey,
-    pathWithQuery: `/v1/market-data/accounts/${creds.accountId}/candles?instrument=${encodeURIComponent(brokerSymbol)}&price_type=both&timeframe=M1&from=${encodeURIComponent(nowIso)}&count=-1`,
+    pathWithQuery: `/v1/market-data/accounts/${creds.accountId}/candles?instrument=${encodeURIComponent(brokerSymbol)}&price_type=both&timeframe=${useSingleD1Call ? 'D1' : 'M1'}&from=${encodeURIComponent(nowIso)}&count=-1`,
     fetchFn,
   });
   if (res.ok && Array.isArray(res.data?.candles) && res.data.candles.length > 0) {
     candle = res.data.candles[res.data.candles.length - 1];
+    if (useSingleD1Call) {
+      d1Candle = candle;
+    }
+  } else if (useSingleD1Call && res.ok) {
+    // Session boundary fallback if D1 bar not yet opened: fall back to M1
+    res = await exnessAccessPointGet<{ candles?: BidAskCandle[] }>({
+      env,
+      userId,
+      creds,
+      signingKey,
+      pathWithQuery: `/v1/market-data/accounts/${creds.accountId}/candles?instrument=${encodeURIComponent(brokerSymbol)}&price_type=both&timeframe=M1&from=${encodeURIComponent(nowIso)}&count=-1`,
+      fetchFn,
+    });
+    if (res.ok && Array.isArray(res.data?.candles) && res.data.candles.length > 0) {
+      candle = res.data.candles[res.data.candles.length - 1];
+    }
   } else if (!res.ok && res.status === 429) {
     // Serve recent cached quote smoothly while rate-limit cooldown settles so live display never flickers
     const stale = quoteMicroCache.get(cacheKey);
@@ -2388,6 +2429,35 @@ export async function fetchExnessDirectQuote(
   const safeAsk = Number.isFinite(ask) && ask > 0 ? ask : bid;
   const mid = (bid + safeAsk) / 2;
   const spread = safeAsk >= bid ? safeAsk - bid : 0;
+
+  let dailyRef = cachedDailyRef && cachedDailyRef.expiresAtMs > nowMs ? cachedDailyRef : null;
+  if (!dailyRef && d1Candle) {
+    const bidO = parseFinite(d1Candle.bid?.open ?? d1Candle.open, NaN);
+    const askO = parseFinite(d1Candle.ask?.open ?? bidO, bidO);
+    const dOpen = Number.isFinite(bidO) && bidO > 0 ? (bidO + (Number.isFinite(askO) && askO > 0 ? askO : bidO)) / 2 : NaN;
+    const bidH = parseFinite(d1Candle.bid?.high ?? d1Candle.high, dOpen);
+    const askH = parseFinite(d1Candle.ask?.high ?? bidH, bidH);
+    const dHigh = Number.isFinite(bidH) && bidH > 0 ? (bidH + (Number.isFinite(askH) && askH > 0 ? askH : bidH)) / 2 : mid;
+    const bidL = parseFinite(d1Candle.bid?.low ?? d1Candle.low, dOpen);
+    const askL = parseFinite(d1Candle.ask?.low ?? bidL, bidL);
+    const dLow = Number.isFinite(bidL) && bidL > 0 ? (bidL + (Number.isFinite(askL) && askL > 0 ? askL : bidL)) / 2 : mid;
+    if (Number.isFinite(dOpen) && dOpen > 0) {
+      dailyRef = {
+        open: dOpen,
+        high: Math.max(dHigh, mid),
+        low: Math.min(dLow, mid),
+        expiresAtMs: nowMs + DAILY_REF_CACHE_TTL_MS,
+      };
+      boundedSet(dailyRefCache, cacheKey, dailyRef, DAILY_REF_CACHE_MAX);
+    }
+  }
+
+  const refOpen = dailyRef?.open;
+  const changePercent =
+    typeof refOpen === 'number' && Number.isFinite(refOpen) && refOpen > 0
+      ? Number((((mid - refOpen) / refOpen) * 100).toFixed(2))
+      : null;
+
   const condCached = instrumentConditionsCache.get(`${userId}::${creds.accountId}::${brokerSymbol}`);
   const quote: ExnessDirectQuote = {
     symbol: symKey,
@@ -2399,6 +2469,14 @@ export async function fetchExnessDirectQuote(
     volume: Math.max(0, parseFinite(candle.volume, 0)),
     timeMs: parseIsoMs(candle.time) || nowMs,
     digits: condCached?.cond.pointDigits ?? inferDefaultDigits(brokerSymbol),
+    ...(dailyRef
+      ? {
+          open: dailyRef.open,
+          high: Math.max(dailyRef.high, mid),
+          low: Math.min(dailyRef.low, mid),
+          changePercent,
+        }
+      : { changePercent: null }),
   };
 
   const savedAt = Date.now();
@@ -3042,9 +3120,111 @@ export async function fetchPersonalExnessDirectQuoteIfEnabled(
     mid: q.mid,
     spread: q.spread,
     volume: q.volume,
+    open: q.open ?? null,
+    high: q.high ?? null,
+    low: q.low ?? null,
+    changePercent: q.changePercent ?? null,
     digits: q.digits ?? inferDefaultDigits(q.brokerSymbol),
     timestampMs: q.timeMs,
     source: 'exness_direct_api',
+  };
+}
+
+/**
+ * Bounded batch ticker helper for `/api/market/tickers?scope=EXNESS&symbols=...`
+ * Hydrates up to 16 visible Watchlist symbols with live Bid/Ask/Mid + daily open/high/low/% change
+ * while strictly respecting Exness per-account rate limits (chunks of 4 + micro-cache + instant 429 stop).
+ */
+export async function fetchPersonalExnessBulkTickers(
+  env: WorkerEnv,
+  userId: string,
+  symbols: readonly string[],
+  fetchFn?: BrokerFetchLike,
+): Promise<{
+  ok: boolean;
+  reason?: 'NOT_CONNECTED' | 'RATE_LIMITED' | 'ERROR';
+  source: string;
+  tickers: Record<
+    string,
+    {
+      price: number;
+      bid: number | null;
+      ask: number | null;
+      open: number | null;
+      high: number | null;
+      low: number | null;
+      changePercent: number | null;
+    }
+  >;
+}> {
+  if (!env.DB || !userId) {
+    return { ok: false, reason: 'NOT_CONNECTED', source: 'exness_direct_api', tickers: {} };
+  }
+  const loaded = await loadReadOnlyExnessContext(env, userId);
+  if (!loaded || normalizeExnessPurpose(loaded.creds.connectionPurpose) === 'trading') {
+    return { ok: false, reason: 'NOT_CONNECTED', source: 'exness_direct_api', tickers: {} };
+  }
+  // Pre-warm instruments catalog ONCE so parallel chunks never fire redundant `/instruments` requests on cold isolate
+  await getAccountInstruments(env, userId, loaded.creds, loaded.signingKey, fetchFn).catch(() => []);
+
+  const uniqueSyms = Array.from(
+    new Set(
+      symbols
+        .map((s) => String(s || '').trim().toUpperCase())
+        .filter((s) => s.length >= 2 && s.length <= 24),
+    ),
+  ).slice(0, 12);
+  const tickers: Record<
+    string,
+    {
+      price: number;
+      bid: number | null;
+      ask: number | null;
+      open: number | null;
+      high: number | null;
+      low: number | null;
+      changePercent: number | null;
+    }
+  > = {};
+  let hit429 = false;
+
+  for (let i = 0; i < uniqueSyms.length; i += 3) {
+    if (hit429) break;
+    const chunk = uniqueSyms.slice(i, i + 3);
+    const results = await Promise.allSettled(
+      chunk.map((sym) => fetchExnessDirectQuote(env, userId, sym, fetchFn, { includeDailyChange: true })),
+    );
+    for (let j = 0; j < results.length; j += 1) {
+      const r = results[j];
+      const sym = chunk[j];
+      if (r.status !== 'fulfilled') continue;
+      if (r.value.status === 429) {
+        hit429 = true;
+        continue;
+      }
+      if (r.value.status === 200 && r.value.body.ok && r.value.body.quote) {
+        const q = r.value.body.quote;
+        tickers[sym] = {
+          price: q.mid,
+          bid: q.bid,
+          ask: q.ask,
+          open: typeof q.open === 'number' && Number.isFinite(q.open) ? q.open : null,
+          high: typeof q.high === 'number' && Number.isFinite(q.high) ? q.high : null,
+          low: typeof q.low === 'number' && Number.isFinite(q.low) ? q.low : null,
+          changePercent:
+            typeof q.changePercent === 'number' && Number.isFinite(q.changePercent)
+              ? q.changePercent
+              : null,
+        };
+      }
+    }
+  }
+
+  return {
+    ok: Object.keys(tickers).length > 0 || !hit429,
+    reason: Object.keys(tickers).length === 0 && hit429 ? 'RATE_LIMITED' : undefined,
+    source: 'exness_direct_api',
+    tickers,
   };
 }
 

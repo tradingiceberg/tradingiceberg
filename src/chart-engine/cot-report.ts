@@ -1433,3 +1433,35 @@ export function buildCftcSocrataQueryPaths(lookbackDays = 1150): {
     tffPath: `/resource/gpe5-46if.json?$select=${tffSelect}&$where=${tffWhere}&$order=report_date_as_yyyy_mm_dd%20DESC&$limit=3500`,
   };
 }
+
+const CFTC_PUBLIC_REPORTING_ORIGIN = 'https://publicreporting.cftc.gov';
+
+/**
+ * Fetches official CFTC weekly Commitments of Traders (COT) positioning directly
+ * from the public CORS-enabled US Government CFTC Socrata Open Data API.
+ * Completely independent of any trading broker or user broker credentials.
+ */
+export async function fetchDirectPublicCftcCotReport(
+  fetchFn: typeof fetch = fetch,
+  signal?: AbortSignal,
+): Promise<CotReportFeedResponse> {
+  const { legacyPath, disaggPath, tffPath } = buildCftcSocrataQueryPaths(1150);
+  const fetchSafe = async (path: string): Promise<unknown | null> => {
+    try {
+      const res = await fetchFn(`${CFTC_PUBLIC_REPORTING_ORIGIN}${path}`, {
+        headers: { Accept: 'application/json' },
+        signal,
+      });
+      if (!res.ok) return null;
+      return await res.json();
+    } catch {
+      return null;
+    }
+  };
+  const [legacyRows, disaggRows, tffRows] = await Promise.all([
+    fetchSafe(legacyPath),
+    fetchSafe(disaggPath),
+    fetchSafe(tffPath),
+  ]);
+  return mergeCftcRawDatasets(legacyRows, disaggRows, tffRows);
+}
