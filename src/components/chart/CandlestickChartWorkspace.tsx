@@ -43,7 +43,7 @@ import {
   resolveGoToDateTarget,
   type DateRangePresetId,
 } from '../../chart-engine/date-range-presets';
-import { loadCachedWebCandles } from '../../mobile/webHistoryCache';
+import { loadCachedWebCandles, mergeAndDedupeCandles } from '../../mobile/webHistoryCache';
 import { backendClient } from '../../services/backend-client';
 import { sharedExnessDirectChartStream } from '../../services/exness/exnessDirectChartStream';
 import { isSimulationModeActive } from '../../services/simulationFeedEngine';
@@ -1999,6 +1999,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
     let exnessSettleHydrateTimer: ReturnType<typeof setTimeout> | null = null;
     let loadingHardTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
     let networkLoadSettled = false;
+    let idbPaintedCandles: CanonicalCandle[] | null = null;
 
     // Hard 16s UI watchdog: guarantees the loading pill can NEVER stay stuck spinning indefinitely
     // and never leaves a previous symbol/TF's candles silently displayed under the new symbol header!
@@ -2047,6 +2048,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
           ) {
             return;
           }
+          idbPaintedCandles = idbCandles;
           setCandlesAndGaps(idbCandles, [], null, null);
           setIsLoadingCandles(false);
         })
@@ -2076,8 +2078,8 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
           }
           if (
             result.candles.length === 0 &&
-            cachedWindow &&
-            cachedWindow.candles.length > 0 &&
+            ((cachedWindow && cachedWindow.candles.length > 0) ||
+              (idbPaintedCandles && idbPaintedCandles.length > 0)) &&
             !result.error &&
             (simActive ||
               isInstrumentAuthorizedForData(
@@ -2088,14 +2090,31 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
           ) {
             return;
           }
+          // If IndexedDB already painted deeper contiguous history (e.g. 500 bars) and fast Stage-1
+          // returned a smaller recent slice (200 bars), merge instead of shrinking & blinking the chart!
+          let effectiveResultCandles = result.candles;
+          if (
+            idbPaintedCandles &&
+            idbPaintedCandles.length > result.candles.length &&
+            result.candles.length > 0
+          ) {
+            const { merged } = mergeAndDedupeCandles(idbPaintedCandles, result.candles, 5_000, {
+              timeframe: activeTimeframe,
+              instrumentId: targetIdentifier,
+            });
+            if (merged.length > result.candles.length) {
+              effectiveResultCandles = merged;
+              historicalDataManager.reconcileCandles(targetIdentifier, activeTimeframe, merged);
+            }
+          }
           setCandlesAndGaps(
-            result.candles,
+            effectiveResultCandles,
             result.gaps,
             result.coverage ?? null,
             result.error ?? null,
           );
-          if (result.candles.length > 0) {
-            const latestLoaded = result.candles[result.candles.length - 1];
+          if (effectiveResultCandles.length > 0) {
+            const latestLoaded = effectiveResultCandles[effectiveResultCandles.length - 1];
             if (isExnessInstrument && latestLoaded && isValidCanonicalCandle(latestLoaded)) {
               sharedExnessDirectChartStream.seedCurrentCandle(
                 effectiveInstrumentId || selectedSymbol,
@@ -2134,9 +2153,9 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
                         : tfSec >= 14_400
                           ? 360
                           : 600;
-              if (result.candles.length < exnessDeepTarget) {
+              if (effectiveResultCandles.length < exnessDeepTarget) {
                 const maxHydrateChunk = isHighRatioDerivedHourly ? 120 : 500;
-                const hydrateNeeded = Math.min(maxHydrateChunk, exnessDeepTarget - result.candles.length);
+                const hydrateNeeded = Math.min(maxHydrateChunk, exnessDeepTarget - effectiveResultCandles.length);
                 exnessSettleHydrateTimer = setTimeout(() => {
                   exnessSettleHydrateTimer = null;
                   if (
@@ -2164,7 +2183,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
                         activeSeriesKeyRef.current === reqSeriesKey &&
                         !useAppStore.getState().isReplayActive &&
                         deepRes.addedCount > 0 &&
-                        deepRes.candles.length > result.candles.length
+                        deepRes.candles.length > effectiveResultCandles.length
                       ) {
                         setCandlesAndGaps(
                           deepRes.candles,
@@ -5619,13 +5638,17 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
             role="alert"
             title={candleLoadError}
             style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              right: 0,
               background: isCooldown
                 ? isLight
-                  ? 'rgba(245, 158, 11, 0.12)'
-                  : 'rgba(245, 158, 11, 0.10)'
+                  ? 'rgba(254, 243, 199, 0.94)'
+                  : 'rgba(24, 18, 8, 0.90)'
                 : isLight
-                  ? 'rgba(242, 54, 69, 0.10)'
-                  : 'rgba(242, 54, 69, 0.11)',
+                  ? 'rgba(254, 226, 226, 0.94)'
+                  : 'rgba(28, 12, 16, 0.90)',
               borderBottom: isCooldown
                 ? '1px solid rgba(251, 191, 36, 0.34)'
                 : '1px solid rgba(242, 54, 69, 0.36)',
@@ -5640,7 +5663,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
               fontSize: 11,
               fontFamily: 'var(--font-ui)',
               padding: '5px 14px',
-              zIndex: 15,
+              zIndex: 25,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
@@ -5790,16 +5813,6 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
             position: 'absolute',
             inset: 0,
             zIndex: 2,
-            opacity:
-              isLoadingCandles &&
-              candles.length > 0 &&
-              ((Boolean(candles[candles.length - 1]?.timeframe) &&
-                !isSameTimeframe(candles[candles.length - 1].timeframe, activeTimeframe)) ||
-                (Boolean(candles[candles.length - 1]?.symbol) &&
-                  candles[candles.length - 1].symbol.toUpperCase() !== selectedSymbol.toUpperCase()))
-                ? 0.48
-                : 1,
-            transition: 'opacity 120ms ease',
           }}
         />
 

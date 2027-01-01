@@ -805,14 +805,38 @@ const AppContent: React.FC = () => {
         .catch(() => {});
     };
 
+    const computeByoDataAuthSignature = () => {
+      const cloud = sharedCloudBrokerSyncManager.getSnapshot();
+      return JSON.stringify({
+        indian: isFamilyAuthorizedForData('INDIAN'),
+        forex: isFamilyAuthorizedForData('FOREX'),
+        coindcx: isFamilyAuthorizedForData('COINDCX'),
+        delta: isFamilyAuthorizedForData('DELTA'),
+        binance: isFamilyAuthorizedForData('BINANCE'),
+        primaryIndian: cloud?.activeDataBrokers?.indian ?? null,
+        activeForex: cloud?.activeDataBrokers?.forex ?? null,
+        exnessAccount: cloud?.exnessApi?.connected ? cloud.exnessApi.accountId : null,
+        mt5Online: Boolean(cloud?.mt5?.connected && cloud?.mt5?.eaOnline),
+      });
+    };
+    let prevByoDataAuthSignature = computeByoDataAuthSignature();
+
     const unsub = subscribeByoAuthPolicy(() => {
       hydrateConnectedExnessCatalog();
       if (isSimulationModeActive()) {
         if (hasAnyConnectedDataBroker() && wasSimulationStartedAutomatically()) {
           exitSimulationMode();
         }
+        prevByoDataAuthSignature = computeByoDataAuthSignature();
         return;
       }
+      // Only wipe RAM & reload the active chart when effective broker authorization actually changed!
+      // No-op background Cloud Broker sync refreshes (boot, modal open, JWT refresh) must NEVER blink the chart.
+      const nextSig = computeByoDataAuthSignature();
+      if (nextSig === prevByoDataAuthSignature) {
+        return;
+      }
+      prevByoDataAuthSignature = nextSig;
       if (bumpTimer) clearTimeout(bumpTimer);
       bumpTimer = setTimeout(() => {
         bumpTimer = null;

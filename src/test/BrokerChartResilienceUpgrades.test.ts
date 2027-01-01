@@ -261,10 +261,11 @@ describe('4 Institutional Charting & Compliance Upgrades', () => {
         fetchFn: mockFetch,
       });
 
-      // Simulate active WebSocket state that kept receiving synthetic pongs, yet ZERO market ticks for 50s!
+      // 1) Dead socket (>45s with no pong and no ticks) triggers STALLED immediately
       const internal = mgr as unknown as {
         liveWs: { readyState: number; close: ReturnType<typeof vi.fn> };
         liveWsReady: boolean;
+        lastWsPongAtMs: number;
         lastWsTickAtMs: number;
         activeStreams: Map<string, { useLiveWebSocket: boolean }>;
       };
@@ -272,6 +273,7 @@ describe('4 Institutional Charting & Compliance Upgrades', () => {
       internal.liveWs = { readyState: 1, close: fakeClose };
       internal.liveWsReady = true;
       const nowMs = Date.UTC(2026, 5, 3, 12, 0, 0);
+      internal.lastWsPongAtMs = nowMs - 50_000;
       internal.lastWsTickAtMs = nowMs - 50_000;
       for (const entry of internal.activeStreams.values()) {
         entry.useLiveWebSocket = true;
@@ -287,6 +289,15 @@ describe('4 Institutional Charting & Compliance Upgrades', () => {
             e.payload.state === 'STALLED',
         ),
       ).toBe(true);
+
+      // 2) Live Worker pong + 95s upstream tick silence on active 24/7 crypto still triggers STALLED (no false pong mask!)
+      const fakeClose2 = vi.fn();
+      internal.liveWs = { readyState: 1, close: fakeClose2 };
+      internal.liveWsReady = true;
+      internal.lastWsPongAtMs = nowMs - 5_000;
+      internal.lastWsTickAtMs = nowMs - 95_000;
+      expect(mgr.checkSilentStall(nowMs)).toBe(true);
+      expect(fakeClose2).toHaveBeenCalledTimes(1);
 
       unsub();
       mgr.stopAll();

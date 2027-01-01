@@ -3368,11 +3368,12 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
         Boolean(matchedActiveKey) ||
         (activeInstId ? key.toUpperCase() === activeInstId.toUpperCase() : false) ||
         isCandleMatchingChart(candle, activeInstId || prev.selectedSymbol, prev.selectedSymbol, activeInstId);
+      // Never clear 'THROTTLED' from a live tick — sharedBrokerRequestQueue.onThrottleChange
+      // owns clearing THROTTLED cleanly when cooldown expires (prevents THROTTLED <-> CONNECTED banner blink!)
       const shouldAutoHealStream =
         isForActiveChart &&
         (prev.streamState === 'RECONNECTING' ||
           prev.streamState === 'STALLED' ||
-          prev.streamState === 'THROTTLED' ||
           prev.streamState === 'DISCONNECTED' ||
           prev.streamState === 'ERROR');
       const prevCandle = prev.latestLiveCandle;

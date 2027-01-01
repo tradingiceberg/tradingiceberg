@@ -55,6 +55,7 @@ const MAX_BACKOFF_INTERVAL_MS = 15_000;
 const WEEKEND_SLEEP_INTERVAL_MS = 60_000;
 const WS_HEARTBEAT_INTERVAL_MS = 25_000;
 const WS_STALL_TIMEOUT_MS = 45_000;
+const WS_UPSTREAM_TICK_STALL_MS = 90_000;
 const WS_WATCHDOG_CHECK_MS = 15_000;
 const WS_RECONNECT_BASE_MS = 4_000;
 const WS_RECONNECT_MAX_MS = 30_000;
@@ -509,20 +510,25 @@ export class ExnessDirectChartStreamManager {
   private liveWsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private liveWsHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private liveWsWatchdogTimer: ReturnType<typeof setInterval> | null = null;
+  private lastWsPongAtMs = 0;
   private lastWsTickAtMs = 0;
   private liveWsSubscribedSymbols = new Set<string>();
   private liveWsAccountId: string | null = null;
 
   /**
-   * Silent-Stall Watchdog: detects zombie WebSockets (still reporting OPEN with zero actual market
-   * ticks during active market hours — NOT reset by synthetic Worker pongs), transitions affected
-   * streams to `STALLED`, recycles the socket with jittered backoff, and wakes REST fallback pollers.
+   * Silent-Stall Watchdog: detects zombie WebSockets (dead TCP heartbeat >45s, OR active market
+   * with zero upstream ticks >90s despite Worker pongs), transitions affected streams to `STALLED`,
+   * recycles the socket with jittered backoff, and wakes REST fallback pollers — while avoiding
+   * false-positive stall loops on quiet/holiday closed Forex sessions (e.g. Jan 1 / Dec 25).
    */
   public checkSilentStall(nowMs = Date.now()): boolean {
     if (!this.liveWsReady || !this.liveWs || this.lastWsTickAtMs <= 0) {
       return false;
     }
-    if (nowMs - this.lastWsTickAtMs < WS_STALL_TIMEOUT_MS) {
+    const tickSilenceMs = nowMs - this.lastWsTickAtMs;
+    const pongAlive = this.lastWsPongAtMs > 0 && nowMs - this.lastWsPongAtMs < WS_STALL_TIMEOUT_MS;
+    const requiredSilenceMs = pongAlive ? WS_UPSTREAM_TICK_STALL_MS : WS_STALL_TIMEOUT_MS;
+    if (tickSilenceMs < requiredSilenceMs) {
       return false;
     }
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
@@ -531,9 +537,19 @@ export class ExnessDirectChartStreamManager {
     let hasOpenMarketStream = false;
     for (const entry of this.activeStreams.values()) {
       if (entry.stopped || !entry.useLiveWebSocket) continue;
+      const isCrypto = isExness24x7CryptoCfd(entry.symbol);
+      const lastBarMs = entry.currentCandle?.openTimeMs ?? 0;
+      const tfMs = Math.max(60_000, (getNominalTimeframeDurationSec(entry.timeframe) ?? 60) * 1000);
+      // On exchange holidays (Jan 1 / Dec 25 / bank holidays), Forex/Indices have no recent bars
+      // even on weekdays — skip silent-stall recycle when Worker heartbeat is healthy & last bar is old!
+      const likelyHolidayClosed =
+        !isCrypto &&
+        pongAlive &&
+        lastBarMs > 0 &&
+        nowMs - lastBarMs > Math.max(tfMs * 2, 30 * 60_000);
       const marketClosed =
-        !isExness24x7CryptoCfd(entry.symbol) &&
-        isForexMarketClosedAt(nowMs, entry.currentCandle?.openTimeMs ?? 0, entry.instrumentId);
+        (!isCrypto && isForexMarketClosedAt(nowMs, lastBarMs, entry.instrumentId)) ||
+        likelyHolidayClosed;
       if (!marketClosed) {
         hasOpenMarketStream = true;
         break;
@@ -700,6 +716,7 @@ export class ExnessDirectChartStreamManager {
     this.liveWs = null;
     this.liveWsReady = false;
     this.liveWsConnecting = false;
+    this.lastWsPongAtMs = 0;
     this.lastWsTickAtMs = 0;
     this.liveWsSubscribedSymbols.clear();
     if (ws) {
@@ -794,7 +811,9 @@ export class ExnessDirectChartStreamManager {
           this.liveWsConnecting = false;
           this.liveWsReady = true;
           this.liveWsReconnectAttempts = 0;
-          this.lastWsTickAtMs = Date.now();
+          const readyNow = Date.now();
+          this.lastWsPongAtMs = readyNow;
+          this.lastWsTickAtMs = readyNow;
           // Cancel REST quote timers while live WS is pushing real-time ticks (zero `/candles` quota burn!)
           for (const entry of this.activeStreams.values()) {
             if (!entry.stopped && entry.useLiveWebSocket && entry.timer) {
@@ -830,13 +849,15 @@ export class ExnessDirectChartStreamManager {
         }
 
         if (type === 'pong') {
-          // Heartbeat keeps Cloudflare Worker WebSocket alive, but MUST NOT reset lastWsTickAtMs
-          // so upstream tick silence is caught by checkSilentStall()!
+          // Heartbeat confirms TCP/Worker socket is alive, but NEVER resets lastWsTickAtMs!
+          this.lastWsPongAtMs = Date.now();
           return;
         }
 
         if (type === 'tick') {
-          this.lastWsTickAtMs = Date.now();
+          const tickNow = Date.now();
+          this.lastWsPongAtMs = tickNow;
+          this.lastWsTickAtMs = tickNow;
           const tickSym = String(msg.symbol || '').trim().toUpperCase();
           const bid = Number(msg.bid);
           const ask = Number(msg.ask);

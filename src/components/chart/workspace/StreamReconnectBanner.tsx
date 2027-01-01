@@ -40,13 +40,18 @@ export const StreamReconnectBanner: React.FC = React.memo(() => {
       data-testid="chart-stream-reconnect-banner"
       role="status"
       style={{
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        right: 0,
+        pointerEvents: 'none',
         background: isAmberNotice
           ? isLight
-            ? '#FEF3C7'
-            : 'rgba(245, 158, 11, 0.14)'
+            ? 'rgba(254, 243, 199, 0.94)'
+            : 'rgba(24, 18, 8, 0.90)'
           : isLight
-            ? '#FEE2E2'
-            : 'rgba(242, 54, 69, 0.14)',
+            ? 'rgba(254, 226, 226, 0.94)'
+            : 'rgba(28, 12, 16, 0.90)',
         borderBottom: `1px solid ${
           isAmberNotice
             ? isLight
@@ -68,7 +73,7 @@ export const StreamReconnectBanner: React.FC = React.memo(() => {
         fontWeight: isLight ? 600 : 500,
         fontFamily: 'var(--font-ui)',
         padding: '5px 14px',
-        zIndex: 15,
+        zIndex: 24,
         display: 'flex',
         alignItems: 'center',
         gap: 8,
