@@ -169,6 +169,7 @@ export function getLicenseHintBannerMeta(
 
   const meta = LICENSE_FEATURE_CATALOG[hint as LicenseFeatureId];
   if (!meta) return null;
+  if (meta.requiredTier === 'FREE') return null;
   if (features && features[meta.id] === true) return null;
   return {
     title: `${meta.title} requires ${meta.requiredTier}`,
@@ -194,7 +195,7 @@ export interface LicenseFeatureMeta {
   id: LicenseFeatureId;
   title: string;
   description: string;
-  requiredTier: Exclude<LicenseTier, 'FREE'>;
+  requiredTier: LicenseTier;
 }
 
 export interface LicenseTierMeta {
@@ -369,9 +370,9 @@ export const LICENSE_FEATURE_CATALOG: Record<LicenseFeatureId, LicenseFeatureMet
   },
   optionChainPro: {
     id: 'optionChainPro',
-    title: 'Option Chain Pro, Greeks & Strategy Payoff',
-    description: 'Live OI/COI walls, IV smile, GEX/Max-Pain & multi-leg payoff builder.',
-    requiredTier: 'PRO',
+    title: 'Option Chain, Greeks & Strategy Payoff',
+    description: 'Live OI/COI walls, IV smile, GEX/Max-Pain & multi-leg payoff builder — FREE on all plans.',
+    requiredTier: 'FREE',
   },
   insiderPulse: {
     id: 'insiderPulse',
@@ -482,9 +483,9 @@ export const LICENSE_TIER_CATALOG: readonly LicenseTierMeta[] = [
     limits: getLicenseLimitsForTier('FREE'),
     highlights: [
       'Real-Time Data via Connect Broker (All 16 Brokers FREE)',
+      'Option Chain, Greeks & Strategy Payoff (NSE & Crypto) FREE',
       '1 chart/tab · Unlimited drawings · All 3 platforms (Desktop + Web + Mobile)',
-      '2 indicators/chart (EMA/SMA, Supertrend, MACD, BB)',
-      '3k historic bars · 10 watchlist · 3 alerts · 10 AI scans',
+      '2 indicators/chart (EMA/SMA, Supertrend, MACD, BB) · 3k bars · 10 WL · 3 alerts · 10 AI scans',
     ],
   },
   {
@@ -618,7 +619,7 @@ export const TRADINGVIEW_PLAN_COMPARISON_GROUPS: readonly PlanComparisonGroup[] 
       { id: 'watchlist', label: 'Watchlist Symbols', free: '10', lite: '25', pro: '50' },
       { id: 'price-alerts', label: 'Price Alerts (incl. 24/7 Cloud Alerts)', free: '3', lite: '20', pro: '50' },
       { id: 'ai-scans', label: 'AI Scans / Month', free: '10', lite: '100', pro: '200' },
-      { id: 'option-chain-pro', label: 'Option Chain Pro, Greeks & Payoff', free: false, lite: false, pro: true },
+      { id: 'option-chain-pro', label: 'Option Chain, Greeks & Strategy Payoff', free: true, lite: true, pro: true },
       { id: 'python-studio', label: 'Python Script Studio & Backtester', free: false, lite: false, pro: true },
       { id: 'devices', label: 'Email-Bound Devices (Desktop + Web + Mobile)', free: 'All 3 devices', lite: 'All 3 devices', pro: 'All 3 devices' },
       { id: 'no-ads', label: 'No Ads', free: false, lite: true, pro: true },

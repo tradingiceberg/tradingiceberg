@@ -120,7 +120,7 @@ const DEFAULT_BILLING_PLANS: readonly BillingPlanSku[] = [
     tier: 'PRO',
     name: 'TradingIceberg Pro (Monthly)',
     description:
-      '6 charts/tab, 10 indicators/chart, All-Market Footprint, Volume Candles, Renko, Big Trade Bubbles, Bid & Ask DOM/Heatmap, Imbalance, Heavy Absorption, Delta Profile, ATR, Option Chain Pro, Seconds/Tick, Python Studio, 50 alerts, 200 AI scans, 20k bars, 50 watchlist & Priority Support (30 days).',
+      '6 charts/tab, 10 indicators/chart, All-Market Footprint, Volume Candles, Renko, Big Trade Bubbles, Bid & Ask DOM/Heatmap, Imbalance, Heavy Absorption, Delta Profile, ATR, Seconds/Tick, Python Studio, 50 alerts, 200 AI scans, 20k bars, 50 watchlist & Priority Support (30 days).',
     interval: 'monthly',
     durationDays: 30,
     amountInrPaise: 89_900, // ₹899/month

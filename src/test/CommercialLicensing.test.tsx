@@ -3,6 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { handleWorkerRequest } from '../../cloudflare/worker/src/index';
 import {
   checkBrokerSlotAvailable,
+  getTierFeatureMap,
+  getUserLicenseStatus,
   isValidLicenseKeyFormat,
   signLicenseLeaseToken,
   verifyLicenseLeaseToken,
@@ -1618,5 +1620,53 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
     fireEvent.click(screen.getByTestId('insider-pulse-upgrade-btn'));
     expect(useAppStore.getState().isLicenseModalOpen).toBe(true);
     expect(useAppStore.getState().licenseModalFeatureHint).toBe('insiderPulse');
+  });
+
+  it('unlocks Option Chain panel completely on FREE plan across Worker, LicenseManager, Store & Workspace Guard', async () => {
+    const { db } = createInMemoryLicensingDb();
+    const env: WorkerEnv = { DB: db, JWT_SECRET, VAULT_MASTER_KEY: VAULT_SECRET };
+
+    // 1. Worker feature maps & /api/license/status report optionChainPro = true on FREE and LITE tiers
+    expect(getTierFeatureMap('FREE').optionChainPro).toBe(true);
+    expect(getTierFeatureMap('LITE').optionChainPro).toBe(true);
+    const statusRes = await getUserLicenseStatus(env, {
+      userId: 'u-free-opt',
+      email: 'freeopt@example.com',
+      isAdmin: false,
+    });
+    expect(statusRes.effectiveTier).toBe('FREE');
+    expect(statusRes.features.optionChainPro).toBe(true);
+
+    // 2. Frontend LicenseManager unlocks optionChainPro on FREE even if a stale cached snapshot had optionChainPro: false
+    sharedLicenseManager.setEnforcementModeForTests('enforced');
+    sharedLicenseManager.setSnapshotForTests({
+      tier: 'FREE',
+      effectiveTier: 'FREE',
+      isAdmin: false,
+      features: { ...sharedLicenseManager.getSnapshot().features, optionChainPro: false },
+      syncedAtMs: Date.now(),
+    });
+    expect(sharedLicenseManager.checkFeatureAccess('optionChainPro').allowed).toBe(true);
+
+    // 3. Store Option Chain entry points (modal, upper tab, workspace switch) open cleanly on FREE without upgrade modal
+    useAppStore.setState({
+      activeWorkspace: 'chart',
+      isOptionChainOpen: false,
+      isLicenseModalOpen: false,
+      licenseModalFeatureHint: null,
+    });
+    useAppStore.getState().openOptionChain('NIFTY', 'NSE');
+    expect(useAppStore.getState().isOptionChainOpen).toBe(true);
+    expect(useAppStore.getState().activeWorkspace).toBe('options');
+    expect(useAppStore.getState().isLicenseModalOpen).toBe(false);
+
+    // Workspace reconciler must keep Option Chain open on FREE tier
+    enforceLicenseEntitlementsOnWorkspace();
+    expect(useAppStore.getState().isOptionChainOpen).toBe(true);
+    expect(useAppStore.getState().activeWorkspace).toBe('options');
+
+    useAppStore.getState().openOptionChainTab('BANKNIFTY', 'NSE');
+    expect(useAppStore.getState().isLicenseModalOpen).toBe(false);
+    expect(useAppStore.getState().chartTabs.some((t) => t.tabType === 'option-chain')).toBe(true);
   });
 });

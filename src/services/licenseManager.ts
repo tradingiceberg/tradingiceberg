@@ -73,7 +73,7 @@ export interface FeatureAccessResult {
   via: 'plan' | 'simulation_preview' | 'permissive' | 'blocked';
   feature: LicenseFeatureMeta;
   currentTier: LicenseTier;
-  requiredTier: Exclude<LicenseTier, 'FREE'>;
+  requiredTier: LicenseTier;
   seatLimitExceeded: boolean;
 }
 
@@ -419,6 +419,17 @@ export class CommercialLicenseManager {
   public checkFeatureAccess(featureId: LicenseFeatureId): FeatureAccessResult {
     const feature = LICENSE_FEATURE_CATALOG[featureId];
     const currentTier = this.snapshot.effectiveTier;
+
+    if (feature.requiredTier === 'FREE') {
+      return {
+        allowed: true,
+        via: 'plan',
+        feature,
+        currentTier,
+        requiredTier: 'FREE',
+        seatLimitExceeded: false,
+      };
+    }
 
     if (this.getEffectiveEnforcementMode() === 'permissive') {
       return {
