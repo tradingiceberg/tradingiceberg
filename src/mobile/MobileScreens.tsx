@@ -70,6 +70,10 @@ import {
 } from './mobileFontPresets';
 import { useLicenseSnapshot } from '../services/licenseManager';
 import { getLicenseTierMeta } from '../services/licensePolicy';
+import {
+  resolveConnectedBrokerLabelForInstrument,
+  type ConnectedBrokerChipItem,
+} from '../services/byoFeedPolicy';
 import type { MobileUpdateCheckResult } from './mobileAppUpdater';
 import type { MobileSymbolEntry, WatchlistQuoteItem } from './mobileMarketFeed';
 import {
@@ -183,8 +187,9 @@ function formatCompactPrice(val: number, precision: number): string {
 }
 
 function formatMobileProviderBadge(s: MobileSymbolEntry): string {
-  if (s.provider === 'EXNESS_API') return 'FOREX';
-  if (s.provider === 'FYERS' || s.provider === 'NSE') return 'NSE';
+  const connected = resolveConnectedBrokerLabelForInstrument(s.id, s.symbol, s.provider);
+  if (s.provider === 'EXNESS_API') return connected || 'EXNESS';
+  if (s.provider === 'FYERS' || s.provider === 'NSE') return connected ? `${connected} · NSE` : 'NSE';
   if (s.productType === 'FUTURES') return s.provider === 'COINDCX_FUTURES' ? 'COINDCX PERP' : 'PERP';
   return s.provider.replace('_SPOT', '').replace('_API', '');
 }
@@ -207,7 +212,8 @@ export type MobileWatchlistSegment =
   | 'STOCK'
   | 'INDEX'
   | 'FOREX'
-  | 'METALS';
+  | 'METALS'
+  | 'CRYPTO';
 export type MobileWatchlistSort = 'default' | 'gainers' | 'losers';
 
 const symbolSearchBlobCache = new WeakMap<MobileSymbolEntry, string>();
@@ -243,7 +249,7 @@ export function filterAndSortWatchlistSymbols(
     if (category === 'FAV' && !favSet.has(s.id)) return false;
     if (category === 'BINANCE' && !s.provider.startsWith('BINANCE')) return false;
     if (category === 'COINDCX' && !s.provider.startsWith('COINDCX')) return false;
-    if (category === 'FOREX' && s.category !== 'FOREX' && s.category !== 'METALS') return false;
+    if (category === 'FOREX' && s.provider !== 'EXNESS_API' && s.category !== 'FOREX' && s.category !== 'METALS') return false;
     if (category === 'INDIAN' && s.provider !== 'FYERS' && s.provider !== 'NSE') return false;
     if (category === 'METALS' && s.category !== 'METALS') return false;
     if (segment !== 'ALL') {
@@ -262,7 +268,12 @@ export function filterAndSortWatchlistSymbols(
       const isIndex =
         !isOption &&
         !isFut &&
-        (symUp.includes('NIFTY') || symUp.includes('SENSEX') || symUp.includes('INDEX'));
+        (symUp.includes('NIFTY') ||
+          symUp.includes('SENSEX') ||
+          symUp.includes('BANKEX') ||
+          symUp.includes('INDIA VIX') ||
+          symUp.includes('INDIAVIX') ||
+          symUp.includes('INDEX'));
       const isStock =
         (s.provider === 'FYERS' || s.provider === 'NSE') &&
         !isOption &&
@@ -275,6 +286,7 @@ export function filterAndSortWatchlistSymbols(
       if (segment === 'STOCK' && !isStock) return false;
       if (segment === 'FOREX' && s.category !== 'FOREX') return false;
       if (segment === 'METALS' && s.category !== 'METALS') return false;
+      if (segment === 'CRYPTO' && s.category !== 'CRYPTO') return false;
     }
     if (!q) return true;
     return getSymbolSearchBlob(s).includes(q);
@@ -514,6 +526,7 @@ export const MobileWatchlistScreen: React.FC<{
   onRenameWatchlist?: (id: string, name: string) => void;
   onDeleteWatchlist?: (id: string) => void;
   connectedBrokerTabs?: ReadonlyArray<{ id: 'ALL' | 'BINANCE' | 'COINDCX' | 'FOREX' | 'FYERS'; label: string }>;
+  connectedBrokers?: ReadonlyArray<ConnectedBrokerChipItem>;
   noBrokerConnected?: boolean;
   simOnlyMode?: boolean;
   onOpenBrokerHub?: () => void;
@@ -539,6 +552,7 @@ export const MobileWatchlistScreen: React.FC<{
   onRenameWatchlist,
   onDeleteWatchlist,
   connectedBrokerTabs,
+  connectedBrokers,
   noBrokerConnected = false,
   simOnlyMode = false,
   onOpenBrokerHub,
@@ -749,12 +763,13 @@ export const MobileWatchlistScreen: React.FC<{
     let index = 0;
     let forex = 0;
     let metals = 0;
-    if (!showSegmentTabs) return { all, spot, futures, options, stock, index, forex, metals };
+    let crypto = 0;
+    if (!showSegmentTabs) return { all, spot, futures, options, stock, index, forex, metals, crypto };
     for (const s of symbols) {
       if (category === 'COINDCX' && !s.provider.startsWith('COINDCX')) continue;
       if (category === 'BINANCE' && !s.provider.startsWith('BINANCE')) continue;
       if (category === 'INDIAN' && s.provider !== 'FYERS' && s.provider !== 'NSE') continue;
-      if (category === 'FOREX' && s.category !== 'FOREX' && s.category !== 'METALS') continue;
+      if (category === 'FOREX' && s.provider !== 'EXNESS_API' && s.category !== 'FOREX' && s.category !== 'METALS') continue;
       all += 1;
       const isOption = s.productType === 'OPTIONS';
       const isFut =
@@ -771,7 +786,12 @@ export const MobileWatchlistScreen: React.FC<{
       const isIndex =
         !isOption &&
         !isFut &&
-        (symUp.includes('NIFTY') || symUp.includes('SENSEX') || symUp.includes('INDEX'));
+        (symUp.includes('NIFTY') ||
+          symUp.includes('SENSEX') ||
+          symUp.includes('BANKEX') ||
+          symUp.includes('INDIA VIX') ||
+          symUp.includes('INDIAVIX') ||
+          symUp.includes('INDEX'));
       const isStock =
         (s.provider === 'FYERS' || s.provider === 'NSE') &&
         !isOption &&
@@ -784,8 +804,9 @@ export const MobileWatchlistScreen: React.FC<{
       if (isStock) stock += 1;
       if (s.category === 'FOREX') forex += 1;
       if (s.category === 'METALS') metals += 1;
+      if (s.category === 'CRYPTO') crypto += 1;
     }
-    return { all, spot, futures, options, stock, index, forex, metals };
+    return { all, spot, futures, options, stock, index, forex, metals, crypto };
   }, [symbols, category, showSegmentTabs]);
 
   const segmentButtons = useMemo<ReadonlyArray<{ id: MobileWatchlistSegment; label: string; color: string }>>(() => {
@@ -804,11 +825,15 @@ export const MobileWatchlistScreen: React.FC<{
       ];
     }
     if (category === 'FOREX') {
-      return [
+      const fxSegs: Array<{ id: MobileWatchlistSegment; label: string; color: string }> = [
         { id: 'ALL', label: `All (${segmentCounts.all})`, color: P.accent },
         { id: 'FOREX', label: `Forex (${segmentCounts.forex})`, color: cIndex },
         { id: 'METALS', label: `Metals (${segmentCounts.metals})`, color: cOpt },
       ];
+      if (segmentCounts.crypto > 0) {
+        fxSegs.push({ id: 'CRYPTO', label: `Crypto (${segmentCounts.crypto})`, color: cFut });
+      }
+      return fxSegs;
     }
     return [
       { id: 'ALL', label: `All (${segmentCounts.all})`, color: P.accent },
@@ -1082,7 +1107,102 @@ export const MobileWatchlistScreen: React.FC<{
           </div>
         )}
 
-        {/* Ultra-Slim Connected Broker Pill Strip (All · Exness · FYERS · CoinDCX · Binance · ★ Saved) */}
+        {/* Connected Brokers Live Strip (shows exact connected broker names like Dhan · Exness · Upstox · Binance) */}
+        {!noBrokerConnected && !simOnlyMode && connectedBrokers && connectedBrokers.length > 0 && (
+          <div
+            data-testid="mobile-wl-connected-brokers-bar"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              overflowX: 'auto',
+              paddingBottom: 1,
+            }}
+          >
+            {connectedBrokers.map((bk) => {
+              const targetCat: MobileWatchlistCategory =
+                bk.family === 'INDIAN'
+                  ? 'INDIAN'
+                  : bk.family === 'FOREX'
+                    ? 'FOREX'
+                    : bk.family === 'BINANCE'
+                      ? 'BINANCE'
+                      : bk.family === 'COINDCX'
+                        ? 'COINDCX'
+                        : 'ALL';
+              const isSelectedBroker = category === targetCat && targetCat !== 'ALL';
+              return (
+                <button
+                  key={bk.id}
+                  type="button"
+                  data-testid={`mobile-wl-broker-chip-${bk.id}`}
+                  onClick={() => {
+                    setCategory(targetCat);
+                    setSegment('ALL');
+                    setVisibleLimit(120);
+                  }}
+                  style={{
+                    flexShrink: 0,
+                    height: 24,
+                    padding: '0 9px',
+                    borderRadius: 999,
+                    border: `1px solid ${isSelectedBroker ? `${bk.color}99` : 'rgba(16, 185, 129, 0.32)'}`,
+                    backgroundColor: isSelectedBroker
+                      ? `${bk.color}24`
+                      : isLightTheme
+                        ? 'rgba(16, 185, 129, 0.08)'
+                        : 'rgba(16, 185, 129, 0.10)',
+                    color: isSelectedBroker ? P.textStrong : isLightTheme ? '#047857' : '#34D399',
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    whiteSpace: 'nowrap',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: 999,
+                      backgroundColor: bk.color,
+                      boxShadow: `0 0 6px ${bk.color}88`,
+                      flexShrink: 0,
+                    }}
+                  />
+                  <span>{bk.name}</span>
+                </button>
+              );
+            })}
+            {onOpenBrokerHub && (
+              <button
+                type="button"
+                data-testid="mobile-wl-manage-brokers-chip"
+                onClick={onOpenBrokerHub}
+                style={{
+                  flexShrink: 0,
+                  height: 24,
+                  padding: '0 8px',
+                  borderRadius: 999,
+                  border: `1px dashed ${P.borderStrong}`,
+                  backgroundColor: 'transparent',
+                  color: P.muted,
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  whiteSpace: 'nowrap',
+                  cursor: 'pointer',
+                }}
+              >
+                + Broker
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Ultra-Slim Connected Broker Pill Strip (All · Dhan · NSE · Exness · Forex · ★ Saved) */}
         {!noBrokerConnected && categoryTabs.length > 0 && (
           <div
             data-testid="mobile-wl-broker-strip"

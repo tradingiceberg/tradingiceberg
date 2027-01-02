@@ -25,6 +25,7 @@ import {
   isInstrumentAuthorizedForData,
   subscribeByoAuthPolicy,
 } from '../services/byoFeedPolicy';
+import { buildWebIndianDefaultInstruments } from '../services/indian/indianSymbolCatalog';
 import {
   connectBinanceByoApiKey,
   disconnectBinanceByoApiKey,
@@ -217,22 +218,8 @@ const CURATED_WEB_INSTRUMENTS: Instrument[] = [
   makeInst('EXNESS:FOREX:EURNZD', 'EURNZD', 'Euro / New Zealand Dollar', 'FOREX', 'EUR', 'NZD', 'EXNESS_API', 'FOREX', 'EURNZD', 0.0001, 5),
   makeInst('EXNESS:FOREX:AUDNZD', 'AUDNZD', 'Australian Dollar / New Zealand Dollar', 'FOREX', 'AUD', 'NZD', 'EXNESS_API', 'FOREX', 'AUDNZD', 0.0001, 5),
 
-  // Indian NSE Indices & Top Liquid F&O Equities (via Cloudflare Edge NSE/Yahoo Proxy)
-  makeInst('FYERS:INDEX:NIFTY50', 'NIFTY50', 'NIFTY 50 Index', 'INDEX', 'NIFTY', 'INR', 'FYERS', 'INDEX', 'NSE:NIFTY50-INDEX', 0.05, 2),
-  makeInst('FYERS:INDEX:BANKNIFTY', 'BANKNIFTY', 'NIFTY BANK Index', 'INDEX', 'BANKNIFTY', 'INR', 'FYERS', 'INDEX', 'NSE:NIFTYBANK-INDEX', 0.05, 2),
-  makeInst('FYERS:INDEX:INDIAVIX', 'INDIAVIX', 'India VIX Volatility', 'INDEX', 'INDIAVIX', 'INR', 'FYERS', 'INDEX', 'NSE:INDIAVIX-INDEX', 0.01, 2),
-  makeInst('FYERS:INDEX:FINNIFTY', 'FINNIFTY', 'NIFTY Financial Services', 'INDEX', 'FINNIFTY', 'INR', 'FYERS', 'INDEX', 'NSE:FINNIFTY-INDEX', 0.05, 2),
-  makeInst('FYERS:INDEX:MIDCPNIFTY', 'MIDCPNIFTY', 'NIFTY Midcap Select', 'INDEX', 'MIDCPNIFTY', 'INR', 'FYERS', 'INDEX', 'NSE:MIDCPNIFTY-INDEX', 0.05, 2),
-  makeInst('FYERS:STOCK:RELIANCE', 'RELIANCE', 'Reliance Industries Ltd', 'STOCK', 'RELIANCE', 'INR', 'FYERS', 'STOCK', 'NSE:RELIANCE-EQ', 0.05, 2),
-  makeInst('FYERS:STOCK:HDFCBANK', 'HDFCBANK', 'HDFC Bank Ltd', 'STOCK', 'HDFCBANK', 'INR', 'FYERS', 'STOCK', 'NSE:HDFCBANK-EQ', 0.05, 2),
-  makeInst('FYERS:STOCK:TCS', 'TCS', 'Tata Consultancy Services', 'STOCK', 'TCS', 'INR', 'FYERS', 'STOCK', 'NSE:TCS-EQ', 0.05, 2),
-  makeInst('FYERS:STOCK:ICICIBANK', 'ICICIBANK', 'ICICI Bank Ltd', 'STOCK', 'ICICIBANK', 'INR', 'FYERS', 'STOCK', 'NSE:ICICIBANK-EQ', 0.05, 2),
-  makeInst('FYERS:STOCK:INFY', 'INFY', 'Infosys Ltd', 'STOCK', 'INFY', 'INR', 'FYERS', 'STOCK', 'NSE:INFY-EQ', 0.05, 2),
-  makeInst('FYERS:STOCK:SBIN', 'SBIN', 'State Bank of India', 'STOCK', 'SBIN', 'INR', 'FYERS', 'STOCK', 'NSE:SBIN-EQ', 0.05, 2),
-  makeInst('FYERS:STOCK:TATAMOTORS', 'TATAMOTORS', 'Tata Motors Ltd', 'STOCK', 'TATAMOTORS', 'INR', 'FYERS', 'STOCK', 'NSE:TATAMOTORS-EQ', 0.05, 2),
-  makeInst('FYERS:STOCK:BAJFINANCE', 'BAJFINANCE', 'Bajaj Finance Ltd', 'STOCK', 'BAJFINANCE', 'INR', 'FYERS', 'STOCK', 'NSE:BAJFINANCE-EQ', 0.05, 2),
-  makeInst('FYERS:STOCK:LT', 'LT', 'Larsen & Toubro Ltd', 'STOCK', 'LT', 'INR', 'FYERS', 'STOCK', 'NSE:LT-EQ', 0.05, 2),
-  makeInst('FYERS:STOCK:ITC', 'ITC', 'ITC Ltd', 'STOCK', 'ITC', 'INR', 'FYERS', 'STOCK', 'NSE:ITC-EQ', 0.05, 2),
+  // Indian NSE/BSE Indices & Liquid F&O Equities (185+ canonical scripts shared with Mobile)
+  ...buildWebIndianDefaultInstruments(),
 ];
 
 function makeInst(

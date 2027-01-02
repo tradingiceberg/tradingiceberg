@@ -32,6 +32,8 @@ import { fetchElectronEconomicNews } from '../../electron/economic-news-feed';
 import {
   BYO_BROKER_REQUIRED_CODE,
   classifyMarketFeedFamily,
+  getConnectedDataBrokerChips,
+  getPrimaryConnectedBrokerShortNameForFamily,
   hasAnyConnectedDataBroker,
   isInstrumentAuthorizedForData,
   pickPreferredAuthorizedInstrument,
@@ -836,6 +838,40 @@ describe('Strict BYO-Broker + User-Entered API Key Commercial Compliance (Option
       setCatalogByoEnforcementForTests(null);
       exitSimulationMode();
       resetSimulationAutoStartState();
+      setDesktopBrokerAuthSnapshot({
+        fyers: false,
+        coindcx: false,
+        binance: false,
+        mt5Local: false,
+        exnessGateway: false,
+      });
+    }
+  });
+
+  it('exposes 180+ NSE/BSE symbols in MOBILE_DEFAULT_SYMBOLS and resolves exact connected broker chips & short names', () => {
+    const indianSyms = MOBILE_DEFAULT_SYMBOLS.filter(
+      (s) => s.provider === 'FYERS' || s.provider === 'NSE',
+    );
+    expect(indianSyms.length).toBeGreaterThanOrEqual(180);
+    expect(indianSyms.some((s) => s.id === 'FYERS:INDEX:NIFTY50')).toBe(true);
+    expect(indianSyms.some((s) => s.id === 'FYERS:INDEX:NIFTYBANK')).toBe(true);
+    expect(indianSyms.some((s) => s.id === 'FYERS:INDEX:FINNIFTY')).toBe(true);
+    expect(indianSyms.some((s) => s.id === 'FYERS:INDEX:SENSEX')).toBe(true);
+    expect(indianSyms.some((s) => s.id === 'FYERS:INDEX:BANKEX')).toBe(true);
+    expect(indianSyms.some((s) => s.id === 'FYERS:STOCK:RELIANCE')).toBe(true);
+    expect(indianSyms.some((s) => s.id === 'FYERS:STOCK:SBIN')).toBe(true);
+    expect(indianSyms.some((s) => s.id === 'FYERS:STOCK:TATAMOTORS')).toBe(true);
+    expect(indianSyms.some((s) => s.id === 'FYERS:STOCK:ADANIENT')).toBe(true);
+    expect(indianSyms.some((s) => s.id === 'FYERS:STOCK:TRENT')).toBe(true);
+
+    // Connected broker name helpers for Mobile Watchlist header
+    setDesktopBrokerAuthSnapshot({ fyers: true, mt5Local: true, binance: true });
+    try {
+      expect(getPrimaryConnectedBrokerShortNameForFamily('INDIAN')).toBe('FYERS');
+      expect(getPrimaryConnectedBrokerShortNameForFamily('FOREX')).toBe('MT5');
+      const chips = getConnectedDataBrokerChips();
+      expect(chips.map((c) => c.name)).toEqual(expect.arrayContaining(['FYERS', 'MT5', 'Binance']));
+    } finally {
       setDesktopBrokerAuthSnapshot({
         fyers: false,
         coindcx: false,

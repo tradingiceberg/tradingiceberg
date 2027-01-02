@@ -3420,12 +3420,14 @@ async function fetchPersonalBrokerNseBulkQuotesForSession(
       const mapByKey = new Map<string, string>();
       const keys: string[] = [];
       for (const it of items.slice(0, 50)) {
-        const k = resolveUpstoxInstrumentKey(it.symbol);
+        const k = resolveUpstoxInstrumentKeyStrict(it.symbol);
+        if (!k) continue;
         if (!mapByKey.has(k)) {
           mapByKey.set(k, it.id);
           keys.push(k);
         }
       }
+      if (keys.length === 0) return null;
       const r = await fetchFn(
         `https://api.upstox.com/v2/market-quote/quotes?instrument_key=${encodeURIComponent(keys.join(','))}`,
         {

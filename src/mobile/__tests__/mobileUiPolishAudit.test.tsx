@@ -590,4 +590,84 @@ describe('Mobile UI Polish Audit — Swipe Physics, Sparklines & Theme Contrast'
     fireEvent.click(checkBtn);
     expect(onCheckForUpdates).toHaveBeenCalledTimes(1);
   });
+
+  it('shows connected broker names at top of MobileWatchlistScreen and filters Exness + NSE symbols cleanly', () => {
+    const onOpenBrokerHub = vi.fn();
+    render(
+      <MobileWatchlistScreen
+        palette={DARK_PALETTE}
+        symbols={[
+          {
+            id: 'FYERS:INDEX:NIFTY50',
+            symbol: 'NIFTY 50',
+            displayName: 'NIFTY 50 Index (NSE)',
+            provider: 'FYERS',
+            productType: 'SPOT',
+            category: 'INDIAN',
+            pricePrecision: 2,
+            pipSize: 0.05,
+          },
+          {
+            id: 'FYERS:STOCK:SBIN',
+            symbol: 'SBIN',
+            displayName: 'State Bank of India (NSE)',
+            provider: 'FYERS',
+            productType: 'SPOT',
+            category: 'INDIAN',
+            pricePrecision: 2,
+            pipSize: 0.05,
+          },
+          {
+            id: 'EXNESS:FOREX:BTCUSD',
+            symbol: 'BTCUSD',
+            displayName: 'Bitcoin / US Dollar (Crypto CFD)',
+            provider: 'EXNESS_API',
+            productType: 'FOREX',
+            category: 'CRYPTO',
+            pricePrecision: 2,
+            pipSize: 0.01,
+          },
+        ]}
+        activeInstrumentId="FYERS:INDEX:NIFTY50"
+        quotes={{}}
+        favorites={[]}
+        connectedBrokerTabs={[
+          { id: 'ALL', label: 'All (3)' },
+          { id: 'FYERS', label: 'Dhan · NSE (2)' },
+          { id: 'FOREX', label: 'Exness · Forex' },
+        ]}
+        connectedBrokers={[
+          { id: 'dhan', name: 'Dhan', family: 'INDIAN', color: '#10B981', isPrimary: true },
+          { id: 'exness', name: 'Exness', family: 'FOREX', color: '#FACC15' },
+        ]}
+        onOpenBrokerHub={onOpenBrokerHub}
+        onToggleFavorite={vi.fn()}
+        onSelectSymbol={vi.fn()}
+        onRefreshQuotes={vi.fn()}
+      />,
+    );
+
+    // Top connected brokers bar renders both Dhan & Exness chips + manage button
+    const brokerBar = screen.getByTestId('mobile-wl-connected-brokers-bar');
+    expect(brokerBar).toBeInTheDocument();
+    expect(screen.getByTestId('mobile-wl-broker-chip-dhan')).toHaveTextContent('Dhan');
+    expect(screen.getByTestId('mobile-wl-broker-chip-exness')).toHaveTextContent('Exness');
+
+    // Category tabs show broker names (Dhan · NSE, Exness · Forex) instead of bare NSE / Forex
+    expect(screen.getByTestId('mobile-wl-cat-INDIAN')).toHaveTextContent('Dhan · NSE');
+    expect(screen.getByTestId('mobile-wl-cat-FOREX')).toHaveTextContent('Exness · Forex');
+
+    // Tapping Exness chip filters directly to Exness symbols INCLUDING Exness Crypto CFD (BTCUSD)!
+    fireEvent.click(screen.getByTestId('mobile-wl-broker-chip-exness'));
+    expect(screen.getByTestId('mobile-wl-row-EXNESS:FOREX:BTCUSD')).toBeInTheDocument();
+    expect(screen.queryByTestId('mobile-wl-row-FYERS:STOCK:SBIN')).not.toBeInTheDocument();
+
+    // Tapping Dhan chip filters to NSE symbols
+    fireEvent.click(screen.getByTestId('mobile-wl-broker-chip-dhan'));
+    expect(screen.getByTestId('mobile-wl-row-FYERS:STOCK:SBIN')).toBeInTheDocument();
+
+    // Tapping + Broker opens Broker Hub
+    fireEvent.click(screen.getByTestId('mobile-wl-manage-brokers-chip'));
+    expect(onOpenBrokerHub).toHaveBeenCalledTimes(1);
+  });
 });

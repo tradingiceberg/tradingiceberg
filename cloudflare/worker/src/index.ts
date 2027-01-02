@@ -2057,10 +2057,24 @@ export async function handleWorkerRequest(
     const scope = (url.searchParams.get('scope') || '').trim().toUpperCase();
     try {
       if (scope === 'NSE') {
+        const rawNseSyms = (url.searchParams.get('symbols') || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 50);
+        const requestedNseItems =
+          rawNseSyms.length > 0
+            ? rawNseSyms.map((rawId) => {
+                const upper = rawId.toUpperCase();
+                const parts = upper.split(':');
+                const tail = (parts[parts.length - 1] || upper).trim();
+                return { id: rawId, symbol: tail };
+              })
+            : TOP_NSE_WATCHLIST_SYMBOLS;
         const personal = await fetchPersonalBrokerNseBulkQuotes(
           env,
           claims.sub,
-          TOP_NSE_WATCHLIST_SYMBOLS,
+          requestedNseItems,
           fetchFn,
         );
         if (personal && Object.keys(personal.tickers).length > 0) {

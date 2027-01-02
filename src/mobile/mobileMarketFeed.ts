@@ -50,6 +50,7 @@ import {
   isInstrumentAuthorizedForData,
 } from '../services/byoFeedPolicy';
 import { tryFetchExnessDirectCandlesForChart } from '../services/exness/exnessDirectChartStream';
+import { INDIAN_FULL_CATALOG } from '../services/indian/indianSymbolCatalog';
 
 export interface MobileSymbolEntry {
   id: string;
@@ -144,13 +145,17 @@ export const MOBILE_DEFAULT_SYMBOLS: readonly MobileSymbolEntry[] = [
   { id: 'EXNESS:FOREX:ETHUSD', symbol: 'ETHUSD', displayName: 'Ethereum / US Dollar (Crypto CFD)', provider: 'EXNESS_API', productType: 'FOREX', category: 'CRYPTO', pricePrecision: 2, pipSize: 0.01 },
   { id: 'EXNESS:FOREX:USTEC', symbol: 'USTEC', displayName: 'US Tech 100 / Nasdaq 100 (Index)', provider: 'EXNESS_API', productType: 'FOREX', category: 'FOREX', pricePrecision: 2, pipSize: 0.01 },
   { id: 'EXNESS:FOREX:US30', symbol: 'US30', displayName: 'US Wall Street 30 / Dow Jones (Index)', provider: 'EXNESS_API', productType: 'FOREX', category: 'FOREX', pricePrecision: 2, pipSize: 0.01 },
-  { id: 'FYERS:INDEX:NIFTY50', symbol: 'NIFTY 50', displayName: 'NIFTY 50 Index (NSE)', provider: 'FYERS', productType: 'SPOT', category: 'INDIAN', pricePrecision: 2, pipSize: 0.05 },
-  { id: 'FYERS:INDEX:NIFTYBANK', symbol: 'NIFTY BANK', displayName: 'NIFTY Bank Index (NSE)', provider: 'FYERS', productType: 'SPOT', category: 'INDIAN', pricePrecision: 2, pipSize: 0.05 },
-  { id: 'FYERS:INDEX:SENSEX', symbol: 'SENSEX', displayName: 'BSE SENSEX Index', provider: 'FYERS', productType: 'SPOT', category: 'INDIAN', pricePrecision: 2, pipSize: 0.05 },
-  { id: 'FYERS:STOCK:RELIANCE', symbol: 'RELIANCE', displayName: 'Reliance Industries Ltd (NSE)', provider: 'FYERS', productType: 'SPOT', category: 'INDIAN', pricePrecision: 2, pipSize: 0.05 },
-  { id: 'FYERS:STOCK:HDFCBANK', symbol: 'HDFCBANK', displayName: 'HDFC Bank Ltd (NSE)', provider: 'FYERS', productType: 'SPOT', category: 'INDIAN', pricePrecision: 2, pipSize: 0.05 },
-  { id: 'FYERS:STOCK:TCS', symbol: 'TCS', displayName: 'Tata Consultancy Services (NSE)', provider: 'FYERS', productType: 'SPOT', category: 'INDIAN', pricePrecision: 2, pipSize: 0.05 },
-  { id: 'FYERS:STOCK:INFY', symbol: 'INFY', displayName: 'Infosys Ltd (NSE)', provider: 'FYERS', productType: 'SPOT', category: 'INDIAN', pricePrecision: 2, pipSize: 0.05 },
+  ...INDIAN_FULL_CATALOG.map((item): MobileSymbolEntry => ({
+    id: item.id,
+    symbol: item.symbol,
+    displayName: item.displayName,
+    provider: 'FYERS',
+    productType: 'SPOT',
+    category: 'INDIAN',
+    pricePrecision: 2,
+    pipSize: item.pipSize ?? 0.05,
+    providerPair: item.providerPair,
+  })),
 ];
 
 const BINANCE_TF_MAP: Record<string, string> = {
@@ -899,22 +904,39 @@ export async function fetchWatchlistLiveQuotes(
   };
 
   // 1a. Authenticated personal Indian broker bulk NSE quotes (strictly when user linked an Indian broker)
+  const visibleSetEarly = options?.visibleEntryIds ? new Set(options.visibleEntryIds) : null;
+  const nseEntries = entries.filter((e) => e.provider === 'FYERS' || e.provider === 'NSE');
   const wantNse =
     (!allowedScopes || allowedScopes.has('NSE')) &&
     isFamilyAuthorizedForData('INDIAN') &&
-    entries.some((e) => e.provider === 'FYERS' || e.provider === 'NSE');
+    nseEntries.length > 0;
   if (wantNse) {
     try {
-      const res = await fetchAuthedWithRetry(`${cleanWorker}/api/market/tickers?scope=NSE`, 6_000);
+      const visibleNse = visibleSetEarly
+        ? nseEntries.filter((e) => visibleSetEarly.has(e.id))
+        : [];
+      const nseTargetPool = (visibleNse.length > 0 ? visibleNse : nseEntries).slice(0, 48);
+      const nseSymbolsParam = nseTargetPool.map((e) => e.id).join(',');
+      const nseTickersUrl = nseSymbolsParam
+        ? `${cleanWorker}/api/market/tickers?scope=NSE&symbols=${encodeURIComponent(nseSymbolsParam)}`
+        : `${cleanWorker}/api/market/tickers?scope=NSE`;
+      const res = await fetchAuthedWithRetry(nseTickersUrl, 6_000);
       if (res.ok) {
         const json = (await res.json()) as {
           ok?: boolean;
           tickers?: Record<string, [number, number | null]>;
         };
         if (json?.ok && json.tickers) {
-          for (const e of entries) {
+          for (const e of nseEntries) {
+            const altBankId =
+              e.id === 'FYERS:INDEX:NIFTYBANK'
+                ? 'FYERS:INDEX:BANKNIFTY'
+                : e.id === 'FYERS:INDEX:BANKNIFTY'
+                  ? 'FYERS:INDEX:NIFTYBANK'
+                  : '';
             const hit =
               json.tickers[e.id] ??
+              (altBankId ? json.tickers[altBankId] : undefined) ??
               json.tickers[`${e.provider}:${e.symbol}`];
             if (hit && Number.isFinite(hit[0]) && hit[0] > 0) {
               out[e.id] = {

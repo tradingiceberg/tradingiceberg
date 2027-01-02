@@ -407,6 +407,137 @@ export function resolveConnectedBrokerLabelForInstrument(
   }
 }
 
+export interface ConnectedBrokerChipItem {
+  id: string;
+  name: string;
+  family: 'INDIAN' | 'FOREX' | 'BINANCE' | 'COINDCX' | 'DELTA';
+  color: string;
+  isPrimary?: boolean;
+}
+
+const INDIAN_BROKER_DOT_COLORS: Readonly<Record<string, string>> = {
+  dhan: '#10B981',
+  fyers: '#38BDF8',
+  zerodha: '#F97316',
+  upstox: '#8B5CF6',
+  angelone: '#EF4444',
+  motilal: '#F59E0B',
+  groww: '#22C55E',
+  samco: '#06B6D4',
+  fivepaisa: '#E11D48',
+  sahi: '#6366F1',
+};
+
+/**
+ * Returns the short display name of the primary connected data broker for a market family
+ * (e.g. `Dhan`, `FYERS`, `Upstox`, `Zerodha`, `Exness`, `MT5`, `cTrader`), or `null`.
+ */
+export function getPrimaryConnectedBrokerShortNameForFamily(
+  family: 'INDIAN' | 'FOREX',
+): string | null {
+  const cloud = sharedCloudBrokerSyncManager.getSnapshot();
+  if (family === 'INDIAN') {
+    const activeIndianId = (
+      cloud?.activeDataBrokers?.indian ||
+      cloud?.indian?.find(
+        (b) => b.connected && brokerPurposeAllowsData(getSavedBrokerPurpose(b.brokerId, 'both')),
+      )?.brokerId ||
+      (desktopBrokerAuth.fyers && brokerPurposeAllowsData(getSavedBrokerPurpose('fyers', 'both'))
+        ? 'fyers'
+        : '')
+    )
+      .trim()
+      .toLowerCase();
+    if (!activeIndianId) return null;
+    return INDIAN_BROKER_DISPLAY_NAMES[activeIndianId] || activeIndianId.toUpperCase();
+  }
+
+  if (
+    cloud?.activeDataBrokers?.forex === 'exness_api' ||
+    (cloud?.exnessApi?.connected && brokerPurposeAllowsData(getSavedBrokerPurpose('exness', 'both')))
+  ) {
+    return 'Exness';
+  }
+  if (
+    (desktopBrokerAuth.mt5Local ||
+      cloud?.activeDataBrokers?.forex === 'mt5' ||
+      cloud?.mt5?.connected) &&
+    brokerPurposeAllowsData(getSavedBrokerPurpose('mt5', 'both'))
+  ) {
+    return 'MT5';
+  }
+  if (
+    (cloud?.activeDataBrokers?.forex === 'ctrader' || cloud?.ctrader?.connected) &&
+    brokerPurposeAllowsData(getSavedBrokerPurpose('ctrader', 'both'))
+  ) {
+    return 'cTrader';
+  }
+  if (desktopBrokerAuth.exnessGateway) {
+    return 'FX Gateway';
+  }
+  return null;
+}
+
+/**
+ * Returns every individually connected data-authorized broker (ordered primary-first)
+ * so Watchlist headers can show exact connected broker badges (e.g. `Dhan`, `Exness`, `Upstox`, `Binance`).
+ */
+export function getConnectedDataBrokerChips(): ConnectedBrokerChipItem[] {
+  const cloud = sharedCloudBrokerSyncManager.getSnapshot();
+  const seen = new Set<string>();
+  const chips: ConnectedBrokerChipItem[] = [];
+
+  const pushChip = (item: ConnectedBrokerChipItem) => {
+    const key = item.id.trim().toLowerCase();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    chips.push(item);
+  };
+
+  const indianConnected = (cloud?.indian ?? [])
+    .filter((b) => b.connected && brokerPurposeAllowsData(getSavedBrokerPurpose(b.brokerId, 'both')))
+    .sort((a, b) => Number(Boolean(b.isPrimary)) - Number(Boolean(a.isPrimary)));
+  for (const item of indianConnected) {
+    const id = String(item.brokerId || '').trim().toLowerCase();
+    pushChip({
+      id,
+      name: INDIAN_BROKER_DISPLAY_NAMES[id] || id.toUpperCase(),
+      family: 'INDIAN',
+      color: INDIAN_BROKER_DOT_COLORS[id] || '#38BDF8',
+      isPrimary: Boolean(item.isPrimary),
+    });
+  }
+  if (desktopBrokerAuth.fyers && brokerPurposeAllowsData(getSavedBrokerPurpose('fyers', 'both'))) {
+    pushChip({ id: 'fyers', name: 'FYERS', family: 'INDIAN', color: '#38BDF8', isPrimary: chips.length === 0 });
+  }
+  if (cloud?.exnessApi?.connected && brokerPurposeAllowsData(getSavedBrokerPurpose('exness', 'both'))) {
+    pushChip({ id: 'exness', name: 'Exness', family: 'FOREX', color: '#FACC15' });
+  }
+  if (
+    (desktopBrokerAuth.mt5Local || cloud?.mt5?.connected) &&
+    brokerPurposeAllowsData(getSavedBrokerPurpose('mt5', 'both'))
+  ) {
+    pushChip({ id: 'mt5', name: 'MT5', family: 'FOREX', color: '#3B82F6' });
+  }
+  if (cloud?.ctrader?.connected && brokerPurposeAllowsData(getSavedBrokerPurpose('ctrader', 'both'))) {
+    pushChip({ id: 'ctrader', name: 'cTrader', family: 'FOREX', color: '#14B8A6' });
+  }
+  if (desktopBrokerAuth.binance || cloud?.binance?.connected) {
+    pushChip({ id: 'binance', name: 'Binance', family: 'BINANCE', color: '#F3BA2F' });
+  }
+  if (
+    (desktopBrokerAuth.coindcx || cloud?.coindcx?.connected) &&
+    brokerPurposeAllowsData(getSavedBrokerPurpose('coindcx', 'both'))
+  ) {
+    pushChip({ id: 'coindcx', name: 'CoinDCX', family: 'COINDCX', color: '#818CF8' });
+  }
+  if (cloud?.delta?.connected && brokerPurposeAllowsData(getSavedBrokerPurpose('delta', 'both'))) {
+    pushChip({ id: 'delta', name: 'Delta', family: 'DELTA', color: '#0EA5E9' });
+  }
+
+  return chips;
+}
+
 export interface ConnectedBrokersSummary {
   count: number;
   ids: string[];

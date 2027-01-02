@@ -44,6 +44,8 @@ import {
 } from '../utils/alertEngine';
 import { alertAudioManager, getAlertSoundLabel, normalizeAlertSoundType } from '../utils/alert-audio';
 import {
+  getConnectedDataBrokerChips,
+  getPrimaryConnectedBrokerShortNameForFamily,
   hasAnyConnectedDataBroker,
   isCatalogByoFilteringEnforced,
   isFamilyAuthorizedForData,
@@ -6524,21 +6526,34 @@ export const MobileApp: React.FC = () => {
     [authorizedMobileCatalog],
   );
 
+  const mobileConnectedBrokerChips = useMemo(
+    () => getConnectedDataBrokerChips(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [mobileByoAuthVersion],
+  );
+
   const mobileAuthorizedExchangePills = useMemo<
     ReadonlyArray<{ id: 'ALL' | 'BINANCE' | 'COINDCX' | 'FOREX' | 'FYERS'; label: string }>
   >(() => {
+    const indianBrokerName = getPrimaryConnectedBrokerShortNameForFamily('INDIAN');
+    const forexBrokerName = getPrimaryConnectedBrokerShortNameForFamily('FOREX');
+    const indianLabel = indianBrokerName
+      ? `${indianBrokerName} · NSE (${nseCatalogCount})`
+      : `NSE (${nseCatalogCount})`;
+    const forexLabel = forexBrokerName ? `${forexBrokerName} · Forex` : 'Forex';
+
     if (!mobileByoEnforced) {
       return [
         { id: 'ALL', label: `All (${authorizedMobileCatalog.length})` },
         { id: 'BINANCE', label: 'Binance' },
         { id: 'COINDCX', label: 'CoinDCX' },
-        { id: 'FOREX', label: 'Forex' },
-        { id: 'FYERS', label: `NSE (${nseCatalogCount})` },
+        { id: 'FOREX', label: forexLabel },
+        { id: 'FYERS', label: indianLabel },
       ];
     }
     const pills: Array<{ id: 'ALL' | 'BINANCE' | 'COINDCX' | 'FOREX' | 'FYERS'; label: string }> = [];
     if (isFamilyAuthorizedForData('INDIAN')) {
-      pills.push({ id: 'FYERS', label: `NSE (${nseCatalogCount})` });
+      pills.push({ id: 'FYERS', label: indianLabel });
     }
     if (isFamilyAuthorizedForData('BINANCE')) {
       pills.push({ id: 'BINANCE', label: 'Binance' });
@@ -6547,7 +6562,7 @@ export const MobileApp: React.FC = () => {
       pills.push({ id: 'COINDCX', label: 'CoinDCX' });
     }
     if (isFamilyAuthorizedForData('FOREX')) {
-      pills.push({ id: 'FOREX', label: 'Forex' });
+      pills.push({ id: 'FOREX', label: forexLabel });
     }
     if (pills.length >= 2) {
       return [{ id: 'ALL', label: `All (${authorizedMobileCatalog.length})` }, ...pills];
@@ -6602,6 +6617,9 @@ export const MobileApp: React.FC = () => {
         !isFut &&
         (symUp.includes('NIFTY') ||
           symUp.includes('SENSEX') ||
+          symUp.includes('BANKEX') ||
+          symUp.includes('INDIA VIX') ||
+          symUp.includes('INDIAVIX') ||
           symUp.includes('INDEX'));
       const isStock =
         (s.provider === 'FYERS' || s.provider === 'NSE') &&
@@ -7751,6 +7769,7 @@ export const MobileApp: React.FC = () => {
             onRenameWatchlist={handleRenameWatchlist}
             onDeleteWatchlist={handleDeleteWatchlist}
             connectedBrokerTabs={mobileAuthorizedExchangePills}
+            connectedBrokers={mobileConnectedBrokerChips}
             noBrokerConnected={mobileNoBrokerCatalog}
             simOnlyMode={mobileSimOnlyCatalog}
             onOpenBrokerHub={handleOpenMobileBrokerHub}
