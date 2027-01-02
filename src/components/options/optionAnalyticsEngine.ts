@@ -609,3 +609,178 @@ export function pickDefaultMultiStrikes(strikes: readonly OptionStrikeRow[], cou
   const start = Math.max(0, Math.min(strikes.length - count, atmIdx - half));
   return strikes.slice(start, start + count).map((s) => s.strike);
 }
+
+export interface LiveTickBarAccumulator {
+  bucketMs: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+}
+
+export function timeframeToIntervalMs(tf: string): number {
+  const clean = String(tf || '1m').trim();
+  if (clean === '1m') return 60_000;
+  if (clean === '3m') return 180_000;
+  if (clean === '5m') return 300_000;
+  if (clean === '15m') return 900_000;
+  if (clean === '30m') return 1_800_000;
+  if (clean === '1h') return 3_600_000;
+  return 60_000;
+}
+
+/**
+ * Returns true when the exchange session is actively trading:
+ *  - Crypto options/spot: 24/7
+ *  - Indian NSE F&O: Mon–Fri 09:15 to 15:30 IST
+ */
+export function isOptionMarketSessionLive(isNseMode: boolean, nowMs = Date.now()): boolean {
+  if (!isNseMode) return true;
+  const ist = new Date(nowMs + 19_800_000);
+  const day = ist.getUTCDay();
+  if (day === 0 || day === 6) return false;
+  const mins = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+  return mins >= 9 * 60 + 15 && mins < 15 * 60 + 30;
+}
+
+/** Aligns a timestamp to exact intraday candle bucket open (NSE anchored to 09:15 IST). */
+export function alignLiveOptionBarOpenMs(
+  tsMs: number,
+  timeframe: string,
+  isNseMode: boolean,
+): number {
+  const intervalMs = timeframeToIntervalMs(timeframe);
+  if (!isNseMode) {
+    return Math.floor(tsMs / intervalMs) * intervalMs;
+  }
+  const istMs = tsMs + 19_800_000;
+  const istDayStartMs = Math.floor(istMs / 86_400_000) * 86_400_000;
+  const sessionOpenUtcMs = istDayStartMs + (9 * 60 + 15) * 60_000 - 19_800_000;
+  if (tsMs < sessionOpenUtcMs) {
+    return Math.floor(tsMs / intervalMs) * intervalMs;
+  }
+  return sessionOpenUtcMs + Math.floor((tsMs - sessionOpenUtcMs) / intervalMs) * intervalMs;
+}
+
+/** Seconds remaining until the active live candle closes (formatted mm:ss). */
+export function formatLiveBarCountdown(
+  timeframe: string,
+  isNseMode: boolean,
+  nowMs = Date.now(),
+): string | null {
+  if (!isOptionMarketSessionLive(isNseMode, nowMs)) return null;
+  const intervalMs = timeframeToIntervalMs(timeframe);
+  const openMs = alignLiveOptionBarOpenMs(nowMs, timeframe, isNseMode);
+  const remSec = Math.max(0, Math.ceil((openMs + intervalMs - nowMs) / 1000));
+  const mm = Math.floor(remSec / 60);
+  const ss = remSec % 60;
+  return `${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+}
+
+/**
+ * Trims NSE post-close equity auction bars (15:30–15:40 IST) on equity Spot charts
+ * so Spot, Call (CE), and Put (PE) time axes terminate cleanly together at 15:29 IST.
+ */
+export function trimNsePostCloseAuctionBars(
+  candles: readonly CanonicalCandle[],
+  isNseMode: boolean,
+): CanonicalCandle[] {
+  if (!isNseMode || candles.length === 0) return [...candles];
+  return candles.filter((c) => {
+    const ist = new Date(c.openTimeMs + 19_800_000);
+    const mins = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+    return mins < 15 * 60 + 30;
+  });
+}
+
+/**
+ * Applies a real-time LTP tick onto an OHLC series with automatic new-candle rollover
+ * on timeframe boundaries during live market sessions (never fabricates bars after market close).
+ */
+export function applyLiveTickToOhlcSeries(
+  baseCandles: readonly CanonicalCandle[],
+  liveLtp: number | undefined,
+  timeframe: string,
+  isNseMode: boolean,
+  accumulator?: LiveTickBarAccumulator | null,
+  nowMs = Date.now(),
+): { candles: CanonicalCandle[]; nextAccumulator: LiveTickBarAccumulator | null } {
+  const valid = baseCandles
+    .filter((c) => Number.isFinite(c.openTimeMs) && Number.isFinite(c.close) && c.close > 0)
+    .sort((a, b) => a.openTimeMs - b.openTimeMs)
+    .map((c) => ({ ...c }));
+
+  if (valid.length === 0) {
+    return { candles: [], nextAccumulator: null };
+  }
+  if (typeof liveLtp !== 'number' || !Number.isFinite(liveLtp) || liveLtp <= 0) {
+    return { candles: valid, nextAccumulator: accumulator ?? null };
+  }
+
+  const last = valid[valid.length - 1];
+  const sessionLive = isOptionMarketSessionLive(isNseMode, nowMs);
+  if (!sessionLive) {
+    // Market closed: anchor final close cleanly without opening synthetic after-hours bars
+    last.close = liveLtp;
+    last.high = Math.max(last.high, liveLtp);
+    last.low = Math.min(last.low, liveLtp);
+    return { candles: valid, nextAccumulator: null };
+  }
+
+  const currentBucketMs = alignLiveOptionBarOpenMs(nowMs, timeframe, isNseMode);
+  const intervalMs = timeframeToIntervalMs(timeframe);
+
+  if (currentBucketMs <= last.openTimeMs) {
+    last.close = liveLtp;
+    last.high = Math.max(last.high, liveLtp, accumulator?.bucketMs === last.openTimeMs ? accumulator.high : liveLtp);
+    last.low = Math.min(last.low, liveLtp, accumulator?.bucketMs === last.openTimeMs ? accumulator.low : liveLtp);
+    last.isComplete = false;
+    return {
+      candles: valid,
+      nextAccumulator: {
+        bucketMs: last.openTimeMs,
+        open: last.open,
+        high: last.high,
+        low: last.low,
+        close: last.close,
+      },
+    };
+  }
+
+  // Only roll over into a fresh live bar when the gap from last server bar is within 3 intervals
+  // (avoids bridging multi-hour gaps on stale history before background fetch syncs)
+  if (currentBucketMs - last.openTimeMs <= intervalMs * 3) {
+    last.isComplete = true;
+    const sameBucket = accumulator && accumulator.bucketMs === currentBucketMs;
+    const open = sameBucket ? accumulator.open : last.close;
+    const high = sameBucket ? Math.max(accumulator.high, liveLtp) : Math.max(open, liveLtp);
+    const low = sameBucket ? Math.min(accumulator.low, liveLtp) : Math.min(open, liveLtp);
+    const rolledBar: CanonicalCandle = {
+      ...last,
+      openTimeMs: currentBucketMs,
+      open,
+      high,
+      low,
+      close: liveLtp,
+      volume: 0,
+      isComplete: false,
+      ingestedAt: new Date(nowMs).toISOString(),
+    };
+    valid.push(rolledBar);
+    return {
+      candles: valid,
+      nextAccumulator: {
+        bucketMs: currentBucketMs,
+        open,
+        high,
+        low,
+        close: liveLtp,
+      },
+    };
+  }
+
+  last.close = liveLtp;
+  last.high = Math.max(last.high, liveLtp);
+  last.low = Math.min(last.low, liveLtp);
+  return { candles: valid, nextAccumulator: accumulator ?? null };
+}

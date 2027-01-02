@@ -1,8 +1,24 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { ExternalLink, Layers, Loader2, RefreshCw } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Columns3, ExternalLink, Layers, LayoutGrid, Loader2, RefreshCw } from 'lucide-react';
 import { backendClient } from '../../services/backend-client';
+import { buildChartBrowserTabUrl, isWebBrowserRuntime } from '../../utils/webWorkspaceTab';
 import type { CanonicalCandle, OptionChainSnapshot, OptionStrikeRow, Timeframe } from '../../types/market';
-import { computeExpectedMoveBand } from './optionAnalyticsEngine';
+import {
+  alignLiveOptionBarOpenMs,
+  applyLiveTickToOhlcSeries,
+  computeExpectedMoveBand,
+  formatLiveBarCountdown,
+  isOptionMarketSessionLive,
+  trimNsePostCloseAuctionBars,
+  type LiveTickBarAccumulator,
+} from './optionAnalyticsEngine';
+
+export interface ScalperChartLaunchTarget {
+  instrumentId: string;
+  symbol: string;
+  label: string;
+  timeframe: Timeframe;
+}
 
 export interface OptionScalperSplitViewProps {
   data: OptionChainSnapshot | null;
@@ -13,6 +29,8 @@ export interface OptionScalperSplitViewProps {
   initialStrikes?: { ce: number; pe: number; nonce: number } | null;
   buildContractInstrumentId: (contractSymbol: string) => string;
   onOpenFullChartTab: (params: { instrumentId: string; symbol: string; timeframe: Timeframe }) => void;
+  onOpen3MainTabs?: (targets: [ScalperChartLaunchTarget, ScalperChartLaunchTarget, ScalperChartLaunchTarget]) => { openedCount: number; blockedTargets?: ScalperChartLaunchTarget[] } | void;
+  onOpen3SplitMainChart?: (targets: [ScalperChartLaunchTarget, ScalperChartLaunchTarget, ScalperChartLaunchTarget]) => void;
   onQuickTrade: (
     side: 'BUY' | 'SELL',
     symbol: string,
@@ -39,27 +57,19 @@ interface CandleWithVwap {
   vwap: number;
 }
 
-function attachIntradayVwap(candles: readonly CanonicalCandle[], liveLtp?: number): CandleWithVwap[] {
+function attachIntradayVwap(candles: readonly CanonicalCandle[]): CandleWithVwap[] {
   const valid = candles
     .filter((c) => Number.isFinite(c.openTimeMs) && Number.isFinite(c.close) && c.close > 0)
     .sort((a, b) => a.openTimeMs - b.openTimeMs)
     .slice(-65);
   if (valid.length === 0) return [];
 
-  const copy = valid.map((c) => ({ ...c }));
-  if (typeof liveLtp === 'number' && Number.isFinite(liveLtp) && liveLtp > 0) {
-    const last = copy[copy.length - 1];
-    last.close = liveLtp;
-    last.high = Math.max(last.high, liveLtp);
-    last.low = Math.min(last.low, liveLtp);
-  }
-
   let cumPv = 0;
   let cumVol = 0;
   let cumTp = 0;
   let dayCount = 0;
   let prevDay = -1;
-  return copy.map((c) => {
+  return valid.map((c) => {
     const dayKey = Math.floor((c.openTimeMs + 19_800_000) / 86_400_000);
     if (dayKey !== prevDay) {
       prevDay = dayKey;
@@ -127,6 +137,31 @@ const MiniScalperPane: React.FC<MiniScalperPaneProps> = React.memo(({
   band,
   actions,
 }) => {
+  const chartBoxRef = useRef<HTMLDivElement | null>(null);
+  const [boxSize, setBoxSize] = useState<{ w: number; h: number }>({ w: 560, h: 240 });
+
+  // Measure real CSS pixels so SVG viewBox renders 1:1 with zero stretched/blurry axis text
+  useEffect(() => {
+    const el = chartBoxRef.current;
+    if (!el) return;
+    const syncSize = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width >= 120 && rect.height >= 120) {
+        const w = Math.round(rect.width);
+        const h = Math.round(rect.height);
+        setBoxSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+      }
+    };
+    syncSize();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(syncSize);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', syncSize);
+    return () => window.removeEventListener('resize', syncSize);
+  }, []);
+
   const palette = {
     bg: isDark ? '#0B0E14' : '#F8FAFC',
     panel: isDark ? '#131722' : '#FFFFFF',
@@ -136,14 +171,14 @@ const MiniScalperPane: React.FC<MiniScalperPaneProps> = React.memo(({
     grid: isDark ? 'rgba(148,163,184,0.12)' : 'rgba(15,23,42,0.08)',
   };
 
-  const svgW = 540;
-  const svgH = 220;
-  const padL = 56;
-  const padR = 12;
+  const svgW = boxSize.w;
+  const svgH = boxSize.h;
+  const padL = 58;
+  const padR = 14;
   const padT = 14;
   const padB = 24;
-  const innerW = svgW - padL - padR;
-  const innerH = svgH - padT - padB;
+  const innerW = Math.max(40, svgW - padL - padR);
+  const innerH = Math.max(40, svgH - padT - padB);
 
   const geom = useMemo(() => {
     if (candles.length < 2) return null;
@@ -242,8 +277,8 @@ const MiniScalperPane: React.FC<MiniScalperPaneProps> = React.memo(({
         )}
       </div>
 
-      {/* Candlestick SVG */}
-      <div style={{ flex: 1, minHeight: 185, position: 'relative', backgroundColor: palette.bg }}>
+      {/* Razor-Sharp 1:1 Pixel SVG Candlestick Canvas */}
+      <div ref={chartBoxRef} style={{ flex: 1, minHeight: 185, position: 'relative', backgroundColor: palette.bg }}>
         {loading && candles.length === 0 ? (
           <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, color: palette.sub, fontSize: 11.5 }}>
             <Loader2 size={15} style={{ animation: 'spin 1s linear infinite' }} />
@@ -255,8 +290,9 @@ const MiniScalperPane: React.FC<MiniScalperPaneProps> = React.memo(({
           </div>
         ) : (
           <svg
+            width={svgW}
+            height={svgH}
             viewBox={`0 0 ${svgW} ${svgH}`}
-            preserveAspectRatio="none"
             style={{ width: '100%', height: '100%', display: 'block' }}
             onMouseLeave={() => onHoverTs(null)}
             onMouseMove={(e) => {
@@ -266,13 +302,13 @@ const MiniScalperPane: React.FC<MiniScalperPaneProps> = React.memo(({
               onHoverTs(candles[idx]?.openTimeMs ?? null);
             }}
           >
-            {[0, 0.33, 0.66, 1].map((f) => {
+            {[0, 0.25, 0.5, 0.75, 1].map((f) => {
               const y = padT + f * innerH;
               const val = geom.hi - f * (geom.hi - geom.lo);
               return (
                 <g key={f}>
                   <line x1={padL} y1={y} x2={svgW - padR} y2={y} stroke={palette.grid} strokeWidth={1} />
-                  <text x={4} y={y + 3} fill={palette.sub} fontSize={9} fontFamily="monospace">
+                  <text x={padL - 6} y={y + 3.5} textAnchor="end" fill={palette.sub} fontSize={10.5} fontFamily="var(--font-ui)">
                     {val >= 1000 ? val.toFixed(0) : val.toFixed(1)}
                   </text>
                 </g>
@@ -280,22 +316,20 @@ const MiniScalperPane: React.FC<MiniScalperPaneProps> = React.memo(({
             })}
 
             {/* Optional ±1 SD Band on Spot Chart */}
-            {band && (
-              (() => {
-                const yTop = Math.max(padT, Math.min(svgH - padB, geom.yFor(band.upper)));
-                const yBot = Math.max(padT, Math.min(svgH - padB, geom.yFor(band.lower)));
-                if (yBot <= yTop) return null;
-                return (
-                  <rect
-                    x={padL}
-                    y={yTop}
-                    width={innerW}
-                    height={yBot - yTop}
-                    fill="rgba(56, 189, 248, 0.06)"
-                  />
-                );
-              })()
-            )}
+            {band && (() => {
+              const yTop = Math.max(padT, Math.min(svgH - padB, geom.yFor(band.upper)));
+              const yBot = Math.max(padT, Math.min(svgH - padB, geom.yFor(band.lower)));
+              if (yBot <= yTop) return null;
+              return (
+                <rect
+                  x={padL}
+                  y={yTop}
+                  width={innerW}
+                  height={yBot - yTop}
+                  fill="rgba(56, 189, 248, 0.06)"
+                />
+              );
+            })()}
 
             {/* Optional OI Walls / Max Pain Lines */}
             {(levels ?? []).map((lvl) => {
@@ -313,7 +347,7 @@ const MiniScalperPane: React.FC<MiniScalperPaneProps> = React.memo(({
                     strokeDasharray={lvl.dashed ? '4 3' : undefined}
                     strokeOpacity={0.8}
                   />
-                  <text x={svgW - padR - 4} y={y - 3} textAnchor="end" fill={lvl.color} fontSize={8.5} fontWeight={700}>
+                  <text x={svgW - padR - 4} y={y - 3} textAnchor="end" fill={lvl.color} fontSize={9.5} fontWeight={700} fontFamily="var(--font-ui)">
                     {lvl.label}
                   </text>
                 </g>
@@ -328,10 +362,10 @@ const MiniScalperPane: React.FC<MiniScalperPaneProps> = React.memo(({
               const yL = geom.yFor(c.low);
               const isUp = c.close >= c.open;
               const col = isUp ? '#10B981' : '#F43F5E';
-              const bodyW = Math.max(2, Math.min(9, geom.slotW * 0.64));
+              const bodyW = Math.max(2.5, Math.min(10, geom.slotW * 0.64));
               return (
                 <g key={c.openTimeMs}>
-                  <line x1={cx} y1={yH} x2={cx} y2={yL} stroke={col} strokeWidth={1} />
+                  <line x1={cx} y1={yH} x2={cx} y2={yL} stroke={col} strokeWidth={1.1} />
                   <rect
                     x={cx - bodyW / 2}
                     y={Math.min(yO, yC)}
@@ -345,8 +379,27 @@ const MiniScalperPane: React.FC<MiniScalperPaneProps> = React.memo(({
             })}
 
             {showVwap && (
-              <path d={geom.vwapPath} fill="none" stroke="#F59E0B" strokeWidth={1.5} strokeDasharray="3 2" />
+              <path d={geom.vwapPath} fill="none" stroke="#F59E0B" strokeWidth={1.6} strokeDasharray="3 2" />
             )}
+
+            {/* Live LTP Dashed Price Line on Right Edge */}
+            {candles.length > 0 && (() => {
+              const lastC = candles[candles.length - 1];
+              const yLive = geom.yFor(lastC.close);
+              const col = lastC.close >= lastC.open ? '#10B981' : '#F43F5E';
+              return (
+                <line
+                  x1={padL}
+                  y1={yLive}
+                  x2={svgW - padR}
+                  y2={yLive}
+                  stroke={col}
+                  strokeWidth={0.9}
+                  strokeDasharray="2 3"
+                  strokeOpacity={0.65}
+                />
+              );
+            })()}
 
             {hoveredIdx !== null && (
               <line
@@ -363,7 +416,7 @@ const MiniScalperPane: React.FC<MiniScalperPaneProps> = React.memo(({
               const step = Math.max(1, Math.floor(candles.length / 6));
               if (idx % step !== 0 && idx !== candles.length - 1) return null;
               return (
-                <text key={`x-${c.openTimeMs}`} x={geom.xFor(idx)} y={svgH - 7} textAnchor="middle" fill={palette.sub} fontSize={8.5} fontFamily="monospace">
+                <text key={`x-${c.openTimeMs}`} x={geom.xFor(idx)} y={svgH - 7} textAnchor="middle" fill={palette.sub} fontSize={10} fontFamily="var(--font-ui)">
                   {fmtBarTime(c.openTimeMs, isNseMode)}
                 </text>
               );
@@ -385,6 +438,8 @@ export const OptionScalperSplitView: React.FC<OptionScalperSplitViewProps> = Rea
   initialStrikes,
   buildContractInstrumentId,
   onOpenFullChartTab,
+  onOpen3MainTabs,
+  onOpen3SplitMainChart,
   onQuickTrade,
 }) => {
   const strikes = data?.strikes ?? [];
@@ -404,6 +459,14 @@ export const OptionScalperSplitView: React.FC<OptionScalperSplitViewProps> = Rea
   const [ceRaw, setCeRaw] = useState<CanonicalCandle[]>([]);
   const [peRaw, setPeRaw] = useState<CanonicalCandle[]>([]);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
+  const [liveNowMs, setLiveNowMs] = useState<number>(() => Date.now());
+  const [blockedTabLinks, setBlockedTabLinks] = useState<ScalperChartLaunchTarget[]>([]);
+
+  // Per-pane live tick accumulators preserve intra-minute wicks across 2s Option Chain polls
+  const spotAccRef = useRef<LiveTickBarAccumulator | null>(null);
+  const ceAccRef = useRef<LiveTickBarAccumulator | null>(null);
+  const peAccRef = useRef<LiveTickBarAccumulator | null>(null);
+  const lastBucketSyncRef = useRef<number>(0);
 
   const chainKey = `${data?.provider ?? ''}|${data?.underlying ?? underlying}|${data?.selectedExpiry ?? ''}`;
   useEffect(() => {
@@ -441,51 +504,129 @@ export const OptionScalperSplitView: React.FC<OptionScalperSplitViewProps> = Rea
   const ceSymbol = activeCeRow?.call.symbol ?? '';
   const peSymbol = activePeRow?.put.symbol ?? '';
 
+  // Reset live tick accumulators when contracts or timeframe change
+  useEffect(() => {
+    spotAccRef.current = null;
+    ceAccRef.current = null;
+    peAccRef.current = null;
+    setBlockedTabLinks([]);
+  }, [spotTarget.instrumentId, ceSymbol, peSymbol, timeframe]);
+
+  // Initial fetch + silent 15s / bar-close live exchange OHLCV sync during live market hours
   useEffect(() => {
     if (!ceSymbol || !peSymbol) return;
     let cancelled = false;
-    setLoading(true);
     const ceInstId = buildContractInstrumentId(ceSymbol);
     const peInstId = buildContractInstrumentId(peSymbol);
 
-    Promise.all([
-      backendClient.fetchCandles({
-        instrumentId: spotTarget.instrumentId,
-        symbol: spotTarget.symbol,
-        timeframe,
-        limit: 70,
-      }).catch(() => ({ candles: [] as CanonicalCandle[] })),
-      backendClient.fetchCandles({
-        instrumentId: ceInstId,
-        symbol: ceSymbol,
-        timeframe,
-        limit: 70,
-      }).catch(() => ({ candles: [] as CanonicalCandle[] })),
-      backendClient.fetchCandles({
-        instrumentId: peInstId,
-        symbol: peSymbol,
-        timeframe,
-        limit: 70,
-      }).catch(() => ({ candles: [] as CanonicalCandle[] })),
-    ])
-      .then(([sRes, cRes, pRes]) => {
-        if (cancelled) return;
-        setSpotRaw(Array.isArray(sRes?.candles) ? sRes.candles : []);
-        setCeRaw(Array.isArray(cRes?.candles) ? cRes.candles : []);
-        setPeRaw(Array.isArray(pRes?.candles) ? pRes.candles : []);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+    const fetchAllThree = (isSilent: boolean) => {
+      if (!isSilent) setLoading(true);
+      Promise.all([
+        backendClient.fetchCandles({
+          instrumentId: spotTarget.instrumentId,
+          symbol: spotTarget.symbol,
+          timeframe,
+          limit: 70,
+          ...(isSilent ? { forceRefresh: true } : {}),
+        }).catch(() => null),
+        backendClient.fetchCandles({
+          instrumentId: ceInstId,
+          symbol: ceSymbol,
+          timeframe,
+          limit: 70,
+          ...(isSilent ? { forceRefresh: true } : {}),
+        }).catch(() => null),
+        backendClient.fetchCandles({
+          instrumentId: peInstId,
+          symbol: peSymbol,
+          timeframe,
+          limit: 70,
+          ...(isSilent ? { forceRefresh: true } : {}),
+        }).catch(() => null),
+      ])
+        .then(([sRes, cRes, pRes]) => {
+          if (cancelled) return;
+          if (sRes && Array.isArray(sRes.candles) && sRes.candles.length > 0) {
+            setSpotRaw(trimNsePostCloseAuctionBars(sRes.candles, isNseMode));
+          } else if (!isSilent) {
+            setSpotRaw([]);
+          }
+          if (cRes && Array.isArray(cRes.candles) && cRes.candles.length > 0) {
+            setCeRaw(cRes.candles);
+          } else if (!isSilent) {
+            setCeRaw([]);
+          }
+          if (pRes && Array.isArray(pRes.candles) && pRes.candles.length > 0) {
+            setPeRaw(pRes.candles);
+          } else if (!isSilent) {
+            setPeRaw([]);
+          }
+        })
+        .finally(() => {
+          if (!cancelled && !isSilent) setLoading(false);
+        });
+    };
+
+    fetchAllThree(false);
+
+    // Silent real-time exchange OHLCV sync every 15s during live trading hours (zero spinner flicker)
+    const syncTimer = window.setInterval(() => {
+      if (cancelled) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (!isOptionMarketSessionLive(isNseMode)) return;
+      fetchAllThree(true);
+    }, 15_000);
+
+    // 1-second live heartbeat: updates candle close countdown + triggers instant bar-close sync
+    lastBucketSyncRef.current = alignLiveOptionBarOpenMs(Date.now(), timeframe, isNseMode);
+    const clockTimer = window.setInterval(() => {
+      if (cancelled) return;
+      const now = Date.now();
+      if (!isOptionMarketSessionLive(isNseMode, now)) return;
+      setLiveNowMs(now);
+      const nextBucket = alignLiveOptionBarOpenMs(now, timeframe, isNseMode);
+      if (nextBucket > lastBucketSyncRef.current) {
+        lastBucketSyncRef.current = nextBucket;
+        // Wait 2s after exchange bar boundary so FYERS/broker finalizes closed OHLCV bar
+        window.setTimeout(() => {
+          if (!cancelled && (typeof document === 'undefined' || !document.hidden)) {
+            fetchAllThree(true);
+          }
+        }, 2_000);
+      }
+    }, 1_000);
 
     return () => {
       cancelled = true;
+      window.clearInterval(syncTimer);
+      window.clearInterval(clockTimer);
     };
-  }, [spotTarget.instrumentId, spotTarget.symbol, ceSymbol, peSymbol, timeframe, buildContractInstrumentId, reloadNonce]);
+  }, [spotTarget.instrumentId, spotTarget.symbol, ceSymbol, peSymbol, timeframe, isNseMode, buildContractInstrumentId, reloadNonce]);
 
-  const spotSeries = useMemo(() => attachIntradayVwap(spotRaw, data?.spotPrice), [spotRaw, data?.spotPrice]);
-  const ceSeries = useMemo(() => attachIntradayVwap(ceRaw, activeCeRow?.call.ltp), [ceRaw, activeCeRow?.call.ltp]);
-  const peSeries = useMemo(() => attachIntradayVwap(peRaw, activePeRow?.put.ltp), [peRaw, activePeRow?.put.ltp]);
+  // Apply real-time live ticks + automatic new-bar rollover onto all 3 panes
+  const spotSeries = useMemo(() => {
+    const res = applyLiveTickToOhlcSeries(spotRaw, data?.spotPrice, timeframe, isNseMode, spotAccRef.current, liveNowMs);
+    spotAccRef.current = res.nextAccumulator;
+    return attachIntradayVwap(res.candles);
+  }, [spotRaw, data?.spotPrice, timeframe, isNseMode, liveNowMs]);
+
+  const ceSeries = useMemo(() => {
+    const res = applyLiveTickToOhlcSeries(ceRaw, activeCeRow?.call.ltp, timeframe, isNseMode, ceAccRef.current, liveNowMs);
+    ceAccRef.current = res.nextAccumulator;
+    return attachIntradayVwap(res.candles);
+  }, [ceRaw, activeCeRow?.call.ltp, timeframe, isNseMode, liveNowMs]);
+
+  const peSeries = useMemo(() => {
+    const res = applyLiveTickToOhlcSeries(peRaw, activePeRow?.put.ltp, timeframe, isNseMode, peAccRef.current, liveNowMs);
+    peAccRef.current = res.nextAccumulator;
+    return attachIntradayVwap(res.candles);
+  }, [peRaw, activePeRow?.put.ltp, timeframe, isNseMode, liveNowMs]);
+
+  const liveCountdown = useMemo(
+    () => formatLiveBarCountdown(timeframe, isNseMode, liveNowMs),
+    [timeframe, isNseMode, liveNowMs],
+  );
+  const sessionIsLive = liveCountdown !== null;
 
   const expectedMove = useMemo(() => computeExpectedMoveBand(data), [data]);
   const spotLevels = useMemo(() => {
@@ -508,6 +649,30 @@ export const OptionScalperSplitView: React.FC<OptionScalperSplitViewProps> = Rea
     }
     return out;
   }, [showOiLevels, data, expectedMove]);
+
+  const buildThreeTargets = (): [ScalperChartLaunchTarget, ScalperChartLaunchTarget, ScalperChartLaunchTarget] | null => {
+    if (!activeCeRow || !activePeRow) return null;
+    return [
+      {
+        instrumentId: spotTarget.instrumentId,
+        symbol: spotTarget.symbol,
+        label: `${underlying} Spot`,
+        timeframe,
+      },
+      {
+        instrumentId: buildContractInstrumentId(activeCeRow.call.symbol),
+        symbol: activeCeRow.call.symbol,
+        label: `${activeCeRow.strike} CE`,
+        timeframe,
+      },
+      {
+        instrumentId: buildContractInstrumentId(activePeRow.put.symbol),
+        symbol: activePeRow.put.symbol,
+        label: `${activePeRow.strike} PE`,
+        timeframe,
+      },
+    ];
+  };
 
   const palette = {
     bg: isDark ? '#0B0E14' : '#F8FAFC',
@@ -569,7 +734,27 @@ export const OptionScalperSplitView: React.FC<OptionScalperSplitViewProps> = Rea
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <span style={{ fontSize: 12, fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
             <Layers size={13} color="#2563EB" />
-            3-Screen Scalper (Synced Crosshair)
+            3-Screen Scalper
+          </span>
+
+          <span
+            data-testid="opt-scalper-live-badge"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              padding: '2px 7px',
+              borderRadius: 999,
+              fontSize: 10,
+              fontWeight: 700,
+              fontVariantNumeric: 'tabular-nums',
+              backgroundColor: sessionIsLive ? 'rgba(16, 185, 129, 0.14)' : palette.bg,
+              color: sessionIsLive ? '#10B981' : palette.sub,
+              border: `1px solid ${sessionIsLive ? 'rgba(16, 185, 129, 0.35)' : palette.border}`,
+            }}
+          >
+            <span style={{ width: 6, height: 6, borderRadius: '50%', backgroundColor: sessionIsLive ? '#10B981' : '#64748B' }} />
+            {sessionIsLive ? `LIVE · ${liveCountdown}` : 'SESSION CLOSED'}
           </span>
 
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: palette.sub }}>
@@ -620,7 +805,72 @@ export const OptionScalperSplitView: React.FC<OptionScalperSplitViewProps> = Rea
           </label>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          {/* Open All 3 in Full Main Chart Engine (Indicators + Drawing Levels!) */}
+          {onOpen3MainTabs && (
+            <button
+              type="button"
+              data-testid="opt-scalper-open-3-tabs"
+              title="Open Spot, CE & PE in 3 separate full Main Chart tabs with all Indicators & Drawing Levels"
+              onClick={() => {
+                const targets = buildThreeTargets();
+                if (!targets) return;
+                const result = onOpen3MainTabs(targets);
+                if (result?.blockedTargets && result.blockedTargets.length > 0) {
+                  setBlockedTabLinks(result.blockedTargets);
+                } else {
+                  setBlockedTabLinks([]);
+                }
+              }}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                padding: '4px 9px',
+                borderRadius: 6,
+                border: 'none',
+                backgroundColor: '#2563EB',
+                color: '#FFFFFF',
+                fontSize: 11,
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              <Columns3 size={12} />
+              Open 3 Main Tabs
+            </button>
+          )}
+
+          {onOpen3SplitMainChart && (
+            <button
+              type="button"
+              data-testid="opt-scalper-open-main-3split"
+              title="Open Spot + CE + PE side-by-side inside one 3-Split Main Chart workspace (full Indicators & Drawing Tools)"
+              onClick={() => {
+                const targets = buildThreeTargets();
+                if (!targets) return;
+                setBlockedTabLinks([]);
+                onOpen3SplitMainChart(targets);
+              }}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                padding: '4px 9px',
+                borderRadius: 6,
+                border: '1px solid rgba(56, 189, 248, 0.45)',
+                backgroundColor: 'rgba(56, 189, 248, 0.14)',
+                color: '#38BDF8',
+                fontSize: 11,
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              <LayoutGrid size={12} />
+              3-Split Main Chart
+            </button>
+          )}
+
           <div style={{ display: 'inline-flex', padding: 2, borderRadius: 6, backgroundColor: palette.bg, border: `1px solid ${palette.border}`, gap: 2 }}>
             {SCALPER_TFS.map((tf) => (
               <button
@@ -699,6 +949,62 @@ export const OptionScalperSplitView: React.FC<OptionScalperSplitViewProps> = Rea
           </button>
         </div>
       </div>
+
+      {/* Browser Popup-Blocker Fallback Strip (shows native direct <a> links if browser blocked tabs 2/3) */}
+      {isWebBrowserRuntime() && blockedTabLinks.length > 0 && (
+        <div
+          data-testid="opt-scalper-popup-fallback"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 8,
+            padding: '6px 10px',
+            borderRadius: 7,
+            backgroundColor: 'rgba(37, 99, 235, 0.14)',
+            border: '1px solid rgba(37, 99, 235, 0.42)',
+            fontSize: 11.5,
+            flexShrink: 0,
+          }}
+        >
+          <span style={{ color: palette.text }}>
+            Browser ne extra tabs block kiye — direct click karke kholein (ya <strong>3-Split Main Chart</strong> use karein):
+          </span>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            {blockedTabLinks.map((t) => (
+              <a
+                key={t.instrumentId}
+                href={buildChartBrowserTabUrl({
+                  instrumentId: t.instrumentId,
+                  symbol: t.symbol,
+                  timeframe: t.timeframe,
+                  exchange: isNseMode ? 'FYERS' : 'COINDCX',
+                })}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() =>
+                  setBlockedTabLinks((prev) => prev.filter((item) => item.instrumentId !== t.instrumentId))
+                }
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  padding: '3px 9px',
+                  borderRadius: 5,
+                  backgroundColor: '#2563EB',
+                  color: '#FFFFFF',
+                  textDecoration: 'none',
+                  fontSize: 11,
+                  fontWeight: 700,
+                }}
+              >
+                {t.label} <ExternalLink size={10} />
+              </a>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* 3-Pane Responsive Split Grid: Spot on Left | CE Top-Right + PE Bottom-Right */}
       <div

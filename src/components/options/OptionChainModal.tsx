@@ -35,11 +35,14 @@ import {
   useByoAuthVersion,
 } from '../../services/byoFeedPolicy';
 import {
+  buildChartBrowserTabUrl,
   isWebBrowserRuntime,
   openChartInNewBrowserTab,
+  openMultiChartInNewBrowserTab,
   openWorkspaceInNewBrowserTab,
 } from '../../utils/webWorkspaceTab';
 import { useAppStore } from '../../store/useAppStore';
+import { sharedLicenseManager } from '../../services/licenseManager';
 import { OptionContractMiniChart } from './OptionContractMiniChart';
 import { OptionPcrChartView } from './OptionPcrChartView';
 import { OptionChainPayoffBuilderView } from './OptionChainPayoffBuilderView';
@@ -319,8 +322,13 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
     const cleanUnd = normalizeOptionUnderlying(optionChainUnderlying);
     const nseSelected = isNseProvider(optionChainProvider);
     const keys: string[] = [];
+    const isSpotInstrument = (i: typeof instruments[number]) =>
+      i.assetCategory !== 'OPTIONS' &&
+      i.productType !== 'OPTIONS' &&
+      !isOptionSymbolLike(i.symbol, i.id);
     const match =
       instruments.find((i) => {
+        if (!isSpotInstrument(i)) return false;
         const provUpper = i.dataProvider.toUpperCase();
         const provMatch = nseSelected
           ? provUpper === 'FYERS' || provUpper === 'NSE'
@@ -334,8 +342,9 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
       (!nseSelected
         ? instruments.find(
             (i) =>
-              normalizeOptionUnderlying(i.baseCurrency || '') === cleanUnd ||
-              normalizeOptionUnderlying(i.symbol) === cleanUnd,
+              isSpotInstrument(i) &&
+              (normalizeOptionUnderlying(i.baseCurrency || '') === cleanUnd ||
+                normalizeOptionUnderlying(i.symbol) === cleanUnd),
           )
         : undefined);
     if (match) {
@@ -362,7 +371,11 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
       const p = s.tickerSnapshots[tickerCandidateKeys.keys[i]]?.lastPrice;
       if (p) return p;
     }
-    if (s.selectedInstrumentId && normalizeOptionUnderlying(s.selectedInstrumentId) === tickerCandidateKeys.cleanUnd) {
+    if (
+      s.selectedInstrumentId &&
+      !isOptionSymbolLike(s.selectedSymbol, s.selectedInstrumentId) &&
+      normalizeOptionUnderlying(s.selectedInstrumentId) === tickerCandidateKeys.cleanUnd
+    ) {
       return s.tickerSnapshots[s.selectedInstrumentId]?.lastPrice;
     }
     return undefined;
@@ -4726,6 +4739,99 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
               initialStrikes={scalperInitStrikes}
               buildContractInstrumentId={(sym) => buildOptionChartInstrumentId(sym, isNseMode ? 'NSE' : 'COINDCX')}
               onQuickTrade={handleQuickTrade}
+              onOpen3MainTabs={(targets) => {
+                const exch = isNseMode ? 'FYERS' : 'COINDCX';
+                if (isWebBrowserRuntime() && typeof window !== 'undefined') {
+                  const blocked: typeof targets[number][] = [];
+                  let openedCount = 0;
+                  for (const t of targets) {
+                    const url = buildChartBrowserTabUrl({
+                      instrumentId: t.instrumentId,
+                      symbol: t.symbol,
+                      timeframe: t.timeframe,
+                      exchange: exch,
+                    });
+                    const w = typeof window.open === 'function' ? window.open(url, '_blank') : null;
+                    if (w) {
+                      openedCount += 1;
+                    } else {
+                      blocked.push(t);
+                    }
+                  }
+                  if (openedCount === 3) {
+                    setTradeToast('Opened Spot, CE & PE in 3 full Main Chart tabs!');
+                  }
+                  return { openedCount, blockedTargets: blocked };
+                }
+                // Desktop Software: create all 3 full chart tabs in upper TitleBar & jump to Spot tab
+                const beforeIds = new Set(useAppStore.getState().chartTabs.map((c) => c.id));
+                for (const t of targets) {
+                  addChartTab({
+                    symbol: t.symbol,
+                    instrumentId: t.instrumentId,
+                    title: `${t.label} · ${t.timeframe}`,
+                    timeframe: t.timeframe,
+                    chartType: 'candlestick',
+                    exchange: exch,
+                  });
+                }
+                const afterState = useAppStore.getState();
+                const firstCreated = afterState.chartTabs.find((c) => !beforeIds.has(c.id));
+                if (firstCreated) {
+                  afterState.setActiveChartTab(firstCreated.id);
+                }
+                if (!embedded) {
+                  closeOptionChain();
+                } else if (afterState.activeWorkspace === 'options') {
+                  afterState.setActiveWorkspace('chart');
+                }
+                return { openedCount: 3 };
+              }}
+              onOpen3SplitMainChart={(targets) => {
+                if (!sharedLicenseManager.checkMultiChartLayoutAccess('3l').allowed) {
+                  useAppStore.getState().setMultiChartLayout('3l');
+                  return;
+                }
+                const exch = isNseMode ? 'FYERS' : 'COINDCX';
+                if (isWebBrowserRuntime()) {
+                  openMultiChartInNewBrowserTab({
+                    layout: '3l',
+                    timeframe: targets[0].timeframe,
+                    exchange: exch,
+                    charts: targets.map((t) => ({ instrumentId: t.instrumentId, symbol: t.symbol })),
+                  });
+                  return;
+                }
+                // Desktop Software: create & register all 3 full chart tabs, place them first for 3l split, and keep existing tabs
+                const beforeIds = new Set(useAppStore.getState().chartTabs.map((c) => c.id));
+                for (const t of targets) {
+                  addChartTab({
+                    symbol: t.symbol,
+                    instrumentId: t.instrumentId,
+                    title: `${t.label} · ${t.timeframe}`,
+                    timeframe: t.timeframe,
+                    chartType: 'candlestick',
+                    exchange: exch,
+                  });
+                }
+                const afterAdd = useAppStore.getState();
+                const createdTabs = afterAdd.chartTabs.filter((c) => !beforeIds.has(c.id));
+                const existingTabs = afterAdd.chartTabs.filter((c) => beforeIds.has(c.id));
+                if (createdTabs.length > 0) {
+                  useAppStore.setState({
+                    chartTabs: [...createdTabs, ...existingTabs],
+                    activeTabId: createdTabs[0].id,
+                    activeWorkspace: 'chart',
+                    selectedInstrumentId: createdTabs[0].instrumentId,
+                    selectedSymbol: createdTabs[0].symbol,
+                    activeTimeframe: createdTabs[0].timeframe,
+                  });
+                }
+                useAppStore.getState().setMultiChartLayout('3l');
+                if (!embedded) {
+                  closeOptionChain();
+                }
+              }}
               onOpenFullChartTab={({ instrumentId: instId, symbol: sym, timeframe: tf }) => {
                 const exch = isNseMode ? 'FYERS' : 'COINDCX';
                 if (isWebBrowserRuntime()) {

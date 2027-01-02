@@ -49,6 +49,7 @@ import { type MultiChartSyncConfig, DEFAULT_MULTI_CHART_SYNC, type AppState } fr
 import {
   DEFAULT_WORKSPACE_LAYOUT,
   loadInitialChartTabs,
+  loadInitialMultiChartLayoutFromUrl,
   loadInitialUiSessionSnapshot,
   loadStoredCustomScripts,
   loadStoredIndicatorTemplates,
@@ -173,7 +174,10 @@ export const useAppStore = create<AppState>((set, get) => {
     DEFAULT_WORKSPACE_LAYOUT,
   );
   const initialMultiChartLayout: MultiChartLayoutMode =
-    initialUiSnapshot?.multiChartLayout ?? initialWorkspaceLayout.multiChartLayout ?? '1x';
+    loadInitialMultiChartLayoutFromUrl() ??
+    initialUiSnapshot?.multiChartLayout ??
+    initialWorkspaceLayout.multiChartLayout ??
+    '1x';
 
   return {
   authState: 'CHECKING',

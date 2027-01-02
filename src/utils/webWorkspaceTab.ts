@@ -147,6 +147,80 @@ export function openWorkspaceInNewBrowserTab(
   return false;
 }
 
+export function buildChartBrowserTabUrl(params: {
+  instrumentId?: string;
+  symbol?: string;
+  exchange?: string;
+  timeframe?: string;
+  chartType?: string;
+}): string {
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://app.tradingiceberg.com';
+  const pathname =
+    typeof window !== 'undefined' && window.location?.pathname
+      ? window.location.pathname
+      : '/';
+  const url = new URL(pathname, origin);
+  if (params.instrumentId) url.searchParams.set('instrumentId', params.instrumentId);
+  if (params.symbol) url.searchParams.set('symbol', params.symbol);
+  if (params.exchange) url.searchParams.set('exchange', params.exchange);
+  if (params.timeframe) url.searchParams.set('timeframe', params.timeframe);
+  if (params.chartType) url.searchParams.set('chartType', params.chartType);
+  return url.toString();
+}
+
+export function buildMultiChartBrowserTabUrl(params: {
+  layout: '2h' | '2v' | '3l' | '3c' | '4x';
+  timeframe?: string;
+  exchange?: string;
+  charts: ReadonlyArray<{ instrumentId: string; symbol: string }>;
+}): string {
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://app.tradingiceberg.com';
+  const pathname =
+    typeof window !== 'undefined' && window.location?.pathname
+      ? window.location.pathname
+      : '/';
+  const url = new URL(pathname, origin);
+  url.searchParams.set('layout', params.layout);
+  if (params.timeframe) url.searchParams.set('timeframe', params.timeframe);
+  if (params.exchange) url.searchParams.set('exchange', params.exchange);
+  params.charts.slice(0, 4).forEach((ch, idx) => {
+    url.searchParams.set(`chart${idx + 1}`, `${ch.instrumentId}|${ch.symbol}`);
+  });
+  return url.toString();
+}
+
+export function openMultiChartInNewBrowserTab(params: {
+  layout: '2h' | '2v' | '3l' | '3c' | '4x';
+  timeframe?: string;
+  exchange?: string;
+  charts: ReadonlyArray<{ instrumentId: string; symbol: string }>;
+}): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const targetUrl = buildMultiChartBrowserTabUrl(params);
+    if (typeof window.open === 'function') {
+      const opened = window.open(targetUrl, '_blank');
+      if (opened) {
+        try {
+          opened.focus();
+        } catch {
+          // ignore
+        }
+        return true;
+      }
+    }
+    return triggerAnchorNewTab(targetUrl);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Opens a chart (including an option contract strike chart) in a new native browser tab
  * when running in the Web Browser runtime. Never passes popup window features (`width`/`height`)
@@ -163,13 +237,7 @@ export function openChartInNewBrowserTab(params: {
     return false;
   }
   try {
-    const url = new URL(window.location.pathname || '/', window.location.origin);
-    if (params.instrumentId) url.searchParams.set('instrumentId', params.instrumentId);
-    if (params.symbol) url.searchParams.set('symbol', params.symbol);
-    if (params.exchange) url.searchParams.set('exchange', params.exchange);
-    if (params.timeframe) url.searchParams.set('timeframe', params.timeframe);
-    if (params.chartType) url.searchParams.set('chartType', params.chartType);
-    const targetUrl = url.toString();
+    const targetUrl = buildChartBrowserTabUrl(params);
     if (typeof window.open === 'function') {
       const opened = window.open(targetUrl, '_blank');
       if (opened) {

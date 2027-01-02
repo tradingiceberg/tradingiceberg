@@ -3841,8 +3841,9 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
       const matchingInst =
         prev.instruments.find((i) => i.id === profile.selectedInstrumentId) ||
         prev.instruments.find((i) => i.symbol === profile.selectedSymbol);
-      const resolvedMultiLayout: MultiChartLayoutMode =
-        profile.multiChartLayout ?? workspaceLayout.multiChartLayout ?? '1x';
+      const resolvedMultiLayout: MultiChartLayoutMode = preservePopoutChart
+        ? prev.multiChartLayout
+        : profile.multiChartLayout ?? workspaceLayout.multiChartLayout ?? '1x';
       const syncedWorkspaceLayout: WorkspaceLayoutSettings = {
         ...workspaceLayout,
         multiChartLayout: resolvedMultiLayout,
@@ -4037,9 +4038,11 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
       const matchingInst =
         prev.instruments.find((i) => i.id === effectiveInstrumentId) ||
         prev.instruments.find((i) => i.symbol === effectiveSymbol);
-      const resolvedMultiLayout: MultiChartLayoutMode = hasSavedProfile
-        ? profile.multiChartLayout ?? workspaceLayout.multiChartLayout ?? '1x'
-        : prev.multiChartLayout ?? workspaceLayout.multiChartLayout ?? '1x';
+      const resolvedMultiLayout: MultiChartLayoutMode = preservePopoutChart
+        ? prev.multiChartLayout
+        : hasSavedProfile
+          ? profile.multiChartLayout ?? workspaceLayout.multiChartLayout ?? '1x'
+          : prev.multiChartLayout ?? workspaceLayout.multiChartLayout ?? '1x';
       const syncedWorkspaceLayout: WorkspaceLayoutSettings = {
         ...workspaceLayout,
         multiChartLayout: resolvedMultiLayout,

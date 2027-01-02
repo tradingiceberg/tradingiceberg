@@ -1,9 +1,14 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, Layers, Loader2, RefreshCw, TrendingDown, TrendingUp } from 'lucide-react';
 import { backendClient } from '../../services/backend-client';
 import type { CanonicalCandle, OptionChainSnapshot, OptionStrikeRow, Timeframe } from '../../types/market';
 import {
+  alignLiveOptionBarOpenMs,
+  applyLiveTickToOhlcSeries,
   buildCombinedStraddleSeries,
+  formatLiveBarCountdown,
+  isOptionMarketSessionLive,
+  type LiveTickBarAccumulator,
   type StraddleCandlePoint,
 } from './optionAnalyticsEngine';
 
@@ -53,6 +58,33 @@ export const OptionStraddleChartView: React.FC<OptionStraddleChartViewProps> = R
   const [peCandles, setPeCandles] = useState<CanonicalCandle[]>([]);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
+  const [liveNowMs, setLiveNowMs] = useState<number>(() => Date.now());
+  const ceAccRef = useRef<LiveTickBarAccumulator | null>(null);
+  const peAccRef = useRef<LiveTickBarAccumulator | null>(null);
+  const lastBucketSyncRef = useRef<number>(0);
+  const chartBoxRef = useRef<HTMLDivElement | null>(null);
+  const [boxSize, setBoxSize] = useState<{ w: number; h: number }>({ w: 860, h: 310 });
+
+  useEffect(() => {
+    const el = chartBoxRef.current;
+    if (!el) return;
+    const syncSize = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width >= 200 && rect.height >= 160) {
+        const w = Math.round(rect.width);
+        const h = Math.round(rect.height);
+        setBoxSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+      }
+    };
+    syncSize();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(syncSize);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', syncSize);
+    return () => window.removeEventListener('resize', syncSize);
+  }, []);
 
   // Sync default strikes to ATM whenever underlying / expiry changes
   const chainIdentity = `${data?.provider ?? ''}|${data?.underlying ?? underlying}|${data?.selectedExpiry ?? ''}`;
@@ -77,58 +109,112 @@ export const OptionStraddleChartView: React.FC<OptionStraddleChartViewProps> = R
   const isStraddle = Boolean(activeCeRow && activePeRow && activeCeRow.strike === activePeRow.strike);
 
   useEffect(() => {
+    ceAccRef.current = null;
+    peAccRef.current = null;
+  }, [ceSymbol, peSymbol, timeframe]);
+
+  useEffect(() => {
     if (!ceSymbol || !peSymbol) {
       setCeCandles([]);
       setPeCandles([]);
       return;
     }
     let cancelled = false;
-    setLoading(true);
     const ceInstId = buildContractInstrumentId(ceSymbol);
     const peInstId = buildContractInstrumentId(peSymbol);
 
-    Promise.all([
-      backendClient.fetchCandles({
-        instrumentId: ceInstId,
-        symbol: ceSymbol,
-        timeframe,
-        limit: 90,
-      }),
-      backendClient.fetchCandles({
-        instrumentId: peInstId,
-        symbol: peSymbol,
-        timeframe,
-        limit: 90,
-      }),
-    ])
-      .then(([ceRes, peRes]) => {
-        if (cancelled) return;
-        setCeCandles(Array.isArray(ceRes?.candles) ? ceRes.candles : []);
-        setPeCandles(Array.isArray(peRes?.candles) ? peRes.candles : []);
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setCeCandles([]);
-          setPeCandles([]);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+    const fetchLegs = (isSilent: boolean) => {
+      if (!isSilent) setLoading(true);
+      Promise.all([
+        backendClient.fetchCandles({
+          instrumentId: ceInstId,
+          symbol: ceSymbol,
+          timeframe,
+          limit: 90,
+          ...(isSilent ? { forceRefresh: true } : {}),
+        }),
+        backendClient.fetchCandles({
+          instrumentId: peInstId,
+          symbol: peSymbol,
+          timeframe,
+          limit: 90,
+          ...(isSilent ? { forceRefresh: true } : {}),
+        }),
+      ])
+        .then(([ceRes, peRes]) => {
+          if (cancelled) return;
+          if (Array.isArray(ceRes?.candles) && ceRes.candles.length > 0) {
+            setCeCandles(ceRes.candles);
+          } else if (!isSilent) {
+            setCeCandles([]);
+          }
+          if (Array.isArray(peRes?.candles) && peRes.candles.length > 0) {
+            setPeCandles(peRes.candles);
+          } else if (!isSilent) {
+            setPeCandles([]);
+          }
+        })
+        .catch(() => {
+          if (!cancelled && !isSilent) {
+            setCeCandles([]);
+            setPeCandles([]);
+          }
+        })
+        .finally(() => {
+          if (!cancelled && !isSilent) setLoading(false);
+        });
+    };
+
+    fetchLegs(false);
+
+    const syncTimer = window.setInterval(() => {
+      if (cancelled) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (!isOptionMarketSessionLive(isNseMode)) return;
+      fetchLegs(true);
+    }, 15_000);
+
+    lastBucketSyncRef.current = alignLiveOptionBarOpenMs(Date.now(), timeframe, isNseMode);
+    const clockTimer = window.setInterval(() => {
+      if (cancelled) return;
+      const now = Date.now();
+      if (!isOptionMarketSessionLive(isNseMode, now)) return;
+      setLiveNowMs(now);
+      const nextBucket = alignLiveOptionBarOpenMs(now, timeframe, isNseMode);
+      if (nextBucket > lastBucketSyncRef.current) {
+        lastBucketSyncRef.current = nextBucket;
+        window.setTimeout(() => {
+          if (!cancelled && (typeof document === 'undefined' || !document.hidden)) {
+            fetchLegs(true);
+          }
+        }, 2_000);
+      }
+    }, 1_000);
 
     return () => {
       cancelled = true;
+      window.clearInterval(syncTimer);
+      window.clearInterval(clockTimer);
     };
-  }, [ceSymbol, peSymbol, timeframe, buildContractInstrumentId, reloadNonce]);
+  }, [ceSymbol, peSymbol, timeframe, isNseMode, buildContractInstrumentId, reloadNonce]);
 
   const series = useMemo<StraddleCandlePoint[]>(() => {
+    const liveCe = applyLiveTickToOhlcSeries(ceCandles, activeCeRow?.call.ltp, timeframe, isNseMode, ceAccRef.current, liveNowMs);
+    ceAccRef.current = liveCe.nextAccumulator;
+    const livePe = applyLiveTickToOhlcSeries(peCandles, activePeRow?.put.ltp, timeframe, isNseMode, peAccRef.current, liveNowMs);
+    peAccRef.current = livePe.nextAccumulator;
     return buildCombinedStraddleSeries(
-      ceCandles,
-      peCandles,
+      liveCe.candles,
+      livePe.candles,
       activeCeRow?.call.ltp,
       activePeRow?.put.ltp,
     ).slice(-75);
-  }, [ceCandles, peCandles, activeCeRow?.call.ltp, activePeRow?.put.ltp]);
+  }, [ceCandles, peCandles, activeCeRow?.call.ltp, activePeRow?.put.ltp, timeframe, isNseMode, liveNowMs]);
+
+  const liveCountdown = useMemo(
+    () => formatLiveBarCountdown(timeframe, isNseMode, liveNowMs),
+    [timeframe, isNseMode, liveNowMs],
+  );
 
   const metrics = useMemo(() => {
     const liveCe = activeCeRow?.call.ltp ?? 0;
@@ -168,14 +254,14 @@ export const OptionStraddleChartView: React.FC<OptionStraddleChartViewProps> = R
     grid: isDark ? 'rgba(148,163,184,0.12)' : 'rgba(15,23,42,0.08)',
   };
 
-  const svgW = 860;
-  const svgH = 310;
+  const svgW = boxSize.w;
+  const svgH = boxSize.h;
   const padL = 62;
   const padR = 18;
   const padT = 18;
   const padB = 30;
-  const innerW = svgW - padL - padR;
-  const innerH = svgH - padT - padB;
+  const innerW = Math.max(80, svgW - padL - padR);
+  const innerH = Math.max(80, svgH - padT - padB);
 
   const geom = useMemo(() => {
     if (series.length < 2) return null;
@@ -256,6 +342,26 @@ export const OptionStraddleChartView: React.FC<OptionStraddleChartViewProps> = R
             <Activity size={14} color="#2563EB" />
             {underlying} {isStraddle ? 'ATM Straddle' : 'Strangle'} ({activeCeRow.strike} CE + {activePeRow.strike} PE)
           </span>
+          {liveCountdown && (
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                padding: '2px 7px',
+                borderRadius: 999,
+                fontSize: 10,
+                fontWeight: 700,
+                backgroundColor: 'rgba(16, 185, 129, 0.14)',
+                color: '#10B981',
+                border: '1px solid rgba(16, 185, 129, 0.35)',
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
+              <span style={{ width: 6, height: 6, borderRadius: '50%', backgroundColor: '#10B981' }} />
+              LIVE · {liveCountdown}
+            </span>
+          )}
 
           {/* Strike Selectors (Synced ATM or Custom Strangle) */}
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: palette.sub }}>
@@ -536,20 +642,23 @@ export const OptionStraddleChartView: React.FC<OptionStraddleChartViewProps> = R
           </span>
         </div>
 
-        {loading && series.length === 0 ? (
-          <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, color: palette.sub }}>
-            <Loader2 size={18} style={{ animation: 'spin 1s linear infinite' }} />
-            <span>Loading {ceSymbol} + {peSymbol} candles…</span>
-          </div>
-        ) : !geom ? (
-          <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: palette.sub, fontSize: 12 }}>
-            Not enough synchronized CE + PE candles yet for {timeframe}. Try 5m or click Refresh.
-          </div>
-        ) : (
-          <svg
-            data-testid="opt-straddle-svg"
-            viewBox={`0 0 ${svgW} ${svgH}`}
-            style={{ width: '100%', height: 310, display: 'block', backgroundColor: palette.bg, borderRadius: 6 }}
+        <div ref={chartBoxRef} style={{ flex: 1, minHeight: 310, position: 'relative' }}>
+          {loading && series.length === 0 ? (
+            <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, color: palette.sub }}>
+              <Loader2 size={18} style={{ animation: 'spin 1s linear infinite' }} />
+              <span>Loading {ceSymbol} + {peSymbol} candles…</span>
+            </div>
+          ) : !geom ? (
+            <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: palette.sub, fontSize: 12 }}>
+              Not enough synchronized CE + PE candles yet for {timeframe}. Try 5m or click Refresh.
+            </div>
+          ) : (
+            <svg
+              data-testid="opt-straddle-svg"
+              width={svgW}
+              height={svgH}
+              viewBox={`0 0 ${svgW} ${svgH}`}
+              style={{ width: '100%', height: '100%', display: 'block', backgroundColor: palette.bg, borderRadius: 6 }}
             onMouseLeave={() => setHoverIdx(null)}
             onMouseMove={(e) => {
               const rect = e.currentTarget.getBoundingClientRect();
@@ -630,8 +739,8 @@ export const OptionStraddleChartView: React.FC<OptionStraddleChartViewProps> = R
                   y={svgH - 9}
                   textAnchor="middle"
                   fill={palette.sub}
-                  fontSize={9.5}
-                  fontFamily="monospace"
+                  fontSize={10}
+                  fontFamily="var(--font-ui)"
                 >
                   {formatTimeShort(bar.openTimeMs, isNseMode)}
                 </text>
@@ -639,6 +748,7 @@ export const OptionStraddleChartView: React.FC<OptionStraddleChartViewProps> = R
             })}
           </svg>
         )}
+        </div>
       </div>
     </div>
   );

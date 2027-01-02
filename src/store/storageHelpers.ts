@@ -30,6 +30,7 @@ import type {
   PaperTradeRecord,
   PythonScriptDefinition,
   Timeframe,
+  MultiChartLayoutMode,
   UserWatchlistCollection,
   WatchlistViewPrefs,
   WorkspaceLayoutSettings,
@@ -183,10 +184,61 @@ export function getDedicatedUrlViewFromLocation():
   }
 }
 
+const VALID_URL_MULTI_LAYOUTS = new Set<MultiChartLayoutMode>(['2h', '2v', '3l', '3c', '4x', '6x']);
+
+export function parseExplicitMultiChartUrlParams(): {
+  layout: MultiChartLayoutMode;
+  tabs: ChartTabItem[];
+} | null {
+  try {
+    if (typeof window === 'undefined' || !window.location?.search) return null;
+    if (getDedicatedUrlViewFromLocation() !== null) return null;
+    const sp = new URLSearchParams(window.location.search);
+    const rawSlots = [sp.get('chart1'), sp.get('chart2'), sp.get('chart3'), sp.get('chart4')]
+      .map((s) => (s || '').trim())
+      .filter(Boolean);
+    if (rawSlots.length < 2) return null;
+    const rawLayout = (sp.get('layout') || '3l').trim() as MultiChartLayoutMode;
+    const layout: MultiChartLayoutMode = VALID_URL_MULTI_LAYOUTS.has(rawLayout) ? rawLayout : '3l';
+    const tf = (sp.get('timeframe') || '1m') as Timeframe;
+    const fallbackExch = (sp.get('exchange') || '').trim();
+    const now = Date.now();
+    const tabs: ChartTabItem[] = rawSlots.map((slot, idx) => {
+      const pipeIdx = slot.indexOf('|');
+      const instId = pipeIdx > 0 ? slot.slice(0, pipeIdx).trim() : slot;
+      const sym =
+        pipeIdx > 0
+          ? slot.slice(pipeIdx + 1).trim()
+          : instId.includes(':')
+            ? instId.split(':').pop()!
+            : instId;
+      const exchange = (fallbackExch || deriveExchangeFromInstrumentId(instId, sym)) as ExchangeFilter;
+      return {
+        id: `tab-scalper-${now}-${idx + 1}`,
+        title: `${sym} · ${tf}`,
+        instrumentId: instId,
+        symbol: sym,
+        exchange,
+        timeframe: tf,
+        chartType: 'candlestick',
+        tabType: 'chart',
+      };
+    });
+    return { layout, tabs };
+  } catch {
+    return null;
+  }
+}
+
+export function loadInitialMultiChartLayoutFromUrl(): MultiChartLayoutMode | null {
+  return parseExplicitMultiChartUrlParams()?.layout ?? null;
+}
+
 export function hasExplicitChartUrlParams(): boolean {
   try {
     if (typeof window === 'undefined' || !window.location?.search) return false;
     if (getDedicatedUrlViewFromLocation() !== null) return false;
+    if (parseExplicitMultiChartUrlParams() !== null) return true;
     const sp = new URLSearchParams(window.location.search);
     return Boolean((sp.get('instrumentId') || '').trim() || (sp.get('symbol') || '').trim());
   } catch {
@@ -197,6 +249,13 @@ export function hasExplicitChartUrlParams(): boolean {
 export function loadInitialChartTabs(): { chartTabs: ChartTabItem[]; activeTabId: string } {
   try {
     if (typeof window !== 'undefined' && window.location?.search) {
+      const explicitMulti = parseExplicitMultiChartUrlParams();
+      if (explicitMulti && explicitMulti.tabs.length > 0) {
+        return {
+          chartTabs: explicitMulti.tabs,
+          activeTabId: explicitMulti.tabs[0].id,
+        };
+      }
       const searchParams = new URLSearchParams(window.location.search);
       const dedicatedView = getDedicatedUrlViewFromLocation();
       if (

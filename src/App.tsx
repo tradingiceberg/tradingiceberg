@@ -42,6 +42,7 @@ import { rendererFrameCapController } from './utils/frameRateLimiter';
 import { persistUiSessionSnapshot, useAppStore } from './store/useAppStore';
 import {
   getDedicatedUrlViewFromLocation,
+  parseExplicitMultiChartUrlParams,
   resolveOptionChainParamsFromSearch,
 } from './store/storageHelpers';
 import { isWebBrowserRuntime } from './utils/webWorkspaceTab';
@@ -976,6 +977,51 @@ const AppContent: React.FC = () => {
         viewParam === 'journal' ||
         viewParam === 'calendar' ||
         viewParam === 'cot';
+      const explicitMulti = !isDedicatedToolView ? parseExplicitMultiChartUrlParams() : null;
+      if (explicitMulti && explicitMulti.tabs.length >= 2) {
+        markUserSelectedDesktopInstrument();
+        const stNow = useAppStore.getState();
+        const toAdd: Instrument[] = [];
+        for (const tab of explicitMulti.tabs) {
+          if (isOptionSymbolLike(tab.symbol, tab.instrumentId)) {
+            const exists =
+              stNow.instruments.some(
+                (i) => i.id.toUpperCase() === tab.instrumentId.toUpperCase() || i.symbol.toUpperCase() === tab.symbol.toUpperCase(),
+              ) || toAdd.some((i) => i.id.toUpperCase() === tab.instrumentId.toUpperCase());
+            if (!exists) {
+              const optProv = resolveOptionChartProvider(tab.symbol, tab.instrumentId);
+              const parsedOpt = parseOptionContract(tab.symbol);
+              const isIndianOpt = optProv === 'FYERS';
+              const cleanProviderSym = tab.symbol.toUpperCase();
+              toAdd.push({
+                id: tab.instrumentId || `${optProv}:OPTIONS:${cleanProviderSym}`,
+                symbol: cleanProviderSym,
+                displayName: `${cleanProviderSym} (${isIndianOpt ? 'NSE Option' : 'Option'})`,
+                assetCategory: 'OPTIONS',
+                baseCurrency: parsedOpt.underlying || cleanProviderSym,
+                quoteCurrency: isIndianOpt ? 'INR' : 'USDT',
+                dataProvider: optProv,
+                productType: 'OPTIONS',
+                providerSymbol: cleanProviderSym,
+                providerPair: cleanProviderSym,
+                pipSize: 0.05,
+                pricePrecision: 2,
+                isActive: true,
+                feedStatus: 'DISCOVERED_ACTIVE',
+              });
+            }
+          }
+        }
+        useAppStore.setState((prev) => ({
+          ...(toAdd.length > 0 ? { instruments: [...prev.instruments, ...toAdd] } : {}),
+          activeWorkspace: 'chart',
+          multiChartLayout: explicitMulti.layout,
+          workspaceLayout: {
+            ...prev.workspaceLayout,
+            multiChartLayout: explicitMulti.layout,
+          },
+        }));
+      }
       const instrumentIdParam = params.get('instrumentId');
       const symbolParam = params.get('symbol');
       if (!isDedicatedToolView && (instrumentIdParam || symbolParam)) {

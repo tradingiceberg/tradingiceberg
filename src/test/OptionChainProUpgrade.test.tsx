@@ -2,13 +2,23 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { OptionChainModal } from '../components/options/OptionChainModal';
 import {
+  applyLiveTickToOhlcSeries,
   buildCombinedStraddleSeries,
   computeExpectedMoveBand,
   detectTrendingOiSentiment,
   detectWriterTraps,
+  formatLiveBarCountdown,
   resampleTrendingOiPoints,
+  trimNsePostCloseAuctionBars,
   type TrendingOiPoint,
 } from '../components/options/optionAnalyticsEngine';
+import {
+  hasExplicitChartUrlParams,
+  loadInitialChartTabs,
+  loadInitialMultiChartLayoutFromUrl,
+  parseExplicitMultiChartUrlParams,
+} from '../store/storageHelpers';
+import { sharedLicenseManager } from '../services/licenseManager';
 import { useAppStore } from '../store/useAppStore';
 import { backendClient } from '../services/backend-client';
 import type { CanonicalCandle, OptionChainSnapshot } from '../types/market';
@@ -330,5 +340,159 @@ describe('Option Chain Pro Analytics Upgrade', () => {
     const checkbox = chartOiToggle.querySelector('input[type="checkbox"]')!;
     fireEvent.click(checkbox);
     expect(useAppStore.getState().chartSettings.showOiLevels).toBe(true);
+  });
+
+  it('rolls over live candles on 1m boundary during NSE hours, preserves intra-minute wicks, trims post-close auction bars, and does not fabricate bars after 15:30 IST', () => {
+    // Mon 04 Jan 2027 10:00:00 IST = 04:30:00 UTC
+    const bar1000Utc = Date.UTC(2027, 0, 4, 4, 30, 0);
+    const baseSeries: CanonicalCandle[] = [
+      {
+        instrumentId: 'FYERS:STOCK:SBIN',
+        symbol: 'SBIN',
+        provider: 'FYERS',
+        productType: 'STOCK',
+        timeframe: '1m',
+        openTimeMs: bar1000Utc,
+        open: 1070,
+        high: 1071,
+        low: 1069.5,
+        close: 1070.5,
+        volume: 2500,
+        isComplete: false,
+        source: 'fyers_live',
+        ingestedAt: new Date(bar1000Utc).toISOString(),
+      },
+    ];
+
+    // Live tick inside 10:01 IST -> rolls over into a brand-new 10:01 candle
+    const t1 = bar1000Utc + 70_000; // 10:01:10 IST
+    const r1 = applyLiveTickToOhlcSeries(baseSeries, 1072.0, '1m', true, null, t1);
+    expect(r1.candles.length).toBe(2);
+    expect(r1.candles[0].isComplete).toBe(true);
+    expect(r1.candles[1].openTimeMs).toBe(bar1000Utc + 60_000);
+    expect(r1.candles[1].open).toBe(1070.5);
+    expect(r1.candles[1].high).toBe(1072.0);
+    expect(r1.candles[1].close).toBe(1072.0);
+    expect(formatLiveBarCountdown('1m', true, t1)).toBe('00:50');
+
+    // Subsequent tick in the same 10:01 minute preserves high wick (1072) & expands low wick (1069)
+    const t2 = bar1000Utc + 95_000; // 10:01:35 IST
+    const r2 = applyLiveTickToOhlcSeries(baseSeries, 1069.0, '1m', true, r1.nextAccumulator, t2);
+    expect(r2.candles.length).toBe(2);
+    expect(r2.candles[1].high).toBe(1072.0);
+    expect(r2.candles[1].low).toBe(1069.0);
+    expect(r2.candles[1].close).toBe(1069.0);
+
+    // After NSE market close (15:35:00 IST = 10:05:00 UTC) -> never fabricates synthetic after-hours bars
+    const afterCloseMs = Date.UTC(2027, 0, 4, 10, 5, 0);
+    const bar1529Utc = Date.UTC(2027, 0, 4, 9, 59, 0);
+    const bar1535Utc = Date.UTC(2027, 0, 4, 10, 5, 0);
+    const closingSeries: CanonicalCandle[] = [
+      { ...baseSeries[0], openTimeMs: bar1529Utc, close: 1070.0 },
+      { ...baseSeries[0], openTimeMs: bar1535Utc, close: 1070.0 },
+    ];
+    const trimmedNse = trimNsePostCloseAuctionBars(closingSeries, true);
+    expect(trimmedNse.length).toBe(1);
+    expect(trimmedNse[0].openTimeMs).toBe(bar1529Utc);
+    expect(trimNsePostCloseAuctionBars(closingSeries, false).length).toBe(2);
+
+    const closedRes = applyLiveTickToOhlcSeries(trimmedNse, 1070.25, '1m', true, null, afterCloseMs);
+    expect(closedRes.candles.length).toBe(1);
+    expect(closedRes.candles[0].close).toBe(1070.25);
+    expect(formatLiveBarCountdown('1m', true, afterCloseMs)).toBeNull();
+  });
+
+  it('parses ?layout=3l&chart1..3 multi-chart URL params into 3 isolated Main Chart tabs', () => {
+    const prevUrl = window.location.href;
+    try {
+      window.history.replaceState(
+        {},
+        '',
+        '/?layout=3l&timeframe=1m&exchange=FYERS&chart1=FYERS:STOCK:SBIN|SBIN&chart2=FYERS:OPTIONS:NSE:SBIN27JAN1070CE|NSE:SBIN27JAN1070CE&chart3=FYERS:OPTIONS:NSE:SBIN27JAN1070PE|NSE:SBIN27JAN1070PE',
+      );
+      expect(hasExplicitChartUrlParams()).toBe(true);
+      expect(loadInitialMultiChartLayoutFromUrl()).toBe('3l');
+      const parsed = parseExplicitMultiChartUrlParams();
+      expect(parsed).not.toBeNull();
+      expect(parsed!.layout).toBe('3l');
+      expect(parsed!.tabs.map((t) => t.symbol)).toEqual([
+        'SBIN',
+        'NSE:SBIN27JAN1070CE',
+        'NSE:SBIN27JAN1070PE',
+      ]);
+      const boot = loadInitialChartTabs();
+      expect(boot.chartTabs.length).toBe(3);
+      expect(boot.activeTabId).toBe(boot.chartTabs[0].id);
+    } finally {
+      window.history.replaceState({}, '', prevUrl);
+    }
+  });
+
+  it('launches Spot + CE + PE into 3 Main Tabs, 3-Split Main Chart, and shows popup-blocker fallback links on Web', async () => {
+    const snap = makeNseSnapshot();
+    vi.spyOn(backendClient, 'fetchOptionChain').mockResolvedValue(snap);
+    vi.spyOn(backendClient, 'fetchCandles').mockImplementation(async (params) => {
+      const sym = String(params.symbol || 'NIFTY50');
+      const candles = makeCandles(sym.includes('CE') ? 112 : sym.includes('PE') ? 98 : 25300, 0.4, sym);
+      return {
+        instrumentId: params.instrumentId || sym,
+        symbol: sym,
+        timeframe: params.timeframe,
+        count: candles.length,
+        candles,
+        gaps: [],
+        hasMoreBefore: false,
+      };
+    });
+    vi.spyOn(sharedLicenseManager, 'checkMultiChartLayoutAccess').mockReturnValue({
+      allowed: true,
+      requestedPanes: 3,
+      maxAllowedPanes: 4,
+      requiredTier: 'LITE',
+      seatLimitExceeded: false,
+    });
+
+    render(<OptionChainModal />);
+    await waitFor(() => expect(screen.getByTestId('opt-tab-scalper')).toBeDefined());
+    fireEvent.click(screen.getByTestId('opt-tab-scalper'));
+    await waitFor(() => expect(screen.getByTestId('opt-scalper-open-3-tabs')).toBeDefined());
+
+    // Desktop: Open 3 Main Tabs adds 3 new full chart tabs & activates Spot
+    const beforeCount = useAppStore.getState().chartTabs.length;
+    fireEvent.click(screen.getByTestId('opt-scalper-open-3-tabs'));
+    expect(useAppStore.getState().chartTabs.length).toBe(beforeCount + 3);
+    expect(useAppStore.getState().isOptionChainOpen).toBe(false);
+
+    // Re-open & click 3-Split Main Chart -> places 3 new tabs first & switches to 3l
+    act(() => useAppStore.setState({ isOptionChainOpen: true }));
+    await waitFor(() => expect(screen.getByTestId('opt-scalper-open-main-3split')).toBeDefined());
+    fireEvent.click(screen.getByTestId('opt-scalper-open-main-3split'));
+    expect(useAppStore.getState().multiChartLayout).toBe('3l');
+    expect(useAppStore.getState().chartTabs.slice(0, 3).map((t) => t.symbol)).toEqual([
+      'NIFTY50',
+      'NSE:NIFTY2710525300CE',
+      'NSE:NIFTY2710525300PE',
+    ]);
+
+    // Web runtime popup-blocker fallback: window.open allows 1st tab and blocks 2nd/3rd
+    const prevInsiderview = window.insiderview;
+    try {
+      (window as unknown as { insiderview?: unknown }).insiderview = {
+        ...(prevInsiderview ?? {}),
+        __isWebRuntime: true,
+      };
+      let calls = 0;
+      vi.spyOn(window, 'open').mockImplementation(() => {
+        calls += 1;
+        return calls === 1 ? ({ focus: () => {} } as unknown as Window) : null;
+      });
+      act(() => useAppStore.setState({ isOptionChainOpen: true }));
+      await waitFor(() => expect(screen.getByTestId('opt-scalper-open-3-tabs')).toBeDefined());
+      fireEvent.click(screen.getByTestId('opt-scalper-open-3-tabs'));
+      const fallback = await screen.findByTestId('opt-scalper-popup-fallback');
+      expect(fallback.querySelectorAll('a').length).toBe(2);
+    } finally {
+      (window as unknown as { insiderview?: unknown }).insiderview = prevInsiderview;
+    }
   });
 });
