@@ -91,6 +91,7 @@ export interface InstrumentFeedMeta {
  */
 export function formatInstrumentFeedMeta(
   inst: Instrument | undefined,
+  options?: { indianBrokerName?: string | null },
 ): InstrumentFeedMeta {
   if (!inst) {
     return {
@@ -123,31 +124,32 @@ export function formatInstrumentFeedMeta(
     };
   }
   if (inst.dataProvider === 'FYERS') {
+    const indianLabel = options?.indianBrokerName?.trim() || 'FYERS';
     const prod = (inst.productType as string) || '';
     const cat = (inst.assetCategory as string) || '';
     if (prod === 'OPTIONS' || cat === 'OPTIONS') {
       return {
-        provider: 'FYERS',
+        provider: indianLabel,
         product: 'Option',
-        badgeText: 'FYERS Option',
+        badgeText: `${indianLabel} Option`,
         chipClass: 'options',
         isLiveSupported: true,
       };
     }
     if (prod === 'FUTURES') {
       return {
-        provider: 'FYERS',
+        provider: indianLabel,
         product: 'Futures',
-        badgeText: 'FYERS Futures',
+        badgeText: `${indianLabel} Futures`,
         chipClass: 'futures',
         isLiveSupported: true,
       };
     }
     const isIndex = cat === 'INDEX' || prod === 'INDEX';
     return {
-      provider: 'FYERS',
+      provider: indianLabel,
       product: isIndex ? 'Index' : 'Stock',
-      badgeText: isIndex ? 'FYERS Index' : 'FYERS Stock',
+      badgeText: isIndex ? `${indianLabel} Index` : `${indianLabel} Stock`,
       chipClass: isIndex ? 'index' : 'stock',
       isLiveSupported: true,
     };

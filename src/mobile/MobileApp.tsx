@@ -61,7 +61,9 @@ import {
 } from '../services/simulationFeedEngine';
 import { sharedCloudBrokerSyncManager } from '../services/trading/cloudBrokerSyncManager';
 import {
+  INDIAN_BROKERS_LIST,
   fetchUserBrokerConnections,
+  setPrimaryBrokerAccount,
   type IndianBrokerId,
   type UserBrokerConnectionItem,
 } from '../services/userBrokerClient';
@@ -701,6 +703,7 @@ export const MobileApp: React.FC = () => {
   const [symbolPickerOpen, setSymbolPickerOpen] = useState(false);
   const [symbolQuery, setSymbolQuery] = useState('');
   const [symbolExchangeFilter, setSymbolExchangeFilter] = useState<'ALL' | 'BINANCE' | 'COINDCX' | 'FOREX' | 'FYERS'>('ALL');
+  const [selectedSymbolBrokerId, setSelectedSymbolBrokerId] = useState<string | null>(null);
   const [symbolSegmentFilter, setSymbolSegmentFilter] = useState<MobileSearchSegmentFilter>('ALL');
   const [symbolPickerLimit, setSymbolPickerLimit] = useState(150);
   const [timeframeDropdownOpen, setTimeframeDropdownOpen] = useState(false);
@@ -6532,8 +6535,26 @@ export const MobileApp: React.FC = () => {
     [mobileByoAuthVersion],
   );
 
+  const handleSwitchMobileIndianPrimaryBroker = useCallback((brokerId: string) => {
+    const targetId = String(brokerId || '').trim().toLowerCase() as IndianBrokerId;
+    if (!INDIAN_BROKERS_LIST.some((b) => b.id === targetId)) return;
+    const currentPrimary = sharedCloudBrokerSyncManager.getSnapshot()?.activeDataBrokers?.indian;
+    if (currentPrimary === targetId) return;
+    const cs = sharedCloudSyncClient.getState();
+    const token = cs.token;
+    if (!token) return;
+    void setPrimaryBrokerAccount(cs.serverUrl || DEFAULT_CLOUD_SYNC_URL, token, targetId)
+      .then((res) => {
+        if (res.ok) {
+          return sharedCloudBrokerSyncManager.refresh({ force: true });
+        }
+        return undefined;
+      })
+      .catch(() => {});
+  }, []);
+
   const mobileAuthorizedExchangePills = useMemo<
-    ReadonlyArray<{ id: 'ALL' | 'BINANCE' | 'COINDCX' | 'FOREX' | 'FYERS'; label: string }>
+    ReadonlyArray<{ id: 'ALL' | 'BINANCE' | 'COINDCX' | 'FOREX' | 'FYERS'; brokerId?: string; label: string }>
   >(() => {
     const indianBrokerName = getPrimaryConnectedBrokerShortNameForFamily('INDIAN');
     const forexBrokerName = getPrimaryConnectedBrokerShortNameForFamily('FOREX');
@@ -6545,31 +6566,45 @@ export const MobileApp: React.FC = () => {
     if (!mobileByoEnforced) {
       return [
         { id: 'ALL', label: `All (${authorizedMobileCatalog.length})` },
-        { id: 'BINANCE', label: 'Binance' },
-        { id: 'COINDCX', label: 'CoinDCX' },
-        { id: 'FOREX', label: forexLabel },
-        { id: 'FYERS', label: indianLabel },
+        { id: 'BINANCE', brokerId: 'binance', label: 'Binance' },
+        { id: 'COINDCX', brokerId: 'coindcx', label: 'CoinDCX' },
+        { id: 'FOREX', brokerId: 'exness', label: forexLabel },
+        { id: 'FYERS', brokerId: 'fyers', label: indianLabel },
       ];
     }
-    const pills: Array<{ id: 'ALL' | 'BINANCE' | 'COINDCX' | 'FOREX' | 'FYERS'; label: string }> = [];
+    const pills: Array<{ id: 'ALL' | 'BINANCE' | 'COINDCX' | 'FOREX' | 'FYERS'; brokerId?: string; label: string }> = [];
     if (isFamilyAuthorizedForData('INDIAN')) {
-      pills.push({ id: 'FYERS', label: indianLabel });
+      const indianChips = mobileConnectedBrokerChips.filter((c) => c.family === 'INDIAN');
+      if (indianChips.length > 0) {
+        for (const ch of indianChips) {
+          pills.push({ id: 'FYERS', brokerId: ch.id, label: `${ch.name} · NSE (${nseCatalogCount})` });
+        }
+      } else {
+        pills.push({ id: 'FYERS', brokerId: 'fyers', label: indianLabel });
+      }
     }
     if (isFamilyAuthorizedForData('BINANCE')) {
-      pills.push({ id: 'BINANCE', label: 'Binance' });
+      pills.push({ id: 'BINANCE', brokerId: 'binance', label: 'Binance' });
     }
     if (isFamilyAuthorizedForData('COINDCX')) {
-      pills.push({ id: 'COINDCX', label: 'CoinDCX' });
+      pills.push({ id: 'COINDCX', brokerId: 'coindcx', label: 'CoinDCX' });
     }
     if (isFamilyAuthorizedForData('FOREX')) {
-      pills.push({ id: 'FOREX', label: forexLabel });
+      const fxChips = mobileConnectedBrokerChips.filter((c) => c.family === 'FOREX');
+      if (fxChips.length > 0) {
+        for (const ch of fxChips) {
+          pills.push({ id: 'FOREX', brokerId: ch.id, label: `${ch.name} · Forex` });
+        }
+      } else {
+        pills.push({ id: 'FOREX', brokerId: 'exness', label: forexLabel });
+      }
     }
     if (pills.length >= 2) {
       return [{ id: 'ALL', label: `All (${authorizedMobileCatalog.length})` }, ...pills];
     }
     return pills;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mobileByoEnforced, authorizedMobileCatalog.length, nseCatalogCount, mobileByoAuthVersion]);
+  }, [mobileByoEnforced, authorizedMobileCatalog.length, nseCatalogCount, mobileConnectedBrokerChips, mobileByoAuthVersion]);
 
   useEffect(() => {
     if (!mobileByoEnforced || mobileAuthorizedExchangePills.length === 0) return;
@@ -7374,6 +7409,14 @@ export const MobileApp: React.FC = () => {
     mobileNoBrokerCatalog,
     mobileSimOnlyCatalog,
     mobileAuthorizedExchangePills,
+    selectedSymbolBrokerId,
+    onSelectSymbolExchangePill: (pill: { id: 'ALL' | 'BINANCE' | 'COINDCX' | 'FOREX' | 'FYERS'; brokerId?: string; label: string }) => {
+      setSymbolExchangeFilter(pill.id);
+      setSelectedSymbolBrokerId(pill.brokerId ?? null);
+      if (pill.id === 'FYERS' && pill.brokerId) {
+        handleSwitchMobileIndianPrimaryBroker(pill.brokerId);
+      }
+    },
     onEnterMobileSimulationMode: () => {
       mobileManualSimExitRef.current = false;
       mobileAutoSimStartedRef.current = false;
@@ -7770,6 +7813,7 @@ export const MobileApp: React.FC = () => {
             onDeleteWatchlist={handleDeleteWatchlist}
             connectedBrokerTabs={mobileAuthorizedExchangePills}
             connectedBrokers={mobileConnectedBrokerChips}
+            onSelectBrokerChip={handleSwitchMobileIndianPrimaryBroker}
             noBrokerConnected={mobileNoBrokerCatalog}
             simOnlyMode={mobileSimOnlyCatalog}
             onOpenBrokerHub={handleOpenMobileBrokerHub}

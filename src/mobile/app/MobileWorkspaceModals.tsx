@@ -57,6 +57,8 @@ export const MobileWorkspaceModals: React.FC<{ ctx: MobileAppViewContext }> = ({
     mobileNoBrokerCatalog = false,
     mobileSimOnlyCatalog = false,
     mobileAuthorizedExchangePills,
+    selectedSymbolBrokerId,
+    onSelectSymbolExchangePill,
     onEnterMobileSimulationMode,
     handleOpenMobileBrokerHub,
     loadFullMobileCatalog,
@@ -522,15 +524,33 @@ export const MobileWorkspaceModals: React.FC<{ ctx: MobileAppViewContext }> = ({
                       Simulation (Synthetic · {mobileCatalog.length})
                     </span>
                   ) : (
-                    (mobileAuthorizedExchangePills ?? []).map((ex) => {
-                      const active = symbolExchangeFilter === ex.id;
+                    (mobileAuthorizedExchangePills ?? []).map((ex, idx) => {
+                      const list = mobileAuthorizedExchangePills ?? [];
+                      const isFirstForExchange = list.findIndex((p) => p.id === ex.id) === idx;
+                      const activeBrokerForEx =
+                        selectedSymbolBrokerId &&
+                        list.some((p) => p.id === symbolExchangeFilter && p.brokerId === selectedSymbolBrokerId)
+                          ? selectedSymbolBrokerId
+                          : list.find((p) => p.id === symbolExchangeFilter)?.brokerId ?? null;
+                      const active =
+                        symbolExchangeFilter === ex.id &&
+                        (!ex.brokerId || activeBrokerForEx === ex.brokerId);
+                      const pillTestId =
+                        !isFirstForExchange && ex.brokerId
+                          ? `mobile-search-exchange-${ex.brokerId}`
+                          : `mobile-search-exchange-${ex.id}`;
                       return (
                         <button
-                          key={ex.id}
+                          key={`${ex.id}:${ex.brokerId || 'default'}`}
                           type="button"
-                          data-testid={`mobile-search-exchange-${ex.id}`}
+                          data-testid={pillTestId}
+                          data-broker-id={ex.brokerId}
                           onClick={() => {
-                            setSymbolExchangeFilter(ex.id);
+                            if (onSelectSymbolExchangePill) {
+                              onSelectSymbolExchangePill(ex);
+                            } else {
+                              setSymbolExchangeFilter(ex.id);
+                            }
                             setSymbolSegmentFilter('ALL');
                             setSymbolPickerLimit(150);
                           }}

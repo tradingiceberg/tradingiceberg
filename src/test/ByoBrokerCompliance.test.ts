@@ -32,6 +32,7 @@ import { fetchElectronEconomicNews } from '../../electron/economic-news-feed';
 import {
   BYO_BROKER_REQUIRED_CODE,
   classifyMarketFeedFamily,
+  getAuthorizedExchangePills,
   getConnectedDataBrokerChips,
   getPrimaryConnectedBrokerShortNameForFamily,
   hasAnyConnectedDataBroker,
@@ -40,6 +41,7 @@ import {
   setCatalogByoEnforcementForTests,
   setDesktopBrokerAuthSnapshot,
 } from '../services/byoFeedPolicy';
+import { sharedCloudBrokerSyncManager } from '../services/trading/cloudBrokerSyncManager';
 import {
   ensureAuthorizedInstrumentForConnectedBroker,
   enterSimulationMode,
@@ -879,6 +881,37 @@ describe('Strict BYO-Broker + User-Entered API Key Commercial Compliance (Option
         mt5Local: false,
         exnessGateway: false,
       });
+    }
+  });
+
+  it('keeps BOTH FYERS and Dhan (and Exness + MT5) visible in getAuthorizedExchangePills when multiple brokers in the same family are connected', () => {
+    setCatalogByoEnforcementForTests('enforced');
+    const snapSpy = vi.spyOn(sharedCloudBrokerSyncManager, 'getSnapshot').mockReturnValue({
+      fetchedAtMs: Date.now(),
+      indian: [
+        { brokerId: 'fyers', name: 'FYERS', connected: true, verified: true, isPrimary: true, clientLabel: 'HQL***00' },
+        { brokerId: 'dhan', name: 'Dhan', connected: true, verified: true, isPrimary: false, clientLabel: '100***02' },
+      ],
+      exnessApi: { connected: true, label: 'Exness' },
+      mt5: { connected: true, accountLabel: 'MT5' },
+      ctrader: { connected: false },
+      coindcx: { connected: false },
+      binance: { connected: false },
+      delta: { connected: false },
+      brokerPurposes: {},
+      activeDataBrokers: { indian: 'fyers', forex: 'exness_api' },
+    } as unknown as ReturnType<typeof sharedCloudBrokerSyncManager.getSnapshot>);
+
+    try {
+      const pills = getAuthorizedExchangePills();
+      expect(pills[0]).toMatchObject({ id: 'ALL', label: 'All Connected' });
+      expect(pills.some((p) => p.id === 'FYERS' && p.brokerId === 'fyers' && p.label === 'FYERS (NSE & BSE)')).toBe(true);
+      expect(pills.some((p) => p.id === 'FYERS' && p.brokerId === 'dhan' && p.label === 'Dhan (NSE & BSE)')).toBe(true);
+      expect(pills.some((p) => p.id === 'EXNESS_API' && p.brokerId === 'exness')).toBe(true);
+      expect(pills.some((p) => p.id === 'EXNESS_API' && p.brokerId === 'mt5')).toBe(true);
+    } finally {
+      snapSpy.mockRestore();
+      setCatalogByoEnforcementForTests(null);
     }
   });
 });

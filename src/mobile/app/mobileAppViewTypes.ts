@@ -179,7 +179,9 @@ export interface MobileAppViewContext {
   mobileCatalog: readonly MobileSymbolEntry[];
   mobileNoBrokerCatalog?: boolean;
   mobileSimOnlyCatalog?: boolean;
-  mobileAuthorizedExchangePills?: ReadonlyArray<{ id: "ALL" | "BINANCE" | "COINDCX" | "FOREX" | "FYERS"; label: string }>;
+  mobileAuthorizedExchangePills?: ReadonlyArray<{ id: "ALL" | "BINANCE" | "COINDCX" | "FOREX" | "FYERS"; brokerId?: string; label: string }>;
+  selectedSymbolBrokerId?: string | null;
+  onSelectSymbolExchangePill?: (pill: { id: "ALL" | "BINANCE" | "COINDCX" | "FOREX" | "FYERS"; brokerId?: string; label: string }) => void;
   onEnterMobileSimulationMode?: () => void;
   onExitMobileSimulationMode?: () => void;
   onSwitchToConnectedBrokerChart?: () => void;

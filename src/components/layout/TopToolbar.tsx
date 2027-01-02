@@ -65,10 +65,19 @@ import {
 import {
   filterAuthorizedInstruments,
   getAuthorizedExchangePills,
+  getPrimaryConnectedBrokerShortNameForFamily,
   isCatalogByoFilteringEnforced,
   isFamilyAuthorizedForData,
   useByoAuthVersion,
+  type AuthorizedExchangePill,
 } from '../../services/byoFeedPolicy';
+import { sharedCloudSyncClient, DEFAULT_CLOUD_SYNC_URL } from '../../services/cloudSyncClient';
+import { sharedCloudBrokerSyncManager } from '../../services/trading/cloudBrokerSyncManager';
+import {
+  INDIAN_BROKERS_LIST,
+  setPrimaryBrokerAccount,
+  type IndianBrokerId,
+} from '../../services/userBrokerClient';
 import { sharedLicenseManager, useLicenseTierKey } from '../../services/licenseManager';
 import { LICENSE_FEATURE_CATALOG } from '../../services/licensePolicy';
 import { enterSimulationMode } from '../../services/simulationModeController';
@@ -455,9 +464,57 @@ export const TopToolbar: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [byoAuthVersion],
   );
+  const [selectedBrokerPillId, setSelectedBrokerPillId] = useState<string | null>(null);
   const hasConnectedBrokers = authorizedExchangePills.length > 0;
   const isNoBrokerCatalog = byoCatalogEnforced && !hasConnectedBrokers && !simModeActive;
   const isSimulationOnlyCatalog = byoCatalogEnforced && !hasConnectedBrokers && simModeActive;
+
+  // Resolve the active brokerId for the current ExchangeFilter when multiple brokers share a family (e.g. FYERS + Dhan)
+  const effectiveSelectedBrokerPillId = useMemo(() => {
+    const matching = authorizedExchangePills.filter((p) => p.id === selectedExchange);
+    if (matching.length === 0) return null;
+    if (selectedBrokerPillId && matching.some((p) => p.brokerId === selectedBrokerPillId)) {
+      return selectedBrokerPillId;
+    }
+    return matching.find((p) => p.isPrimary)?.brokerId ?? matching[0].brokerId ?? null;
+  }, [authorizedExchangePills, selectedExchange, selectedBrokerPillId]);
+
+  const activeIndianSearchBrokerName = useMemo(() => {
+    if (selectedExchange === 'FYERS' && effectiveSelectedBrokerPillId) {
+      const matched = authorizedExchangePills.find(
+        (p) => p.id === 'FYERS' && p.brokerId === effectiveSelectedBrokerPillId,
+      );
+      if (matched) return matched.label.replace(/\s*\(.*?\)\s*$/, '').trim();
+    }
+    return getPrimaryConnectedBrokerShortNameForFamily('INDIAN') || 'FYERS';
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedExchange, effectiveSelectedBrokerPillId, authorizedExchangePills, byoAuthVersion]);
+
+  const handleSelectExchangePill = (ex: AuthorizedExchangePill) => {
+    setSelectedExchange(ex.id);
+    setSelectedBrokerPillId(ex.brokerId ?? null);
+    if (ex.id === 'FYERS' && ex.brokerId) {
+      const targetId = ex.brokerId.trim().toLowerCase() as IndianBrokerId;
+      const isCloudIndian = INDIAN_BROKERS_LIST.some((b) => b.id === targetId);
+      const currentPrimary = sharedCloudBrokerSyncManager.getSnapshot()?.activeDataBrokers?.indian;
+      if (isCloudIndian && currentPrimary !== targetId) {
+        const cs = sharedCloudSyncClient.getState();
+        const token = cs.token;
+        if (token) {
+          void setPrimaryBrokerAccount(cs.serverUrl || DEFAULT_CLOUD_SYNC_URL, token, targetId)
+            .then((res) => {
+              if (res.ok) {
+                historicalDataManager.clear();
+                backendClient.invalidateCache();
+                return sharedCloudBrokerSyncManager.refresh({ force: true });
+              }
+              return undefined;
+            })
+            .catch(() => {});
+        }
+      }
+    }
+  };
 
   const searchableInstruments = useMemo(() => {
     if (isNoBrokerCatalog) return [];
@@ -1111,17 +1168,29 @@ export const TopToolbar: React.FC = () => {
                         Simulation (Synthetic)
                       </button>
                     ) : (
-                      authorizedExchangePills.map((ex) => (
-                        <button
-                          key={ex.id}
-                          type="button"
-                          className={`exchange-pill ${selectedExchange === ex.id ? 'active' : ''}`}
-                          data-testid={`exchange-pill-${ex.id.toLowerCase()}`}
-                          onClick={() => setSelectedExchange(ex.id)}
-                        >
-                          {ex.label}
-                        </button>
-                      ))
+                      authorizedExchangePills.map((ex, idx) => {
+                        const isFirstForExchange =
+                          authorizedExchangePills.findIndex((p) => p.id === ex.id) === idx;
+                        const isActivePill =
+                          selectedExchange === ex.id &&
+                          (!ex.brokerId || effectiveSelectedBrokerPillId === ex.brokerId);
+                        const pillTestId =
+                          !isFirstForExchange && ex.brokerId
+                            ? `exchange-pill-${ex.brokerId.toLowerCase()}`
+                            : `exchange-pill-${ex.id.toLowerCase()}`;
+                        return (
+                          <button
+                            key={`${ex.id}:${ex.brokerId || 'default'}`}
+                            type="button"
+                            className={`exchange-pill ${isActivePill ? 'active' : ''}`}
+                            data-testid={pillTestId}
+                            data-broker-id={ex.brokerId}
+                            onClick={() => handleSelectExchangePill(ex)}
+                          >
+                            {ex.label}
+                          </button>
+                        );
+                      })
                     )}
                     {byoCatalogEnforced && (
                       <button
@@ -1201,11 +1270,22 @@ export const TopToolbar: React.FC = () => {
                         }}
                       >
                         <span style={{ color: 'var(--text-primary)' }}>
-                          Connected Indian Broker Feed (NSE &amp; BSE Historical &amp; Live Data)
+                          {activeIndianSearchBrokerName} Connected Feed (NSE &amp; BSE Historical &amp; Live Data)
                         </span>
                         <button
                           type="button"
-                          onClick={() => setFyersSettingsModalOpen(true)}
+                          onClick={() => {
+                            if (
+                              effectiveSelectedBrokerPillId === 'fyers' &&
+                              typeof window !== 'undefined' &&
+                              Boolean((window as unknown as { electronAPI?: unknown }).electronAPI)
+                            ) {
+                              setFyersSettingsModalOpen(true);
+                            } else {
+                              closeHeaderSearch();
+                              openBrokerConnectPanel();
+                            }
+                          }}
                           style={{
                             background: '#3b82f6',
                             border: 'none',
@@ -1217,7 +1297,7 @@ export const TopToolbar: React.FC = () => {
                             cursor: 'pointer',
                           }}
                         >
-                          Configure
+                          Manage
                         </button>
                       </div>
                     )}
@@ -1282,7 +1362,9 @@ export const TopToolbar: React.FC = () => {
                       </div>
                     ) : (
                       discoveryResults.items.map((inst) => {
-                    const feedMeta = formatInstrumentFeedMeta(inst);
+                    const feedMeta = formatInstrumentFeedMeta(inst, {
+                      indianBrokerName: activeIndianSearchBrokerName,
+                    });
                     const isActive = inst.id === selectedInstrumentId;
                     const isInTarget = Boolean(targetWatchlist?.symbols.includes(inst.id));
                     const isInAnyWatchlist = watchlists.some((w) => w.symbols.includes(inst.id));

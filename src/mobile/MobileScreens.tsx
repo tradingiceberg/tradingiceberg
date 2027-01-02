@@ -525,8 +525,9 @@ export const MobileWatchlistScreen: React.FC<{
   onCreateWatchlist?: (name: string) => void;
   onRenameWatchlist?: (id: string, name: string) => void;
   onDeleteWatchlist?: (id: string) => void;
-  connectedBrokerTabs?: ReadonlyArray<{ id: 'ALL' | 'BINANCE' | 'COINDCX' | 'FOREX' | 'FYERS'; label: string }>;
+  connectedBrokerTabs?: ReadonlyArray<{ id: 'ALL' | 'BINANCE' | 'COINDCX' | 'FOREX' | 'FYERS'; brokerId?: string; label: string }>;
   connectedBrokers?: ReadonlyArray<ConnectedBrokerChipItem>;
+  onSelectBrokerChip?: (brokerId: string) => void;
   noBrokerConnected?: boolean;
   simOnlyMode?: boolean;
   onOpenBrokerHub?: () => void;
@@ -553,6 +554,7 @@ export const MobileWatchlistScreen: React.FC<{
   onDeleteWatchlist,
   connectedBrokerTabs,
   connectedBrokers,
+  onSelectBrokerChip,
   noBrokerConnected = false,
   simOnlyMode = false,
   onOpenBrokerHub,
@@ -583,6 +585,7 @@ export const MobileWatchlistScreen: React.FC<{
     }
     return 'ALL';
   });
+  const [selectedBrokerId, setSelectedBrokerId] = useState<string | null>(null);
   const [segment, setSegment] = useState<MobileWatchlistSegment>('ALL');
   const [sortBy, setSortBy] = useState<MobileWatchlistSort>('default');
   const [visibleLimit, setVisibleLimit] = useState(120);
@@ -651,39 +654,47 @@ export const MobileWatchlistScreen: React.FC<{
   }, [watchlists, activeWatchlistId, favorites.length]);
 
   // Build strict allowed category tabs when connectedBrokerTabs is passed (zero unconnected brokers!)
-  const categoryTabs = useMemo<ReadonlyArray<{ id: MobileWatchlistCategory; label: string; dot?: string }>>(() => {
+  const categoryTabs = useMemo<ReadonlyArray<{ key: string; id: MobileWatchlistCategory; brokerId?: string; label: string; dot?: string }>>(() => {
     if (simOnlyMode) {
       return [
-        { id: 'ALL', label: `Simulation (${symbols.length})`, dot: '#F59E0B' },
-        { id: 'FAV', label: `Saved (${savedCount})`, dot: '#F59E0B' },
+        { key: 'ALL', id: 'ALL', label: `Simulation (${symbols.length})`, dot: '#F59E0B' },
+        { key: 'FAV', id: 'FAV', label: `Saved (${savedCount})`, dot: '#F59E0B' },
       ];
     }
     if (connectedBrokerTabs !== undefined) {
-      const tabs: Array<{ id: MobileWatchlistCategory; label: string; dot?: string }> = [];
+      const tabs: Array<{ key: string; id: MobileWatchlistCategory; brokerId?: string; label: string; dot?: string }> = [];
       for (const bt of connectedBrokerTabs) {
         if (bt.id === 'ALL') {
-          tabs.push({ id: 'ALL', label: 'All' });
+          tabs.push({ key: 'ALL', id: 'ALL', label: 'All' });
         } else if (bt.id === 'FYERS') {
-          tabs.push({ id: 'INDIAN', label: bt.label.replace(/\s*\(.*?\)/g, ''), dot: '#38BDF8' });
+          tabs.push({
+            key: `INDIAN:${bt.brokerId || 'default'}`,
+            id: 'INDIAN',
+            brokerId: bt.brokerId,
+            label: bt.label.replace(/\s*\(.*?\)/g, ''),
+            dot: '#38BDF8',
+          });
         } else {
           tabs.push({
+            key: `${bt.id}:${bt.brokerId || 'default'}`,
             id: bt.id,
+            brokerId: bt.brokerId,
             label: bt.label.replace(/\s*\(.*?\)/g, ''),
             dot: getBrokerDotColor(bt.id),
           });
         }
       }
-      tabs.push({ id: 'FAV', label: `★ Saved${savedCount > 0 ? ` (${savedCount})` : ''}` });
+      tabs.push({ key: 'FAV', id: 'FAV', label: `★ Saved${savedCount > 0 ? ` (${savedCount})` : ''}` });
       return tabs;
     }
     return [
-      { id: 'ALL', label: 'All' },
-      { id: 'FAV', label: `★ Saved${savedCount > 0 ? ` (${savedCount})` : ''}` },
-      { id: 'BINANCE', label: 'Binance', dot: '#F3BA2F' },
-      { id: 'COINDCX', label: 'CoinDCX', dot: '#818CF8' },
-      { id: 'FOREX', label: 'Exness', dot: '#FACC15' },
-      { id: 'INDIAN', label: 'NSE', dot: '#38BDF8' },
-      { id: 'METALS', label: 'Metals', dot: '#F59E0B' },
+      { key: 'ALL', id: 'ALL', label: 'All' },
+      { key: 'FAV', id: 'FAV', label: `★ Saved${savedCount > 0 ? ` (${savedCount})` : ''}` },
+      { key: 'BINANCE', id: 'BINANCE', label: 'Binance', dot: '#F3BA2F' },
+      { key: 'COINDCX', id: 'COINDCX', label: 'CoinDCX', dot: '#818CF8' },
+      { key: 'FOREX', id: 'FOREX', label: 'Exness', dot: '#FACC15' },
+      { key: 'INDIAN', id: 'INDIAN', label: 'NSE', dot: '#38BDF8' },
+      { key: 'METALS', id: 'METALS', label: 'Metals', dot: '#F59E0B' },
     ];
   }, [simOnlyMode, connectedBrokerTabs, savedCount, symbols.length]);
 
@@ -1130,7 +1141,10 @@ export const MobileWatchlistScreen: React.FC<{
                       : bk.family === 'COINDCX'
                         ? 'COINDCX'
                         : 'ALL';
-              const isSelectedBroker = category === targetCat && targetCat !== 'ALL';
+              const isSelectedBroker =
+                category === targetCat &&
+                targetCat !== 'ALL' &&
+                (!selectedBrokerId || selectedBrokerId === bk.id);
               return (
                 <button
                   key={bk.id}
@@ -1138,8 +1152,10 @@ export const MobileWatchlistScreen: React.FC<{
                   data-testid={`mobile-wl-broker-chip-${bk.id}`}
                   onClick={() => {
                     setCategory(targetCat);
+                    setSelectedBrokerId(bk.id);
                     setSegment('ALL');
                     setVisibleLimit(120);
+                    onSelectBrokerChip?.(bk.id);
                   }}
                   style={{
                     flexShrink: 0,
@@ -1214,17 +1230,30 @@ export const MobileWatchlistScreen: React.FC<{
               paddingBottom: 1,
             }}
           >
-            {categoryTabs.map((tab) => {
-              const active = category === tab.id;
+            {categoryTabs.map((tab, idx) => {
+              const isFirstForId = categoryTabs.findIndex((t) => t.id === tab.id) === idx;
+              const effectiveBrokerForCat =
+                selectedBrokerId &&
+                categoryTabs.some((t) => t.id === category && t.brokerId === selectedBrokerId)
+                  ? selectedBrokerId
+                  : categoryTabs.find((t) => t.id === category)?.brokerId ?? null;
+              const active =
+                category === tab.id && (!tab.brokerId || effectiveBrokerForCat === tab.brokerId);
+              const catTestId =
+                !isFirstForId && tab.brokerId
+                  ? `mobile-wl-cat-${tab.id}-${tab.brokerId}`
+                  : `mobile-wl-cat-${tab.id}`;
               return (
                 <button
-                  key={tab.id}
+                  key={tab.key}
                   type="button"
-                  data-testid={`mobile-wl-cat-${tab.id}`}
+                  data-testid={catTestId}
                   onClick={() => {
                     setCategory(tab.id);
+                    setSelectedBrokerId(tab.brokerId ?? null);
                     setSegment('ALL');
                     setVisibleLimit(120);
+                    if (tab.brokerId) onSelectBrokerChip?.(tab.brokerId);
                   }}
                   style={{
                     flexShrink: 0,

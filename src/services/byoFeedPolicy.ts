@@ -644,51 +644,135 @@ const INDIAN_BROKER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   sahi: 'Sahi',
 };
 
+export interface AuthorizedExchangePill {
+  id: ExchangeFilter;
+  label: string;
+  /** Specific connected broker id behind this pill (e.g. 'fyers', 'dhan', 'zerodha', 'exness', 'mt5'). */
+  brokerId?: string;
+  /** True when this pill represents the active primary broker in its family. */
+  isPrimary?: boolean;
+}
+
 /**
  * Returns ONLY the exchange/broker filter pills backed by a live connected personal broker.
+ * When multiple brokers in the same family are connected (e.g. FYERS + Dhan, or Exness + MT5),
+ * EVERY connected broker gets its own pill so connecting one never hides another in Symbol Search.
  * When ZERO brokers are connected (in enforced runtime mode), returns `[]` so unconnected
  * brokers (FYERS, Binance, CoinDCX, Forex/CFD) never appear in Symbol Search.
  */
-export function getAuthorizedExchangePills(): ReadonlyArray<{ id: ExchangeFilter; label: string }> {
+export function getAuthorizedExchangePills(): ReadonlyArray<AuthorizedExchangePill> {
   if (!isCatalogByoFilteringEnforced()) {
     return EXCHANGE_PILLS;
   }
 
   const cloud = sharedCloudBrokerSyncManager.getSnapshot();
-  const connectedPills: Array<{ id: ExchangeFilter; label: string }> = [];
+  const connectedPills: AuthorizedExchangePill[] = [];
 
   if (isFamilyAuthorizedForData('INDIAN')) {
-    const activeIndianId = (
-      cloud?.activeDataBrokers?.indian ||
-      cloud?.indian?.find(
-        (b) => b.connected && brokerPurposeAllowsData(getSavedBrokerPurpose(b.brokerId, 'both')),
-      )?.brokerId ||
-      (desktopBrokerAuth.fyers ? 'fyers' : '')
-    ).toLowerCase();
-    const indianName = INDIAN_BROKER_DISPLAY_NAMES[activeIndianId] || 'Indian Broker';
-    connectedPills.push({ id: 'FYERS', label: `${indianName} (NSE & BSE)` });
+    const activeIndianId = (cloud?.activeDataBrokers?.indian || '').trim().toLowerCase();
+    const seenIndian = new Set<string>();
+    const indianBrokers = (cloud?.indian ?? [])
+      .filter((b) => b.connected && brokerPurposeAllowsData(getSavedBrokerPurpose(b.brokerId, 'both')))
+      .sort((a, b) => {
+        const aId = String(a.brokerId || '').trim().toLowerCase();
+        const bId = String(b.brokerId || '').trim().toLowerCase();
+        const aPri = Number(Boolean(a.isPrimary) || (activeIndianId && aId === activeIndianId));
+        const bPri = Number(Boolean(b.isPrimary) || (activeIndianId && bId === activeIndianId));
+        return bPri - aPri;
+      });
+    for (const b of indianBrokers) {
+      const id = String(b.brokerId || '').trim().toLowerCase();
+      if (!id || seenIndian.has(id)) continue;
+      seenIndian.add(id);
+      const indianName = INDIAN_BROKER_DISPLAY_NAMES[id] || id.toUpperCase();
+      connectedPills.push({
+        id: 'FYERS',
+        brokerId: id,
+        label: `${indianName} (NSE & BSE)`,
+        isPrimary: Boolean(b.isPrimary) || (Boolean(activeIndianId) && id === activeIndianId) || seenIndian.size === 1,
+      });
+    }
+    if (
+      desktopBrokerAuth.fyers &&
+      brokerPurposeAllowsData(getSavedBrokerPurpose('fyers', 'both')) &&
+      !seenIndian.has('fyers')
+    ) {
+      seenIndian.add('fyers');
+      connectedPills.push({
+        id: 'FYERS',
+        brokerId: 'fyers',
+        label: 'FYERS (NSE & BSE)',
+        isPrimary: seenIndian.size === 1,
+      });
+    }
+    if (seenIndian.size === 0) {
+      const fallbackName = INDIAN_BROKER_DISPLAY_NAMES[activeIndianId] || 'Indian Broker';
+      connectedPills.push({
+        id: 'FYERS',
+        brokerId: activeIndianId || 'fyers',
+        label: `${fallbackName} (NSE & BSE)`,
+        isPrimary: true,
+      });
+    }
   }
 
   if (isFamilyAuthorizedForData('BINANCE')) {
-    connectedPills.push({ id: 'BINANCE', label: 'Binance' });
+    connectedPills.push({ id: 'BINANCE', brokerId: 'binance', label: 'Binance', isPrimary: true });
   }
 
   if (isFamilyAuthorizedForData('COINDCX')) {
-    connectedPills.push({ id: 'COINDCX', label: 'CoinDCX' });
+    connectedPills.push({ id: 'COINDCX', brokerId: 'coindcx', label: 'CoinDCX', isPrimary: true });
   }
 
   if (isFamilyAuthorizedForData('FOREX')) {
-    let fxLabel = 'Forex & CFD (BYO)';
-    if (cloud?.activeDataBrokers?.forex === 'exness_api' || cloud?.exnessApi?.connected) {
-      fxLabel = 'Exness Direct API (24/7)';
-    } else if (desktopBrokerAuth.mt5Local || cloud?.activeDataBrokers?.forex === 'mt5' || cloud?.mt5?.connected) {
-      fxLabel = 'MT5 (Forex & CFD)';
-    } else if (cloud?.activeDataBrokers?.forex === 'ctrader' || cloud?.ctrader?.connected) {
-      fxLabel = 'cTrader (Forex & CFD)';
-    } else if (desktopBrokerAuth.exnessGateway) {
-      fxLabel = 'Custom FX Gateway';
+    const activeFx = (cloud?.activeDataBrokers?.forex || '').trim().toLowerCase();
+    const fxPills: AuthorizedExchangePill[] = [];
+    if (
+      (cloud?.activeDataBrokers?.forex === 'exness_api' || cloud?.exnessApi?.connected) &&
+      brokerPurposeAllowsData(getSavedBrokerPurpose('exness', 'both'))
+    ) {
+      fxPills.push({
+        id: 'EXNESS_API',
+        brokerId: 'exness',
+        label: 'Exness Direct API (24/7)',
+        isPrimary: activeFx === 'exness_api' || !activeFx,
+      });
     }
-    connectedPills.push({ id: 'EXNESS_API', label: fxLabel });
+    if (
+      (desktopBrokerAuth.mt5Local || cloud?.activeDataBrokers?.forex === 'mt5' || cloud?.mt5?.connected) &&
+      brokerPurposeAllowsData(getSavedBrokerPurpose('mt5', 'both'))
+    ) {
+      fxPills.push({
+        id: 'EXNESS_API',
+        brokerId: 'mt5',
+        label: 'MT5 (Forex & CFD)',
+        isPrimary: activeFx === 'mt5' && fxPills.length === 0,
+      });
+    }
+    if (
+      (cloud?.activeDataBrokers?.forex === 'ctrader' || cloud?.ctrader?.connected) &&
+      brokerPurposeAllowsData(getSavedBrokerPurpose('ctrader', 'both'))
+    ) {
+      fxPills.push({
+        id: 'EXNESS_API',
+        brokerId: 'ctrader',
+        label: 'cTrader (Forex & CFD)',
+        isPrimary: activeFx === 'ctrader' && fxPills.length === 0,
+      });
+    }
+    if (desktopBrokerAuth.exnessGateway && fxPills.length === 0) {
+      fxPills.push({
+        id: 'EXNESS_API',
+        brokerId: 'exness_gateway',
+        label: 'Custom FX Gateway',
+        isPrimary: true,
+      });
+    }
+    if (fxPills.length === 0) {
+      fxPills.push({ id: 'EXNESS_API', label: 'Forex & CFD (BYO)', isPrimary: true });
+    }
+    fxPills.sort((a, b) => Number(Boolean(b.isPrimary)) - Number(Boolean(a.isPrimary)));
+    connectedPills.push(...fxPills);
   }
 
   if (connectedPills.length >= 2) {
