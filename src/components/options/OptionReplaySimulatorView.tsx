@@ -435,51 +435,92 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
           }
           setCursorIdx(Math.min(cleanSpot.length - 1, Math.max(10, Math.floor(cleanSpot.length * 0.3))));
 
-          // Fetch real historical candles for active expiry CE & PE contracts (concurrency 4)
-          const targets = realContractTargetsRef.current.slice();
+          // Sort ATM-first so ATM CE & PE load immediately, then pace requests gently to respect FYERS rate limits
+          const atmRefStrike =
+            realStrikeWindow.find((r) => r.isAtm)?.strike ??
+            cleanSpot[cleanSpot.length - 1]?.close ??
+            0;
+          const targets = realContractTargetsRef.current
+            .slice()
+            .sort((a, b) => Math.abs(a.strike - atmRefStrike) - Math.abs(b.strike - atmRefStrike));
           if (targets.length === 0) {
             setLoadingOptionsProgress(null);
             return;
           }
           setLoadingOptionsProgress({ done: 0, total: targets.length });
           const nextMap = new Map<string, CanonicalCandle[]>();
+          const isTestRuntime =
+            typeof import.meta !== 'undefined' &&
+            Boolean((import.meta as unknown as { env?: { MODE?: string } }).env?.MODE === 'test');
+          const sleepMs = (ms: number) =>
+            isTestRuntime ? Promise.resolve() : new Promise<void>((r) => window.setTimeout(r, ms));
+          const fetchOneContract = async (t: RealContractTarget): Promise<boolean> => {
+            try {
+              const res = await backendClient.fetchCandles({
+                instrumentId: t.instrumentId,
+                symbol: t.symbol,
+                timeframe: timeframe as Timeframe,
+                limit: 320,
+              });
+              const rawBars = Array.isArray(res?.candles) ? res.candles : [];
+              const cleaned = trimNsePostCloseAuctionBars(
+                rawBars
+                  .filter(
+                    (c) => Number.isFinite(c.openTimeMs) && Number.isFinite(c.close) && c.close > 0,
+                  )
+                  .sort((a, b) => a.openTimeMs - b.openTimeMs),
+                isNseMode,
+              );
+              if (cleaned.length > 0) {
+                nextMap.set(t.key, cleaned);
+                return true;
+              }
+            } catch {
+              // Handled via single rate-limit retry pass below; never synthesize fake bars
+            }
+            return false;
+          };
+
           let completed = 0;
-          const BATCH_SIZE = 4;
+          const failedTargets: RealContractTarget[] = [];
+          const BATCH_SIZE = 2;
 
           for (let i = 0; i < targets.length; i += BATCH_SIZE) {
             if (cancelled) return;
+            if (i > 0) {
+              await sleepMs(240);
+              if (cancelled) return;
+            }
             const chunk = targets.slice(i, i + BATCH_SIZE);
-            await Promise.all(
+            const results = await Promise.all(
               chunk.map(async (t) => {
-                try {
-                  const res = await backendClient.fetchCandles({
-                    instrumentId: t.instrumentId,
-                    symbol: t.symbol,
-                    timeframe: timeframe as Timeframe,
-                    limit: 320,
-                  });
-                  const rawBars = Array.isArray(res?.candles) ? res.candles : [];
-                  const cleaned = trimNsePostCloseAuctionBars(
-                    rawBars
-                      .filter(
-                        (c) => Number.isFinite(c.openTimeMs) && Number.isFinite(c.close) && c.close > 0,
-                      )
-                      .sort((a, b) => a.openTimeMs - b.openTimeMs),
-                    isNseMode,
-                  );
-                  if (cleaned.length > 0) {
-                    nextMap.set(t.key, cleaned);
-                  }
-                } catch {
-                  // Contract has no historical bars — leave absent (zero synthetic fallback!)
-                } finally {
-                  completed += 1;
-                }
+                const ok = await fetchOneContract(t);
+                completed += 1;
+                return { t, ok };
               }),
             );
             if (cancelled) return;
+            for (const r of results) {
+              if (!r.ok) failedTargets.push(r.t);
+            }
             setLoadingOptionsProgress({ done: completed, total: targets.length });
             setOptionCandlesByKey(new Map(nextMap));
+          }
+
+          // Gentle single retry pass for any contracts that hit transient broker rate limits (HTTP 429)
+          if (failedTargets.length > 0 && !cancelled) {
+            await sleepMs(650);
+            for (let i = 0; i < failedTargets.length; i += BATCH_SIZE) {
+              if (cancelled) return;
+              if (i > 0) {
+                await sleepMs(300);
+                if (cancelled) return;
+              }
+              const chunk = failedTargets.slice(i, i + BATCH_SIZE);
+              await Promise.all(chunk.map((t) => fetchOneContract(t)));
+              if (cancelled) return;
+              setOptionCandlesByKey(new Map(nextMap));
+            }
           }
           if (!cancelled) {
             setLoadingOptionsProgress(null);
@@ -1258,6 +1299,9 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
       <div
         data-testid="option-replay-simulator-view"
         style={{
+          flex: 1,
+          minWidth: 0,
+          width: '100%',
           display: 'flex',
           flexDirection: 'column',
           gap: 6,
