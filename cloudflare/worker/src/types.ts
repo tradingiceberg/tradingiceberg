@@ -31,6 +31,8 @@ export interface WorkerEnv {
   AI?: WorkersAiBindingLike;
   /** Optional override for daily free Market-Tape AI requests per user/IP (default "15") */
   AI_DAILY_FREE_LIMIT?: string;
+  /** Optional temporary testing switch: "permissive" unlocks all commercial plan gates globally; omit or "enforced" for strict plan locks */
+  LICENSE_ENFORCEMENT_MODE?: string;
   JWT_SECRET?: string;
   JWT_ISSUER?: string;
   ALLOWED_ORIGINS?: string;

@@ -136,6 +136,13 @@ const HEARTBEAT_INTERVAL_MS = 15 * 60_000;
 const OFFLINE_LEASE_MAX_TTL_MS = 72 * 3_600_000 + 60_000;
 const CLOCK_ROLLBACK_TOLERANCE_MS = 5 * 60_000;
 
+/**
+ * Temporary testing switch:
+ * - `'permissive'` unlocks all premium/Lite/Pro features client-side (including guest/offline/pre-sync).
+ * - Flip back to `'enforced'` after testing to re-enable all commercial plan locks in 1 line.
+ */
+export const CLIENT_DEFAULT_LICENSE_ENFORCEMENT_MODE: 'enforced' | 'permissive' = 'permissive';
+
 function isTestEnvironment(): boolean {
   return (
     typeof process !== 'undefined' &&
@@ -336,7 +343,7 @@ export class CommercialLicenseManager {
     this.deviceId = getOrCreatePersistentDeviceId();
     this.snapshot = createDefaultFreeSnapshot(
       this.deviceId,
-      isTestEnvironment() ? 'permissive' : 'enforced',
+      isTestEnvironment() ? 'permissive' : CLIENT_DEFAULT_LICENSE_ENFORCEMENT_MODE,
     );
     // Auto-sync license whenever Cloud Sync signs in or out (fixes Desktop local-auth -> Cloud Sync connect flow)
     if (!isTestEnvironment()) {
@@ -386,7 +393,7 @@ export class CommercialLicenseManager {
     this.testEnforcementOverride = mode;
     this.snapshot = {
       ...this.snapshot,
-      enforcementMode: mode ?? (isTestEnvironment() ? 'permissive' : 'enforced'),
+      enforcementMode: mode ?? (isTestEnvironment() ? 'permissive' : CLIENT_DEFAULT_LICENSE_ENFORCEMENT_MODE),
     };
     this.emit();
   }
@@ -787,7 +794,7 @@ export class CommercialLicenseManager {
         source: parsed.source || 'OFFLINE_LEASE',
         // Never enable Admin Key Studio offline without live server verification
         isAdmin: false,
-        enforcementMode: this.testEnforcementOverride ?? 'enforced',
+        enforcementMode: this.testEnforcementOverride ?? CLIENT_DEFAULT_LICENSE_ENFORCEMENT_MODE,
         startedAtMs: claims.issuedAtMs,
         expiresAtMs: claims.expiresAtMs,
         daysRemaining,
@@ -888,7 +895,9 @@ export class CommercialLicenseManager {
       isAdmin: Boolean(data.isAdmin),
       enforcementMode:
         this.testEnforcementOverride ??
-        (data.enforcementMode === 'permissive' ? 'permissive' : 'enforced'),
+        (CLIENT_DEFAULT_LICENSE_ENFORCEMENT_MODE === 'permissive' || data.enforcementMode === 'permissive'
+          ? 'permissive'
+          : 'enforced'),
       startedAtMs: Number(data.startedAtMs) || Date.now(),
       expiresAtMs: typeof data.expiresAtMs === 'number' ? data.expiresAtMs : null,
       daysRemaining: typeof data.daysRemaining === 'number' ? data.daysRemaining : null,
@@ -1098,7 +1107,7 @@ export class CommercialLicenseManager {
     this.clearOfflineLease();
     this.snapshot = createDefaultFreeSnapshot(
       this.deviceId,
-      this.testEnforcementOverride ?? (isTestEnvironment() ? 'permissive' : 'enforced'),
+      this.testEnforcementOverride ?? (isTestEnvironment() ? 'permissive' : CLIENT_DEFAULT_LICENSE_ENFORCEMENT_MODE),
     );
     this.emit();
   }

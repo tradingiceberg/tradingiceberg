@@ -168,6 +168,10 @@ export function parseStrictLicenseTier(raw: unknown): LicenseTier | null {
   return null;
 }
 
+export function isLicensePermissiveMode(env: WorkerEnv): boolean {
+  return String(env.LICENSE_ENFORCEMENT_MODE || '').trim().toLowerCase() === 'permissive';
+}
+
 export function normalizeLicenseTier(raw: unknown): LicenseTier {
   return parseStrictLicenseTier(raw) ?? 'FREE';
 }
@@ -752,6 +756,17 @@ export async function getEffectiveUserEntitlement(
   const nowMs = params.nowMs ?? Date.now();
   const row = await loadRawUserLicense(env, params.userId);
   const resolved = resolveUserEntitlementFromRow(row, params.isAdmin, nowMs);
+  if (isLicensePermissiveMode(env)) {
+    return {
+      tier: resolved.tier,
+      effectiveTier: resolved.effectiveTier,
+      status: resolved.status,
+      isAdmin: params.isAdmin,
+      features: getTierFeatureMap('LIFETIME'),
+      limits: getTierLimits('LIFETIME', 25),
+      expiresAtMs: resolved.expiresAtMs,
+    };
+  }
   return {
     tier: resolved.tier,
     effectiveTier: resolved.effectiveTier,
@@ -828,6 +843,10 @@ export async function getUserLicenseStatus(
   const { tier, effectiveTier, status, source, startedAtMs, expiresAtMs, limits, features } =
     resolveUserEntitlementFromRow(row, params.isAdmin, nowMs);
 
+  const permissive = isLicensePermissiveMode(env);
+  const effectiveLimits = permissive ? getTierLimits('LIFETIME', 25) : limits;
+  const effectiveFeatures = permissive ? getTierFeatureMap('LIFETIME') : features;
+
   const activeLeases = await loadActiveDeviceLeases(env, params.userId, nowMs);
   const currentIdx = currentDeviceId
     ? activeLeases.findIndex((d) => d.device_id === currentDeviceId)
@@ -835,12 +854,15 @@ export async function getUserLicenseStatus(
   const currentDeviceBound = currentIdx >= 0;
 
   // Enforce seat limit BOTH for unbound devices when full AND for overflow devices after a plan downgrade
-  const hasExcessBoundDevices = activeLeases.length > limits.maxDevices;
-  const currentDeviceIsOverflow = currentDeviceBound && hasExcessBoundDevices && currentIdx >= limits.maxDevices;
-  const seatLimitExceeded = Boolean(
-    currentDeviceId &&
-      ((!currentDeviceBound && activeLeases.length >= limits.maxDevices) || currentDeviceIsOverflow),
-  );
+  const hasExcessBoundDevices = activeLeases.length > effectiveLimits.maxDevices;
+  const currentDeviceIsOverflow =
+    currentDeviceBound && hasExcessBoundDevices && currentIdx >= effectiveLimits.maxDevices;
+  const seatLimitExceeded = permissive
+    ? false
+    : Boolean(
+        currentDeviceId &&
+          ((!currentDeviceBound && activeLeases.length >= effectiveLimits.maxDevices) || currentDeviceIsOverflow),
+      );
 
   const daysRemaining =
     effectiveTier === 'FREE' || effectiveTier === 'LIFETIME' || expiresAtMs === null
@@ -864,7 +886,7 @@ export async function getUserLicenseStatus(
             did: currentDeviceId,
             tier: effectiveTier,
             status,
-            maxDevices: limits.maxDevices,
+            maxDevices: effectiveLimits.maxDevices,
             expiresAtMs,
             issuedAtMs: nowMs,
             leaseExpiresAtMs: candidateLeaseExp,
@@ -893,13 +915,13 @@ export async function getUserLicenseStatus(
     status,
     source,
     isAdmin: params.isAdmin,
-    enforcementMode: 'enforced',
+    enforcementMode: permissive ? 'permissive' : 'enforced',
     startedAtMs,
     expiresAtMs,
     daysRemaining,
-    features,
-    limits,
-    maxDevices: limits.maxDevices,
+    features: effectiveFeatures,
+    limits: effectiveLimits,
+    maxDevices: effectiveLimits.maxDevices,
     activeDevicesCount: devices.length,
     currentDeviceId,
     currentDeviceBound,

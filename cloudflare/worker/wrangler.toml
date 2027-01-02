@@ -20,6 +20,9 @@ ALLOWED_ORIGINS = "https://localhost,http://localhost,capacitor://localhost,http
 JWT_ISSUER = "insiderview-cloud"
 GOOGLE_REDIRECT_URI = "https://tradingiceberg-cloud-sync.tradingiceberg.workers.dev/api/auth/google/callback"
 SSO_API_ORIGIN = "https://api.tradingiceberg.com"
+# Temporary testing switch: "permissive" unlocks all premium/Lite/Pro features globally across Web, Desktop & Mobile.
+# Change to "enforced" (or remove) after testing to immediately restore all commercial plan locks.
+LICENSE_ENFORCEMENT_MODE = "permissive"
 
 # Automatic Cloudflare Cron Triggers:
 #  - */5 * * * *: Background FCM price alert evaluator (exits in 1 read when 0 push devices)

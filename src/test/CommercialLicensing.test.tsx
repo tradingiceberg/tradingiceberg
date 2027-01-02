@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { handleWorkerRequest } from '../../cloudflare/worker/src/index';
 import {
   checkBrokerSlotAvailable,
+  getEffectiveUserEntitlement,
   getTierFeatureMap,
   getUserLicenseStatus,
   isValidLicenseKeyFormat,
@@ -1668,5 +1669,60 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
     useAppStore.getState().openOptionChainTab('BANKNIFTY', 'NSE');
     expect(useAppStore.getState().isLicenseModalOpen).toBe(false);
     expect(useAppStore.getState().chartTabs.some((t) => t.tabType === 'option-chain')).toBe(true);
+  });
+
+  it('Reversible LICENSE_ENFORCEMENT_MODE=permissive unlocks all premium features on FREE and re-locks immediately when enforced', async () => {
+    const { db } = createInMemoryLicensingDb();
+    const permissiveEnv: WorkerEnv = {
+      DB: db,
+      JWT_SECRET,
+      VAULT_MASTER_KEY: VAULT_SECRET,
+      JWT_ISSUER: 'insiderview-test',
+      LICENSE_ENFORCEMENT_MODE: 'permissive',
+    };
+    const enforcedEnv: WorkerEnv = {
+      ...permissiveEnv,
+      LICENSE_ENFORCEMENT_MODE: 'enforced',
+    };
+
+    const pStatus = await getUserLicenseStatus(permissiveEnv, {
+      userId: 'u-perm-1',
+      email: 'perm@example.com',
+      isAdmin: false,
+      deviceId: 'dev-perm-1',
+    });
+    expect(pStatus.effectiveTier).toBe('FREE');
+    expect(pStatus.enforcementMode).toBe('permissive');
+    expect(pStatus.seatLimitExceeded).toBe(false);
+    expect(pStatus.features.footprint).toBe(true);
+    expect(pStatus.features.footprintAllMarkets).toBe(true);
+    expect(pStatus.features.volumeProfile).toBe(true);
+    expect(pStatus.features.pythonStudio).toBe(true);
+    expect(pStatus.features.insiderPulse).toBe(true);
+    expect(pStatus.features.cloudAlerts).toBe(true);
+    expect(pStatus.limits.maxMultiChartPanes).toBe(8);
+    expect(pStatus.limits.maxActiveAlerts).toBe(100);
+    expect(pStatus.limits.monthlyAiScans).toBe(200);
+
+    const pEnt = await getEffectiveUserEntitlement(permissiveEnv, {
+      userId: 'u-perm-1',
+      isAdmin: false,
+    });
+    expect(pEnt.features.pythonStudio).toBe(true);
+    expect(pEnt.features.cloudAlerts).toBe(true);
+    expect(pEnt.limits.maxActiveAlerts).toBe(100);
+
+    // Flipping env back to 'enforced' restores every FREE tier lock immediately without DB mutations
+    const eStatus = await getUserLicenseStatus(enforcedEnv, {
+      userId: 'u-perm-1',
+      email: 'perm@example.com',
+      isAdmin: false,
+      deviceId: 'dev-perm-1',
+    });
+    expect(eStatus.enforcementMode).toBe('enforced');
+    expect(eStatus.features.footprint).toBe(false);
+    expect(eStatus.features.pythonStudio).toBe(false);
+    expect(eStatus.features.cloudAlerts).toBe(false);
+    expect(eStatus.limits.maxMultiChartPanes).toBe(1);
   });
 });

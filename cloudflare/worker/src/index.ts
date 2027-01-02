@@ -129,6 +129,7 @@ import {
   checkBrokerSlotAvailable,
   getEffectiveUserEntitlement,
   getUserLicenseStatus,
+  isLicensePermissiveMode,
   handleLicenseHeartbeat,
   pruneCommercialLicensingTables,
   redeemLicenseKeyForUser,
@@ -6390,7 +6391,7 @@ export async function handleWorkerRequest(
       }).catch(() => null);
       const tierMonthly = ent?.limits?.monthlyAiScans ?? 10;
       quotaLimit =
-        explicitFreeLimitRaw && (!ent || ent.effectiveTier === 'FREE')
+        !isLicensePermissiveMode(env) && explicitFreeLimitRaw && (!ent || ent.effectiveTier === 'FREE')
           ? Math.min(tierMonthly, baseAiLimit)
           : tierMonthly;
     }
@@ -6428,7 +6429,7 @@ export async function handleWorkerRequest(
       }).catch(() => null);
       const tierMonthly = ent?.limits?.monthlyAiScans ?? 10;
       quotaLimit =
-        explicitFreeLimitRaw && (!ent || ent.effectiveTier === 'FREE')
+        !isLicensePermissiveMode(env) && explicitFreeLimitRaw && (!ent || ent.effectiveTier === 'FREE')
           ? Math.min(tierMonthly, baseAiLimit)
           : tierMonthly;
     }
