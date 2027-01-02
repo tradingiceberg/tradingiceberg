@@ -10,6 +10,7 @@ import {
 } from '../components/chart/InlineOptionStrikeSwitcher';
 import { CandlestickChartController } from '../chart-engine';
 import {
+  analyzeOptionBuyerDecayAndBreakeven,
   applyLiveTickToOhlcSeries,
   buildCombinedStraddleSeries,
   computeExpectedMoveBand,
@@ -19,6 +20,7 @@ import {
   computeWindowOiChangeStrikes,
   detectTrendingOiSentiment,
   detectWriterTraps,
+  findBestOptionBuyStrikes,
   formatLiveBarCountdown,
   resampleTrendingOiPoints,
   synthesizeReplayOptionChainSnapshot,
@@ -1300,6 +1302,100 @@ describe('Option Chain Pro Analytics Upgrade', () => {
 
     act(() => {
       useAppStore.getState().exitReplay();
+    });
+  });
+
+  it('computes accurate Option Buyer Decay, Net Breakeven with charges, IV crush, Theta Trap verdict & Best Strike Finder UI', async () => {
+    const snap = makeNseSnapshot();
+    // 1. ATM BUY with healthy 5d DTE -> GOOD_BUY with exact round-trip fees included in breakeven
+    const atmBuy = analyzeOptionBuyerDecayAndBreakeven({
+      spotPrice: 25300,
+      strike: 25300,
+      side: 'CALL',
+      action: 'BUY',
+      ltp: 150,
+      ivPct: 13.5,
+      dteDays: 5,
+      lotSize: 75,
+      lots: 1,
+      isNse: true,
+      oneSdMove: 380,
+      deltaOverride: 0.54,
+      thetaOverride: -14,
+    });
+    expect(atmBuy).not.toBeNull();
+    expect(atmBuy!.roundTripCharges).toBeGreaterThan(40);
+    expect(atmBuy!.expiryBreakeven).toBeGreaterThan(25450);
+    expect(atmBuy!.hourlyDecayTotal).toBeLessThan(0);
+    expect(atmBuy!.eodDecayTotal).toBeLessThanOrEqual(atmBuy!.hourlyDecayTotal);
+    expect(atmBuy!.overnightDecayTotal).toBeLessThanOrEqual(atmBuy!.eodDecayTotal);
+    expect(atmBuy!.ivCrush2PctTotal).toBeLessThan(0);
+    expect(atmBuy!.survivalPtsPerHour).toBeGreaterThan(0);
+    expect(atmBuy!.scenarios.length).toBe(3);
+    expect(atmBuy!.verdict).toBe('GOOD_BUY');
+
+    // 2. Far OTM lottery strike -> MUST flag THETA_TRAP
+    const otmTrap = analyzeOptionBuyerDecayAndBreakeven({
+      spotPrice: 25300,
+      strike: 25800,
+      side: 'CALL',
+      action: 'BUY',
+      ltp: 12,
+      ivPct: 14,
+      dteDays: 1,
+      lotSize: 75,
+      lots: 1,
+      isNse: true,
+      oneSdMove: 220,
+      deltaOverride: 0.12,
+      thetaOverride: -8,
+    });
+    expect(otmTrap).not.toBeNull();
+    expect(otmTrap!.verdict).toBe('THETA_TRAP');
+
+    // 3. Seller perspective flips hourly decay into positive Theta income
+    const atmSell = analyzeOptionBuyerDecayAndBreakeven({
+      spotPrice: 25300,
+      strike: 25300,
+      side: 'CALL',
+      action: 'SELL',
+      ltp: 150,
+      ivPct: 13.5,
+      dteDays: 5,
+      lotSize: 75,
+      lots: 1,
+      isNse: true,
+    });
+    expect(atmSell!.hourlyDecayTotal).toBeGreaterThan(0);
+
+    // 4. Best Strike Finder returns ranked strikes with exactly 1 recommended strike
+    const ranked = findBestOptionBuyStrikes({
+      snapshot: snap,
+      side: 'CALL',
+      targetMovePts: 100,
+      holdHours: 2,
+      lots: 1,
+      lotSize: 75,
+      isNse: true,
+    });
+    expect(ranked.length).toBeGreaterThanOrEqual(3);
+    expect(ranked.filter((r) => r.isRecommended).length).toBe(1);
+
+    // 5. UI Verification inside OptionChainModal Order Drawer + Best Strike Finder toggle
+    vi.spyOn(backendClient, 'fetchOptionChain').mockResolvedValue(snap);
+    render(<OptionChainModal />);
+    await waitFor(() => expect(screen.getByTestId('opt-chart-call-25300')).toBeDefined());
+    fireEvent.click(screen.getByTestId('opt-chart-call-25300'));
+    await waitFor(() => {
+      expect(screen.getByTestId('opt-buyer-decay-xray')).toBeDefined();
+      expect(screen.getByTestId('opt-xray-breakeven')).toBeDefined();
+      expect(screen.getByTestId('opt-xray-decay-1h')).toBeDefined();
+      expect(screen.getByTestId('opt-xray-verdict-badge')).toBeDefined();
+    });
+    fireEvent.click(screen.getByTestId('opt-xray-best-strike-toggle'));
+    await waitFor(() => {
+      expect(screen.getByTestId('opt-xray-best-strike-panel')).toBeDefined();
+      expect(screen.getByTestId('opt-xray-best-badge')).toBeDefined();
     });
   });
 });

@@ -1,5 +1,5 @@
 import type { CanonicalCandle, OptionChainSnapshot, OptionStrikeRow } from '../../types/market';
-import { bsPriceAndGreeks } from '../scanner/payoff-engine';
+import { bsPriceAndGreeks, estimateOptionCharges } from '../scanner/payoff-engine';
 
 export interface ExpectedMoveBand {
   spotPrice: number;
@@ -1225,4 +1225,570 @@ export function synthesizeReplayOptionChainSnapshot(params: {
     source: 'HISTORICAL_REPLAY_SIM',
     dataProvenance: 'EXCHANGE_REAL',
   };
+}
+
+export type BuyerVerdictKind = 'GOOD_BUY' | 'QUICK_SCALP' | 'THETA_TRAP';
+
+export interface BuyerScenarioRow {
+  id: 'favorable' | 'flat' | 'adverse';
+  label: string;
+  spotTarget: number;
+  spotMovePts: number;
+  holdHours: number;
+  projectedOptionPrice: number;
+  netPnl: number;
+  roiPct: number;
+}
+
+export interface OptionBuyerDecayAnalysis {
+  side: 'CALL' | 'PUT';
+  action: 'BUY' | 'SELL';
+  strike: number;
+  spotPrice: number;
+  ltp: number;
+  lots: number;
+  lotSize: number;
+  totalQty: number;
+  capitalRequired: number;
+  dteDays: number;
+  ivPct: number;
+  delta: number;
+  thetaPerDay: number;
+  vega: number;
+  roundTripCharges: number;
+  chargesPerUnit: number;
+  expiryBreakeven: number;
+  expiryMovePts: number;
+  expiryMovePct: number;
+  withinOneSd: boolean | null;
+  intraday1hBreakeven: number;
+  intraday1hMovePts: number;
+  hourlyDecayPerUnit: number;
+  hourlyDecayTotal: number;
+  eodHoursLeft: number;
+  eodDecayPerUnit: number;
+  eodDecayTotal: number;
+  eodDecayPct: number;
+  overnightDecayPerUnit: number;
+  overnightDecayTotal: number;
+  overnightDecayPct: number;
+  ivCrush2PctTotal: number;
+  survivalPtsPerHour: number;
+  verdict: BuyerVerdictKind;
+  verdictLabel: string;
+  verdictColor: string;
+  verdictReason: string;
+  scenarios: BuyerScenarioRow[];
+}
+
+function getHoursUntilSessionClose(isNse: boolean, nowMs = Date.now()): number {
+  if (!isNse) return 6;
+  const ist = new Date(nowMs + 19_800_000);
+  const mins = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+  const closeMins = 15 * 60 + 30;
+  const openMins = 9 * 60 + 15;
+  if (mins >= openMins && mins < closeMins) {
+    return Math.max(0.5, Number(((closeMins - mins) / 60).toFixed(2)));
+  }
+  return 6.25;
+}
+
+function roundNiceSpotMove(spot: number, pct: number, isNse: boolean): number {
+  const raw = spot * pct;
+  if (isNse) {
+    if (spot >= 40_000) return Math.max(100, Math.round(raw / 50) * 50);
+    if (spot >= 15_000) return Math.max(50, Math.round(raw / 25) * 25);
+    if (spot >= 2_000) return Math.max(15, Math.round(raw / 5) * 5);
+    if (spot >= 500) return Math.max(5, Math.round(raw / 2) * 2);
+    return Math.max(1, Number(raw.toFixed(1)));
+  }
+  if (spot >= 20_000) return Math.max(250, Math.round(raw / 50) * 50);
+  if (spot >= 1_000) return Math.max(20, Math.round(raw / 5) * 5);
+  return Math.max(0.5, Number(raw.toFixed(2)));
+}
+
+/**
+ * Anchors Black-Scholes forward price shifts to the actual live market LTP (`t=0`)
+ * so projected decay, IV crush, and What-If scenarios never suffer model-vs-market drift.
+ */
+function projectAnchoredOptionPrice(params: {
+  spotNow: number;
+  spotTarget: number;
+  strike: number;
+  side: 'CALL' | 'PUT';
+  ltpNow: number;
+  tNowYears: number;
+  tTargetYears: number;
+  ivNowPct: number;
+  ivTargetPct: number;
+  r: number;
+}): number {
+  const { spotNow, spotTarget, strike, side, ltpNow, tNowYears, tTargetYears, ivNowPct, ivTargetPct, r } = params;
+  const bsNow = bsPriceAndGreeks(spotNow, strike, tNowYears, ivNowPct, side, r).price;
+  const bsTarget = bsPriceAndGreeks(spotTarget, strike, tTargetYears, ivTargetPct, side, r).price;
+  const intrinsicTarget =
+    side === 'CALL' ? Math.max(0, spotTarget - strike) : Math.max(0, strike - spotTarget);
+  if (tTargetYears <= 1e-6) {
+    return Number(Math.max(0.05, intrinsicTarget).toFixed(2));
+  }
+  // Preserve exact ratio of market time-value to BS time-value when BS > 0
+  const marketTv = Math.max(0, ltpNow - (side === 'CALL' ? Math.max(0, spotNow - strike) : Math.max(0, strike - spotNow)));
+  const bsTvNow = Math.max(0, bsNow - (side === 'CALL' ? Math.max(0, spotNow - strike) : Math.max(0, strike - spotNow)));
+  const bsTvTarget = Math.max(0, bsTarget - intrinsicTarget);
+  const projected =
+    bsTvNow > 0.05
+      ? intrinsicTarget + bsTvTarget * Math.min(2.2, Math.max(0.35, marketTv / bsTvNow))
+      : Math.max(intrinsicTarget, ltpNow + (bsTarget - bsNow));
+  return Number(Math.max(0.05, projected).toFixed(2));
+}
+
+/**
+ * Computes institutional-grade Buyer Decay & Breakeven X-Ray:
+ *  - Exact round-trip charges + Net Expiry Breakeven + Intraday 1h Breakeven
+ *  - Exact 1h / Today Close (EOD) / Tomorrow Open Theta Decay + IV -2% Crush impact
+ *  - Break-Even Survival Speed (Spot pts/hr needed just to offset time decay)
+ *  - 3-Row What-If Scenario Table + Traffic-Light Verdict (GOOD_BUY / QUICK_SCALP / THETA_TRAP)
+ */
+export function analyzeOptionBuyerDecayAndBreakeven(params: {
+  spotPrice: number;
+  strike: number;
+  side: 'CALL' | 'PUT';
+  action?: 'BUY' | 'SELL';
+  ltp: number;
+  ivPct?: number;
+  dteDays?: number;
+  lotSize: number;
+  lots?: number;
+  isNse: boolean;
+  oneSdMove?: number | null;
+  deltaOverride?: number;
+  thetaOverride?: number;
+  nowMs?: number;
+}): OptionBuyerDecayAnalysis | null {
+  const {
+    spotPrice,
+    strike,
+    side,
+    action = 'BUY',
+    ltp,
+    lotSize,
+    isNse,
+    oneSdMove = null,
+    nowMs = Date.now(),
+  } = params;
+
+  if (!Number.isFinite(spotPrice) || spotPrice <= 0 || !Number.isFinite(strike) || strike <= 0) {
+    return null;
+  }
+  if (!Number.isFinite(ltp) || ltp <= 0) return null;
+
+  const lots = Math.max(1, Math.round(Number.isFinite(params.lots) ? params.lots! : 1));
+  const safeLotSize = Math.max(1e-6, lotSize);
+  const totalQty = lots * safeLotSize;
+  const dteDays =
+    typeof params.dteDays === 'number' && Number.isFinite(params.dteDays) && params.dteDays > 0
+      ? Math.max(0.15, params.dteDays)
+      : 1;
+  const ivPct =
+    typeof params.ivPct === 'number' && Number.isFinite(params.ivPct) && params.ivPct > 1
+      ? params.ivPct
+      : isNse
+        ? 15
+        : 50;
+  const r = isNse ? 0.065 : 0.04;
+  const tNowYears = dteDays / 365;
+  const bsNow = bsPriceAndGreeks(spotPrice, strike, tNowYears, ivPct, side, r);
+
+  const delta =
+    typeof params.deltaOverride === 'number' &&
+    Number.isFinite(params.deltaOverride) &&
+    Math.abs(params.deltaOverride) > 0.001 &&
+    Math.abs(params.deltaOverride) <= 1
+      ? params.deltaOverride
+      : bsNow.delta;
+  const absDelta = Math.max(0.02, Math.abs(delta));
+  const thetaPerDay =
+    typeof params.thetaOverride === 'number' && Number.isFinite(params.thetaOverride) && params.thetaOverride < 0
+      ? params.thetaOverride
+      : bsNow.thetaPerDay;
+
+  // Round-trip (Entry + Exit) exact broker/exchange charges
+  const entryChg = estimateOptionCharges(
+    [{ id: 'e', action, side, strike, lots, premium: ltp, iv: ivPct, enabled: true }],
+    safeLotSize,
+    isNse,
+    spotPrice,
+  ).totalCharges;
+  const exitChg = estimateOptionCharges(
+    [{ id: 'x', action: action === 'BUY' ? 'SELL' : 'BUY', side, strike, lots, premium: ltp, iv: ivPct, enabled: true }],
+    safeLotSize,
+    isNse,
+    spotPrice,
+  ).totalCharges;
+  const roundTripCharges = Number((entryChg + exitChg).toFixed(2));
+  const chargesPerUnit = roundTripCharges / totalQty;
+
+  // Net Expiry Breakeven (inclusive of round-trip charges)
+  const netCostPerUnit = action === 'BUY' ? ltp + chargesPerUnit : Math.max(0, ltp - chargesPerUnit);
+  const expiryBreakeven =
+    side === 'CALL'
+      ? Number((strike + netCostPerUnit).toFixed(2))
+      : Number(Math.max(0, strike - netCostPerUnit).toFixed(2));
+  const expiryMovePts = Number((expiryBreakeven - spotPrice).toFixed(2));
+  const expiryMovePct = Number(((expiryMovePts / spotPrice) * 100).toFixed(2));
+  const withinOneSd =
+    typeof oneSdMove === 'number' && Number.isFinite(oneSdMove) && oneSdMove > 0
+      ? Math.abs(expiryMovePts) <= oneSdMove
+      : null;
+
+  // Time-step decay projections (Spot flat, IV flat)
+  const tAfter1h = Math.max(0, tNowYears - 1 / (365 * 24));
+  const eodHoursLeft = Math.min(getHoursUntilSessionClose(isNse, nowMs), dteDays * 24);
+  const tAfterEod = Math.max(0, tNowYears - eodHoursLeft / (365 * 24));
+  const tAfter1Day = Math.max(0, tNowYears - 1 / 365);
+
+  const pxAfter1h = projectAnchoredOptionPrice({
+    spotNow: spotPrice,
+    spotTarget: spotPrice,
+    strike,
+    side,
+    ltpNow: ltp,
+    tNowYears,
+    tTargetYears: tAfter1h,
+    ivNowPct: ivPct,
+    ivTargetPct: ivPct,
+    r,
+  });
+  const pxAfterEod = projectAnchoredOptionPrice({
+    spotNow: spotPrice,
+    spotTarget: spotPrice,
+    strike,
+    side,
+    ltpNow: ltp,
+    tNowYears,
+    tTargetYears: tAfterEod,
+    ivNowPct: ivPct,
+    ivTargetPct: ivPct,
+    r,
+  });
+  const pxAfter1Day = projectAnchoredOptionPrice({
+    spotNow: spotPrice,
+    spotTarget: spotPrice,
+    strike,
+    side,
+    ltpNow: ltp,
+    tNowYears,
+    tTargetYears: tAfter1Day,
+    ivNowPct: ivPct,
+    ivTargetPct: ivPct,
+    r,
+  });
+  const pxAfterIvCrush = projectAnchoredOptionPrice({
+    spotNow: spotPrice,
+    spotTarget: spotPrice,
+    strike,
+    side,
+    ltpNow: ltp,
+    tNowYears,
+    tTargetYears: tNowYears,
+    ivNowPct: ivPct,
+    ivTargetPct: Math.max(2, ivPct - 2),
+    r,
+  });
+
+  // Positive magnitude = decay loss for Buyer (or Theta income for Seller)
+  const rawHourlyDecay = Math.max(0, ltp - pxAfter1h);
+  const fallbackHourly = Math.max(0, Math.abs(thetaPerDay) / (isNse ? 6.25 : 24));
+  const hourlyDecayPerUnit = Number(Math.min(ltp, rawHourlyDecay > 0.005 ? rawHourlyDecay : fallbackHourly).toFixed(2));
+  const eodDecayPerUnit = Number(Math.min(ltp, Math.max(hourlyDecayPerUnit, ltp - pxAfterEod)).toFixed(2));
+  const overnightDecayPerUnit = Number(Math.min(ltp, Math.max(eodDecayPerUnit, ltp - pxAfter1Day)).toFixed(2));
+  const ivCrush2PctPerUnit = Math.max(0, ltp - pxAfterIvCrush);
+
+  const signForAction = action === 'BUY' ? -1 : 1;
+  const hourlyDecayTotal = Number((signForAction * hourlyDecayPerUnit * totalQty).toFixed(2));
+  const eodDecayTotal = Number((signForAction * eodDecayPerUnit * totalQty).toFixed(2));
+  const overnightDecayTotal = Number((signForAction * overnightDecayPerUnit * totalQty).toFixed(2));
+  const ivCrush2PctTotal = Number((signForAction * ivCrush2PctPerUnit * totalQty).toFixed(2));
+
+  const eodDecayPct = Number(((eodDecayPerUnit / ltp) * 100).toFixed(1));
+  const overnightDecayPct = Number(((overnightDecayPerUnit / ltp) * 100).toFixed(1));
+
+  // Intraday 1h Breakeven: exact spot points needed after 1h to cover hourly decay + round-trip charges
+  const dirSign = side === 'CALL' ? 1 : -1;
+  const survivalPtsPerHour = Number((hourlyDecayPerUnit / absDelta).toFixed(1));
+  const intraday1hMoveMag = (hourlyDecayPerUnit + chargesPerUnit) / absDelta;
+  const intraday1hMovePts = Number((dirSign * intraday1hMoveMag).toFixed(1));
+  const intraday1hBreakeven = Number((spotPrice + intraday1hMovePts).toFixed(2));
+
+  // 3-Row What-If Scenario Table
+  const moveStep = roundNiceSpotMove(spotPrice, isNse ? 0.004 : 0.01, isNse);
+  const capitalRequired = Number((ltp * totalQty).toFixed(2));
+  const makeScenario = (
+    id: BuyerScenarioRow['id'],
+    label: string,
+    spotMovePts: number,
+    holdHours: number,
+  ): BuyerScenarioRow => {
+    const spotTarget = Math.max(0.05, Number((spotPrice + spotMovePts).toFixed(2)));
+    const tTarget = Math.max(0, tNowYears - holdHours / (365 * 24));
+    const projPx = projectAnchoredOptionPrice({
+      spotNow: spotPrice,
+      spotTarget,
+      strike,
+      side,
+      ltpNow: ltp,
+      tNowYears,
+      tTargetYears: tTarget,
+      ivNowPct: ivPct,
+      ivTargetPct: ivPct,
+      r,
+    });
+    const gross = action === 'BUY' ? (projPx - ltp) * totalQty : (ltp - projPx) * totalQty;
+    const netPnl = Number((gross - roundTripCharges).toFixed(2));
+    const roiPct = capitalRequired > 0 ? Number(((netPnl / capitalRequired) * 100).toFixed(1)) : 0;
+    return {
+      id,
+      label,
+      spotTarget,
+      spotMovePts,
+      holdHours,
+      projectedOptionPrice: projPx,
+      netPnl,
+      roiPct,
+    };
+  };
+
+  const favMove = dirSign * moveStep;
+  const advMove = -dirSign * moveStep;
+  const scenarios: BuyerScenarioRow[] = [
+    makeScenario(
+      'favorable',
+      `Spot ${favMove > 0 ? '+' : ''}${favMove} (1h)`,
+      favMove,
+      1,
+    ),
+    makeScenario('flat', 'Spot Flat (2h decay)', 0, 2),
+    makeScenario(
+      'adverse',
+      `Spot ${advMove > 0 ? '+' : ''}${advMove} (1h)`,
+      advMove,
+      1,
+    ),
+  ];
+
+  // Buyer Safety Verdict (Traffic-Light)
+  let verdict: BuyerVerdictKind = 'GOOD_BUY';
+  let verdictLabel = action === 'BUY' ? 'GOOD BUY' : 'BALANCED SELL';
+  let verdictColor = '#10B981';
+  let verdictReason = `Strong Delta (${absDelta.toFixed(2)}) with controlled ${overnightDecayPct.toFixed(0)}%/day decay.`;
+
+  if (action === 'BUY') {
+    const outside1Sd =
+      typeof oneSdMove === 'number' && oneSdMove > 0 && Math.abs(expiryMovePts) > oneSdMove * 1.1;
+    if (absDelta < 0.25 || overnightDecayPct >= 28 || outside1Sd) {
+      verdict = 'THETA_TRAP';
+      verdictLabel = 'THETA TRAP';
+      verdictColor = '#F43F5E';
+      verdictReason =
+        absDelta < 0.25
+          ? `Low Delta (${absDelta.toFixed(2)}) OTM — needs fast ${Math.abs(expiryMovePts).toFixed(0)} pt move to survive decay.`
+          : outside1Sd
+            ? `Breakeven (${Math.abs(expiryMovePts).toFixed(0)} pts) lies outside ±1 SD expected move.`
+            : `Heavy ${overnightDecayPct.toFixed(0)}%/day time decay eats premium rapidly if Spot pauses.`;
+    } else if (absDelta < 0.42 || overnightDecayPct >= 14 || dteDays <= 1.2) {
+      verdict = 'QUICK_SCALP';
+      verdictLabel = 'QUICK SCALP ONLY';
+      verdictColor = '#F59E0B';
+      verdictReason = `Moderate decay (${overnightDecayPct.toFixed(0)}%/day) — best for momentum scalps, avoid long sideways hold.`;
+    }
+  } else {
+    if (absDelta >= 0.45 && overnightDecayPct >= 12) {
+      verdict = 'GOOD_BUY';
+      verdictLabel = 'HIGH THETA EDGE';
+      verdictColor = '#10B981';
+      verdictReason = `Collects ${Math.abs(hourlyDecayTotal).toFixed(0)}/hr decay; watch gamma risk near expiry.`;
+    } else if (absDelta < 0.2) {
+      verdict = 'QUICK_SCALP';
+      verdictLabel = 'LOW PREMIUM OTM';
+      verdictColor = '#F59E0B';
+      verdictReason = `High PoP cushion (${Math.abs(expiryMovePts).toFixed(0)} pts), small net credit after charges.`;
+    }
+  }
+
+  return {
+    side,
+    action,
+    strike,
+    spotPrice,
+    ltp,
+    lots,
+    lotSize: safeLotSize,
+    totalQty,
+    capitalRequired,
+    dteDays,
+    ivPct,
+    delta: Number(delta.toFixed(3)),
+    thetaPerDay: Number(thetaPerDay.toFixed(2)),
+    vega: Number(bsNow.vega.toFixed(2)),
+    roundTripCharges,
+    chargesPerUnit: Number(chargesPerUnit.toFixed(2)),
+    expiryBreakeven,
+    expiryMovePts,
+    expiryMovePct,
+    withinOneSd,
+    intraday1hBreakeven,
+    intraday1hMovePts,
+    hourlyDecayPerUnit,
+    hourlyDecayTotal,
+    eodHoursLeft,
+    eodDecayPerUnit,
+    eodDecayTotal,
+    eodDecayPct,
+    overnightDecayPerUnit,
+    overnightDecayTotal,
+    overnightDecayPct,
+    ivCrush2PctTotal,
+    survivalPtsPerHour,
+    verdict,
+    verdictLabel,
+    verdictColor,
+    verdictReason,
+    scenarios,
+  };
+}
+
+export interface BestStrikeComparisonRow {
+  strike: number;
+  symbol: string;
+  moneynessTag: 'ITM' | 'ATM' | 'OTM';
+  ltp: number;
+  delta: number;
+  ivPct: number;
+  capitalRequired: number;
+  hourlyDecayTotal: number;
+  projectedNetPnl: number;
+  projectedRoiPct: number;
+  expiryMovePts: number;
+  verdict: BuyerVerdictKind;
+  isRecommended: boolean;
+}
+
+/**
+ * Compares 5 real strikes around ATM (2 ITM, ATM, 2 OTM) for a trader's expected Spot move
+ * and holding duration to highlight the strike with the best net ROI without falling into a Theta Trap.
+ */
+export function findBestOptionBuyStrikes(params: {
+  snapshot: OptionChainSnapshot | null;
+  side: 'CALL' | 'PUT';
+  targetMovePts: number;
+  holdHours: number;
+  lots: number;
+  lotSize: number;
+  isNse: boolean;
+}): BestStrikeComparisonRow[] {
+  const { snapshot, side, targetMovePts, holdHours, lots, lotSize, isNse } = params;
+  if (!snapshot || !snapshot.strikes?.length || snapshot.spotPrice <= 0) return [];
+  const spot = snapshot.spotPrice;
+  const sorted = [...snapshot.strikes].sort((a, b) => a.strike - b.strike);
+  let atmIdx = sorted.findIndex((r) => r.isAtm);
+  if (atmIdx < 0) {
+    let bestD = Infinity;
+    sorted.forEach((r, idx) => {
+      const d = Math.abs(r.strike - spot);
+      if (d < bestD) {
+        bestD = d;
+        atmIdx = idx;
+      }
+    });
+  }
+  if (atmIdx < 0) return [];
+
+  const windowRows = sorted.slice(Math.max(0, atmIdx - 2), Math.min(sorted.length, atmIdx + 3));
+  const dirSign = side === 'CALL' ? 1 : -1;
+  const signedMove = dirSign * Math.abs(targetMovePts);
+  const targetSpot = Math.max(0.05, spot + signedMove);
+  const dteDays = typeof snapshot.dte === 'number' && snapshot.dte > 0 ? Math.max(0.2, snapshot.dte) : 1;
+  const tNow = dteDays / 365;
+  const tTarget = Math.max(0, tNow - Math.max(0.25, holdHours) / (365 * 24));
+  const r = isNse ? 0.065 : 0.04;
+  const expBand = computeExpectedMoveBand(snapshot);
+
+  const raw: BestStrikeComparisonRow[] = [];
+  for (const row of windowRows) {
+    const leg = side === 'CALL' ? row.call : row.put;
+    if (!leg || !Number.isFinite(leg.ltp) || leg.ltp <= 0) continue;
+    const xray = analyzeOptionBuyerDecayAndBreakeven({
+      spotPrice: spot,
+      strike: row.strike,
+      side,
+      action: 'BUY',
+      ltp: leg.ltp,
+      ivPct: leg.iv,
+      dteDays,
+      lotSize,
+      lots,
+      isNse,
+      oneSdMove: expBand?.oneSdMove ?? null,
+      deltaOverride: leg.delta,
+      thetaOverride: leg.theta,
+    });
+    if (!xray) continue;
+
+    const projPx = projectAnchoredOptionPrice({
+      spotNow: spot,
+      spotTarget: targetSpot,
+      strike: row.strike,
+      side,
+      ltpNow: leg.ltp,
+      tNowYears: tNow,
+      tTargetYears: tTarget,
+      ivNowPct: xray.ivPct,
+      ivTargetPct: xray.ivPct,
+      r,
+    });
+    const projectedNetPnl = Number(((projPx - leg.ltp) * xray.totalQty - xray.roundTripCharges).toFixed(2));
+    const projectedRoiPct =
+      xray.capitalRequired > 0 ? Number(((projectedNetPnl / xray.capitalRequired) * 100).toFixed(1)) : 0;
+
+    const moneynessTag: 'ITM' | 'ATM' | 'OTM' = row.isAtm
+      ? 'ATM'
+      : side === 'CALL'
+        ? row.strike < spot
+          ? 'ITM'
+          : 'OTM'
+        : row.strike > spot
+          ? 'ITM'
+          : 'OTM';
+
+    raw.push({
+      strike: row.strike,
+      symbol: leg.symbol,
+      moneynessTag,
+      ltp: leg.ltp,
+      delta: xray.delta,
+      ivPct: xray.ivPct,
+      capitalRequired: xray.capitalRequired,
+      hourlyDecayTotal: xray.hourlyDecayTotal,
+      projectedNetPnl,
+      projectedRoiPct,
+      expiryMovePts: xray.expiryMovePts,
+      verdict: xray.verdict,
+      isRecommended: false,
+    });
+  }
+
+  if (raw.length === 0) return [];
+  // Pick best risk-adjusted strike: prefer non-THETA_TRAP with highest positive ROI (fallback to best net PnL)
+  const nonTrap = raw.filter((x) => x.verdict !== 'THETA_TRAP');
+  const pool = nonTrap.length > 0 ? nonTrap : raw;
+  let best = pool[0];
+  for (const cand of pool) {
+    if (cand.projectedRoiPct > best.projectedRoiPct) {
+      best = cand;
+    }
+  }
+  return raw.map((x) => ({
+    ...x,
+    isRecommended: x.strike === best.strike,
+  }));
 }

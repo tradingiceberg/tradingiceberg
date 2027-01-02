@@ -51,6 +51,7 @@ import { OptionStraddleChartView } from './OptionStraddleChartView';
 import { OptionTrendingOiView } from './OptionTrendingOiView';
 import { OptionScalperSplitView } from './OptionScalperSplitView';
 import { OptionIvSkewView } from './OptionIvSkewView';
+import { OptionBuyerDecayXrayCard } from './OptionBuyerDecayXrayCard';
 import {
   buildTrendingOiSeriesKey,
   computeExpectedMoveBand,
@@ -4526,7 +4527,19 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                               minWidth: '58px',
                               textAlign: 'right',
                             }}
-                            title={`Click to place Paper BUY for ${row.call.symbol}`}
+                            title={(() => {
+                              const ltp = Number(row.call.ltp || 0);
+                              const spot = Number(data?.spotPrice || 0);
+                              if (ltp > 0 && spot > 0) {
+                                const be = row.strike + ltp;
+                                const mv = be - spot;
+                                const hrDec = Math.abs(Number(row.call.theta || 0)) / (isNseMode ? 6.25 : 24) * lotMeta.lotSize;
+                                const deltaTxt = Number.isFinite(row.call.delta) ? ` · Δ ${row.call.delta.toFixed(2)}` : '';
+                                const decTxt = hrDec > 0.5 ? ` · Decay ~${currencySymbol}${Math.round(hrDec)}/hr` : '';
+                                return `Click to Paper BUY ${row.call.symbol} · BE: ${be.toFixed(1)} (${mv >= 0 ? '+' : ''}${Math.round(mv)} pts)${decTxt}${deltaTxt}`;
+                              }
+                              return `Click to place Paper BUY for ${row.call.symbol}`;
+                            })()}
                             onClick={() => handleQuickTrade('BUY', row.call.symbol, row.call.ltp, row.strike, 'CALL', row.call.iv, row.call.delta, row.call.gamma, row.call.theta, row.call.vega)}
                           >
                             {isNseMode ? formatPrice(row.call.ltp) : `${currencySymbol}${formatPrice(row.call.ltp)}`}
@@ -4627,7 +4640,19 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                               minWidth: '58px',
                               textAlign: 'left',
                             }}
-                            title={`Click to place Paper SELL for ${row.put.symbol}`}
+                            title={(() => {
+                              const ltp = Number(row.put.ltp || 0);
+                              const spot = Number(data?.spotPrice || 0);
+                              if (ltp > 0 && spot > 0) {
+                                const be = Math.max(0, row.strike - ltp);
+                                const mv = be - spot;
+                                const hrDec = Math.abs(Number(row.put.theta || 0)) / (isNseMode ? 6.25 : 24) * lotMeta.lotSize;
+                                const deltaTxt = Number.isFinite(row.put.delta) ? ` · Δ ${row.put.delta.toFixed(2)}` : '';
+                                const decTxt = hrDec > 0.5 ? ` · Decay ~${currencySymbol}${Math.round(hrDec)}/hr` : '';
+                                return `Click to Paper SELL ${row.put.symbol} · Buyer BE: ${be.toFixed(1)} (${mv >= 0 ? '+' : ''}${Math.round(mv)} pts)${decTxt}${deltaTxt}`;
+                              }
+                              return `Click to place Paper SELL for ${row.put.symbol}`;
+                            })()}
                             onClick={() => handleQuickTrade('SELL', row.put.symbol, row.put.ltp, row.strike, 'PUT', row.put.iv, row.put.delta, row.put.gamma, row.put.theta, row.put.vega)}
                           >
                             {isNseMode ? formatPrice(row.put.ltp) : `${currencySymbol}${formatPrice(row.put.ltp)}`}
@@ -6052,7 +6077,7 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                 const resolvedOptExchange = isNseMode ? 'FYERS' : 'COINDCX';
 
                 return (
-                  <div style={{ flex: 1, minHeight: '380px' }}>
+                  <div style={{ flex: 1, minHeight: '380px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
                     <OptionContractMiniChart
                       contract={activeContract}
                       underlyingPrice={data?.spotPrice}
@@ -6100,6 +6125,40 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                         } else if (useAppStore.getState().activeWorkspace === 'options') {
                           useAppStore.getState().setActiveWorkspace('chart');
                         }
+                      }}
+                    />
+                    <OptionBuyerDecayXrayCard
+                      data={data}
+                      strike={activeContract.strike}
+                      side={activeContract.type}
+                      action={activeContract.side}
+                      ltp={activeContract.price}
+                      ivPct={activeContract.iv}
+                      delta={activeContract.delta}
+                      theta={activeContract.theta}
+                      lots={Math.max(1, Math.round(orderQty || 1))}
+                      lotSize={lotMeta.lotSize}
+                      currencySymbol={currencySymbol}
+                      isNseMode={isNseMode}
+                      isDark={isDark}
+                      onSelectStrike={(nextStrike, nextSide) => {
+                        const matched = data?.strikes.find((r) => r.strike === nextStrike);
+                        if (!matched) return;
+                        const leg = nextSide === 'CALL' ? matched.call : matched.put;
+                        userManuallySelectedStrikeRef.current = true;
+                        setSelectedContract({
+                          symbol: leg.symbol,
+                          strike: matched.strike,
+                          type: nextSide,
+                          side: activeContract.side,
+                          price: leg.ltp,
+                          iv: leg.iv,
+                          delta: leg.delta,
+                          gamma: leg.gamma,
+                          theta: leg.theta,
+                          vega: leg.vega,
+                        });
+                        setOrderPrice(leg.ltp);
                       }}
                     />
                   </div>
@@ -6355,6 +6414,42 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                   PUT (PE)
                 </button>
               </div>
+
+              {/* Live Buyer Decay, Net Breakeven & Best Strike Finder X-Ray */}
+              <OptionBuyerDecayXrayCard
+                data={data}
+                strike={selectedContract.strike}
+                side={selectedContract.type}
+                action={selectedContract.side}
+                ltp={orderType === 'LIMIT' && orderPrice > 0 ? orderPrice : selectedContract.price}
+                ivPct={selectedContract.iv}
+                delta={selectedContract.delta}
+                theta={selectedContract.theta}
+                lots={Math.max(1, Math.round(orderQty || 1))}
+                lotSize={lotMeta.lotSize}
+                currencySymbol={currencySymbol}
+                isNseMode={isNseMode}
+                isDark={isDark}
+                onSelectStrike={(nextStrike, nextSide) => {
+                  const matched = data?.strikes.find((r) => r.strike === nextStrike);
+                  if (!matched) return;
+                  const leg = nextSide === 'CALL' ? matched.call : matched.put;
+                  userManuallySelectedStrikeRef.current = true;
+                  setSelectedContract({
+                    symbol: leg.symbol,
+                    strike: matched.strike,
+                    type: nextSide,
+                    side: selectedContract.side,
+                    price: leg.ltp,
+                    iv: leg.iv,
+                    delta: leg.delta,
+                    gamma: leg.gamma,
+                    theta: leg.theta,
+                    vega: leg.vega,
+                  });
+                  setOrderPrice(leg.ltp);
+                }}
+              />
 
               {/* Order Type Toggle: LIMIT / MARKET */}
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '11px' }}>
