@@ -221,11 +221,20 @@ export function isMobileOptionEntry(
   entry: Partial<Pick<MobileAlignEntryLike, 'id' | 'symbol' | 'provider'>>,
 ): boolean {
   const upperId = String(entry.id || '').trim().toUpperCase();
-  if (upperId.startsWith('NSE_OPT:') || upperId.startsWith('COINDCX_OPT:') || upperId.startsWith('BSE_OPT:')) {
+  if (
+    upperId.startsWith('NSE_OPT:') ||
+    upperId.startsWith('COINDCX_OPT:') ||
+    upperId.startsWith('BSE_OPT:') ||
+    upperId.includes(':OPTIONS:') ||
+    upperId.startsWith('OPTION:')
+  ) {
     return true;
   }
   const sym = String(entry.symbol || '').trim().toUpperCase();
-  return /\s+(?:CE|PE|CALL|PUT|C|P)$/.test(sym) && /\d/.test(sym);
+  return (
+    (/\s+(?:CE|PE|CALL|PUT|C|P)$/.test(sym) && /\d/.test(sym)) ||
+    /^(?:(?:NSE|NFO|BSE|BFO):)?[A-Z0-9&-]+\d{2}[A-Z0-9]{1,5}\d+(?:\.\d+)?(?:CE|PE)$/.test(sym)
+  );
 }
 
 export function resolveMobileMarketAlignKind(

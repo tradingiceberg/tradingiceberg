@@ -850,6 +850,38 @@ export function createWebBridge(): InsiderviewBridge {
       );
     }
 
+    // Indian NSE / BSE Option contract (e.g. FYERS:OPTIONS:NSE:NIFTY2710525300CE or NSE:BANKNIFTY26DEC64300PE)
+    // Must be matched BEFORE index/stock classification so NIFTY*CE/PE is NEVER mangled with a `-INDEX` suffix!
+    const rawOptCandidate = rawCandidate.replace(/^(?:FYERS:OPTIONS:|FYERS:OPTION:|NSE_OPT:|BSE_OPT:)/i, '');
+    const isIndianOptionContract =
+      !isCryptoOptionContract &&
+      (rawId.startsWith('FYERS:OPTIONS:') ||
+        rawId.startsWith('NSE_OPT:') ||
+        rawId.startsWith('BSE_OPT:') ||
+        ((wantsNse || rawOptCandidate.startsWith('BSE:') || rawOptCandidate.startsWith('BFO:')) &&
+          /^(?:(?:NSE|NFO|BSE|BFO):)?[A-Z0-9&-]+\d{2}[A-Z0-9]{1,5}\d+(?:\.\d+)?(?:CE|PE)$/.test(rawOptCandidate)));
+
+    if (isIndianOptionContract) {
+      const fyersContractSym = /^(?:NSE|NFO|BSE|BFO):/.test(rawOptCandidate)
+        ? rawOptCandidate
+        : `${rawId.includes('BSE') || rawCandidate.includes('BSE:') ? 'BSE' : 'NSE'}:${cleanSym}`;
+      const underlyingMatch = cleanSym.match(/^([A-Z&-]+?)(?=\d)/);
+      const underlyingBase = underlyingMatch ? underlyingMatch[1] : 'NIFTY';
+      return makeInst(
+        rawId.startsWith('FYERS:OPTIONS:') ? rawId : `FYERS:OPTIONS:${fyersContractSym}`,
+        fyersContractSym,
+        `${fyersContractSym} (NSE Option)`,
+        'OPTIONS',
+        underlyingBase,
+        'INR',
+        'FYERS',
+        'OPTIONS',
+        fyersContractSym,
+        0.05,
+        2,
+      );
+    }
+
     const bySym = catalog.find((i) => {
       if (i.symbol.toUpperCase() !== cleanSym) return false;
       if (wantsCoinDcx && wantsFutures) return i.dataProvider === 'COINDCX' && i.productType === 'FUTURES';

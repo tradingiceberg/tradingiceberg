@@ -28,16 +28,22 @@ import {
   ensureAuthorizedInstrumentForConnectedBroker,
   enterSimulationMode,
   exitSimulationMode,
+  markUserSelectedDesktopInstrument,
   resetSimulationAutoStartState,
   wasSimulationStartedAutomatically,
 } from './services/simulationModeController';
+import {
+  isOptionSymbolLike,
+  parseOptionContract,
+  resolveOptionChartProvider,
+} from './services/trading/OptionPricingEngine';
 import { historicalDataManager } from './services/historical-data-manager';
 import { rendererFrameCapController } from './utils/frameRateLimiter';
 import { persistUiSessionSnapshot, useAppStore } from './store/useAppStore';
 import { resolveOptionChainParamsFromSearch } from './store/storageHelpers';
 import { alertAudioManager } from './utils/alert-audio';
 import type { UnifiedAlertEvent } from './types/scanner';
-import type { ChartType } from './types/market';
+import type { ChartType, Instrument } from './types/market';
 import { parseTimeframeInput } from './utils/timeframe';
 import { buildQuoteTickerSnapshot, findBestTickerSnapshot, isCandleMatchingChart } from './utils/live-price';
 import { formatBrowserTabTitle } from './utils/liveDataSource';
@@ -969,12 +975,46 @@ const AppContent: React.FC = () => {
       const instrumentIdParam = params.get('instrumentId');
       const symbolParam = params.get('symbol');
       if (!isDedicatedToolView && (instrumentIdParam || symbolParam)) {
+        markUserSelectedDesktopInstrument();
+        const targetInstId = (instrumentIdParam || symbolParam || '').trim();
+        const targetSym = (symbolParam || instrumentIdParam || '').trim();
+        if (isOptionSymbolLike(targetSym, targetInstId)) {
+          const stNow = useAppStore.getState();
+          const hasInst = stNow.instruments.some(
+            (i) => i.id.toUpperCase() === targetInstId.toUpperCase() || i.symbol.toUpperCase() === targetSym.toUpperCase(),
+          );
+          if (!hasInst) {
+            const optProv = resolveOptionChartProvider(targetSym, targetInstId);
+            const parsedOpt = parseOptionContract(targetSym);
+            const isIndianOpt = optProv === 'FYERS';
+            const cleanProviderSym = targetSym.toUpperCase();
+            const synthOpt: Instrument = {
+              id: targetInstId || `${optProv}:OPTIONS:${cleanProviderSym}`,
+              symbol: cleanProviderSym,
+              displayName: `${cleanProviderSym} (${isIndianOpt ? 'NSE Option' : 'Option'})`,
+              assetCategory: 'OPTIONS',
+              baseCurrency: parsedOpt.underlying || cleanProviderSym,
+              quoteCurrency: isIndianOpt ? 'INR' : 'USDT',
+              dataProvider: optProv,
+              productType: 'OPTIONS',
+              providerSymbol: cleanProviderSym,
+              providerPair: cleanProviderSym,
+              pipSize: 0.05,
+              pricePrecision: 2,
+              isActive: true,
+              feedStatus: 'DISCOVERED_ACTIVE',
+            };
+            useAppStore.setState((prev) => ({
+              instruments: [...prev.instruments, synthOpt],
+            }));
+          }
+        }
         useAppStore
           .getState()
-          .applyRemoteLinkedSymbol(
-            instrumentIdParam || symbolParam || '',
-            symbolParam || instrumentIdParam || '',
-          );
+          .applyRemoteLinkedSymbol(targetInstId, targetSym);
+        if (useAppStore.getState().activeWorkspace !== 'chart') {
+          useAppStore.setState({ activeWorkspace: 'chart' });
+        }
       }
       const categoryParam = params.get('category');
       if (

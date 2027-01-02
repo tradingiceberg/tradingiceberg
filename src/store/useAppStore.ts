@@ -197,7 +197,10 @@ export const useAppStore = create<AppState>((set, get) => {
   watchlists: DEFAULT_WATCHLISTS.map((w) => ({ ...w, symbols: [...w.symbols] })),
   activeWatchlistId: DEFAULT_USER_WORKSPACE_PREFERENCES.activeWatchlistId,
   watchlistViewPrefs: { ...DEFAULT_WATCHLIST_VIEW_PREFS },
-  selectedExchange: DEFAULT_USER_WORKSPACE_PREFERENCES.selectedExchange,
+  selectedExchange:
+    initialActiveTab?.exchange && initialActiveTab.exchange !== 'ALL'
+      ? initialActiveTab.exchange
+      : DEFAULT_USER_WORKSPACE_PREFERENCES.selectedExchange,
   rightDockTab: initialUiSnapshot?.rightDockTab ?? DEFAULT_USER_WORKSPACE_PREFERENCES.rightDockTab,
   favoriteTimeframes: Array.isArray(initialUiSnapshot?.favoriteTimeframes)
     ? [...initialUiSnapshot.favoriteTimeframes]

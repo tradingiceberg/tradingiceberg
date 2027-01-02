@@ -10,6 +10,7 @@
  */
 
 import { tickAggregator } from '../chart-engine/tick-aggregator';
+import { isPopoutWindowContext } from '../store/storageHelpers';
 import { useAppStore } from '../store/useAppStore';
 import { backendClient } from './backend-client';
 import {
@@ -77,7 +78,7 @@ export function ensureAuthorizedInstrumentForConnectedBroker(options?: {
   preferredSymbolHint?: string | null;
   allowReplaceAutoDefault?: boolean;
 }): boolean {
-  if (isSimulationModeActive() || !hasAnyConnectedDataBroker()) {
+  if (isSimulationModeActive() || !hasAnyConnectedDataBroker() || isPopoutWindowContext()) {
     return false;
   }
 

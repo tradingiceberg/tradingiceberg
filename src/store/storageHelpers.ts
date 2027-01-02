@@ -183,12 +183,27 @@ export function getDedicatedUrlViewFromLocation():
   }
 }
 
+export function hasExplicitChartUrlParams(): boolean {
+  try {
+    if (typeof window === 'undefined' || !window.location?.search) return false;
+    if (getDedicatedUrlViewFromLocation() !== null) return false;
+    const sp = new URLSearchParams(window.location.search);
+    return Boolean((sp.get('instrumentId') || '').trim() || (sp.get('symbol') || '').trim());
+  } catch {
+    return false;
+  }
+}
+
 export function loadInitialChartTabs(): { chartTabs: ChartTabItem[]; activeTabId: string } {
   try {
     if (typeof window !== 'undefined' && window.location?.search) {
       const searchParams = new URLSearchParams(window.location.search);
       const dedicatedView = getDedicatedUrlViewFromLocation();
-      if (searchParams.get('popout') === '1' || dedicatedView !== null) {
+      if (
+        searchParams.get('popout') === '1' ||
+        dedicatedView !== null ||
+        hasExplicitChartUrlParams()
+      ) {
         const viewParam = dedicatedView || searchParams.get('view');
         const isOpt = viewParam === 'option-chain';
         const isScanner = viewParam === 'scanner';
@@ -365,7 +380,8 @@ export function isPopoutWindowContext(): boolean {
     if (typeof window === 'undefined' || !window.location?.search) return false;
     const sp = new URLSearchParams(window.location.search);
     if (sp.get('popout') === '1') return true;
-    return getDedicatedUrlViewFromLocation() !== null;
+    if (getDedicatedUrlViewFromLocation() !== null) return true;
+    return hasExplicitChartUrlParams();
   } catch {
     return false;
   }

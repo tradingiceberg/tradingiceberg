@@ -82,6 +82,7 @@ import {
   alertEvalBaselineMap,
   doesAlertMatchInstrument,
   createDefaultChartTab,
+  deriveExchangeFromInstrumentId,
   isPopoutWindowContext,
   persistChartTabs,
   capLogicalRangesRecord,
@@ -1378,11 +1379,18 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
 
   applyRemoteLinkedSymbol: (instrumentId, symbol) =>
     set((prev) => {
-      if (prev.selectedInstrumentId === instrumentId && prev.selectedSymbol === symbol) {
-        return {};
-      }
       const normalizedId = (instrumentId || symbol || '').trim().toUpperCase();
       const normalizedSym = (symbol || instrumentId || '').trim().toUpperCase();
+      const activeTabBefore = prev.chartTabs.find((t) => t.id === prev.activeTabId);
+      const isActiveTabSpecial = isSpecialWorkspaceTab(activeTabBefore);
+      if (
+        prev.selectedInstrumentId === instrumentId &&
+        prev.selectedSymbol === symbol &&
+        !isActiveTabSpecial &&
+        prev.activeWorkspace === 'chart'
+      ) {
+        return {};
+      }
       const matched =
         prev.instruments.find((i) => (i.id ?? '').toUpperCase() === normalizedId) ||
         prev.instruments.find((i) => i.symbol.toUpperCase() === normalizedSym);
@@ -1391,6 +1399,7 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
       const instrumentChanged = prev.selectedInstrumentId !== nextInstId;
 
       const rawProvider = (matched?.dataProvider || '').toUpperCase();
+      const derivedExchange = deriveExchangeFromInstrumentId(nextInstId, nextSymb);
       const mappedExchange: ExchangeFilter =
         rawProvider === 'BINANCE'
           ? 'BINANCE'
@@ -1398,15 +1407,18 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
             ? 'COINDCX'
             : rawProvider === 'EXNESS' || rawProvider === 'EXNESS_API'
               ? 'EXNESS_API'
-              : rawProvider === 'FYERS'
+              : rawProvider === 'FYERS' || rawProvider === 'NSE'
                 ? 'FYERS'
-                : prev.selectedExchange;
+                : derivedExchange !== 'ALL'
+                  ? derivedExchange
+                  : prev.selectedExchange;
 
       const syncAllSlots = prev.multiChartLayout !== '1x' && prev.multiChartSync.symbol;
       const visibleSlotIds = syncAllSlots
         ? getVisibleMultiChartTabIds(prev.chartTabs, prev.activeTabId, prev.multiChartLayout)
         : null;
-      const updatedTabs = prev.chartTabs.map((t) =>
+      let nextActiveTabId = prev.activeTabId;
+      let updatedTabs = prev.chartTabs.map((t) =>
         (t.id === prev.activeTabId || (visibleSlotIds !== null && visibleSlotIds.has(t.id))) &&
         !isSpecialWorkspaceTab(t)
           ? {
@@ -1418,6 +1430,36 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
             }
           : t,
       );
+      if (isActiveTabSpecial) {
+        const firstChart = updatedTabs.find((t) => !isSpecialWorkspaceTab(t));
+        if (firstChart) {
+          nextActiveTabId = firstChart.id;
+          updatedTabs = updatedTabs.map((t) =>
+            t.id === firstChart.id
+              ? {
+                  ...t,
+                  instrumentId: nextInstId,
+                  symbol: nextSymb,
+                  exchange: mappedExchange,
+                  title: `${nextSymb} · ${t.timeframe}`,
+                }
+              : t,
+          );
+        } else {
+          const freshTab = {
+            ...createDefaultChartTab(),
+            id: `tab-remote-${Date.now()}`,
+            instrumentId: nextInstId,
+            symbol: nextSymb,
+            exchange: mappedExchange,
+            timeframe: prev.activeTimeframe || '1m',
+            title: `${nextSymb} · ${prev.activeTimeframe || '1m'}`,
+            tabType: 'chart' as const,
+          };
+          updatedTabs = [...updatedTabs, freshTab];
+          nextActiveTabId = freshTab.id;
+        }
+      }
       const exchangeTzSync =
         prev.chartSettings.timezone === 'EXCHANGE'
           ? {
@@ -1433,6 +1475,8 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
         selectedSymbol: nextSymb,
         selectedExchange: mappedExchange !== 'ALL' ? mappedExchange : prev.selectedExchange,
         chartTabs: updatedTabs,
+        activeTabId: nextActiveTabId,
+        ...(isActiveTabSpecial ? { activeWorkspace: 'chart' as const } : {}),
         ...exchangeTzSync,
         candles: instrumentChanged ? [] : prev.candles,
         ...(instrumentChanged ? { activePythonOverlays: [], activePythonMarkers: [] } : {}),
@@ -3793,6 +3837,7 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
           layoutRaw,
           prev.currentUser?.id ?? null,
         );
+      const preservePopoutChart = isPopoutWindowContext();
       const matchingInst =
         prev.instruments.find((i) => i.id === profile.selectedInstrumentId) ||
         prev.instruments.find((i) => i.symbol === profile.selectedSymbol);
@@ -3807,14 +3852,18 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
         watchlists: profile.watchlists,
         activeWatchlistId: profile.activeWatchlistId,
         watchlistViewPrefs: sanitizeWatchlistViewPrefs(profile.watchlistViewPrefs, DEFAULT_WATCHLIST_VIEW_PREFS),
-        selectedExchange: profile.selectedExchange,
+        selectedExchange: preservePopoutChart ? prev.selectedExchange : profile.selectedExchange,
         categoryFilter: profile.categoryFilter,
-        selectedInstrumentId: matchingInst?.id ?? profile.selectedInstrumentId,
-        selectedSymbol: matchingInst?.symbol ?? profile.selectedSymbol,
+        selectedInstrumentId: preservePopoutChart
+          ? prev.selectedInstrumentId
+          : matchingInst?.id ?? profile.selectedInstrumentId,
+        selectedSymbol: preservePopoutChart
+          ? prev.selectedSymbol
+          : matchingInst?.symbol ?? profile.selectedSymbol,
         rightDockTab: profile.rightDockTab,
-        activeChartType: profile.activeChartType,
+        activeChartType: preservePopoutChart ? prev.activeChartType : profile.activeChartType,
         favoriteChartTypes: profile.favoriteChartTypes,
-        activeTimeframe: profile.activeTimeframe,
+        activeTimeframe: preservePopoutChart ? prev.activeTimeframe : profile.activeTimeframe,
         favoriteTimeframes: profile.favoriteTimeframes,
         favoriteTimeframesUpdatedAtMs: profile.favoriteTimeframesUpdatedAtMs ?? 0,
         customTimeframes: profile.customTimeframes,
@@ -3933,20 +3982,29 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
           Object.keys(ws.workspace_profile.value).length > 0,
       );
       const profile = sanitizeUserWorkspacePreferences(ws.workspace_profile?.value ?? null);
+      const preservePopoutChart = isPopoutWindowContext();
       const prevActiveTab =
         prev.chartTabs.find((t) => t.id === prev.activeTabId) ?? prev.chartTabs[0];
-      const effectiveChartType: ChartType = hasSavedProfile
-        ? profile.activeChartType
-        : prevActiveTab?.chartType ?? prev.activeChartType;
-      const effectiveTimeframe: Timeframe = hasSavedProfile
-        ? profile.activeTimeframe
-        : (prevActiveTab?.timeframe as Timeframe) ?? prev.activeTimeframe;
-      const effectiveInstrumentId = hasSavedProfile
-        ? profile.selectedInstrumentId
-        : prevActiveTab?.instrumentId || prev.selectedInstrumentId;
-      const effectiveSymbol = hasSavedProfile
-        ? profile.selectedSymbol
-        : prevActiveTab?.symbol || prev.selectedSymbol;
+      const effectiveChartType: ChartType = preservePopoutChart
+        ? prevActiveTab?.chartType ?? prev.activeChartType
+        : hasSavedProfile
+          ? profile.activeChartType
+          : prevActiveTab?.chartType ?? prev.activeChartType;
+      const effectiveTimeframe: Timeframe = preservePopoutChart
+        ? (prevActiveTab?.timeframe as Timeframe) ?? prev.activeTimeframe
+        : hasSavedProfile
+          ? profile.activeTimeframe
+          : (prevActiveTab?.timeframe as Timeframe) ?? prev.activeTimeframe;
+      const effectiveInstrumentId = preservePopoutChart
+        ? prev.selectedInstrumentId || prevActiveTab?.instrumentId || profile.selectedInstrumentId
+        : hasSavedProfile
+          ? profile.selectedInstrumentId
+          : prevActiveTab?.instrumentId || prev.selectedInstrumentId;
+      const effectiveSymbol = preservePopoutChart
+        ? prev.selectedSymbol || prevActiveTab?.symbol || profile.selectedSymbol
+        : hasSavedProfile
+          ? profile.selectedSymbol
+          : prevActiveTab?.symbol || prev.selectedSymbol;
       const drawingsObj = ws.chart_drawings?.value as
         | { drawings?: unknown; toolDefaults?: unknown; templates?: unknown }
         | undefined;
@@ -4030,10 +4088,14 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
         watchlists: profile.watchlists,
         activeWatchlistId: profile.activeWatchlistId,
         watchlistViewPrefs: sanitizeWatchlistViewPrefs(profile.watchlistViewPrefs, DEFAULT_WATCHLIST_VIEW_PREFS),
-        selectedExchange: profile.selectedExchange,
+        selectedExchange: preservePopoutChart ? prev.selectedExchange : profile.selectedExchange,
         categoryFilter: profile.categoryFilter,
-        selectedInstrumentId: matchingInst?.id ?? effectiveInstrumentId,
-        selectedSymbol: matchingInst?.symbol ?? effectiveSymbol,
+        selectedInstrumentId: preservePopoutChart
+          ? effectiveInstrumentId
+          : matchingInst?.id ?? effectiveInstrumentId,
+        selectedSymbol: preservePopoutChart
+          ? effectiveSymbol
+          : matchingInst?.symbol ?? effectiveSymbol,
         rightDockTab: hasSavedProfile ? profile.rightDockTab : prev.rightDockTab,
         activeChartType: effectiveChartType,
         favoriteChartTypes: profile.favoriteChartTypes,

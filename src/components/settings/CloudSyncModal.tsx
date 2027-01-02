@@ -29,6 +29,7 @@ import {
 } from '../../store/sanitizers';
 import { sanitizeOrderflowMarkersSettings } from '../../utils/orderflowChartMarkers';
 import {
+  isPopoutWindowContext,
   persistIndicatorTemplates,
   persistPriceAlerts,
   pruneAlertEvalBaselines,
@@ -70,11 +71,19 @@ export function isApplyingRemoteCloudSync(): boolean {
 
 export function buildDesktopSyncSnapshot(): CloudSyncLocalSnapshot {
   const st = useAppStore.getState();
+  const isPopoutCtx = isPopoutWindowContext();
   const sig = `${st.selectedInstrumentId}|${st.selectedSymbol}|${st.activeTimeframe}|${st.activeChartType}`;
-  if (lastPreferenceSignature && sig !== lastPreferenceSignature && !isAutoBrokerSymbolSwitchInProgress()) {
+  if (
+    !isPopoutCtx &&
+    lastPreferenceSignature &&
+    sig !== lastPreferenceSignature &&
+    !isAutoBrokerSymbolSwitchInProgress()
+  ) {
     lastPreferenceChangeMs = Date.now();
   }
-  lastPreferenceSignature = sig;
+  if (!isPopoutCtx) {
+    lastPreferenceSignature = sig;
+  }
 
   const paperAccounts: CloudSyncedPaperAccountsSnapshot | undefined =
     st.paperAccountsUpdatedAtMs > 0
@@ -220,7 +229,7 @@ export function buildDesktopSyncSnapshot(): CloudSyncLocalSnapshot {
       selectedSymbol: st.selectedSymbol,
       activeTimeframe: st.activeTimeframe,
       activeChartType: st.activeChartType,
-      updatedAtMs: lastPreferenceChangeMs,
+      updatedAtMs: isPopoutCtx ? 0 : lastPreferenceChangeMs,
     },
     ...(paperAccounts ? { paperAccounts } : {}),
     ...(indicatorTemplates ? { indicatorTemplates } : {}),

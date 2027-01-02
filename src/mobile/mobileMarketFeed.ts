@@ -17,7 +17,7 @@ import {
   isTickTimeframe,
   type CandleCountdownMarketContext,
 } from '../utils/timeframe';
-import { generateOptionCandles } from '../services/trading/OptionPricingEngine';
+import { generateOptionCandles, parseOptionContract } from '../services/trading/OptionPricingEngine';
 import {
   SIMULATION_PRACTICE_INSTRUMENTS,
   isSimulationModeActive,
@@ -51,6 +51,29 @@ import {
 } from '../services/byoFeedPolicy';
 import { tryFetchExnessDirectCandlesForChart } from '../services/exness/exnessDirectChartStream';
 import { INDIAN_FULL_CATALOG } from '../services/indian/indianSymbolCatalog';
+
+function resolveDirectFyersOptionContractSymbol(entry: MobileSymbolEntry): string | undefined {
+  if (entry.optionMeta?.fyersContractSymbol) {
+    return entry.optionMeta.fyersContractSymbol;
+  }
+  const candidates = [entry.providerPair, entry.symbol, entry.id];
+  for (const raw of candidates) {
+    const clean = String(raw || '')
+      .trim()
+      .toUpperCase()
+      .replace(/^(?:FYERS:OPTIONS:|FYERS:OPTION:)/, '');
+    if (/^(?:NSE|NFO|BSE|BFO):[A-Z0-9&-]+\d+[A-Z0-9.]*(?:CE|PE)$/.test(clean)) {
+      return clean;
+    }
+    if (
+      (entry.provider === 'FYERS' || entry.provider === 'NSE') &&
+      /^[A-Z0-9&-]+\d{2}[A-Z0-9]{1,5}\d+(?:\.\d+)?(?:CE|PE)$/.test(clean)
+    ) {
+      return `NSE:${clean}`;
+    }
+  }
+  return undefined;
+}
 
 export interface MobileSymbolEntry {
   id: string;
@@ -438,24 +461,33 @@ export async function fetchMobileOhlcCandles(
     };
   }
 
-  // 0. Option Strike Chart (`NSE_OPT:...` & `COINDCX_OPT:...`):
-  //    Fetch real underlying OHLC bars + live Option Chain LTP/IV and derive continuous option strike candles.
+  // 0. Option Strike Chart (`NSE_OPT:...`, `FYERS:OPTIONS:...`, & `COINDCX_OPT:...`):
+  //    Fetch real FYERS option contract OHLC bars directly when available, falling back to real underlying bars + BS derivation.
   const parsedOptId = parseMobileOptionInstrumentId(entry.id);
   if (entry.productType === 'OPTIONS' || parsedOptId) {
     const meta = entry.optionMeta;
+    const directFyersContractSym = resolveDirectFyersOptionContractSymbol(entry);
+    const parsedFromSym =
+      !meta && !parsedOptId
+        ? parseOptionContract(directFyersContractSym || entry.symbol || entry.id)
+        : null;
     const optProvider: 'NSE' | 'COINDCX' =
       meta?.provider ||
       parsedOptId?.provider ||
       (entry.category === 'CRYPTO' || entry.provider.startsWith('COINDCX') ? 'COINDCX' : 'NSE');
     const isCoinDcxOpt = optProvider === 'COINDCX';
-    const underlying = meta?.underlying || parsedOptId?.underlying || (isCoinDcxOpt ? 'BTC' : 'NIFTY');
+    const underlying =
+      meta?.underlying ||
+      parsedOptId?.underlying ||
+      parsedFromSym?.underlying ||
+      (isCoinDcxOpt ? 'BTC' : 'NIFTY');
     const expiry = meta?.expiry || parsedOptId?.expiry || '';
-    const strike = meta?.strike || parsedOptId?.strike || 0;
-    const side: 'CALL' | 'PUT' = meta?.side || parsedOptId?.side || 'CALL';
+    const strike = meta?.strike || parsedOptId?.strike || parsedFromSym?.strike || 0;
+    const side: 'CALL' | 'PUT' = meta?.side || parsedOptId?.side || parsedFromSym?.optionType || 'CALL';
     const expToken = (expiry || 'NEAR').replace(/-/g, '').toUpperCase();
     const strikeToken = Math.abs(strike - Math.round(strike)) < 1e-6 ? String(Math.round(strike)) : String(strike);
     // Hyphenated format parsed cleanly by parseOptionContract (supports both NSE & CoinDCX + decimal strikes)
-    const canonicalOptSym = `${underlying}-${expToken}-${strikeToken}-${side === 'CALL' ? 'C' : 'P'}`;
+    const canonicalOptSym = directFyersContractSym || `${underlying}-${expToken}-${strikeToken}-${side === 'CALL' ? 'C' : 'P'}`;
     const cleanWorkerOpt = cloudWorkerUrl.trim().replace(/\/+$/, '');
     const underlyingQuerySym = isCoinDcxOpt
       ? `${underlying.replace(/USDT$/i, '')}USDT`
@@ -470,7 +502,7 @@ export async function fetchMobileOhlcCandles(
     let liveIv = meta?.iv && meta.iv > 0 ? meta.iv : undefined;
 
     // Priority 1 for NSE Option Strikes: Fetch genuine exchange OHLC candles directly from User's connected Indian Broker
-    if (!isCoinDcxOpt && cleanWorkerOpt && meta?.fyersContractSymbol) {
+    if (!isCoinDcxOpt && cleanWorkerOpt && directFyersContractSym) {
       try {
         const optTok =
           (await sharedCloudSyncClient.ensureFreshAccessToken().catch(() => null)) ||
@@ -480,7 +512,7 @@ export async function fetchMobileOhlcCandles(
           : { Accept: 'application/json' };
         const fQs = new URLSearchParams({
           provider: 'FYERS',
-          symbol: meta.fyersContractSymbol,
+          symbol: directFyersContractSym,
           timeframe,
           limit: String(Math.min(limit, 400)),
           align: 'mobile',
@@ -1385,7 +1417,7 @@ export function subscribeMobileLiveCandle(
       if (typeof document !== 'undefined' && document.hidden) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       if (isCoinDcxOpt || !isNseMarketOpenIst()) return;
-      const fyersSym = entry.optionMeta?.fyersContractSymbol;
+      const fyersSym = resolveDirectFyersOptionContractSymbol(entry);
       const rawOptTok = callbacks?.getAuthToken?.() ?? callbacks?.authToken ?? sharedCloudSyncClient.getState().token;
       const optTok = typeof rawOptTok === 'string' ? rawOptTok.trim() : '';
       if (!fyersSym || !optTok) return;

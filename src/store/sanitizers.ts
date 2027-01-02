@@ -138,6 +138,8 @@ import {
   LEFT_PANEL_MIN_WIDTH,
   LEFT_PANEL_MAX_WIDTH,
   DEFAULT_WORKSPACE_LAYOUT,
+  createDefaultChartTab,
+  deriveExchangeFromInstrumentId,
   persistChartTabs,
   isPopoutWindowContext,
   capLogicalRangesRecord,
@@ -678,6 +680,7 @@ export function mergeHydratedScannerAndWorkspace(
     t?.tabType === 'cot';
 
   if (Array.isArray(profile.chartTabs) && profile.chartTabs.length > 0) {
+    let nextTabs = profile.chartTabs;
     let resolvedActiveId =
       profile.activeTabId && profile.chartTabs.some((t) => t.id === profile.activeTabId)
         ? profile.activeTabId
@@ -688,12 +691,31 @@ export function mergeHydratedScannerAndWorkspace(
         const firstChart = profile.chartTabs.find((t) => !isSpecialTabType(t));
         if (firstChart) {
           resolvedActiveId = firstChart.id;
+        } else {
+          const fallbackSym = (profile.selectedSymbol || '').trim();
+          const fallbackInstId = (profile.selectedInstrumentId || '').trim();
+          const baseTab = createDefaultChartTab();
+          const fallbackChart: ChartTabItem = fallbackSym
+            ? {
+                ...baseTab,
+                id: `tab-web-chart-${Date.now()}`,
+                title: `${fallbackSym} · ${profile.activeTimeframe || baseTab.timeframe}`,
+                instrumentId: fallbackInstId || fallbackSym,
+                symbol: fallbackSym,
+                exchange: deriveExchangeFromInstrumentId(fallbackInstId || fallbackSym, fallbackSym),
+                timeframe: profile.activeTimeframe || baseTab.timeframe,
+                chartType: profile.activeChartType || baseTab.chartType,
+                tabType: 'chart',
+              }
+            : baseTab;
+          nextTabs = [fallbackChart, ...profile.chartTabs];
+          resolvedActiveId = fallbackChart.id;
         }
       }
     }
-    patch.chartTabs = profile.chartTabs;
+    patch.chartTabs = nextTabs;
     patch.activeTabId = resolvedActiveId;
-    persistChartTabs(profile.chartTabs, resolvedActiveId);
+    persistChartTabs(nextTabs, resolvedActiveId);
   }
 
   if (keepWebRootOnChart) {

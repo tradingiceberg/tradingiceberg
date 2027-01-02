@@ -3036,79 +3036,14 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
               )}
             </div>
 
-            {/* Refresh Button */}
-            <button
-              type="button"
-              data-testid="opt-refresh-btn"
-              title="Refresh Option Chain"
-              aria-label="Refresh Option Chain"
-              style={{
-                width: '29px',
-                height: '29px',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                backgroundColor: themeStyles.inputBg,
-                border: `1px solid ${themeStyles.inputBorder}`,
-                borderRadius: '7px',
-                color: themeStyles.subtextColor,
-                cursor: 'pointer',
-              }}
-              onClick={() => void loadChain(false)}
-            >
-              <RefreshCw size={13} style={{ animation: loading ? 'spin 1s linear infinite' : 'none', color: loading ? '#2563eb' : undefined }} />
-            </button>
-
-            {embedded ? (
-              <button
-                type="button"
-                data-testid="opt-new-tab-btn"
-                title="Open Option Chain in New Tab"
-                aria-label="Open Option Chain as Tab in Top Bar"
-                style={{
-                  width: '29px',
-                  height: '29px',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  backgroundColor: themeStyles.inputBg,
-                  border: `1px solid ${themeStyles.inputBorder}`,
-                  borderRadius: '7px',
-                  color: '#2563eb',
-                  cursor: 'pointer',
-                }}
-                onClick={handleOpenNewTab}
-              >
-                <ExternalLink size={13} />
-              </button>
-            ) : (
+            {!(embedded && isWebBrowserRuntime()) && (
               <>
+                {/* Refresh Button */}
                 <button
                   type="button"
-                  data-testid="opt-fullscreen-btn"
-                  title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
-                  aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
-                  style={{
-                    width: '29px',
-                    height: '29px',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    backgroundColor: isFullscreen ? 'rgba(37, 99, 235, 0.14)' : themeStyles.inputBg,
-                    border: `1px solid ${isFullscreen ? '#2563eb' : themeStyles.inputBorder}`,
-                    borderRadius: '7px',
-                    color: isFullscreen ? '#2563eb' : themeStyles.subtextColor,
-                    cursor: 'pointer',
-                  }}
-                  onClick={() => setIsFullscreen((prev) => !prev)}
-                >
-                  {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-                </button>
-                <button
-                  type="button"
-                  data-testid="opt-new-tab-btn"
-                  title="Open in New Tab / Window"
-                  aria-label="Open Option Chain as Tab in Top Bar"
+                  data-testid="opt-refresh-btn"
+                  title="Refresh Option Chain"
+                  aria-label="Refresh Option Chain"
                   style={{
                     width: '29px',
                     height: '29px',
@@ -3121,48 +3056,117 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                     color: themeStyles.subtextColor,
                     cursor: 'pointer',
                   }}
-                  onClick={handleOpenNewTab}
+                  onClick={() => void loadChain(false)}
                 >
-                  <ExternalLink size={13} />
+                  <RefreshCw size={13} style={{ animation: loading ? 'spin 1s linear infinite' : 'none', color: loading ? '#2563eb' : undefined }} />
+                </button>
+
+                {embedded ? (
+                  <button
+                    type="button"
+                    data-testid="opt-new-tab-btn"
+                    title="Open Option Chain in New Tab"
+                    aria-label="Open Option Chain as Tab in Top Bar"
+                    style={{
+                      width: '29px',
+                      height: '29px',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      backgroundColor: themeStyles.inputBg,
+                      border: `1px solid ${themeStyles.inputBorder}`,
+                      borderRadius: '7px',
+                      color: '#2563eb',
+                      cursor: 'pointer',
+                    }}
+                    onClick={handleOpenNewTab}
+                  >
+                    <ExternalLink size={13} />
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="opt-fullscreen-btn"
+                      title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+                      aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+                      style={{
+                        width: '29px',
+                        height: '29px',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        backgroundColor: isFullscreen ? 'rgba(37, 99, 235, 0.14)' : themeStyles.inputBg,
+                        border: `1px solid ${isFullscreen ? '#2563eb' : themeStyles.inputBorder}`,
+                        borderRadius: '7px',
+                        color: isFullscreen ? '#2563eb' : themeStyles.subtextColor,
+                        cursor: 'pointer',
+                      }}
+                      onClick={() => setIsFullscreen((prev) => !prev)}
+                    >
+                      {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="opt-new-tab-btn"
+                      title="Open in New Tab / Window"
+                      aria-label="Open Option Chain as Tab in Top Bar"
+                      style={{
+                        width: '29px',
+                        height: '29px',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        backgroundColor: themeStyles.inputBg,
+                        border: `1px solid ${themeStyles.inputBorder}`,
+                        borderRadius: '7px',
+                        color: themeStyles.subtextColor,
+                        cursor: 'pointer',
+                      }}
+                      onClick={handleOpenNewTab}
+                    >
+                      <ExternalLink size={13} />
+                    </button>
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  data-testid="opt-close-btn"
+                  title={embedded ? 'Close Tab (Esc)' : 'Close (Esc)'}
+                  aria-label={embedded ? 'Close Option Chain Tab' : 'Close Option Chain'}
+                  style={{
+                    width: '29px',
+                    height: '29px',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    backgroundColor: themeStyles.inputBg,
+                    border: `1px solid ${themeStyles.inputBorder}`,
+                    borderRadius: '7px',
+                    color: themeStyles.subtextColor,
+                    cursor: 'pointer',
+                  }}
+                  onClick={() => {
+                    if (embedded) {
+                      const state = useAppStore.getState();
+                      const activeTab = state.chartTabs.find((t) => t.id === state.activeTabId);
+                      if (activeTab?.tabType === 'option-chain') {
+                        state.closeChartTab(activeTab.id);
+                      } else if (state.activeWorkspace === 'options') {
+                        state.setActiveWorkspace('chart');
+                      } else {
+                        state.closeChartTab(state.activeTabId);
+                      }
+                    } else {
+                      closeOptionChain();
+                    }
+                  }}
+                >
+                  <X size={14} />
                 </button>
               </>
             )}
-
-            <button
-              type="button"
-              data-testid="opt-close-btn"
-              title={embedded ? 'Close Tab (Esc)' : 'Close (Esc)'}
-              aria-label={embedded ? 'Close Option Chain Tab' : 'Close Option Chain'}
-              style={{
-                width: '29px',
-                height: '29px',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                backgroundColor: themeStyles.inputBg,
-                border: `1px solid ${themeStyles.inputBorder}`,
-                borderRadius: '7px',
-                color: themeStyles.subtextColor,
-                cursor: 'pointer',
-              }}
-              onClick={() => {
-                if (embedded) {
-                  const state = useAppStore.getState();
-                  const activeTab = state.chartTabs.find((t) => t.id === state.activeTabId);
-                  if (activeTab?.tabType === 'option-chain') {
-                    state.closeChartTab(activeTab.id);
-                  } else if (state.activeWorkspace === 'options') {
-                    state.setActiveWorkspace('chart');
-                  } else {
-                    state.closeChartTab(state.activeTabId);
-                  }
-                } else {
-                  closeOptionChain();
-                }
-              }}
-            >
-              <X size={14} />
-            </button>
           </div>
         </div>
 

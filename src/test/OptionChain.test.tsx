@@ -7,6 +7,11 @@ import { BottomTradingLeftTabs } from '../components/layout/BottomTradingDockCon
 import { CandlestickChartWorkspace } from '../components/chart/CandlestickChartWorkspace';
 import { CandlestickChartController } from '../chart-engine/CandlestickChartController';
 import { useAppStore } from '../store/useAppStore';
+import {
+  hasExplicitChartUrlParams,
+  isPopoutWindowContext,
+  loadInitialChartTabs,
+} from '../store/storageHelpers';
 import { backendClient } from '../services/backend-client';
 import type { OptionChainSnapshot } from '../types/market';
 
@@ -3416,6 +3421,145 @@ describe('NSE India Options Chain', () => {
       fxView.unmount();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('hides the top-right Refresh, Open-in-New-Tab, and Close icons in Web Browser embedded Option Chain mode', async () => {
+    vi.spyOn(backendClient, 'fetchOptionChain').mockResolvedValue(mockOptionChainData);
+    const prevBridge = window.insiderview;
+    (window as unknown as { insiderview?: Record<string, unknown> }).insiderview = {
+      ...(prevBridge as unknown as Record<string, unknown>),
+      __isWebRuntime: true,
+    };
+
+    try {
+      act(() => {
+        useAppStore.setState({
+          activeWorkspace: 'options',
+          isOptionChainOpen: false,
+          optionChainUnderlying: 'NIFTY',
+          optionChainProvider: 'NSE',
+        });
+      });
+
+      render(<OptionChainModal embedded={true} />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('opt-greeks-dropdown-btn')).toBeDefined();
+      });
+
+      expect(screen.queryByTestId('opt-refresh-btn')).toBeNull();
+      expect(screen.queryByTestId('opt-new-tab-btn')).toBeNull();
+      expect(screen.queryByTestId('opt-close-btn')).toBeNull();
+    } finally {
+      (window as unknown as { insiderview?: unknown }).insiderview = prevBridge;
+    }
+  });
+
+  it('opens an explicit option contract URL (?instrumentId=FYERS:OPTIONS:NSE:NIFTY2710525300CE) directly in a chart tab and preserves it across session hydration', () => {
+    const prevHref = window.location.href;
+    const hasStorage =
+      typeof window.localStorage?.getItem === 'function' &&
+      typeof window.localStorage?.setItem === 'function';
+    const prevTabsRaw = hasStorage ? window.localStorage.getItem('insiderview_chart_tabs') : null;
+    try {
+      // Simulate stale localStorage containing XAGUSD + option-chain tab
+      if (hasStorage) {
+        window.localStorage.setItem(
+          'insiderview_chart_tabs',
+          JSON.stringify({
+            tabs: [
+              {
+                id: 'tab-opt-stale',
+                title: 'Option Chain · NIFTY',
+                instrumentId: 'OPTION:NIFTY',
+                symbol: 'NIFTY',
+                timeframe: '15m',
+                chartType: 'candlestick',
+                tabType: 'option-chain',
+                optionChainUnderlying: 'NIFTY',
+                optionChainProvider: 'NSE',
+              },
+            ],
+            activeTabId: 'tab-opt-stale',
+          }),
+        );
+      }
+
+      window.history.replaceState(
+        {},
+        '',
+        '/?instrumentId=FYERS%3AOPTIONS%3ANSE%3ANIFTY2710525300CE&symbol=NSE%3ANIFTY2710525300CE&exchange=FYERS&timeframe=1m',
+      );
+
+      expect(hasExplicitChartUrlParams()).toBe(true);
+      expect(isPopoutWindowContext()).toBe(true);
+
+      const loaded = loadInitialChartTabs();
+      expect(loaded.chartTabs).toHaveLength(1);
+      expect(loaded.chartTabs[0].tabType).toBe('chart');
+      expect(loaded.chartTabs[0].instrumentId).toBe('FYERS:OPTIONS:NSE:NIFTY2710525300CE');
+      expect(loaded.chartTabs[0].symbol).toBe('NSE:NIFTY2710525300CE');
+      expect(loaded.chartTabs[0].exchange).toBe('FYERS');
+      expect(loaded.chartTabs[0].timeframe).toBe('1m');
+
+      act(() => {
+        useAppStore.setState({
+          chartTabs: loaded.chartTabs,
+          activeTabId: loaded.activeTabId,
+          activeWorkspace: 'chart',
+          selectedInstrumentId: loaded.chartTabs[0].instrumentId,
+          selectedSymbol: loaded.chartTabs[0].symbol,
+          selectedExchange: 'FYERS',
+          activeTimeframe: '1m',
+        });
+
+        // Simulate authenticated session hydration whose cloud profile has XAGUSD + option-chain tab
+        useAppStore.getState().setAuthenticatedSession({
+          authenticated: true,
+          user: { id: 'u1', email: 'trader@example.com', displayName: 'Trader' },
+          workspace: {
+            workspace_profile: {
+              value: {
+                selectedInstrumentId: 'EXNESS:FOREX:XAGUSD',
+                selectedSymbol: 'XAGUSD',
+                selectedExchange: 'EXNESS_API',
+                activeTimeframe: '15m',
+                activeChartType: 'candlestick',
+                activeWorkspace: 'options',
+                activeTabId: 'tab-cloud-opt',
+                chartTabs: [
+                  {
+                    id: 'tab-cloud-opt',
+                    title: 'Option Chain · NIFTY',
+                    instrumentId: 'OPTION:NIFTY',
+                    symbol: 'NIFTY',
+                    timeframe: '15m',
+                    chartType: 'candlestick',
+                    tabType: 'option-chain',
+                  },
+                ],
+              },
+            },
+          },
+        } as never);
+      });
+
+      const after = useAppStore.getState();
+      expect(after.activeWorkspace).toBe('chart');
+      expect(after.selectedInstrumentId).toBe('FYERS:OPTIONS:NSE:NIFTY2710525300CE');
+      expect(after.selectedSymbol).toBe('NSE:NIFTY2710525300CE');
+      expect(after.activeTimeframe).toBe('1m');
+      expect(after.chartTabs.find((t) => t.id === after.activeTabId)?.tabType).toBe('chart');
+    } finally {
+      window.history.replaceState({}, '', prevHref);
+      if (hasStorage) {
+        if (prevTabsRaw === null) {
+          window.localStorage.removeItem('insiderview_chart_tabs');
+        } else {
+          window.localStorage.setItem('insiderview_chart_tabs', prevTabsRaw);
+        }
+      }
     }
   });
 });
