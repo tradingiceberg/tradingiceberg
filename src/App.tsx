@@ -998,7 +998,11 @@ const AppContent: React.FC = () => {
       if (isOptionChainView) {
         const resolved = resolveOptionChainParamsFromSearch(params);
         useAppStore.getState().openOptionChainTab(resolved.underlying, resolved.provider);
-        useAppStore.setState({ activeWorkspace: 'options' });
+        const expiryParam = (params.get('expiry') || '').trim();
+        useAppStore.setState({
+          activeWorkspace: 'options',
+          ...(expiryParam ? { optionChainExpiry: expiryParam } : {}),
+        });
       } else if (viewParam === 'scanner') {
         useAppStore.getState().setActiveWorkspace('scanner');
       } else if (viewParam === 'journal') {

@@ -33,10 +33,16 @@ import {
 } from '../../services/trading/OptionPricingEngine';
 import { resolveOptionLotMeta } from '../../services/trading/ExchangeSpecEngine';
 import {
+  getPrimaryConnectedBrokerShortNameForFamily,
   isCatalogByoFilteringEnforced,
   isFamilyAuthorizedForData,
   useByoAuthVersion,
 } from '../../services/byoFeedPolicy';
+import {
+  isWebBrowserRuntime,
+  openChartInNewBrowserTab,
+  openWorkspaceInNewBrowserTab,
+} from '../../utils/webWorkspaceTab';
 import { useAppStore } from '../../store/useAppStore';
 import { OptionContractMiniChart } from './OptionContractMiniChart';
 import { OptionPcrChartView } from './OptionPcrChartView';
@@ -280,11 +286,16 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
   const authorizedOptionProviders = useMemo<Array<'COINDCX' | 'NSE'>>(() => {
     if (!byoEnforced) return ['COINDCX', 'NSE'];
     const out: Array<'COINDCX' | 'NSE'> = [];
-    if (isFamilyAuthorizedForData('COINDCX')) out.push('COINDCX');
+    if (isFamilyAuthorizedForData('COINDCX') || isFamilyAuthorizedForData('DELTA')) out.push('COINDCX');
     if (isFamilyAuthorizedForData('INDIAN')) out.push('NSE');
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [byoEnforced, byoAuthVersion]);
+  const activeIndianBrokerShort = useMemo(() => {
+    const raw = getPrimaryConnectedBrokerShortNameForFamily('INDIAN');
+    return raw ? raw.toUpperCase() : 'FYERS';
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [byoAuthVersion]);
   const noOptionsBrokerConnected = byoEnforced && authorizedOptionProviders.length === 0;
   const addChartTab = useAppStore((s) => s.addChartTab);
   const placePaperOrder = useAppStore((s) => s.placePaperOrder);
@@ -523,12 +534,28 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
   });
 
   const handleOpenNewTab = useCallback(() => {
+    if (isWebBrowserRuntime()) {
+      // In Web Browser: always open Option Chain in a genuine browser tab (never a popup window or in-app tab)
+      const opened = openWorkspaceInNewBrowserTab('option-chain', {
+        underlying: optionChainUnderlying,
+        provider: optionChainProvider,
+      });
+      if (!opened && typeof window !== 'undefined' && typeof window.open === 'function') {
+        const q = new URLSearchParams();
+        q.set('view', 'option-chain');
+        q.set('underlying', optionChainUnderlying);
+        q.set('provider', optionChainProvider);
+        window.open(`/?${q.toString()}`, '_blank');
+      }
+      return;
+    }
+
     const state = useAppStore.getState();
     const activeTab = state.chartTabs.find((t) => t.id === state.activeTabId);
     const isCurrentTabOption = activeTab?.tabType === 'option-chain';
 
     if (isCurrentTabOption) {
-      // If already a top tab, pop out into a separate window
+      // In Desktop Software: if already an upper software tab, pop out into a separate window
       const popoutPayload = {
         symbol: optionChainUnderlying,
         tabType: 'option-chain',
@@ -543,13 +570,36 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
         q.set('underlying', optionChainUnderlying);
         q.set('provider', optionChainProvider);
         q.set('popout', '1');
-        window.open(`/?${q.toString()}`, '_blank', 'width=1280,height=800');
+        window.open(`/?${q.toString()}`, '_blank');
       }
     } else {
-      // Open as tab in top bar (sets activeWorkspace='chart' and activates the new Option Chain tab)
+      // In Desktop Software: open as a native in-software upper tab in TitleBar
       state.openOptionChainTab(optionChainUnderlying, optionChainProvider);
     }
   }, [optionChainUnderlying, optionChainProvider]);
+
+  // Keep dedicated Web Browser Option Chain tab URL & document title synchronized on underlying/provider switch
+  useEffect(() => {
+    if (!isModalActive || !isWebBrowserRuntime() || typeof window === 'undefined') return;
+    try {
+      const url = new URL(window.location.href);
+      if ((url.searchParams.get('view') || '').toLowerCase() !== 'option-chain') return;
+      const nextUnd = normalizeOptionUnderlying(optionChainUnderlying);
+      const nextProv = isNseProvider(optionChainProvider) ? 'NSE' : 'COINDCX';
+      if (
+        url.searchParams.get('underlying') !== nextUnd ||
+        url.searchParams.get('provider') !== nextProv
+      ) {
+        url.searchParams.set('underlying', nextUnd);
+        url.searchParams.set('provider', nextProv);
+        url.searchParams.set('symbol', nextUnd);
+        window.history.replaceState(null, '', `${url.pathname}?${url.searchParams.toString()}`);
+      }
+      document.title = `${nextUnd} Option Chain · TradingIceberg`;
+    } catch {
+      // ignore history errors in restricted sandboxes
+    }
+  }, [isModalActive, optionChainUnderlying, optionChainProvider]);
 
   const handleSelectUnderlying = useCallback(
     (coin: string, newProvider?: string) => {
@@ -2484,9 +2534,11 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                       transition: 'all 0.15s ease',
                     }}
                     onClick={() => handleSwitchProvider('NSE')}
-                    title="NSE · FYERS: Live NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY & NSE F&O Stock Options (₹)"
+                    title={`NSE · ${activeIndianBrokerShort}: Live NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY & NSE F&O Stock Options (₹)`}
                   >
-                    NSE · FYERS
+                    {isNseMode && data?.exchange && data.exchange.includes('·')
+                      ? data.exchange
+                      : `NSE · ${activeIndianBrokerShort}`}
                   </button>
                 )}
               </div>
@@ -3439,55 +3491,131 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                         >
                           <AlertCircle size={24} />
                         </div>
-                        <div>
-                          <div style={{ fontSize: '15px', fontWeight: 600, color: themeStyles.titleColor, marginBottom: '6px' }}>
-                            No Exchange Options Market for {optionChainUnderlying}
-                          </div>
-                          <div style={{ fontSize: '12px', lineHeight: '18px', color: themeStyles.subtextColor }}>
-                            {isNseMode ? (
+                        {(() => {
+                          const reasonText = (data?.statusReason || '').trim();
+                          const cleanCurUnd = normalizeOptionUnderlying(optionChainUnderlying);
+                          const isKnownListedUnderlying = isNseMode
+                            ? NSE_KNOWN_SYMBOLS.has(cleanCurUnd)
+                            : POPULAR_CRYPTO_SCRIPTS.includes(cleanCurUnd);
+                          const isBrokerOrSessionIssue =
+                            Boolean(reasonText) &&
+                            (isKnownListedUnderlying ||
+                              /expired|reconnect|broker hub|rate limit|timed out|data api|sign in|subscription|connect your|network/i.test(
+                                reasonText,
+                              ));
+
+                          if (isBrokerOrSessionIssue) {
+                            return (
                               <>
-                                NSE India options contracts are currently unavailable or unlisted for {optionChainUnderlying}.{' '}
-                                Supported NSE underlyings include:{' '}
-                                <strong>NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY, NIFTYNXT50, RELIANCE, HDFCBANK, SBIN, INFY, TCS</strong>.
+                                <div>
+                                  <div style={{ fontSize: '15px', fontWeight: 600, color: themeStyles.titleColor, marginBottom: '6px' }}>
+                                    Live Option Chain Unavailable for {optionChainUnderlying}
+                                  </div>
+                                  <div style={{ fontSize: '12px', lineHeight: '18px', color: themeStyles.subtextColor }}>
+                                    {reasonText}
+                                  </div>
+                                </div>
+                                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'center', marginTop: '6px' }}>
+                                  <button
+                                    type="button"
+                                    data-testid="opt-empty-retry-btn"
+                                    onClick={() => {
+                                      void loadChain(false);
+                                    }}
+                                    style={{
+                                      padding: '7px 16px',
+                                      fontSize: '12px',
+                                      fontWeight: 600,
+                                      backgroundColor: '#2962ff',
+                                      color: '#ffffff',
+                                      border: 'none',
+                                      borderRadius: '6px',
+                                      cursor: 'pointer',
+                                      boxShadow: '0 2px 6px rgba(41, 98, 255, 0.35)',
+                                    }}
+                                  >
+                                    Retry Now
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-testid="opt-empty-open-broker-hub"
+                                    onClick={() => {
+                                      useAppStore.getState().setExnessSettingsModalOpen(true);
+                                    }}
+                                    style={{
+                                      padding: '7px 16px',
+                                      fontSize: '12px',
+                                      fontWeight: 600,
+                                      backgroundColor: themeStyles.inputBg,
+                                      color: themeStyles.titleColor,
+                                      border: `1px solid ${themeStyles.inputBorder}`,
+                                      borderRadius: '6px',
+                                      cursor: 'pointer',
+                                    }}
+                                  >
+                                    Open Broker Hub
+                                  </button>
+                                </div>
                               </>
-                            ) : (
-                              <>
-                                CoinDCX crypto options do not list contracts for {optionChainUnderlying}.
-                                Genuine exchange options are available for: <strong>BTC, ETH, SOL, XRP, AVAX, TRX, and HYPE</strong>.
-                              </>
-                            )}
-                          </div>
-                        </div>
-                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'center', marginTop: '6px' }}>
-                          {(isNseMode
-                            ? ['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY', 'RELIANCE']
-                            : ['BTC', 'ETH', 'SOL', 'XRP', 'AVAX']
-                          ).map((sym) => (
-                            <button
-                              key={sym}
-                              type="button"
-                              data-testid={`opt-empty-switch-${sym.toLowerCase()}`}
-                              onClick={() => {
-                                handleSelectUnderlying(sym);
-                                setSelectedContract(null);
-                              }}
-                              style={{
-                                padding: '6px 14px',
-                                fontSize: '12px',
-                                fontWeight: 600,
-                                backgroundColor: '#2962ff',
-                                color: '#ffffff',
-                                border: 'none',
-                                borderRadius: '6px',
-                                cursor: 'pointer',
-                                boxShadow: '0 2px 6px rgba(41, 98, 255, 0.35)',
-                                transition: 'all 0.15s ease',
-                              }}
-                            >
-                              View {sym} Options
-                            </button>
-                          ))}
-                        </div>
+                            );
+                          }
+
+                          return (
+                            <>
+                              <div>
+                                <div style={{ fontSize: '15px', fontWeight: 600, color: themeStyles.titleColor, marginBottom: '6px' }}>
+                                  No Exchange Options Market for {optionChainUnderlying}
+                                </div>
+                                <div style={{ fontSize: '12px', lineHeight: '18px', color: themeStyles.subtextColor }}>
+                                  {isNseMode ? (
+                                    <>
+                                      NSE India options contracts are currently unavailable or unlisted for {optionChainUnderlying}.{' '}
+                                      Supported NSE underlyings include:{' '}
+                                      <strong>NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY, NIFTYNXT50, RELIANCE, HDFCBANK, SBIN, INFY, TCS</strong>.
+                                    </>
+                                  ) : (
+                                    <>
+                                      Crypto options do not list contracts for {optionChainUnderlying}.
+                                      Genuine exchange options are available for: <strong>BTC, ETH, SOL, XRP, AVAX</strong>.
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'center', marginTop: '6px' }}>
+                                {(isNseMode
+                                  ? ['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY', 'RELIANCE']
+                                  : ['BTC', 'ETH', 'SOL', 'XRP', 'AVAX']
+                                )
+                                  .filter((sym) => sym !== cleanCurUnd)
+                                  .map((sym) => (
+                                    <button
+                                      key={sym}
+                                      type="button"
+                                      data-testid={`opt-empty-switch-${sym.toLowerCase()}`}
+                                      onClick={() => {
+                                        handleSelectUnderlying(sym);
+                                        setSelectedContract(null);
+                                      }}
+                                      style={{
+                                        padding: '6px 14px',
+                                        fontSize: '12px',
+                                        fontWeight: 600,
+                                        backgroundColor: '#2962ff',
+                                        color: '#ffffff',
+                                        border: 'none',
+                                        borderRadius: '6px',
+                                        cursor: 'pointer',
+                                        boxShadow: '0 2px 6px rgba(41, 98, 255, 0.35)',
+                                        transition: 'all 0.15s ease',
+                                      }}
+                                    >
+                                      View {sym} Options
+                                    </button>
+                                  ))}
+                              </div>
+                            </>
+                          );
+                        })()}
                       </div>
                     </td>
                   </tr>
@@ -5123,6 +5251,18 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                           expiryMs: resolvedExpiryMs,
                         });
                         publishOptionTicker(activeContract.symbol, activeContract.price, activeContract.iv, resolvedOptProvider);
+                        if (isWebBrowserRuntime()) {
+                          if (
+                            openChartInNewBrowserTab({
+                              instrumentId: resolvedOptInstrumentId,
+                              symbol: activeContract.symbol,
+                              timeframe: '1m',
+                              exchange: resolvedOptExchange,
+                            })
+                          ) {
+                            return;
+                          }
+                        }
                         addChartTab({
                           symbol: activeContract.symbol,
                           instrumentId: resolvedOptInstrumentId,
@@ -5224,6 +5364,18 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                         selectedContract.iv,
                         drawerOptProvider,
                       );
+                      if (isWebBrowserRuntime()) {
+                        if (
+                          openChartInNewBrowserTab({
+                            instrumentId: drawerOptInstrumentId,
+                            symbol: selectedContract.symbol,
+                            timeframe: '1m',
+                            exchange: drawerOptExchange,
+                          })
+                        ) {
+                          return;
+                        }
+                      }
                       addChartTab({
                         symbol: selectedContract.symbol,
                         instrumentId: drawerOptInstrumentId,

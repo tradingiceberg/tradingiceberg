@@ -3,6 +3,11 @@ import { Crosshair, RefreshCw, Shield, Target } from 'lucide-react';
 import { backendClient } from '../../services/backend-client';
 import { useAppStore } from '../../store/useAppStore';
 import { openNseSpotChart } from './nse-chart-helper';
+import {
+  isWebBrowserRuntime,
+  openChartInNewBrowserTab,
+  openWorkspaceInNewBrowserTab,
+} from '../../utils/webWorkspaceTab';
 import type {
   OptionWallScanItem,
   OptionWallScanResponse,
@@ -256,6 +261,18 @@ export const OptionWallScannerPanel: React.FC<OptionWallScannerPanelProps> = Rea
       matchedProv.startsWith('COINDCX')
         ? 'COINDCX'
         : 'BINANCE';
+    if (isWebBrowserRuntime()) {
+      if (
+        openChartInNewBrowserTab({
+          instrumentId: instId,
+          symbol: matched?.symbol || `${clean}USDT`,
+          timeframe: '5m',
+          exchange: resolvedExchange,
+        })
+      ) {
+        return;
+      }
+    }
     addChartTab({
       symbol: matched?.symbol || `${clean}USDT`,
       instrumentId: instId,
@@ -275,7 +292,20 @@ export const OptionWallScannerPanel: React.FC<OptionWallScannerPanelProps> = Rea
           ? 'FYERS'
           : 'NSE'
         : 'COINDCX';
-    // Bypass setActiveWorkspace('options') chart-NSE auto-inference by opening/focusing an explicit option-chain tab!
+    // In Web Browser: open Option Chain cleanly in a native browser tab
+    if (isWebBrowserRuntime()) {
+      if (
+        openWorkspaceInNewBrowserTab('option-chain', {
+          underlying: item.underlying,
+          provider: resolvedProvider,
+          symbol: item.underlying,
+          ...(item.selectedExpiry ? { expiry: item.selectedExpiry } : {}),
+        })
+      ) {
+        return;
+      }
+    }
+    // In Desktop Software: bypass setActiveWorkspace('options') chart-NSE auto-inference by opening/focusing an explicit option-chain software tab!
     setOptionChainProvider(resolvedProvider);
     setOptionChainUnderlying(item.underlying);
     setOptionChainExpiry(item.selectedExpiry || '');

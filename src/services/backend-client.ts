@@ -3116,7 +3116,63 @@ export class BackendCommunicationClient {
           ...(typeof passedSpot === 'number' && Number.isFinite(passedSpot) ? { spot_price: passedSpot } : {}),
         });
       } catch (err) {
-        console.warn('Option chain IPC failed, falling back to local matrix:', err);
+        console.warn('Option chain IPC failed, falling back to cloud BYO vault:', err);
+      }
+    }
+
+    // Desktop Electron Cloud-BYO Fallback: when user connected FYERS, Dhan, Upstox, or Delta via
+    // Cloud Broker Hub (instead of legacy local Desktop FYERS settings), local Electron IPC returns
+    // UNAVAILABLE — seamlessly fall back to authenticated /api/brokers/option-chain using their own vault!
+    const needsCloudByoFallback =
+      !window.insiderview?.__isWebRuntime &&
+      (!result || result.status === 'UNAVAILABLE' || !Array.isArray(result.strikes) || result.strikes.length === 0);
+    if (needsCloudByoFallback) {
+      try {
+        const isNse = provider === 'NSE' || provider === 'FYERS';
+        const { isFamilyAuthorizedForData } = await import('./byoFeedPolicy');
+        const cloudAuthorized = isNse
+          ? isFamilyAuthorizedForData('INDIAN')
+          : isFamilyAuthorizedForData('COINDCX') || isFamilyAuthorizedForData('DELTA');
+        if (cloudAuthorized) {
+          const { DEFAULT_CLOUD_SYNC_URL } = await import('./cloudSyncClient');
+          const st = sharedCloudSyncClient.getState();
+          const workerBase = (st.serverUrl || DEFAULT_CLOUD_SYNC_URL).trim().replace(/\/+$/, '');
+          let bearer = st.token
+            ? await sharedCloudSyncClient.ensureFreshAccessToken().catch(() => st.token)
+            : null;
+          if (workerBase && bearer) {
+            const qs = new URLSearchParams({ underlying, provider });
+            if (params.expiry) qs.set('expiry', String(params.expiry).trim());
+            if (typeof passedSpot === 'number' && Number.isFinite(passedSpot) && passedSpot > 0) {
+              qs.set('spot_price', String(passedSpot));
+            }
+            const doFetch = (tok: string) =>
+              fetch(`${workerBase}/api/brokers/option-chain?${qs.toString()}`, {
+                headers: { Accept: 'application/json', Authorization: `Bearer ${tok}` },
+                cache: 'no-store',
+              });
+            let res = await doFetch(bearer);
+            if (res.status === 401 && st.refreshToken) {
+              const refreshed = await sharedCloudSyncClient.refreshSession().catch(() => null);
+              if (refreshed && refreshed !== bearer) {
+                bearer = refreshed;
+                res = await doFetch(bearer);
+              }
+            }
+            const cloudSnap = (await res.json().catch(() => null)) as OptionChainSnapshot | null;
+            if (
+              res.ok &&
+              cloudSnap &&
+              typeof cloudSnap === 'object' &&
+              Array.isArray(cloudSnap.strikes) &&
+              (cloudSnap.strikes.length > 0 || !result)
+            ) {
+              result = cloudSnap;
+            }
+          }
+        }
+      } catch {
+        // Keep local result on transient cloud error
       }
     }
 

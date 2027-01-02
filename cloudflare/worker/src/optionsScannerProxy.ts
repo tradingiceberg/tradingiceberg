@@ -576,8 +576,12 @@ function parseDeribitExpiryMs(code: string): number {
   return Date.UTC(2000 + parseInt(m[3], 10), MONTH_MAP[m[2]] ?? 0, parseInt(m[1], 10), 8, 0, 0);
 }
 
-function parseNseExpiryMs(dateStr: string): number {
+export function parseNseExpiryMs(dateStr: string): number {
   const clean = dateStr.trim();
+  const mIso = clean.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (mIso) {
+    return Date.UTC(parseInt(mIso[1], 10), parseInt(mIso[2], 10) - 1, parseInt(mIso[3], 10), 10, 0, 0);
+  }
   const mText = clean.match(/^(\d{1,2})-([A-Za-z]{3})-(\d{4})$/);
   if (mText) {
     return Date.UTC(parseInt(mText[3], 10), MONTH_MAP[mText[2].toUpperCase()] ?? 0, parseInt(mText[1], 10), 10, 0, 0);
@@ -590,12 +594,12 @@ function parseNseExpiryMs(dateStr: string): number {
   return Number.isFinite(parsed) ? parsed : Date.now() + 86_400_000;
 }
 
-function formatExpiryReadable(ms: number): string {
+export function formatExpiryReadable(ms: number): string {
   const d = new Date(ms);
   return `${String(d.getUTCDate()).padStart(2, '0')} ${MONTH_NAMES[d.getUTCMonth()] ?? 'Jan'} ${d.getUTCFullYear()}`;
 }
 
-function computeDte(expiryMs: number, nowMs: number): number {
+export function computeDte(expiryMs: number, nowMs: number): number {
   const diffDays = (expiryMs - nowMs) / 86_400_000;
   return Number.isFinite(diffDays) && diffDays > 0 ? roundNum(diffDays, 4) : 0;
 }
@@ -629,7 +633,7 @@ function formatCroreValue(valInRs: number): string {
   return `₹${cr.toFixed(cr >= 1 ? 1 : 2)}Cr`;
 }
 
-function normalizeOptionUnderlying(raw?: string): string {
+export function normalizeOptionUnderlying(raw?: string): string {
   if (!raw) return 'BTC';
   let clean = raw.trim().toUpperCase();
   clean = clean.replace(
@@ -838,7 +842,7 @@ interface NseLegRaw {
   sellPrice1?: number;
 }
 
-function createUnavailableOptionChain(
+export function createUnavailableOptionChain(
   underlying: string,
   provider: string,
   reason: string,
@@ -883,6 +887,181 @@ function createUnavailableOptionChain(
     gexStatus: 'UNAVAILABLE',
     providerTimestampMs: null,
     observationTimeStatus: 'UNAVAILABLE',
+  };
+}
+
+export interface PersonalOptionLegRawInput {
+  symbol: string;
+  ltp: number;
+  bid?: number;
+  ask?: number;
+  iv?: number;
+  delta?: number;
+  gamma?: number;
+  theta?: number;
+  vega?: number;
+  oi?: number;
+  oiChange?: number;
+  oiChangePct?: number;
+  volume?: number;
+}
+
+export interface PersonalOptionChainBuildInput {
+  underlying: string;
+  provider: 'NSE' | 'FYERS' | 'COINDCX';
+  exchange: string;
+  source: string;
+  spotPrice: number;
+  spotChange24hPct?: number;
+  selectedExpiry: string;
+  selectedExpiryFormatted: string;
+  dte: number;
+  expiryMetaList: Array<{ code: string; formatted: string; dte: number; label?: string }>;
+  rawRows: Array<{
+    strike: number;
+    ce?: PersonalOptionLegRawInput;
+    pe?: PersonalOptionLegRawInput;
+  }>;
+  oiIsInShares?: boolean;
+  riskFreeRate?: number;
+  quoteCurrency?: string;
+  contractMultiplierOverride?: number;
+  nowMs?: number;
+}
+
+/**
+ * Pure Option Chain snapshot builder for authenticated personal BYO-Broker feeds
+ * (FYERS v3, DhanHQ v2, Upstox v2, Delta Exchange v2).
+ * Zero server-side storage; computes exact BS Greeks/IV fallback, Max Pain, PCR, OI & GEX walls.
+ */
+export function buildPersonalBrokerOptionChainSnapshot(
+  input: PersonalOptionChainBuildInput,
+): EdgeOptionChainSnapshot {
+  const nowMs = input.nowMs ?? Date.now();
+  const isNse = input.provider === 'NSE' || input.provider === 'FYERS';
+  const spotPrice = Number.isFinite(input.spotPrice) && input.spotPrice > 0 ? input.spotPrice : 0;
+  const spotChange24hPct = Number.isFinite(input.spotChange24hPct)
+    ? roundNum(Number(input.spotChange24hPct), 2)
+    : 0;
+  const riskFreeRate = input.riskFreeRate ?? (isNse ? 0.065 : 0.0);
+
+  const sortedRaw = [...input.rawRows]
+    .filter((r) => Number.isFinite(r.strike) && r.strike > 0)
+    .sort((a, b) => a.strike - b.strike);
+
+  let closestStrike = sortedRaw[0]?.strike ?? 0;
+  let minDiff = Number.POSITIVE_INFINITY;
+  for (const r of sortedRaw) {
+    const diff = Math.abs(r.strike - spotPrice);
+    if (diff < minDiff) {
+      minDiff = diff;
+      closestStrike = r.strike;
+    }
+  }
+
+  let hasLiveIv = false;
+  const buildSide = (
+    leg: PersonalOptionLegRawInput | undefined,
+    strike: number,
+    side: 'CALL' | 'PUT',
+  ): EdgeOptionLeg => {
+    const rawIv = Number(leg?.iv ?? 0);
+    const ivPct = Number.isFinite(rawIv) && rawIv > 0 ? (rawIv <= 3 && !isNse ? rawIv * 100 : rawIv) : 0;
+    if (ivPct > 0) hasLiveIv = true;
+    const base = buildLegQuote({
+      symbol:
+        leg?.symbol ||
+        (isNse
+          ? `NSE:${input.underlying}${input.selectedExpiry}${strike}${side === 'CALL' ? 'CE' : 'PE'}`
+          : `${input.underlying}-${input.selectedExpiry}-${strike}-${side === 'CALL' ? 'C' : 'P'}`),
+      strike,
+      side,
+      expiry: input.selectedExpiry,
+      expiryDateFormatted: input.selectedExpiryFormatted,
+      dte: input.dte,
+      spotPrice,
+      ltp: Number(leg?.ltp ?? 0),
+      bid: Number(leg?.bid ?? 0),
+      ask: Number(leg?.ask ?? 0),
+      exchangeIvPct: ivPct,
+      oi: Number(leg?.oi ?? 0),
+      oiChange: Number(leg?.oiChange ?? 0),
+      oiChangePct: Number(leg?.oiChangePct ?? 0),
+      volume: Number(leg?.volume ?? 0),
+      riskFreeRate,
+    });
+    const exDelta = Number(leg?.delta);
+    const exGamma = Number(leg?.gamma);
+    const exTheta = Number(leg?.theta);
+    const exVega = Number(leg?.vega);
+    return {
+      ...base,
+      delta: Number.isFinite(exDelta) && exDelta !== 0 ? roundNum(exDelta, 4) : base.delta,
+      gamma:
+        Number.isFinite(exGamma) && exGamma !== 0
+          ? roundNum(exGamma, spotPrice >= 10000 ? 8 : spotPrice >= 1000 ? 7 : 5)
+          : base.gamma,
+      theta: Number.isFinite(exTheta) && exTheta !== 0 ? roundNum(exTheta, 2) : base.theta,
+      vega: Number.isFinite(exVega) && exVega !== 0 ? roundNum(exVega, 2) : base.vega,
+    };
+  };
+
+  const rows: EdgeOptionStrikeRow[] = sortedRaw.map((r) => ({
+    strike: r.strike,
+    isAtm: r.strike === closestStrike,
+    distanceFromSpotPct: spotPrice > 0 ? roundNum(((r.strike - spotPrice) / spotPrice) * 100, 2) : 0,
+    call: buildSide(r.ce, r.strike, 'CALL'),
+    put: buildSide(r.pe, r.strike, 'PUT'),
+  }));
+
+  const contractMultiplier =
+    input.contractMultiplierOverride ?? (isNse ? (NSE_LOT_SIZE_MAP[input.underlying] ?? 1) : 1);
+  const gexMultiplier = input.oiIsInShares ? 1 : contractMultiplier;
+  const analytics = computeChainAnalytics(rows, spotPrice, gexMultiplier);
+  const cleanExpiryMeta = input.expiryMetaList.slice(0, 12).map(({ code, formatted, dte, label }) => ({
+    code,
+    formatted,
+    dte,
+    ...(label ? { label } : {}),
+  }));
+
+  return {
+    underlying: input.underlying,
+    provider: input.provider,
+    exchange: input.exchange,
+    spotPrice: roundNum(spotPrice, spotPrice >= 100 ? 2 : 4),
+    spotChange24hPct,
+    status: rows.length > 0 ? 'LIVE' : 'UNAVAILABLE',
+    statusReason: rows.length > 0 ? null : `No option contracts returned for ${input.underlying}.`,
+    coverageStatus: rows.length > 0 ? 'FULL' : 'UNAVAILABLE',
+    availableExpiries: cleanExpiryMeta.map((m) => m.code),
+    availableExpiriesMeta: cleanExpiryMeta,
+    selectedExpiry: input.selectedExpiry,
+    dte: input.dte,
+    strikes: rows,
+    totalCallOi: analytics.totalCallOi,
+    totalPutOi: analytics.totalPutOi,
+    pcrRatio: analytics.pcrRatio,
+    maxPainStrike: analytics.maxPainStrike,
+    gammaFlipStrike: analytics.gammaFlipStrike,
+    estimatedGammaFlipStrike: analytics.gammaFlipStrike,
+    callGammaWallStrike: analytics.callOiWallStrike,
+    callGexWallStrike: analytics.callGexWallStrike,
+    putGammaWallStrike: analytics.putOiWallStrike,
+    putGexWallStrike: analytics.putGexWallStrike,
+    netGexUsd: analytics.netGexUsd,
+    contractMultiplier,
+    quoteCurrency: input.quoteCurrency ?? (isNse ? 'INR' : 'USDT'),
+    updatedAtMs: nowMs,
+    source: input.source,
+    dataProvenance: rows.length > 0 ? 'EXCHANGE_REAL' : 'UNAVAILABLE',
+    isStale: false,
+    priceStatus: rows.length > 0 ? 'LIVE' : 'UNAVAILABLE',
+    ivStatus: hasLiveIv ? 'LIVE' : rows.length > 0 ? 'MODELLED' : 'UNAVAILABLE',
+    oiStatus: rows.length > 0 ? 'LIVE' : 'UNAVAILABLE',
+    gexStatus: rows.length > 0 ? 'MODELLED' : 'UNAVAILABLE',
+    providerTimestampMs: nowMs,
+    observationTimeStatus: rows.length > 0 ? 'CONFIRMED' : 'UNAVAILABLE',
   };
 }
 

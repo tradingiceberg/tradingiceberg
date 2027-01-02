@@ -15,6 +15,7 @@ import { registerMobileAppStateChange, triggerMobileHaptic } from './mobileNativ
 import { isNseMarketOpenIst } from './mobileTimeframeAlign';
 import { MobileOptionStrikeSheet } from './MobileOptionStrikeSheet';
 import { getIndianLotSize } from '../services/trading/DualPaperAccounts';
+import { sharedCloudSyncClient } from '../services/cloudSyncClient';
 
 export type MobileOptionsProvider = 'NSE' | 'COINDCX';
 export type MobileOptionsColumnView = 'oi' | 'greeks';
@@ -499,12 +500,32 @@ async function fetchOptionChainFromWorker(params: {
   params.signal?.addEventListener('abort', onParentAbort, { once: true });
 
   try {
-    const res = await fetch(`${base}/api/options/chain?${qs.toString()}`, {
-      headers: { Accept: 'application/json' },
-      ...(params.forceLive ? { cache: 'no-store' as RequestCache } : {}),
-      signal: controller.signal,
-    });
-    // Strict BYO-Broker Mode: production Worker returns HTTP 410/403 when retired or unauthorized
+    let token = await sharedCloudSyncClient.ensureFreshAccessToken().catch(() => null);
+    if (!token) {
+      const st = sharedCloudSyncClient.getState();
+      token = st.token || null;
+    }
+
+    const runFetch = (bearer: string | null) =>
+      fetch(`${base}/api/brokers/option-chain?${qs.toString()}`, {
+        headers: {
+          Accept: 'application/json',
+          ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+        },
+        ...(params.forceLive ? { cache: 'no-store' as RequestCache } : {}),
+        signal: controller.signal,
+      });
+
+    let res = await runFetch(token);
+    if (res.status === 401 && sharedCloudSyncClient.getState().refreshToken) {
+      const refreshed = await sharedCloudSyncClient.refreshSession().catch(() => null);
+      if (refreshed && refreshed !== token) {
+        token = refreshed;
+        res = await runFetch(token);
+      }
+    }
+
+    // Strict BYO-Broker Mode: Worker returns HTTP 401/403 when unauthenticated or disconnected
     if (!res.ok) return null;
     const data = (await res.json()) as MobileOptionChainSnapshot;
     if (data && typeof data === 'object' && Array.isArray(data.strikes)) {

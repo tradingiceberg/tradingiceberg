@@ -88,6 +88,7 @@ import type {
   InsiderviewBridge,
   Instrument,
   LiveBrokerId,
+  OptionChainSnapshot,
   OrderBookHistorySnapshot,
   OrderBookSnapshotView,
   OrderflowScannerResponse,
@@ -2328,14 +2329,16 @@ export function createWebBridge(): InsiderviewBridge {
         const rawProv = String(params?.provider || 'COINDCX').trim().toUpperCase();
         const provider = rawProv === 'NSE' || rawProv === 'FYERS' ? rawProv : 'COINDCX';
         const spot = params?.spotPrice ?? params?.spot_price;
-        // Strict BYO-Broker Mode: public /api/options/chain proxy retired.
-        return {
+        const safeSpot = typeof spot === 'number' && Number.isFinite(spot) && spot > 0 ? spot : 0;
+        const isNse = provider === 'NSE' || provider === 'FYERS';
+
+        const makeUnavailable = (reason: string): OptionChainSnapshot => ({
           underlying,
           provider,
-          spotPrice: typeof spot === 'number' && Number.isFinite(spot) && spot > 0 ? spot : 0,
+          spotPrice: safeSpot,
           spotChange24hPct: 0,
           status: 'UNAVAILABLE',
-          statusReason: BYO_BROKER_REQUIRED_MESSAGE,
+          statusReason: reason,
           coverageStatus: 'UNAVAILABLE',
           availableExpiries: [],
           availableExpiriesMeta: [],
@@ -2350,7 +2353,74 @@ export function createWebBridge(): InsiderviewBridge {
           source: 'NONE',
           dataProvenance: 'UNAVAILABLE',
           isStale: false,
+        });
+
+        // Strict BYO-Broker Gate: zero outbound calls when user has no authorized personal broker connected
+        const familyAuthorized = isNse
+          ? isFamilyAuthorizedForData('INDIAN')
+          : isFamilyAuthorizedForData('COINDCX') || isFamilyAuthorizedForData('DELTA');
+        if (!familyAuthorized) {
+          return makeUnavailable(BYO_BROKER_REQUIRED_MESSAGE);
+        }
+
+        let token = await sharedCloudSyncClient.ensureFreshAccessToken().catch(() => null);
+        if (!token) {
+          return makeUnavailable('Sign in to your TradingIceberg account to stream live personal broker options.');
+        }
+
+        const workerBase = getWorkerUrl().replace(/\/+$/, '');
+        const qs = new URLSearchParams({
+          underlying,
+          provider,
+        });
+        if (params?.expiry) qs.set('expiry', String(params.expiry).trim());
+        if (safeSpot > 0) qs.set('spot_price', String(safeSpot));
+
+        const callWorker = async (bearer: string) => {
+          const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const timer = ac ? setTimeout(() => ac.abort(), 11_000) : null;
+          try {
+            return await fetch(`${workerBase}/api/brokers/option-chain?${qs.toString()}`, {
+              headers: {
+                Accept: 'application/json',
+                Authorization: `Bearer ${bearer}`,
+              },
+              cache: 'no-store',
+              signal: ac?.signal,
+            });
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
         };
+
+        try {
+          let res = await callWorker(token);
+          if (res.status === 401 && sharedCloudSyncClient.getState().refreshToken) {
+            const refreshed = await sharedCloudSyncClient.refreshSession().catch(() => null);
+            if (refreshed && refreshed !== token) {
+              token = refreshed;
+              res = await callWorker(token);
+            }
+          }
+
+          const payload = (await res.json().catch(() => null)) as
+            | (OptionChainSnapshot & { ok?: boolean; error?: string; code?: string })
+            | null;
+
+          if (res.ok && payload && typeof payload === 'object' && Array.isArray(payload.strikes)) {
+            return payload;
+          }
+          if (payload && typeof payload === 'object') {
+            const reason =
+              (typeof payload.statusReason === 'string' && payload.statusReason.trim()) ||
+              (typeof payload.error === 'string' && payload.error.trim()) ||
+              BYO_BROKER_REQUIRED_MESSAGE;
+            return makeUnavailable(reason);
+          }
+          return makeUnavailable(`Option chain request failed (HTTP ${res.status}).`);
+        } catch {
+          return makeUnavailable('Option chain request timed out or network unreachable. Click Refresh to retry.');
+        }
       },
     },
 

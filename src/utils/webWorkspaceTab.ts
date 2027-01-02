@@ -79,3 +79,40 @@ export function openWorkspaceInNewBrowserTab(
   }
   return false;
 }
+
+/**
+ * Opens a chart (including an option contract strike chart) in a new native browser tab
+ * when running in the Web Browser runtime. Never passes popup window features (`width`/`height`)
+ * so browsers open a clean tab rather than a popup window.
+ */
+export function openChartInNewBrowserTab(params: {
+  instrumentId?: string;
+  symbol?: string;
+  exchange?: string;
+  timeframe?: string;
+  chartType?: string;
+}): boolean {
+  if (typeof window === 'undefined' || typeof window.open !== 'function') {
+    return false;
+  }
+  try {
+    const url = new URL(window.location.pathname || '/', window.location.origin);
+    if (params.instrumentId) url.searchParams.set('instrumentId', params.instrumentId);
+    if (params.symbol) url.searchParams.set('symbol', params.symbol);
+    if (params.exchange) url.searchParams.set('exchange', params.exchange);
+    if (params.timeframe) url.searchParams.set('timeframe', params.timeframe);
+    if (params.chartType) url.searchParams.set('chartType', params.chartType);
+    const opened = window.open(url.toString(), '_blank');
+    if (opened) {
+      try {
+        opened.focus();
+      } catch {
+        // ignore cross-context focus restrictions
+      }
+      return true;
+    }
+  } catch {
+    // fall through to caller fallback
+  }
+  return false;
+}

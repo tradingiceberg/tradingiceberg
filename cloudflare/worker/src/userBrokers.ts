@@ -20,6 +20,16 @@
 
 import type { CloudQuoteResponse, D1DatabaseLike, WorkerEnv } from './types';
 import { resolveFyersSymbolFromCloud } from './fyersCentral';
+import {
+  buildPersonalBrokerOptionChainSnapshot,
+  computeDte,
+  createUnavailableOptionChain,
+  formatExpiryReadable,
+  normalizeOptionUnderlying,
+  parseNseExpiryMs,
+  type EdgeOptionChainSnapshot,
+  type PersonalOptionLegRawInput,
+} from './optionsScannerProxy';
 
 export type IndianBrokerId =
   | 'dhan'
@@ -1746,8 +1756,20 @@ const indianRawCandleCache = new Map<
 >();
 const indianQuoteMicroCache = new Map<string, { quote: CloudQuoteResponse; expiresAtMs: number }>();
 const indianRateLimitCooldownMap = new Map<string, number>();
+const indianOptionExpiryCache = new Map<
+  string,
+  {
+    entries: Array<{ code: string; formatted: string; ms: number; label?: string; timestamp?: string | number }>;
+    expiresAtMs: number;
+  }
+>();
+const indianOptionChainMicroCache = new Map<
+  string,
+  { snapshot: EdgeOptionChainSnapshot; expiresAtMs: number }
+>();
 const INDIAN_CANDLE_CACHE_MAX = 64;
 const INDIAN_QUOTE_CACHE_MAX = 128;
+const INDIAN_OPTION_CACHE_MAX = 48;
 
 function setBoundedMapEntry<K, V>(map: Map<K, V>, key: K, val: V, max: number): void {
   if (map.has(key)) map.delete(key);
@@ -1764,10 +1786,18 @@ export function clearIndianBrokerIsolateCaches(userId?: string): void {
     indianRawCandleCache.clear();
     indianQuoteMicroCache.clear();
     indianRateLimitCooldownMap.clear();
+    indianOptionExpiryCache.clear();
+    indianOptionChainMicroCache.clear();
     return;
   }
   const prefix = `${userId}::`;
-  for (const map of [indianRawCandleCache, indianQuoteMicroCache, indianRateLimitCooldownMap]) {
+  for (const map of [
+    indianRawCandleCache,
+    indianQuoteMicroCache,
+    indianRateLimitCooldownMap,
+    indianOptionExpiryCache,
+    indianOptionChainMicroCache,
+  ]) {
     for (const k of Array.from(map.keys())) {
       if (k.startsWith(prefix)) map.delete(k);
     }
@@ -3806,4 +3836,1158 @@ export async function listTopBrokerRequests(
     lastPlatform: r.last_platform || 'web',
     updatedAtMs: Number(r.updated_at_ms) || 0,
   }));
+}
+
+// ============================================================================
+// Personal BYO-Broker Live Option Chain Engine (FYERS v3, DhanHQ v2, Upstox v2, Delta v2)
+// Strict per-user credential isolation, zero server-side D1 market-data persistence.
+// ============================================================================
+
+export type PersonalOptionChainErrorCode =
+  | 'NOT_CONNECTED'
+  | 'AUTH_EXPIRED'
+  | 'DATA_API_REQUIRED'
+  | 'UNSUPPORTED_BROKER'
+  | 'UNSUPPORTED_SYMBOL'
+  | 'RATE_LIMITED'
+  | 'UPSTREAM_ERROR';
+
+export interface PersonalOptionChainResult {
+  ok: boolean;
+  code?: PersonalOptionChainErrorCode;
+  brokerId?: string;
+  snapshot: EdgeOptionChainSnapshot;
+}
+
+function formatFyersPersonalAuthHeader(session: StoredPersonalBrokerSession): string | null {
+  const token = String(session.accessToken || '').trim();
+  if (!token) return null;
+  if (token.includes(':')) return token;
+  const appId = String(session.apiKey || '').trim();
+  if (!appId) return null;
+  return `${appId}:${token}`;
+}
+
+function matchRequestedExpiryEntry<T extends { code: string; formatted: string }>(
+  entries: readonly T[],
+  requestedExpiry: string,
+): T | undefined {
+  const req = requestedExpiry.trim().toUpperCase();
+  if (!req) return undefined;
+  return entries.find(
+    (e) =>
+      e.code.toUpperCase() === req ||
+      e.formatted.toUpperCase() === req,
+  );
+}
+
+async function fetchJsonWithAbort<T>(
+  fetchFn: BrokerFetchLike,
+  url: string,
+  init: RequestInit,
+  timeoutMs = 8_500,
+): Promise<{ ok: boolean; status: number; data: T | null }> {
+  const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ac ? setTimeout(() => ac.abort(), timeoutMs) : null;
+  try {
+    const res = await fetchFn(url, { ...init, signal: ac?.signal });
+    if (!res.ok) {
+      let errData: T | null = null;
+      try {
+        errData = (await res.json()) as T;
+      } catch {
+        // ignore non-JSON error body
+      }
+      return { ok: false, status: res.status, data: errData };
+    }
+    const data = (await res.json()) as T;
+    return { ok: true, status: res.status, data };
+  } catch {
+    return { ok: false, status: 0, data: null };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function fetchFyersPersonalOptionChain(
+  userId: string,
+  session: StoredPersonalBrokerSession,
+  params: { underlying: string; expiry: string; spotPrice?: number },
+  fetchFn: BrokerFetchLike,
+): Promise<PersonalOptionChainResult> {
+  const underlying = normalizeOptionUnderlying(params.underlying || 'NIFTY');
+  const requestedExpiry = (params.expiry || '').trim();
+  const authHeader = formatFyersPersonalAuthHeader(session);
+  if (!authHeader) {
+    return {
+      ok: false,
+      code: 'AUTH_EXPIRED',
+      brokerId: 'fyers',
+      snapshot: createUnavailableOptionChain(
+        underlying,
+        'FYERS',
+        'FYERS session credentials incomplete. Reconnect FYERS in Broker Hub.',
+        params.spotPrice ?? 0,
+      ),
+    };
+  }
+
+  const nowMs = Date.now();
+  const cooldownKey = `${userId}::fyers::opt`;
+  if ((indianRateLimitCooldownMap.get(cooldownKey) ?? 0) > nowMs) {
+    return {
+      ok: false,
+      code: 'RATE_LIMITED',
+      brokerId: 'fyers',
+      snapshot: createUnavailableOptionChain(
+        underlying,
+        'FYERS',
+        'FYERS option chain rate limit cooling down; retrying shortly.',
+        params.spotPrice ?? 0,
+      ),
+    };
+  }
+
+  const fyersSymbol = resolveFyersSymbolFromCloud(underlying);
+  const expCacheKey = `${userId}::fyers::exp::${fyersSymbol}`;
+  const cachedExpiries = indianOptionExpiryCache.get(expCacheKey);
+  let directTimestamp: string | number | undefined;
+  if (requestedExpiry && cachedExpiries && cachedExpiries.expiresAtMs > nowMs) {
+    const hit = matchRequestedExpiryEntry(cachedExpiries.entries, requestedExpiry);
+    if (hit?.timestamp !== undefined) {
+      directTimestamp = hit.timestamp;
+    }
+  }
+
+  const buildUrl = (ts?: string | number) => {
+    const q = new URLSearchParams({
+      symbol: fyersSymbol,
+      strikecount: '30',
+    });
+    if (ts !== undefined && String(ts).trim()) {
+      q.set('timestamp', String(ts).trim());
+    }
+    return `https://api-t1.fyers.in/data/options-chain-v3?${q.toString()}`;
+  };
+
+  type FyersOptResponse = {
+    s?: string;
+    code?: number;
+    message?: string;
+    data?: {
+      callOi?: number;
+      putOi?: number;
+      expiryData?: Array<{ date?: string; expiry?: string | number; expiry_flag?: string }>;
+      optionsChain?: Array<{
+        symbol?: string;
+        strike_price?: number;
+        option_type?: string;
+        ltp?: number;
+        ltpchp?: number;
+        bid?: number;
+        ask?: number;
+        iv?: number;
+        oi?: number;
+        oich?: number;
+        oichp?: number;
+        volume?: number;
+      }>;
+    };
+  };
+
+  const fetchOnce = (ts?: string | number) =>
+    fetchJsonWithAbort<FyersOptResponse>(
+      fetchFn,
+      buildUrl(ts),
+      {
+        headers: {
+          Authorization: authHeader,
+          Accept: 'application/json',
+        },
+      },
+      8_500,
+    );
+
+  let resp = await fetchOnce(directTimestamp);
+  if (resp.status === 401 || resp.status === 403 || resp.data?.code === -16 || resp.data?.code === -17) {
+    return {
+      ok: false,
+      code: 'AUTH_EXPIRED',
+      brokerId: 'fyers',
+      snapshot: createUnavailableOptionChain(
+        underlying,
+        'FYERS',
+        'FYERS daily access token expired. Reconnect FYERS in Broker Hub to stream live NSE Option Chain.',
+        params.spotPrice ?? 0,
+      ),
+    };
+  }
+  if (resp.status === 429) {
+    indianRateLimitCooldownMap.set(cooldownKey, Date.now() + 3_500);
+    return {
+      ok: false,
+      code: 'RATE_LIMITED',
+      brokerId: 'fyers',
+      snapshot: createUnavailableOptionChain(
+        underlying,
+        'FYERS',
+        'FYERS API rate limit reached; retrying shortly.',
+        params.spotPrice ?? 0,
+      ),
+    };
+  }
+  if (!resp.ok || !resp.data?.data || !Array.isArray(resp.data.data.optionsChain) || resp.data.data.optionsChain.length === 0) {
+    const apiMsg = resp.data?.message ? ` (${resp.data.message})` : '';
+    return {
+      ok: false,
+      code: resp.data?.s === 'error' && /symbol|invalid/i.test(String(resp.data?.message || ''))
+        ? 'UNSUPPORTED_SYMBOL'
+        : 'UPSTREAM_ERROR',
+      brokerId: 'fyers',
+      snapshot: createUnavailableOptionChain(
+        underlying,
+        'FYERS',
+        `FYERS did not return option chain contracts for ${underlying}${apiMsg}.`,
+        params.spotPrice ?? 0,
+      ),
+    };
+  }
+
+  let payload = resp.data;
+  const rawExpiryData = Array.isArray(payload.data?.expiryData) ? payload.data!.expiryData! : [];
+  const expiryMetaList = rawExpiryData
+    .map((e) => {
+      const code = String(e.date || '').trim();
+      if (!code) return null;
+      const ms = parseNseExpiryMs(code);
+      return {
+        code,
+        formatted: formatExpiryReadable(ms),
+        dte: computeDte(ms, nowMs),
+        label: e.expiry_flag === 'M' ? 'Monthly' : e.expiry_flag === 'W' ? 'Weekly' : undefined,
+        timestamp: e.expiry,
+        ms,
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null)
+    .sort((a, b) => a.ms - b.ms);
+
+  if (expiryMetaList.length > 0) {
+    setBoundedMapEntry(
+      indianOptionExpiryCache,
+      expCacheKey,
+      { entries: expiryMetaList, expiresAtMs: nowMs + 300_000 },
+      INDIAN_OPTION_CACHE_MAX,
+    );
+  }
+
+  const firstActiveMeta = expiryMetaList.find((m) => m.ms > nowMs) ?? expiryMetaList[0] ?? null;
+  let selectedMeta = firstActiveMeta;
+  if (requestedExpiry && expiryMetaList.length > 0) {
+    const matched = matchRequestedExpiryEntry(expiryMetaList, requestedExpiry);
+    if (matched) {
+      if (directTimestamp !== undefined && String(matched.timestamp) === String(directTimestamp)) {
+        selectedMeta = matched;
+      } else if (matched.timestamp !== undefined && matched !== firstActiveMeta) {
+        const second = await fetchOnce(matched.timestamp);
+        if (second.ok && second.data?.data?.optionsChain?.length) {
+          payload = second.data;
+          selectedMeta = matched;
+        }
+      }
+    }
+  }
+
+  const rawLegs = payload.data?.optionsChain ?? [];
+  const spotLeg = rawLegs.find((l) => l.strike_price === -1 || !l.option_type);
+  const spotPrice =
+    Number.isFinite(Number(spotLeg?.ltp)) && Number(spotLeg?.ltp) > 0
+      ? Number(spotLeg!.ltp)
+      : Number.isFinite(Number(params.spotPrice)) && Number(params.spotPrice) > 0
+        ? Number(params.spotPrice)
+        : 0;
+  const spotChange24hPct = Number.isFinite(Number(spotLeg?.ltpchp)) ? Number(spotLeg!.ltpchp) : 0;
+
+  const selectedExpiry = selectedMeta?.code ?? requestedExpiry;
+  const selectedFormatted = selectedMeta?.formatted ?? selectedExpiry;
+  const dte = selectedMeta?.dte ?? 1;
+
+  const byStrike = new Map<number, { ce?: PersonalOptionLegRawInput; pe?: PersonalOptionLegRawInput }>();
+  for (const leg of rawLegs) {
+    const strike = Number(leg.strike_price);
+    if (!Number.isFinite(strike) || strike <= 0) continue;
+    const optType = String(leg.option_type || '').toUpperCase();
+    if (optType !== 'CE' && optType !== 'PE') continue;
+    let bucket = byStrike.get(strike);
+    if (!bucket) {
+      bucket = {};
+      byStrike.set(strike, bucket);
+    }
+    const mapped: PersonalOptionLegRawInput = {
+      symbol: leg.symbol || `NSE:${underlying}${selectedExpiry}${strike}${optType}`,
+      ltp: Number(leg.ltp ?? 0),
+      bid: Number(leg.bid ?? 0),
+      ask: Number(leg.ask ?? 0),
+      iv: Number(leg.iv ?? 0),
+      oi: Number(leg.oi ?? 0),
+      oiChange: Number(leg.oich ?? 0),
+      oiChangePct: Number(leg.oichp ?? 0),
+      volume: Number(leg.volume ?? 0),
+    };
+    if (optType === 'CE') bucket.ce = mapped;
+    else bucket.pe = mapped;
+  }
+
+  if (byStrike.size === 0) {
+    return {
+      ok: false,
+      code: 'UNSUPPORTED_SYMBOL',
+      brokerId: 'fyers',
+      snapshot: createUnavailableOptionChain(
+        underlying,
+        'FYERS',
+        `No listed NSE options contracts returned by FYERS for ${underlying}.`,
+        spotPrice,
+        spotChange24hPct,
+      ),
+    };
+  }
+
+  const snapshot = buildPersonalBrokerOptionChainSnapshot({
+    underlying,
+    provider: 'FYERS',
+    exchange: 'NSE · FYERS',
+    source: 'PERSONAL_FYERS_V3_OPTIONS',
+    spotPrice,
+    spotChange24hPct,
+    selectedExpiry,
+    selectedExpiryFormatted: selectedFormatted,
+    dte,
+    expiryMetaList,
+    rawRows: Array.from(byStrike.entries()).map(([strike, pair]) => ({ strike, ce: pair.ce, pe: pair.pe })),
+    oiIsInShares: true,
+    riskFreeRate: 0.065,
+    quoteCurrency: 'INR',
+    nowMs,
+  });
+
+  return { ok: true, brokerId: 'fyers', snapshot };
+}
+
+async function fetchDhanPersonalOptionChain(
+  userId: string,
+  session: StoredPersonalBrokerSession,
+  params: { underlying: string; expiry: string; spotPrice?: number },
+  fetchFn: BrokerFetchLike,
+): Promise<PersonalOptionChainResult> {
+  const underlying = normalizeOptionUnderlying(params.underlying || 'NIFTY');
+  const requestedExpiry = (params.expiry || '').trim();
+  const clientId = String(session.clientId || '').trim();
+  const accessToken = String(session.accessToken || '').trim();
+  if (!clientId || !accessToken) {
+    return {
+      ok: false,
+      code: 'AUTH_EXPIRED',
+      brokerId: 'dhan',
+      snapshot: createUnavailableOptionChain(
+        underlying,
+        'NSE',
+        'Dhan Client ID or Access Token is incomplete. Reconnect Dhan in Broker Hub.',
+        params.spotPrice ?? 0,
+      ),
+    };
+  }
+
+  const spec = resolveDhanSecuritySpec(underlying);
+  if (!spec) {
+    return {
+      ok: false,
+      code: 'UNSUPPORTED_SYMBOL',
+      brokerId: 'dhan',
+      snapshot: createUnavailableOptionChain(
+        underlying,
+        'NSE',
+        `${underlying} is not mapped for DhanHQ Option Chain yet. Try NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY, or top F&O stocks.`,
+        params.spotPrice ?? 0,
+      ),
+    };
+  }
+
+  const nowMs = Date.now();
+  const cooldownKey = `${userId}::dhan::opt`;
+  if ((indianRateLimitCooldownMap.get(cooldownKey) ?? 0) > nowMs) {
+    return {
+      ok: false,
+      code: 'RATE_LIMITED',
+      brokerId: 'dhan',
+      snapshot: createUnavailableOptionChain(
+        underlying,
+        'NSE',
+        'DhanHQ Option Chain rate limit (1 req / 3s) cooling down; retrying shortly.',
+        params.spotPrice ?? 0,
+      ),
+    };
+  }
+
+  const dhanHeaders = {
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+    'access-token': accessToken,
+    'client-id': clientId,
+  };
+
+  // Step 1: Fetch or reuse cached expiry list (5 min per-user isolate TTL)
+  const expCacheKey = `${userId}::dhan::exp::${spec.segment}:${spec.securityId}`;
+  let expiryEntries = indianOptionExpiryCache.get(expCacheKey);
+  if (!expiryEntries || expiryEntries.expiresAtMs <= nowMs) {
+    const expResp = await fetchJsonWithAbort<{
+      status?: string;
+      data?: string[];
+      errorCode?: string;
+      errorMessage?: string;
+      internalErrorCode?: string;
+    }>(
+      fetchFn,
+      'https://api.dhan.co/v2/optionchain/expirylist',
+      {
+        method: 'POST',
+        headers: dhanHeaders,
+        body: JSON.stringify({
+          UnderlyingScrip: spec.securityId,
+          UnderlyingSeg: spec.segment,
+        }),
+      },
+      7_500,
+    );
+    if (expResp.status === 401 || expResp.status === 403) {
+      const errCode = String(expResp.data?.errorCode || expResp.data?.internalErrorCode || '');
+      const isDataApi = /DH-906|806|DATA/i.test(`${errCode} ${expResp.data?.errorMessage || ''}`);
+      return {
+        ok: false,
+        code: isDataApi ? 'DATA_API_REQUIRED' : 'AUTH_EXPIRED',
+        brokerId: 'dhan',
+        snapshot: createUnavailableOptionChain(
+          underlying,
+          'NSE',
+          isDataApi
+            ? 'DhanHQ Data API subscription is required on your Dhan account for Option Chain.'
+            : 'DhanHQ access token expired (24h TTL). Reconnect Dhan in Broker Hub.',
+          params.spotPrice ?? 0,
+        ),
+      };
+    }
+    if (expResp.status === 429) {
+      indianRateLimitCooldownMap.set(cooldownKey, Date.now() + 3_200);
+      return {
+        ok: false,
+        code: 'RATE_LIMITED',
+        brokerId: 'dhan',
+        snapshot: createUnavailableOptionChain(
+          underlying,
+          'NSE',
+          'DhanHQ Option Chain rate limit reached; retrying shortly.',
+          params.spotPrice ?? 0,
+        ),
+      };
+    }
+    const rawDates = Array.isArray(expResp.data?.data) ? expResp.data!.data! : [];
+    const parsedEntries = rawDates
+      .map((raw) => {
+        const code = String(raw || '').trim();
+        if (!code) return null;
+        const ms = parseNseExpiryMs(code);
+        return {
+          code,
+          formatted: formatExpiryReadable(ms),
+          ms,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+      .sort((a, b) => a.ms - b.ms);
+    if (parsedEntries.length === 0) {
+      return {
+        ok: false,
+        code: 'UNSUPPORTED_SYMBOL',
+        brokerId: 'dhan',
+        snapshot: createUnavailableOptionChain(
+          underlying,
+          'NSE',
+          `DhanHQ returned no active option expiries for ${underlying}.`,
+          params.spotPrice ?? 0,
+        ),
+      };
+    }
+    expiryEntries = { entries: parsedEntries, expiresAtMs: nowMs + 300_000 };
+    setBoundedMapEntry(indianOptionExpiryCache, expCacheKey, expiryEntries, INDIAN_OPTION_CACHE_MAX);
+  }
+
+  const expiryMetaList = expiryEntries.entries.map((e) => ({
+    code: e.code,
+    formatted: e.formatted,
+    dte: computeDte(e.ms, nowMs),
+    ms: e.ms,
+  }));
+  const matched = requestedExpiry ? matchRequestedExpiryEntry(expiryMetaList, requestedExpiry) : undefined;
+  const firstActive = expiryMetaList.find((e) => e.ms > nowMs) ?? expiryMetaList[0];
+  const selectedMeta = matched ?? firstActive;
+
+  // Step 2: Fetch option chain for selected expiry
+  type DhanLegRaw = {
+    greeks?: { delta?: number; theta?: number; gamma?: number; vega?: number };
+    implied_volatility?: number;
+    last_price?: number;
+    oi?: number;
+    previous_oi?: number;
+    previous_close_price?: number;
+    top_ask_price?: number;
+    top_bid_price?: number;
+    volume?: number;
+  };
+  const chainResp = await fetchJsonWithAbort<{
+    status?: string;
+    data?: {
+      last_price?: number;
+      oc?: Record<string, { ce?: DhanLegRaw; pe?: DhanLegRaw }>;
+    };
+    errorCode?: string;
+    errorMessage?: string;
+  }>(
+    fetchFn,
+    'https://api.dhan.co/v2/optionchain',
+    {
+      method: 'POST',
+      headers: dhanHeaders,
+      body: JSON.stringify({
+        UnderlyingScrip: spec.securityId,
+        UnderlyingSeg: spec.segment,
+        Expiry: selectedMeta.code,
+      }),
+    },
+    8_500,
+  );
+
+  if (chainResp.status === 401 || chainResp.status === 403) {
+    return {
+      ok: false,
+      code: 'AUTH_EXPIRED',
+      brokerId: 'dhan',
+      snapshot: createUnavailableOptionChain(
+        underlying,
+        'NSE',
+        'DhanHQ session expired or Data API not active. Reconnect Dhan in Broker Hub.',
+        params.spotPrice ?? 0,
+      ),
+    };
+  }
+  if (chainResp.status === 429) {
+    indianRateLimitCooldownMap.set(cooldownKey, Date.now() + 3_200);
+    return {
+      ok: false,
+      code: 'RATE_LIMITED',
+      brokerId: 'dhan',
+      snapshot: createUnavailableOptionChain(
+        underlying,
+        'NSE',
+        'DhanHQ Option Chain rate limit reached; retrying shortly.',
+        params.spotPrice ?? 0,
+      ),
+    };
+  }
+
+  const ocMap = chainResp.data?.data?.oc;
+  if (!chainResp.ok || !ocMap || typeof ocMap !== 'object') {
+    return {
+      ok: false,
+      code: 'UPSTREAM_ERROR',
+      brokerId: 'dhan',
+      snapshot: createUnavailableOptionChain(
+        underlying,
+        'NSE',
+        `DhanHQ Option Chain did not return strikes for ${underlying}.`,
+        params.spotPrice ?? 0,
+      ),
+    };
+  }
+
+  const spotPrice =
+    Number.isFinite(Number(chainResp.data?.data?.last_price)) && Number(chainResp.data?.data?.last_price) > 0
+      ? Number(chainResp.data!.data!.last_price)
+      : Number(params.spotPrice ?? 0);
+
+  const mapDhanLeg = (leg: DhanLegRaw | undefined, strike: number, side: 'CE' | 'PE'): PersonalOptionLegRawInput | undefined => {
+    if (!leg) return undefined;
+    const oi = Number(leg.oi ?? 0);
+    const prevOi = Number(leg.previous_oi ?? 0);
+    const oiChange = prevOi > 0 ? oi - prevOi : 0;
+    const oiChangePct = prevOi > 0 ? (oiChange / prevOi) * 100 : 0;
+    return {
+      symbol: `NSE:${underlying}${selectedMeta.code.replace(/-/g, '')}${strike}${side}`,
+      ltp: Number(leg.last_price ?? 0),
+      bid: Number(leg.top_bid_price ?? 0),
+      ask: Number(leg.top_ask_price ?? 0),
+      iv: Number(leg.implied_volatility ?? 0),
+      delta: Number(leg.greeks?.delta ?? 0),
+      gamma: Number(leg.greeks?.gamma ?? 0),
+      theta: Number(leg.greeks?.theta ?? 0),
+      vega: Number(leg.greeks?.vega ?? 0),
+      oi,
+      oiChange,
+      oiChangePct,
+      volume: Number(leg.volume ?? 0),
+    };
+  };
+
+  const rawRows: Array<{ strike: number; ce?: PersonalOptionLegRawInput; pe?: PersonalOptionLegRawInput }> = [];
+  for (const [rawStrikeKey, pair] of Object.entries(ocMap)) {
+    const strike = Number(rawStrikeKey);
+    if (!Number.isFinite(strike) || strike <= 0 || !pair) continue;
+    rawRows.push({
+      strike,
+      ce: mapDhanLeg(pair.ce, strike, 'CE'),
+      pe: mapDhanLeg(pair.pe, strike, 'PE'),
+    });
+  }
+
+  if (rawRows.length === 0) {
+    return {
+      ok: false,
+      code: 'UNSUPPORTED_SYMBOL',
+      brokerId: 'dhan',
+      snapshot: createUnavailableOptionChain(
+        underlying,
+        'NSE',
+        `No strikes returned by DhanHQ for ${underlying} (${selectedMeta.formatted}).`,
+        spotPrice,
+      ),
+    };
+  }
+
+  const snapshot = buildPersonalBrokerOptionChainSnapshot({
+    underlying,
+    provider: 'NSE',
+    exchange: 'NSE · DHAN',
+    source: 'PERSONAL_DHAN_V2_OPTIONS',
+    spotPrice,
+    spotChange24hPct: 0,
+    selectedExpiry: selectedMeta.code,
+    selectedExpiryFormatted: selectedMeta.formatted,
+    dte: selectedMeta.dte,
+    expiryMetaList,
+    rawRows,
+    oiIsInShares: true,
+    riskFreeRate: 0.065,
+    quoteCurrency: 'INR',
+    nowMs,
+  });
+
+  return { ok: true, brokerId: 'dhan', snapshot };
+}
+
+async function fetchUpstoxPersonalOptionChain(
+  userId: string,
+  session: StoredPersonalBrokerSession,
+  params: { underlying: string; expiry: string; spotPrice?: number },
+  fetchFn: BrokerFetchLike,
+): Promise<PersonalOptionChainResult> {
+  const underlying = normalizeOptionUnderlying(params.underlying || 'NIFTY');
+  const requestedExpiry = (params.expiry || '').trim();
+  const accessToken = String(session.accessToken || '').trim();
+  if (!accessToken) {
+    return {
+      ok: false,
+      code: 'AUTH_EXPIRED',
+      brokerId: 'upstox',
+      snapshot: createUnavailableOptionChain(
+        underlying,
+        'NSE',
+        'Upstox access token missing. Reconnect Upstox in Broker Hub.',
+        params.spotPrice ?? 0,
+      ),
+    };
+  }
+  const instKey = resolveUpstoxInstrumentKeyStrict(underlying);
+  if (!instKey) {
+    return {
+      ok: false,
+      code: 'UNSUPPORTED_SYMBOL',
+      brokerId: 'upstox',
+      snapshot: createUnavailableOptionChain(
+        underlying,
+        'NSE',
+        `${underlying} is not mapped for Upstox Option Chain yet.`,
+        params.spotPrice ?? 0,
+      ),
+    };
+  }
+
+  const nowMs = Date.now();
+  const upstoxHeaders = {
+    Accept: 'application/json',
+    Authorization: `Bearer ${accessToken}`,
+  };
+
+  const expCacheKey = `${userId}::upstox::exp::${instKey}`;
+  let expiryEntries = indianOptionExpiryCache.get(expCacheKey);
+  if (!expiryEntries || expiryEntries.expiresAtMs <= nowMs) {
+    const expResp = await fetchJsonWithAbort<{
+      status?: string;
+      data?: Array<{ expiry?: string }>;
+    }>(
+      fetchFn,
+      `https://api.upstox.com/v2/option/contract?instrument_key=${encodeURIComponent(instKey)}`,
+      { headers: upstoxHeaders },
+      7_500,
+    );
+    if (expResp.status === 401 || expResp.status === 403) {
+      return {
+        ok: false,
+        code: 'AUTH_EXPIRED',
+        brokerId: 'upstox',
+        snapshot: createUnavailableOptionChain(
+          underlying,
+          'NSE',
+          'Upstox access token expired. Reconnect Upstox in Broker Hub.',
+          params.spotPrice ?? 0,
+        ),
+      };
+    }
+    const uniqDates = Array.from(
+      new Set(
+        (expResp.data?.data ?? [])
+          .map((c) => String(c?.expiry || '').trim())
+          .filter(Boolean),
+      ),
+    );
+    const parsedEntries = uniqDates
+      .map((code) => {
+        const ms = parseNseExpiryMs(code);
+        return { code, formatted: formatExpiryReadable(ms), ms };
+      })
+      .sort((a, b) => a.ms - b.ms);
+    if (parsedEntries.length === 0) {
+      return {
+        ok: false,
+        code: 'UNSUPPORTED_SYMBOL',
+        brokerId: 'upstox',
+        snapshot: createUnavailableOptionChain(
+          underlying,
+          'NSE',
+          `Upstox returned no active option expiries for ${underlying}.`,
+          params.spotPrice ?? 0,
+        ),
+      };
+    }
+    expiryEntries = { entries: parsedEntries, expiresAtMs: nowMs + 300_000 };
+    setBoundedMapEntry(indianOptionExpiryCache, expCacheKey, expiryEntries, INDIAN_OPTION_CACHE_MAX);
+  }
+
+  const expiryMetaList = expiryEntries.entries.map((e) => ({
+    code: e.code,
+    formatted: e.formatted,
+    dte: computeDte(e.ms, nowMs),
+    ms: e.ms,
+  }));
+  const matched = requestedExpiry ? matchRequestedExpiryEntry(expiryMetaList, requestedExpiry) : undefined;
+  const firstActive = expiryMetaList.find((e) => e.ms > nowMs) ?? expiryMetaList[0];
+  const selectedMeta = matched ?? firstActive;
+
+  type UpstoxLegRaw = {
+    instrument_key?: string;
+    market_data?: {
+      ltp?: number;
+      volume?: number;
+      oi?: number;
+      prev_oi?: number;
+      bid_price?: number;
+      ask_price?: number;
+    };
+    option_greeks?: {
+      delta?: number;
+      gamma?: number;
+      theta?: number;
+      vega?: number;
+      iv?: number;
+    };
+  };
+  const chainResp = await fetchJsonWithAbort<{
+    status?: string;
+    data?: Array<{
+      strike_price?: number;
+      underlying_spot_price?: number;
+      call_options?: UpstoxLegRaw;
+      put_options?: UpstoxLegRaw;
+    }>;
+  }>(
+    fetchFn,
+    `https://api.upstox.com/v2/option/chain?instrument_key=${encodeURIComponent(instKey)}&expiry_date=${encodeURIComponent(selectedMeta.code)}`,
+    { headers: upstoxHeaders },
+    8_500,
+  );
+  if (chainResp.status === 401 || chainResp.status === 403) {
+    return {
+      ok: false,
+      code: 'AUTH_EXPIRED',
+      brokerId: 'upstox',
+      snapshot: createUnavailableOptionChain(
+        underlying,
+        'NSE',
+        'Upstox access token expired. Reconnect Upstox in Broker Hub.',
+        params.spotPrice ?? 0,
+      ),
+    };
+  }
+  const list = Array.isArray(chainResp.data?.data) ? chainResp.data!.data! : [];
+  if (!chainResp.ok || list.length === 0) {
+    return {
+      ok: false,
+      code: 'UPSTREAM_ERROR',
+      brokerId: 'upstox',
+      snapshot: createUnavailableOptionChain(
+        underlying,
+        'NSE',
+        `Upstox did not return option chain data for ${underlying}.`,
+        params.spotPrice ?? 0,
+      ),
+    };
+  }
+
+  let spotPrice = Number(params.spotPrice ?? 0);
+  for (const row of list) {
+    if (Number.isFinite(Number(row.underlying_spot_price)) && Number(row.underlying_spot_price) > 0) {
+      spotPrice = Number(row.underlying_spot_price);
+      break;
+    }
+  }
+
+  const mapUpstoxLeg = (leg: UpstoxLegRaw | undefined, strike: number, side: 'CE' | 'PE'): PersonalOptionLegRawInput | undefined => {
+    if (!leg) return undefined;
+    const md = leg.market_data;
+    const gk = leg.option_greeks;
+    const oi = Number(md?.oi ?? 0);
+    const prevOi = Number(md?.prev_oi ?? 0);
+    const oiChange = prevOi > 0 ? oi - prevOi : 0;
+    const oiChangePct = prevOi > 0 ? (oiChange / prevOi) * 100 : 0;
+    return {
+      symbol: leg.instrument_key || `NSE:${underlying}${selectedMeta.code.replace(/-/g, '')}${strike}${side}`,
+      ltp: Number(md?.ltp ?? 0),
+      bid: Number(md?.bid_price ?? 0),
+      ask: Number(md?.ask_price ?? 0),
+      iv: Number(gk?.iv ?? 0),
+      delta: Number(gk?.delta ?? 0),
+      gamma: Number(gk?.gamma ?? 0),
+      theta: Number(gk?.theta ?? 0),
+      vega: Number(gk?.vega ?? 0),
+      oi,
+      oiChange,
+      oiChangePct,
+      volume: Number(md?.volume ?? 0),
+    };
+  };
+
+  const rawRows = list
+    .filter((r) => Number.isFinite(Number(r.strike_price)) && Number(r.strike_price) > 0)
+    .map((r) => {
+      const strike = Number(r.strike_price);
+      return {
+        strike,
+        ce: mapUpstoxLeg(r.call_options, strike, 'CE'),
+        pe: mapUpstoxLeg(r.put_options, strike, 'PE'),
+      };
+    });
+
+  const snapshot = buildPersonalBrokerOptionChainSnapshot({
+    underlying,
+    provider: 'NSE',
+    exchange: 'NSE · UPSTOX',
+    source: 'PERSONAL_UPSTOX_V2_OPTIONS',
+    spotPrice,
+    spotChange24hPct: 0,
+    selectedExpiry: selectedMeta.code,
+    selectedExpiryFormatted: selectedMeta.formatted,
+    dte: selectedMeta.dte,
+    expiryMetaList,
+    rawRows,
+    oiIsInShares: true,
+    riskFreeRate: 0.065,
+    quoteCurrency: 'INR',
+    nowMs,
+  });
+
+  return { ok: true, brokerId: 'upstox', snapshot };
+}
+
+/**
+ * Fetches a live NSE Option Chain exclusively through the authenticated user's OWN
+ * encrypted Indian broker vault (FYERS v3 -> DhanHQ v2 -> Upstox v2, respecting user's
+ * primary broker priority & automatic failover).
+ */
+export async function fetchPersonalBrokerNseOptionChain(
+  env: WorkerEnv,
+  userId: string,
+  params: { underlying: string; expiry?: string; spotPrice?: number; brokerId?: string },
+  fetchFn: BrokerFetchLike = (input, init) => fetch(input, init),
+): Promise<PersonalOptionChainResult> {
+  const underlying = normalizeOptionUnderlying(params.underlying || 'NIFTY');
+  const expiry = (params.expiry || '').trim();
+  const preferredBroker = String(params.brokerId || '').trim().toLowerCase();
+
+  let sessions = await listDataEligibleIndianBrokerSessions(env, userId);
+  if (preferredBroker && isValidIndianBrokerId(preferredBroker)) {
+    const exact = sessions.find((s) => s.brokerId === preferredBroker);
+    if (exact) {
+      sessions = [exact, ...sessions.filter((s) => s.brokerId !== preferredBroker)];
+    }
+  }
+
+  if (sessions.length === 0) {
+    return {
+      ok: false,
+      code: 'NOT_CONNECTED',
+      snapshot: createUnavailableOptionChain(
+        underlying,
+        'NSE',
+        'Connect your personal FYERS, Dhan, or Upstox account in Broker Hub to stream live NSE Option Chain.',
+        params.spotPrice ?? 0,
+      ),
+    };
+  }
+
+  const nowMs = Date.now();
+  const primaryId = sessions[0].brokerId;
+  const microKey = `${userId}::opt::${primaryId}::${underlying}::${expiry}`;
+  const cached = indianOptionChainMicroCache.get(microKey);
+  if (cached && cached.expiresAtMs > nowMs) {
+    return { ok: true, brokerId: primaryId, snapshot: cached.snapshot };
+  }
+
+  let firstFailure: PersonalOptionChainResult | null = null;
+  for (const session of sessions) {
+    let res: PersonalOptionChainResult;
+    if (session.brokerId === 'fyers') {
+      res = await fetchFyersPersonalOptionChain(userId, session, { underlying, expiry, spotPrice: params.spotPrice }, fetchFn);
+    } else if (session.brokerId === 'dhan') {
+      res = await fetchDhanPersonalOptionChain(userId, session, { underlying, expiry, spotPrice: params.spotPrice }, fetchFn);
+    } else if (session.brokerId === 'upstox') {
+      res = await fetchUpstoxPersonalOptionChain(userId, session, { underlying, expiry, spotPrice: params.spotPrice }, fetchFn);
+    } else {
+      const desc = getIndianBrokerDescriptor(session.brokerId);
+      const label = desc?.name || session.brokerId.toUpperCase();
+      res = {
+        ok: false,
+        code: 'UNSUPPORTED_BROKER',
+        brokerId: session.brokerId,
+        snapshot: createUnavailableOptionChain(
+          underlying,
+          'NSE',
+          `${label} does not expose a native Option Chain REST endpoint. Connect FYERS, Dhan, or Upstox for live NSE Option Chain.`,
+          params.spotPrice ?? 0,
+        ),
+      };
+    }
+
+    if (res.ok && res.snapshot.strikes.length > 0) {
+      const ttlMs = session.brokerId === 'dhan' ? 3_000 : 2_000;
+      const resolvedKey = `${userId}::opt::${session.brokerId}::${underlying}::${res.snapshot.selectedExpiry}`;
+      setBoundedMapEntry(indianOptionChainMicroCache, microKey, { snapshot: res.snapshot, expiresAtMs: Date.now() + ttlMs }, INDIAN_OPTION_CACHE_MAX);
+      setBoundedMapEntry(indianOptionChainMicroCache, resolvedKey, { snapshot: res.snapshot, expiresAtMs: Date.now() + ttlMs }, INDIAN_OPTION_CACHE_MAX);
+      return res;
+    }
+
+    if (!firstFailure) {
+      firstFailure = res;
+    }
+    // Fail over cleanly to the next connected Indian broker (e.g. Dhan without Data API -> FYERS)
+    if (
+      res.code === 'DATA_API_REQUIRED' ||
+      res.code === 'UNSUPPORTED_BROKER' ||
+      res.code === 'UNSUPPORTED_SYMBOL' ||
+      res.code === 'AUTH_EXPIRED' ||
+      res.code === 'RATE_LIMITED' ||
+      res.code === 'UPSTREAM_ERROR'
+    ) {
+      continue;
+    }
+    break;
+  }
+
+  return (
+    firstFailure ?? {
+      ok: false,
+      code: 'UPSTREAM_ERROR',
+      snapshot: createUnavailableOptionChain(
+        underlying,
+        'NSE',
+        `Could not load live NSE Option Chain for ${underlying} from your connected broker.`,
+        params.spotPrice ?? 0,
+      ),
+    }
+  );
+}
+
+/**
+ * Fetches live Crypto Option Chain when the authenticated user has connected their personal
+ * Delta Exchange India (or CoinDCX) account in Broker Hub. Fails closed with NOT_CONNECTED otherwise.
+ */
+export async function fetchPersonalCryptoOptionChain(
+  userId: string,
+  params: {
+    underlying: string;
+    expiry?: string;
+    spotPrice?: number;
+    hasDelta: boolean;
+    hasCoinDcx: boolean;
+  },
+  fetchFn: BrokerFetchLike = (input, init) => fetch(input, init),
+): Promise<PersonalOptionChainResult> {
+  const underlying = normalizeOptionUnderlying(params.underlying || 'BTC');
+  const requestedExpiry = (params.expiry || '').trim();
+
+  if (!params.hasDelta && !params.hasCoinDcx) {
+    return {
+      ok: false,
+      code: 'NOT_CONNECTED',
+      snapshot: createUnavailableOptionChain(
+        underlying,
+        'COINDCX',
+        `Connect your personal Delta Exchange or CoinDCX account in Broker Hub to stream live ${underlying} crypto options.`,
+        params.spotPrice ?? 0,
+      ),
+    };
+  }
+
+  const nowMs = Date.now();
+  const microKey = `${userId}::opt::crypto::${underlying}::${requestedExpiry}`;
+  const cached = indianOptionChainMicroCache.get(microKey);
+  if (cached && cached.expiresAtMs > nowMs) {
+    return { ok: true, brokerId: params.hasDelta ? 'delta' : 'coindcx', snapshot: cached.snapshot };
+  }
+
+  if (params.hasDelta) {
+    type DeltaOptTicker = {
+      symbol?: string;
+      contract_type?: string;
+      strike_price?: string | number;
+      spot_price?: string | number;
+      mark_price?: string | number;
+      close?: string | number;
+      oi?: string | number;
+      volume?: string | number;
+      quotes?: {
+        best_bid?: string | number;
+        best_ask?: string | number;
+        bid_iv?: string | number;
+        ask_iv?: string | number;
+      };
+      greeks?: {
+        delta?: string | number;
+        gamma?: string | number;
+        theta?: string | number;
+        vega?: string | number;
+      };
+    };
+    const resp = await fetchJsonWithAbort<{ success?: boolean; result?: DeltaOptTicker[] }>(
+      fetchFn,
+      `https://api.india.delta.exchange/v2/tickers?contract_types=call_options,put_options&underlying_asset_symbols=${encodeURIComponent(underlying)}`,
+      { headers: { Accept: 'application/json' } },
+      8_000,
+    );
+    const items = Array.isArray(resp.data?.result) ? resp.data!.result! : [];
+    if (resp.ok && items.length > 0) {
+      const parseDeltaExpiryMs = (ddmmyy: string): number => {
+        const m = ddmmyy.match(/^(\d{2})(\d{2})(\d{2})$/);
+        if (!m) return nowMs + 86_400_000;
+        return Date.UTC(2000 + parseInt(m[3], 10), parseInt(m[2], 10) - 1, parseInt(m[1], 10), 12, 0, 0);
+      };
+      const byExpiry = new Map<string, DeltaOptTicker[]>();
+      for (const it of items) {
+        const parts = String(it.symbol || '').toUpperCase().split('-');
+        const expCode = parts[parts.length - 1] || '';
+        if (!/^\d{6}$/.test(expCode)) continue;
+        const list = byExpiry.get(expCode) ?? [];
+        list.push(it);
+        byExpiry.set(expCode, list);
+      }
+      const expiryMetaList = Array.from(byExpiry.keys())
+        .map((code) => {
+          const ms = parseDeltaExpiryMs(code);
+          return { code, formatted: formatExpiryReadable(ms), dte: computeDte(ms, nowMs), ms };
+        })
+        .sort((a, b) => a.ms - b.ms);
+      if (expiryMetaList.length > 0) {
+        const matched = requestedExpiry ? matchRequestedExpiryEntry(expiryMetaList, requestedExpiry) : undefined;
+        const selectedMeta = matched ?? expiryMetaList.find((e) => e.ms > nowMs) ?? expiryMetaList[0];
+        const selectedItems = byExpiry.get(selectedMeta.code) ?? [];
+        let spotPrice = Number(params.spotPrice ?? 0);
+        const byStrike = new Map<number, { ce?: PersonalOptionLegRawInput; pe?: PersonalOptionLegRawInput }>();
+        for (const it of selectedItems) {
+          const strike = Number(it.strike_price);
+          if (!Number.isFinite(strike) || strike <= 0) continue;
+          const sp = Number(it.spot_price);
+          if (spotPrice <= 0 && Number.isFinite(sp) && sp > 0) spotPrice = sp;
+          const bidIv = Number(it.quotes?.bid_iv ?? 0);
+          const askIv = Number(it.quotes?.ask_iv ?? 0);
+          const midIv = bidIv > 0 && askIv > 0 ? (bidIv + askIv) * 0.5 : bidIv || askIv || 0;
+          const mapped: PersonalOptionLegRawInput = {
+            symbol: String(it.symbol || ''),
+            ltp: Number(it.mark_price || it.close || 0),
+            bid: Number(it.quotes?.best_bid ?? 0),
+            ask: Number(it.quotes?.best_ask ?? 0),
+            iv: midIv,
+            delta: Number(it.greeks?.delta ?? 0),
+            gamma: Number(it.greeks?.gamma ?? 0),
+            theta: Number(it.greeks?.theta ?? 0),
+            vega: Number(it.greeks?.vega ?? 0),
+            oi: Number(it.oi ?? 0),
+            volume: Number(it.volume ?? 0),
+          };
+          let bucket = byStrike.get(strike);
+          if (!bucket) {
+            bucket = {};
+            byStrike.set(strike, bucket);
+          }
+          if (it.contract_type === 'call_options' || String(it.symbol || '').startsWith('C-')) {
+            bucket.ce = mapped;
+          } else {
+            bucket.pe = mapped;
+          }
+        }
+        if (byStrike.size > 0) {
+          const snapshot = buildPersonalBrokerOptionChainSnapshot({
+            underlying,
+            provider: 'COINDCX',
+            exchange: 'DELTA EXCHANGE',
+            source: 'PERSONAL_DELTA_V2_OPTIONS',
+            spotPrice,
+            spotChange24hPct: 0,
+            selectedExpiry: selectedMeta.code,
+            selectedExpiryFormatted: selectedMeta.formatted,
+            dte: selectedMeta.dte,
+            expiryMetaList,
+            rawRows: Array.from(byStrike.entries()).map(([strike, pair]) => ({ strike, ce: pair.ce, pe: pair.pe })),
+            oiIsInShares: false,
+            riskFreeRate: 0.0,
+            quoteCurrency: 'USD',
+            contractMultiplierOverride: 1,
+            nowMs,
+          });
+          setBoundedMapEntry(indianOptionChainMicroCache, microKey, { snapshot, expiresAtMs: Date.now() + 2_500 }, INDIAN_OPTION_CACHE_MAX);
+          return { ok: true, brokerId: 'delta', snapshot };
+        }
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    code: 'UNSUPPORTED_BROKER',
+    brokerId: params.hasDelta ? 'delta' : 'coindcx',
+    snapshot: createUnavailableOptionChain(
+      underlying,
+      'COINDCX',
+      params.hasDelta
+        ? `Delta Exchange India did not return listed options for ${underlying} (supported: BTC, ETH).`
+        : 'CoinDCX REST API does not expose an option chain endpoint. Connect Delta Exchange India for Crypto Options, or FYERS/Dhan/Upstox for NSE Options.',
+      params.spotPrice ?? 0,
+    ),
+  };
 }

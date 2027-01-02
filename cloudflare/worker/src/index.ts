@@ -153,7 +153,9 @@ import {
   disconnectUserBroker,
   fetchPersonalBrokerNseBulkQuotes,
   fetchPersonalBrokerNseCandlesDetailed,
+  fetchPersonalBrokerNseOptionChain,
   fetchPersonalBrokerNseQuote,
+  fetchPersonalCryptoOptionChain,
   isValidIndianBrokerId,
   listTopBrokerRequests,
   listUserBrokerConnections,
@@ -3370,6 +3372,92 @@ export async function handleWorkerRequest(
     const brokerId = url.searchParams.get('brokerId') || '';
     const res = await fetchIndianBrokerPositions(env, session.sub, brokerId, fetchFn);
     return jsonResponse(res.body, res.status, cors, { 'Cache-Control': 'no-store' });
+  }
+
+  // 9c-iib. Personal BYO-Broker Live Option Chain (strictly authenticated per-user vault; zero shared/public scraping)
+  if (pathname === '/api/brokers/option-chain' && request.method === 'GET') {
+    const session = await authenticateRequest(request, env);
+    if (!session) {
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, cors, {
+        'Cache-Control': 'private, no-store, max-age=0',
+      });
+    }
+    const rl = await checkSlidingWindowRateLimit(env, {
+      bucketKey: `brokers:optchain:${session.sub}`,
+      maxAttempts: 90,
+      windowMs: 60 * 1000,
+      blockMs: 15 * 1000,
+    });
+    if (!rl.allowed) {
+      return jsonResponse(
+        { ok: false, status: 'UNAVAILABLE', error: 'Option chain rate limit reached. Please pause briefly.' },
+        429,
+        cors,
+        { 'Cache-Control': 'private, no-store, max-age=0', 'Retry-After': String(rl.retryAfterSec) },
+      );
+    }
+
+    const rawProvider = (url.searchParams.get('provider') || 'NSE').trim().toUpperCase();
+    const provider: 'NSE' | 'FYERS' | 'COINDCX' =
+      rawProvider === 'FYERS' ? 'FYERS' : rawProvider === 'COINDCX' ? 'COINDCX' : 'NSE';
+    const underlying = (url.searchParams.get('underlying') || (provider === 'COINDCX' ? 'BTC' : 'NIFTY')).trim();
+    const expiry = (url.searchParams.get('expiry') || '').trim();
+    const brokerId = (url.searchParams.get('brokerId') || '').trim().toLowerCase() || undefined;
+    const rawSpot = Number(url.searchParams.get('spot_price') || url.searchParams.get('spotPrice') || '');
+    const spotPrice = Number.isFinite(rawSpot) && rawSpot > 0 ? rawSpot : undefined;
+
+    if (provider === 'NSE' || provider === 'FYERS') {
+      const res = await fetchPersonalBrokerNseOptionChain(
+        env,
+        session.sub,
+        { underlying, expiry, spotPrice, brokerId },
+        fetchFn,
+      );
+      if (res.code === 'NOT_CONNECTED') {
+        return jsonResponse(
+          { ok: false, code: 'BYO_BROKER_REQUIRED', ...res.snapshot },
+          403,
+          cors,
+          { 'Cache-Control': 'private, no-store, max-age=0' },
+        );
+      }
+      return jsonResponse(
+        { ok: res.ok, code: res.code, brokerId: res.brokerId, ...res.snapshot },
+        200,
+        cors,
+        { 'Cache-Control': 'private, no-store, max-age=0' },
+      );
+    }
+
+    const [deltaStatus, coindcxStatus] = await Promise.all([
+      getDeltaLiveStatus(env, session.sub).catch(() => ({ connected: false })),
+      getCoinDcxLiveStatus(env, session.sub).catch(() => ({ connected: false })),
+    ]);
+    const cryptoRes = await fetchPersonalCryptoOptionChain(
+      session.sub,
+      {
+        underlying,
+        expiry,
+        spotPrice,
+        hasDelta: Boolean(deltaStatus?.connected),
+        hasCoinDcx: Boolean(coindcxStatus?.connected),
+      },
+      fetchFn,
+    );
+    if (cryptoRes.code === 'NOT_CONNECTED') {
+      return jsonResponse(
+        { ok: false, code: 'BYO_BROKER_REQUIRED', ...cryptoRes.snapshot },
+        403,
+        cors,
+        { 'Cache-Control': 'private, no-store, max-age=0' },
+      );
+    }
+    return jsonResponse(
+      { ok: cryptoRes.ok, code: cryptoRes.code, brokerId: cryptoRes.brokerId, ...cryptoRes.snapshot },
+      200,
+      cors,
+      { 'Cache-Control': 'private, no-store, max-age=0' },
+    );
   }
 
   // 9c-iii. Delta Exchange India v2 Live Crypto Futures & Options API (Encrypted Per-User Vault + HMAC-SHA256)

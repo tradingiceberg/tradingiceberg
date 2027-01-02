@@ -914,4 +914,230 @@ describe('Strict BYO-Broker + User-Entered API Key Commercial Compliance (Option
       setCatalogByoEnforcementForTests(null);
     }
   });
+
+  it('Worker /api/brokers/option-chain enforces 401/403 BYO gate and serves live NSE Option Chain from user personal FYERS & Dhan vaults', async () => {
+    const db = createFullMockD1();
+    const jwtSecret = 'byo-option-chain-jwt-secret-2026-min-32-chars';
+    const env: WorkerEnv = {
+      DB: db,
+      JWT_SECRET: jwtSecret,
+      JWT_ISSUER: 'insiderview-cloud',
+      ALLOWED_ORIGINS: '*',
+      ADMIN_USER_EMAILS: 'opt@byo.test',
+    };
+    const userJwt = await signJwt(
+      { sub: 'user_opt_1', email: 'opt@byo.test', name: 'OptUser', iss: 'insiderview-cloud' },
+      jwtSecret,
+    );
+    const upstreamSpy = vi.fn(async () => new Response('{}', { status: 200 }));
+
+    // 1. Unauthenticated -> 401
+    const unauthRes = await handleWorkerRequest(
+      new Request('https://api.test/api/brokers/option-chain?underlying=NIFTY&provider=NSE'),
+      env,
+      upstreamSpy,
+    );
+    expect(unauthRes.status).toBe(401);
+    expect(upstreamSpy).not.toHaveBeenCalled();
+
+    // 2. Authenticated without any Indian broker connected -> 403 BYO_BROKER_REQUIRED (zero upstream calls)
+    const noBrokerRes = await handleWorkerRequest(
+      new Request('https://api.test/api/brokers/option-chain?underlying=NIFTY&provider=NSE', {
+        headers: { Authorization: `Bearer ${userJwt}` },
+      }),
+      env,
+      upstreamSpy,
+    );
+    expect(noBrokerRes.status).toBe(403);
+    expect(noBrokerRes.headers.get('Cache-Control')).toContain('no-store');
+    expect(((await noBrokerRes.json()) as { code?: string }).code).toBe(BYO_BROKER_REQUIRED_CODE);
+    expect(upstreamSpy).not.toHaveBeenCalled();
+
+    // 3. Connect personal FYERS broker -> /api/brokers/option-chain serves live NSE · FYERS snapshot
+    const nowMs = Date.now();
+    await db
+      .prepare(
+        `INSERT INTO users (id, email, password_hash, display_name, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .bind('user_opt_1', 'opt@byo.test', 'hash', 'OptUser', nowMs, nowMs)
+      .run();
+    const { encryptBrokerCredentials, ensureUserBrokersSchema } = await import(
+      '../../cloudflare/worker/src/userBrokers'
+    );
+    await ensureUserBrokersSchema(db);
+    const fyersEnc = await encryptBrokerCredentials(
+      env,
+      'user_opt_1',
+      { brokerId: 'fyers', apiKey: 'APP123-100', accessToken: 'personal-fyers-jwt' },
+      'fyers',
+    );
+    await db
+      .prepare(
+        `INSERT INTO user_broker_connections (user_id, broker_id, status, is_primary, connect_mode, client_label, encrypted_payload, connected_at_ms, updated_at_ms)
+         VALUES (?, 'fyers', 'connected', 1, 'manual', 'FY***01', ?, ?, ?)`,
+      )
+      .bind('user_opt_1', fyersEnc, nowMs, nowMs)
+      .run();
+
+    const fyersFetchSpy = vi.fn(async (input: string) => {
+      expect(input).toContain('api-t1.fyers.in/data/options-chain-v3');
+      expect(input).toContain('NSE%3ANIFTY50-INDEX');
+      return new Response(
+        JSON.stringify({
+          s: 'ok',
+          code: 200,
+          data: {
+            expiryData: [{ date: '15-01-2027', expiry: '1800000000', expiry_flag: 'W' }],
+            optionsChain: [
+              { strike_price: -1, ltp: 24520.5, ltpchp: 0.42 },
+              {
+                symbol: 'NSE:NIFTY2711524500CE',
+                strike_price: 24500,
+                option_type: 'CE',
+                ltp: 165.4,
+                bid: 165.0,
+                ask: 165.8,
+                iv: 13.5,
+                oi: 4200000,
+                oich: 250000,
+                oichp: 6.33,
+                volume: 1500000,
+              },
+              {
+                symbol: 'NSE:NIFTY2711524500PE',
+                strike_price: 24500,
+                option_type: 'PE',
+                ltp: 142.2,
+                bid: 141.9,
+                ask: 142.5,
+                iv: 14.1,
+                oi: 5100000,
+                oich: 320000,
+                oichp: 6.69,
+                volume: 1800000,
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    const fyersRes = await handleWorkerRequest(
+      new Request('https://api.test/api/brokers/option-chain?underlying=NIFTY&provider=NSE', {
+        headers: { Authorization: `Bearer ${userJwt}` },
+      }),
+      env,
+      fyersFetchSpy,
+    );
+    expect(fyersRes.status).toBe(200);
+    expect(fyersRes.headers.get('Cache-Control')).toContain('no-store');
+    const fyersJson = (await fyersRes.json()) as {
+      ok: boolean;
+      status: string;
+      exchange: string;
+      spotPrice: number;
+      strikes: Array<{ strike: number; call: { ltp: number; oi: number }; put: { ltp: number; oi: number } }>;
+      availableExpiries: string[];
+    };
+    expect(fyersJson.ok).toBe(true);
+    expect(fyersJson.status).toBe('LIVE');
+    expect(fyersJson.exchange).toBe('NSE · FYERS');
+    expect(fyersJson.spotPrice).toBe(24520.5);
+    expect(fyersJson.availableExpiries).toEqual(['15-01-2027']);
+    expect(fyersJson.strikes).toHaveLength(1);
+    expect(fyersJson.strikes[0].strike).toBe(24500);
+    expect(fyersJson.strikes[0].call.ltp).toBe(165.4);
+    expect(fyersJson.strikes[0].put.oi).toBe(5100000);
+
+    // 4. Failover from expired FYERS to connected DhanHQ v2 -> serves live NSE · DHAN snapshot
+    const dhanEnc = await encryptBrokerCredentials(
+      env,
+      'user_opt_1',
+      { brokerId: 'dhan', clientId: '11009988', accessToken: 'personal-dhan-jwt' },
+      'dhan',
+    );
+    await db
+      .prepare(
+        `INSERT INTO user_broker_connections (user_id, broker_id, status, is_primary, connect_mode, client_label, encrypted_payload, connected_at_ms, updated_at_ms)
+         VALUES (?, 'dhan', 'connected', 0, 'manual', '11***88', ?, ?, ?)`,
+      )
+      .bind('user_opt_1', dhanEnc, Date.now(), Date.now())
+      .run();
+
+    const failoverFetchSpy = vi.fn(async (input: string) => {
+      if (input.includes('fyers.in')) {
+        return new Response(JSON.stringify({ s: 'error', code: -16, message: 'token expired' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (input.includes('dhan.co/v2/optionchain/expirylist')) {
+        return new Response(JSON.stringify({ status: 'success', data: ['2027-01-21'] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (input.includes('dhan.co/v2/optionchain')) {
+        return new Response(
+          JSON.stringify({
+            status: 'success',
+            data: {
+              last_price: 28170.25,
+              oc: {
+                '28200.000000': {
+                  ce: {
+                    last_price: 195.5,
+                    top_bid_price: 195.0,
+                    top_ask_price: 196.0,
+                    implied_volatility: 14.8,
+                    oi: 950000,
+                    previous_oi: 900000,
+                    volume: 420000,
+                    greeks: { delta: 0.49, gamma: 0.0008, theta: -15.2, vega: 11.4 },
+                  },
+                  pe: {
+                    last_price: 210.0,
+                    top_bid_price: 209.5,
+                    top_ask_price: 210.5,
+                    implied_volatility: 15.3,
+                    oi: 1120000,
+                    previous_oi: 1050000,
+                    volume: 510000,
+                    greeks: { delta: -0.51, gamma: 0.0008, theta: -14.9, vega: 11.2 },
+                  },
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const dhanRes = await handleWorkerRequest(
+      new Request('https://api.test/api/brokers/option-chain?underlying=FINNIFTY&provider=NSE', {
+        headers: { Authorization: `Bearer ${userJwt}` },
+      }),
+      env,
+      failoverFetchSpy,
+    );
+    expect(dhanRes.status).toBe(200);
+    const dhanJson = (await dhanRes.json()) as {
+      ok: boolean;
+      status: string;
+      exchange: string;
+      spotPrice: number;
+      strikes: Array<{ strike: number; call: { delta: number }; put: { oi: number } }>;
+    };
+    expect(dhanJson.ok).toBe(true);
+    expect(dhanJson.status).toBe('LIVE');
+    expect(dhanJson.exchange).toBe('NSE · DHAN');
+    expect(dhanJson.spotPrice).toBe(28170.25);
+    expect(dhanJson.strikes).toHaveLength(1);
+    expect(dhanJson.strikes[0].strike).toBe(28200);
+    expect(dhanJson.strikes[0].call.delta).toBe(0.49);
+    expect(dhanJson.strikes[0].put.oi).toBe(1120000);
+  });
 });
