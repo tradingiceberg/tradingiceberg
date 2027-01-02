@@ -292,6 +292,11 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
     return raw ? raw.toUpperCase() : 'FYERS';
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [byoAuthVersion]);
+  const isDeltaOptionsConnected = useMemo(
+    () => isFamilyAuthorizedForData('DELTA'),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [byoAuthVersion],
+  );
   const noOptionsBrokerConnected = byoEnforced && authorizedOptionProviders.length === 0;
   const addChartTab = useAppStore((s) => s.addChartTab);
   const placePaperOrder = useAppStore((s) => s.placePaperOrder);
@@ -2608,27 +2613,38 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                   gap: '2px',
                 }}
               >
-                {authorizedOptionProviders.includes('COINDCX') && (
-                  <button
-                    type="button"
-                    data-testid="opt-provider-coindcx"
-                    aria-label="CoinDCX"
-                    style={{
-                      padding: '3px 8px',
-                      fontSize: '11px',
-                      fontWeight: 600,
-                      color: !isNseMode ? '#ffffff' : themeStyles.pillText,
-                      backgroundColor: !isNseMode ? '#2563eb' : 'transparent',
-                      border: 'none',
-                      borderRadius: '5px',
-                      cursor: 'pointer',
-                    }}
-                    onClick={() => handleSwitchProvider('COINDCX')}
-                    title="Crypto Options Chain"
-                  >
-                    CoinDCX
-                  </button>
-                )}
+                {authorizedOptionProviders.includes('COINDCX') && (() => {
+                  const isDeltaActive =
+                    isDeltaOptionsConnected ||
+                    data?.source === 'PERSONAL_DELTA_V2_OPTIONS' ||
+                    data?.exchange === 'DELTA EXCHANGE';
+                  const cryptoLabel = isDeltaActive ? 'DELTA · CRYPTO' : 'CoinDCX';
+                  return (
+                    <button
+                      type="button"
+                      data-testid="opt-provider-coindcx"
+                      aria-label={isDeltaActive ? 'Delta Exchange' : 'CoinDCX'}
+                      style={{
+                        padding: '3px 8px',
+                        fontSize: '11px',
+                        fontWeight: 600,
+                        color: !isNseMode ? '#ffffff' : themeStyles.pillText,
+                        backgroundColor: !isNseMode ? '#2563eb' : 'transparent',
+                        border: 'none',
+                        borderRadius: '5px',
+                        cursor: 'pointer',
+                      }}
+                      onClick={() => handleSwitchProvider('COINDCX')}
+                      title={
+                        isDeltaActive
+                          ? 'Delta Exchange · Live Crypto Options Chain (BTC / ETH)'
+                          : 'Crypto Options Chain'
+                      }
+                    >
+                      {cryptoLabel}
+                    </button>
+                  );
+                })()}
                 {authorizedOptionProviders.includes('NSE') && (
                   <button
                     type="button"
@@ -3709,7 +3725,7 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                           No Options Broker Connected
                         </div>
                         <div style={{ fontSize: '12.5px', lineHeight: 1.5 }}>
-                          Only connected brokers and their option scripts appear here. Connect CoinDCX (Crypto Options) or FYERS / Indian Broker (NSE F&amp;O) in Broker Hub.
+                          Only connected brokers and their option scripts appear here. Connect Delta Exchange (Crypto Options) or FYERS / Dhan / Upstox (NSE F&amp;O) in Broker Hub.
                         </div>
                         <button
                           type="button"

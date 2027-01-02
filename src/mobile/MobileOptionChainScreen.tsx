@@ -15,6 +15,7 @@ import { registerMobileAppStateChange, triggerMobileHaptic } from './mobileNativ
 import { isNseMarketOpenIst } from './mobileTimeframeAlign';
 import { MobileOptionStrikeSheet } from './MobileOptionStrikeSheet';
 import { getIndianLotSize } from '../services/trading/DualPaperAccounts';
+import { isFamilyAuthorizedForData } from '../services/byoFeedPolicy';
 import { sharedCloudSyncClient } from '../services/cloudSyncClient';
 
 export type MobileOptionsProvider = 'NSE' | 'COINDCX';
@@ -1167,7 +1168,7 @@ export const MobileOptionChainScreen: React.FC<MobileOptionChainScreenProps> = m
             No Options Broker Connected
           </div>
           <div style={{ fontSize: 12.5, color: P.muted, lineHeight: 1.5, maxWidth: 300 }}>
-            Only connected brokers and their option scripts appear here. Connect CoinDCX (Crypto Options) or FYERS / Indian Broker (NSE F&amp;O) in Broker Hub.
+            Only connected brokers and their option scripts appear here. Connect Delta Exchange (Crypto Options) or FYERS / Dhan / Upstox (NSE F&amp;O) in Broker Hub.
           </div>
           {onOpenBrokerHub && (
             <button
@@ -2449,7 +2450,11 @@ export const MobileOptionChainScreen: React.FC<MobileOptionChainScreenProps> = m
                     whiteSpace: 'nowrap',
                   }}
                 >
-                  {prov === 'NSE' ? 'NSE' : 'CoinDCX'}
+                  {prov === 'NSE'
+                    ? 'NSE'
+                    : isFamilyAuthorizedForData('DELTA') || snapshot?.source === 'PERSONAL_DELTA_V2_OPTIONS'
+                      ? 'Delta'
+                      : 'CoinDCX'}
                 </button>
               );
             })}
