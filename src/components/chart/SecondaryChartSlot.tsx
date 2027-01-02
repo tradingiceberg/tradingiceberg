@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import {
   CandlestickSeries,
+  HistogramSeries,
   LineSeries,
   LineStyle,
   PriceScaleMode,
@@ -40,7 +41,7 @@ import {
   type ElliottWaveDegree,
 } from '../../chart-engine/drawing-tools';
 import { tickAggregator } from '../../chart-engine/tick-aggregator';
-import { hexToRgba, isValidCanonicalCandle } from '../../chart-engine';
+import { computeIndicatorSeries, hexToRgba, isValidCanonicalCandle } from '../../chart-engine';
 import { resolveChartCandlePrecision } from './workspace/chartWorkspaceHelpers';
 import { resolveExchangeIanaTimezone } from '../../utils/timezones';
 import { backendClient } from '../../services/backend-client';
@@ -458,8 +459,24 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
     if (activeTick && Number.isFinite(activeTick.timestampMs)) {
       return activeTick.timestampMs;
     }
-    return computeReplayCutoffTimestampMs(s.candles, true, s.activeTimeframe);
+    const computed = computeReplayCutoffTimestampMs(s.candles, true, s.activeTimeframe);
+    if (computed && computed > 0) return computed;
+    return s.replayLockedCutoffMs && s.replayLockedCutoffMs > 0 ? s.replayLockedCutoffMs : null;
   });
+  const indicators = useAppStore((s) => s.indicators);
+  const enabledIndicators = useMemo(
+    () => indicators.filter((ind) => ind.enabled),
+    [indicators],
+  );
+  const indicatorSeriesMapRef = useRef<
+    Map<string, { series: ISeriesApi<'Line'> | ISeriesApi<'Histogram'> | ISeriesApi<'Candlestick'>; kind: 'line' | 'histogram' | 'candlestick'; paneIndex: number }>
+  >(new Map());
+  const indicatorDatasetGenRef = useRef(0);
+  const tabInstrumentIdRef = useRef(tab.instrumentId);
+  tabInstrumentIdRef.current = tab.instrumentId;
+  const tabTimeframeRef = useRef(tab.timeframe);
+  tabTimeframeRef.current = tab.timeframe;
+  const syncSecondaryIndicatorsRef = useRef<((sourceCandles?: readonly CanonicalCandle[]) => void) | null>(null);
   const replayStepKey = useAppStore((s) =>
     s.isReplayActive ? `${s.replayCutIndex}:${s.replayTickIndex}:${s.candles.length}` : '',
   );
@@ -867,12 +884,185 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
       const newestBar = sliced[sliced.length - 1];
       setLastPrice(newestBar.close);
       setLatestCandle(newestBar);
+      indicatorDatasetGenRef.current += 1;
+      syncSecondaryIndicatorsRef.current?.(sliced);
       if (hasMatchingDrawingsRef.current) {
         setOverlayTick((t) => (t + 1) % 1_000_000);
       }
     },
     [],
   );
+
+  // Sync all enabled system indicators (overlays + oscillator panes) onto secondary split charts
+  const syncSecondaryIndicators = useCallback((sourceCandles?: readonly CanonicalCandle[]) => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const bars = (sourceCandles ?? candlesCacheRef.current) as CanonicalCandle[];
+    const activeInds = useAppStore.getState().indicators.filter((ind) => ind.enabled);
+    const map = indicatorSeriesMapRef.current;
+
+    if (bars.length === 0 || activeInds.length === 0) {
+      if (map.size > 0) {
+        map.forEach((entry) => {
+          try {
+            chart.removeSeries(entry.series);
+          } catch {
+            // ignore already-removed series
+          }
+        });
+        map.clear();
+      }
+      return;
+    }
+
+    const desiredKeys = new Set<string>();
+    const toLwcLineStyle = (s: 'solid' | 'dashed' | 'dotted'): LineStyle =>
+      s === 'dotted' ? LineStyle.Dotted : s === 'dashed' ? LineStyle.Dashed : LineStyle.Solid;
+    let nextOscPane = 1;
+    const firstBar = bars[0];
+
+    for (const ind of activeInds) {
+      const computed = computeIndicatorSeries(bars, ind, {
+        provider: slotInstrumentRef.current?.dataProvider ?? firstBar?.provider,
+        timeframe: tabTimeframeRef.current,
+        symbol: tabSymbolRef.current,
+        instrumentId: tabInstrumentIdRef.current || tabSymbolRef.current,
+        datasetGen: indicatorDatasetGenRef.current,
+      });
+      if (!computed) continue;
+      const paneIndex = computed.pane === 'oscillator' ? nextOscPane++ : 0;
+
+      for (const hist of computed.histograms ?? []) {
+        if (hist.data.length === 0) continue;
+        const key = `${computed.id}:h:${hist.key}`;
+        desiredKeys.add(key);
+        let entry = map.get(key);
+        if (entry && (entry.kind !== 'histogram' || entry.paneIndex !== paneIndex)) {
+          try {
+            chart.removeSeries(entry.series);
+          } catch {
+            // ignore
+          }
+          map.delete(key);
+          entry = undefined;
+        }
+        if (!entry) {
+          const s = chart.addSeries(
+            HistogramSeries,
+            {
+              color: hist.color,
+              priceLineVisible: false,
+              lastValueVisible: false,
+            },
+            paneIndex,
+          );
+          entry = { series: s, kind: 'histogram', paneIndex };
+          map.set(key, entry);
+        }
+        (entry.series as ISeriesApi<'Histogram'>).setData(hist.data);
+      }
+
+      for (const line of computed.lines) {
+        if (line.data.length === 0) continue;
+        const key = `${computed.id}:l:${line.key}`;
+        desiredKeys.add(key);
+        const resolvedStyle: 'solid' | 'dashed' | 'dotted' =
+          line.lineStyle ?? (line.dashed ? 'dashed' : 'solid');
+        const isDotMarkers =
+          Boolean(line.pointMarkersOnly) ||
+          (computed.typeId === 'psar' && resolvedStyle === 'dotted');
+        let entry = map.get(key);
+        if (entry && (entry.kind !== 'line' || entry.paneIndex !== paneIndex)) {
+          try {
+            chart.removeSeries(entry.series);
+          } catch {
+            // ignore
+          }
+          map.delete(key);
+          entry = undefined;
+        }
+        if (!entry) {
+          const s = chart.addSeries(
+            LineSeries,
+            {
+              color: line.color,
+              lineWidth: line.lineWidth,
+              lineStyle: toLwcLineStyle(resolvedStyle),
+              lineVisible: !isDotMarkers,
+              pointMarkersVisible: isDotMarkers,
+              priceLineVisible: false,
+              lastValueVisible: false,
+            },
+            paneIndex,
+          );
+          entry = { series: s, kind: 'line', paneIndex };
+          map.set(key, entry);
+        } else {
+          (entry.series as ISeriesApi<'Line'>).applyOptions({
+            color: line.color,
+            lineWidth: line.lineWidth,
+            lineStyle: toLwcLineStyle(resolvedStyle),
+            lineVisible: !isDotMarkers,
+            pointMarkersVisible: isDotMarkers,
+          });
+        }
+        (entry.series as ISeriesApi<'Line'>).setData(line.data);
+      }
+
+      for (const candleSet of computed.candles ?? []) {
+        if (candleSet.data.length === 0) continue;
+        const key = `${computed.id}:c:${candleSet.key}`;
+        desiredKeys.add(key);
+        let entry = map.get(key);
+        if (entry && (entry.kind !== 'candlestick' || entry.paneIndex !== paneIndex)) {
+          try {
+            chart.removeSeries(entry.series);
+          } catch {
+            // ignore
+          }
+          map.delete(key);
+          entry = undefined;
+        }
+        if (!entry) {
+          const s = chart.addSeries(
+            CandlestickSeries,
+            {
+              upColor: candleSet.upColor,
+              downColor: candleSet.downColor,
+              borderUpColor: candleSet.upColor,
+              borderDownColor: candleSet.downColor,
+              wickUpColor: candleSet.upColor,
+              wickDownColor: candleSet.downColor,
+              priceLineVisible: false,
+              lastValueVisible: false,
+            },
+            paneIndex,
+          );
+          entry = { series: s, kind: 'candlestick', paneIndex };
+          map.set(key, entry);
+        }
+        (entry.series as ISeriesApi<'Candlestick'>).setData(candleSet.data);
+      }
+    }
+
+    for (const [key, entry] of Array.from(map.entries())) {
+      if (!desiredKeys.has(key)) {
+        try {
+          chart.removeSeries(entry.series);
+        } catch {
+          // ignore
+        }
+        map.delete(key);
+      }
+    }
+  }, []);
+  syncSecondaryIndicatorsRef.current = syncSecondaryIndicators;
+
+  // Re-sync secondary slot indicators immediately whenever system indicators change
+  useEffect(() => {
+    indicatorDatasetGenRef.current += 1;
+    syncSecondaryIndicators();
+  }, [indicators, chartReadyVersion, tab.timeframe, tab.instrumentId, syncSecondaryIndicators]);
 
   // Initialize and mount LightweightCharts
   useEffect(() => {
@@ -1416,6 +1606,7 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
       chart.unsubscribeCrosshairMove(onSecondaryCrosshairMove);
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(onSecondaryRangeChange);
       chart.remove();
+      indicatorSeriesMapRef.current.clear();
       chartRef.current = null;
       seriesRef.current = null;
       lineSeriesRef.current = null;
@@ -2405,6 +2596,74 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
           slotIndex={slotIndex}
           chartReadyVersion={chartReadyVersion}
         />
+
+        {/* Compact Active Indicator Chips with instant Delete (×) on secondary Split panes */}
+        {enabledIndicators.length > 0 && (
+          <div
+            data-testid={`secondary-slot-indicators-${slotIndex}`}
+            style={{
+              position: 'absolute',
+              top: 4,
+              left: 6,
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: 4,
+              zIndex: 6,
+              pointerEvents: 'none',
+              maxWidth: 'calc(100% - 76px)',
+            }}
+          >
+            {enabledIndicators.slice(0, 6).map((ind) => (
+              <span
+                key={ind.id}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  padding: '1px 5px',
+                  borderRadius: 4,
+                  backgroundColor: isDark ? 'rgba(15, 23, 42, 0.78)' : 'rgba(255, 255, 255, 0.85)',
+                  border: `1px solid ${isDark ? 'rgba(148, 163, 184, 0.22)' : 'rgba(15, 23, 42, 0.14)'}`,
+                  fontSize: 9.5,
+                  fontWeight: 600,
+                  color: isDark ? '#CBD5E1' : '#334155',
+                  pointerEvents: 'auto',
+                }}
+              >
+                <span
+                  style={{
+                    width: 6,
+                    height: 6,
+                    borderRadius: '50%',
+                    backgroundColor: ind.color || '#2962FF',
+                    flexShrink: 0,
+                  }}
+                />
+                <span>{ind.name}</span>
+                <button
+                  type="button"
+                  title={`Remove ${ind.name}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    useAppStore.getState().removeIndicator(ind.id);
+                  }}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    padding: '0 1px',
+                    color: isDark ? '#94A3B8' : '#64748B',
+                    cursor: 'pointer',
+                    fontSize: 10,
+                    lineHeight: 1,
+                    fontWeight: 700,
+                  }}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
 
         {/* Lightweight synced read-only drawings overlay (clipped strictly to plot area) */}
         {matchingDrawings.length > 0 && (() => {

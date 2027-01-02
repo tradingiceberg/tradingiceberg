@@ -440,6 +440,7 @@ export const useAppStore = create<AppState>((set, get) => {
   isReplayActive: false,
   isReplaySelecting: false,
   replayCutIndex: 0,
+  replayLockedCutoffMs: null,
   replaySpeedMs: 1000,
   isReplayPlaying: false,
   replayFullCandles: [],

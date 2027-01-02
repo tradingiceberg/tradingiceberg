@@ -45,6 +45,7 @@ import {
   publishReplaySymbolCandle,
 } from '../utils/replaySymbolPriceBus';
 import { buildMultiChartBrowserTabUrl } from '../utils/webWorkspaceTab';
+import { historicalDataManager } from '../services/historical-data-manager';
 import { sharedLicenseManager } from '../services/licenseManager';
 import { useAppStore } from '../store/useAppStore';
 import { backendClient } from '../services/backend-client';
@@ -956,43 +957,151 @@ describe('Option Chain Pro Analytics Upgrade', () => {
     fireEvent.click(screen.getByTestId('opt-toi-mode-window'));
     expect(screen.getByTestId('opt-window-oi-panel')).toBeDefined();
 
-    // 4. 100% Real-Data 3x (Spot + CE + PE) Option Replay Simulator (no timeline scrubber row)
-    fireEvent.click(screen.getByTestId('opt-tab-simulator'));
+    // 4. Direct 1-Click Main Chart 3-Split Bar Replay Launcher replaces duplicate Simulator tab
+    expect(screen.queryByTestId('opt-tab-simulator')).toBeNull();
+    const replayLaunchBtn = screen.getByTestId('opt-open-main-bar-replay') as HTMLButtonElement;
+    expect(replayLaunchBtn).toBeDefined();
+    expect(replayLaunchBtn.disabled).toBe(false);
+    fireEvent.click(replayLaunchBtn);
     await waitFor(() => {
-      expect(screen.getByTestId('option-replay-simulator-view')).toBeDefined();
-      expect(screen.getByTestId('opt-sim-hero-chart')).toBeDefined();
-      expect(screen.getByTestId('opt-sim-real-data-badge').textContent).toContain('100% REAL DATA');
-      expect((screen.getByTestId('opt-sim-preset-short_straddle') as HTMLButtonElement).disabled).toBe(false);
+      const st = useAppStore.getState();
+      expect(st.multiChartLayout).toBe('3l');
+      expect(st.activeWorkspace).toBe('chart');
+      expect(st.chartTabs.length).toBeGreaterThanOrEqual(3);
     });
-    // Timeline scrubber removed (Play / Cut Bar handles playback cleanly)
-    expect(screen.queryByTestId('opt-sim-scrubber')).toBeNull();
-    // Default 3x layout renders Spot + CE + PE panes simultaneously
-    expect(screen.getByTestId('opt-sim-pane-spot')).toBeDefined();
-    expect(screen.getByTestId('opt-sim-pane-ce')).toBeDefined();
-    expect(screen.getByTestId('opt-sim-pane-pe')).toBeDefined();
-    // 2x & 1x layout switching works cleanly
-    fireEvent.click(screen.getByTestId('opt-sim-layout-2x'));
-    expect(screen.getByTestId('opt-sim-pane-spot')).toBeDefined();
-    expect(screen.getByTestId('opt-sim-pane-ce')).toBeDefined();
-    expect(screen.queryByTestId('opt-sim-pane-pe')).toBeNull();
-    fireEvent.click(screen.getByTestId('opt-sim-layout-1x'));
-    expect(screen.getByTestId('opt-sim-focus-spot')).toBeDefined();
-    fireEvent.click(screen.getByTestId('opt-sim-layout-3x'));
-    expect(screen.getByTestId('opt-sim-pane-pe')).toBeDefined();
+  });
 
-    // Full-Chart toggle collapses & restores right Chain drawer
-    expect(screen.getByTestId('opt-sim-real-chain-panel')).toBeDefined();
-    fireEvent.click(screen.getByTestId('opt-sim-toggle-chain'));
-    expect(screen.queryByTestId('opt-sim-real-chain-panel')).toBeNull();
-    fireEvent.click(screen.getByTestId('opt-sim-toggle-chain'));
-    expect(screen.getByTestId('opt-sim-real-chain-panel')).toBeDefined();
+  it('preserves Bar Replay cutoff without reset or future leak when switching between Spot, CE, and PE panes in 3-Split Main Chart', () => {
+    const baseMs = Date.UTC(2027, 0, 1, 3, 45, 0);
+    const makeBars = (instId: string, sym: string, basePx: number): CanonicalCandle[] =>
+      Array.from({ length: 20 }, (_, i) => ({
+        instrumentId: instId,
+        symbol: sym,
+        provider: 'FYERS',
+        productType: instId.includes('OPTIONS') ? 'OPTIONS' : 'INDEX',
+        timeframe: '5m',
+        openTimeMs: baseMs + i * 300_000,
+        open: basePx + i,
+        high: basePx + i + 3,
+        low: basePx + i - 2,
+        close: basePx + i + 1,
+        volume: 2000,
+        isComplete: true,
+        source: 'fyers_hist',
+        ingestedAt: new Date(baseMs + i * 300_000).toISOString(),
+      }));
 
-    // Enter real-data Short Straddle, verify auto-expanded positions & step + square-off
-    fireEvent.click(screen.getByTestId('opt-sim-preset-short_straddle'));
-    await waitFor(() => expect(screen.getByTestId('opt-sim-squareoff-all')).toBeDefined());
-    fireEvent.click(screen.getByTestId('opt-sim-step-bar'));
-    fireEvent.click(screen.getByTestId('opt-sim-squareoff-all'));
-    expect(screen.queryByTestId('opt-sim-squareoff-all')).toBeNull();
+    const spotBars = makeBars('FYERS:INDEX:NIFTY50', 'NIFTY50', 25200);
+    const ceBars = makeBars('FYERS:OPTIONS:NSE:NIFTY2710525300CE', 'NSE:NIFTY2710525300CE', 100);
+    const peBars = makeBars('FYERS:OPTIONS:NSE:NIFTY2710525300PE', 'NSE:NIFTY2710525300PE', 90);
+
+    // Test BOTH paths:
+    // (a) Warm historicalDataManager RAM cache for Spot + CE (instant 0ms switch!)
+    // (b) Cold cache for PE -> setCandlesAndGaps hydrates & strictly slices at replayLockedCutoffMs (zero future leak!)
+    const peekSpy = vi.spyOn(historicalDataManager, 'peekSeriesWindow').mockImplementation((id) => {
+      if (id === 'FYERS:INDEX:NIFTY50' || id === 'NIFTY50') {
+        return { candles: spotBars, gaps: [], hasMoreBefore: false, hasMoreAfter: false } as never;
+      }
+      if (id === 'FYERS:OPTIONS:NSE:NIFTY2710525300CE' || id === 'NSE:NIFTY2710525300CE') {
+        return { candles: ceBars, gaps: [], hasMoreBefore: false, hasMoreAfter: false } as never;
+      }
+      return null;
+    });
+
+    try {
+      act(() => {
+        useAppStore.setState({
+          activeWorkspace: 'chart',
+          multiChartLayout: '3l',
+          activeTabId: 'tab-spot',
+          selectedInstrumentId: 'FYERS:INDEX:NIFTY50',
+          selectedSymbol: 'NIFTY50',
+          activeTimeframe: '5m',
+          chartTabs: [
+            {
+              id: 'tab-spot',
+              title: 'NIFTY Spot · 5m',
+              instrumentId: 'FYERS:INDEX:NIFTY50',
+              symbol: 'NIFTY50',
+              exchange: 'FYERS',
+              timeframe: '5m',
+              chartType: 'candlestick',
+              tabType: 'chart',
+            },
+            {
+              id: 'tab-ce',
+              title: '25300 CE · 5m',
+              instrumentId: 'FYERS:OPTIONS:NSE:NIFTY2710525300CE',
+              symbol: 'NSE:NIFTY2710525300CE',
+              exchange: 'FYERS',
+              timeframe: '5m',
+              chartType: 'candlestick',
+              tabType: 'chart',
+            },
+            {
+              id: 'tab-pe',
+              title: '25300 PE · 5m',
+              instrumentId: 'FYERS:OPTIONS:NSE:NIFTY2710525300PE',
+              symbol: 'NSE:NIFTY2710525300PE',
+              exchange: 'FYERS',
+              timeframe: '5m',
+              chartType: 'candlestick',
+              tabType: 'chart',
+            },
+          ],
+          candles: spotBars,
+          replayFullCandles: spotBars,
+          isReplayActive: true,
+          isReplaySelecting: false,
+        });
+        // Cut replay at bar index 9 (bars 0..9 visible; bars 10..19 are strictly future!)
+        useAppStore.getState().setReplayCutIndex(9);
+      });
+
+      const cutoffAtSpot = useAppStore.getState().replayLockedCutoffMs;
+      expect(cutoffAtSpot).not.toBeNull();
+      expect(useAppStore.getState().candles.length).toBe(10);
+
+      // (a) Click Pane #2 (CE, warm cache) -> Replay stays active at EXACT same bar (index 9)!
+      act(() => {
+        useAppStore.getState().setActiveChartTab('tab-ce');
+      });
+      const afterCeSwitch = useAppStore.getState();
+      expect(afterCeSwitch.isReplayActive).toBe(true);
+      expect(afterCeSwitch.activeTabId).toBe('tab-ce');
+      expect(afterCeSwitch.replayLockedCutoffMs).toBe(cutoffAtSpot);
+      expect(afterCeSwitch.candles.length).toBe(10);
+      expect(afterCeSwitch.candles[afterCeSwitch.candles.length - 1].openTimeMs).toBe(ceBars[9].openTimeMs);
+      expect(afterCeSwitch.replayFullCandles.length).toBe(20);
+
+      // Advance replay 1 bar while CE pane is active -> moves cleanly to bar 10, updating locked cutoff!
+      act(() => {
+        useAppStore.getState().stepReplayForward();
+      });
+      expect(useAppStore.getState().candles.length).toBe(11);
+      expect(useAppStore.getState().candles[10].openTimeMs).toBe(ceBars[10].openTimeMs);
+
+      // (b) Switch to Pane #3 (PE, cold cache) -> async setCandlesAndGaps hydrates strictly up to bar 10 (zero future leak!)
+      act(() => {
+        useAppStore.getState().setActiveChartTab('tab-pe');
+      });
+      expect(useAppStore.getState().isReplayActive).toBe(true);
+      act(() => {
+        useAppStore.getState().setCandlesAndGaps(peBars, [], null, null);
+      });
+      expect(useAppStore.getState().candles.length).toBe(11);
+      expect(useAppStore.getState().candles[10].openTimeMs).toBe(peBars[10].openTimeMs);
+      expect(useAppStore.getState().replayFullCandles.length).toBe(20);
+
+      // Cleanly exit replay -> resets locked cutoff
+      act(() => {
+        useAppStore.getState().exitReplay();
+      });
+      expect(useAppStore.getState().isReplayActive).toBe(false);
+      expect(useAppStore.getState().replayLockedCutoffMs).toBeNull();
+    } finally {
+      peekSpy.mockRestore();
+    }
   });
 
   it('enforces 100% real-data replay window clamping, zero synthetic lookup before listing, real CE/PE replay MTM bus, and ?replay=1 3-Split launch URL', () => {

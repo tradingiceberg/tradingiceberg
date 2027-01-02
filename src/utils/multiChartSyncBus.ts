@@ -62,6 +62,7 @@ export const RESET_REPLAY_STATE = {
   isReplaySelecting: false,
   isReplayPlaying: false,
   replayCutIndex: 0,
+  replayLockedCutoffMs: null as null,
   replayTickIndex: 0,
   replayCurrentTicks: [] as [],
   replaySubBarTimeframe: null as null,
@@ -70,6 +71,31 @@ export const RESET_REPLAY_STATE = {
   replaySubBarSource: null as null,
   replayFullCandles: [] as [],
 } as const;
+
+/**
+ * Binary-search the last candle index whose `openTimeMs <= cutoffMs`.
+ * Returns -1 if every bar opens strictly after `cutoffMs` (zero future leak).
+ */
+export function findReplayCutIndexForCutoff(
+  bars: readonly { openTimeMs: number }[],
+  cutoffMs: number,
+): number {
+  if (!bars || bars.length === 0 || !Number.isFinite(cutoffMs)) return -1;
+  if (bars[0].openTimeMs > cutoffMs) return -1;
+  let lo = 0;
+  let hi = bars.length - 1;
+  let best = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (bars[mid].openTimeMs <= cutoffMs) {
+      best = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return best;
+}
 
 export interface MultiChartCrosshairEvent {
   sourceSlotId: string;

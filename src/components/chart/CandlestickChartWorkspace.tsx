@@ -2088,8 +2088,11 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       .then((result) => {
         networkLoadSettled = true;
         if (!isCancelled && !switchAbort.signal.aborted && activeSeriesKeyRef.current === reqSeriesKey) {
-          // Never overwrite sliced Bar Replay candles with a late-arriving SWR live dataset!
-          if (useAppStore.getState().isReplayActive) {
+          // Never overwrite sliced Bar Replay candles with a late-arriving SWR live dataset,
+          // UNLESS we just switched active panes during multi-chart Bar Replay and this pane's
+          // replayFullCandles hasn't hydrated yet (setCandlesAndGaps will strictly slice at replayLockedCutoffMs).
+          const latestStore = useAppStore.getState();
+          if (latestStore.isReplayActive && latestStore.replayFullCandles.length > 0) {
             return;
           }
           if (

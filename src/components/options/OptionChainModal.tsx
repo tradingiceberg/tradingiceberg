@@ -11,6 +11,7 @@ import {
   Minus,
   Plus,
   RefreshCw,
+  Scissors,
   Search,
   Settings,
   TrendingUp,
@@ -50,7 +51,6 @@ import { OptionStraddleChartView } from './OptionStraddleChartView';
 import { OptionTrendingOiView } from './OptionTrendingOiView';
 import { OptionScalperSplitView } from './OptionScalperSplitView';
 import { OptionIvSkewView } from './OptionIvSkewView';
-import { OptionReplaySimulatorView } from './OptionReplaySimulatorView';
 import {
   buildTrendingOiSeriesKey,
   computeExpectedMoveBand,
@@ -626,7 +626,7 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
   const centerColSpan = 1 + (visibleGreeks.iv ? 1 : 0);
   const totalTableColSpan = callPutColSpan * 2 + centerColSpan;
 
-  const [viewMode, setViewMode] = useState<'chain' | 'trending' | 'straddle' | 'scalper' | 'ivskew' | 'simulator' | 'chart' | 'pcr' | 'premium' | 'payoff'>('chain');
+  const [viewMode, setViewMode] = useState<'chain' | 'trending' | 'straddle' | 'scalper' | 'ivskew' | 'chart' | 'pcr' | 'premium' | 'payoff'>('chain');
   const [chartMetric, setChartMetric] = useState<'oi' | 'oiChange'>('oi');
   const [hoveredChartStrike, setHoveredChartStrike] = useState<number | null>(null);
   const [tradeToast, setTradeToast] = useState<string | null>(null);
@@ -3417,7 +3417,6 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                   { id: 'straddle' as const, testId: 'opt-tab-straddle', label: 'Straddle' },
                   { id: 'scalper' as const, testId: 'opt-tab-scalper', label: 'Scalper 3x' },
                   { id: 'ivskew' as const, testId: 'opt-tab-ivskew', label: 'IV & Skew' },
-                  { id: 'simulator' as const, testId: 'opt-tab-simulator', label: 'Simulator' },
                   { id: 'chart' as const, testId: 'opt-tab-chart', label: 'OI Chart' },
                   { id: 'pcr' as const, testId: 'opt-tab-pcr-chart', label: 'PCR' },
                   { id: 'premium' as const, testId: 'opt-tab-premium-chart', label: 'Strike Chart' },
@@ -3465,6 +3464,133 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                   </button>
                 );
               })}
+
+              {/* 1-Click Direct Launch into Main Chart 3-Split Bar Replay (Spot + ATM CE + ATM PE with all 50+ Indicators & Drawing Tools) */}
+              <button
+                type="button"
+                data-testid="opt-open-main-bar-replay"
+                disabled={!data?.strikes?.length}
+                title="Open Spot + ATM CE + ATM PE directly in Main Chart 3-Split Bar Replay (All 50+ System Indicators, Drawing/Level Tools, Scissors Cut-Line & 100% Real-Price Paper Trading)"
+                onClick={() => {
+                  const strikesList = data?.strikes ?? [];
+                  if (!strikesList.length) return;
+                  if (!sharedLicenseManager.checkMultiChartLayoutAccess('3l').allowed) {
+                    useAppStore.getState().setMultiChartLayout('3l');
+                    return;
+                  }
+                  const atm =
+                    strikesList.find((s) => s.isAtm) ??
+                    strikesList[Math.floor(strikesList.length / 2)];
+                  if (!atm?.call?.symbol || !atm?.put?.symbol) return;
+                  const cleanUnd = (data?.underlying || optionChainUnderlying || 'NIFTY').toUpperCase();
+                  const fyersSym =
+                    cleanUnd === 'NIFTY'
+                      ? 'NIFTY50'
+                      : cleanUnd === 'BANKNIFTY'
+                        ? 'NIFTYBANK'
+                        : cleanUnd;
+                  const isIdx = /^(?:NIFTY50|NIFTYBANK|FINNIFTY|MIDCPNIFTY|NIFTYNXT50|SENSEX|BANKEX)$/.test(
+                    fyersSym,
+                  );
+                  const spotInstId = isNseMode
+                    ? `FYERS:${isIdx ? 'INDEX' : 'STOCK'}:${fyersSym}`
+                    : `COINDCX_FUTURES:B-${cleanUnd}_USDT`;
+                  const spotSym = isNseMode ? fyersSym : `${cleanUnd}USDT`;
+                  const ceInstId = buildOptionChartInstrumentId(
+                    atm.call.symbol,
+                    isNseMode ? 'NSE' : 'COINDCX',
+                  );
+                  const peInstId = buildOptionChartInstrumentId(
+                    atm.put.symbol,
+                    isNseMode ? 'NSE' : 'COINDCX',
+                  );
+                  const exch = isNseMode ? 'FYERS' : 'COINDCX';
+                  const tf = '5m' as const;
+                  const targets = [
+                    { instrumentId: spotInstId, symbol: spotSym, label: `${cleanUnd} Spot`, timeframe: tf },
+                    { instrumentId: ceInstId, symbol: atm.call.symbol, label: `${atm.strike} CE`, timeframe: tf },
+                    { instrumentId: peInstId, symbol: atm.put.symbol, label: `${atm.strike} PE`, timeframe: tf },
+                  ];
+                  if (isWebBrowserRuntime()) {
+                    openMultiChartInNewBrowserTab({
+                      layout: '3l',
+                      timeframe: tf,
+                      exchange: exch,
+                      replay: true,
+                      charts: targets.map((t) => ({ instrumentId: t.instrumentId, symbol: t.symbol })),
+                    });
+                    return;
+                  }
+                  const beforeIds = new Set(useAppStore.getState().chartTabs.map((c) => c.id));
+                  for (const t of targets) {
+                    addChartTab({
+                      symbol: t.symbol,
+                      instrumentId: t.instrumentId,
+                      title: `${t.label} · ${t.timeframe}`,
+                      timeframe: t.timeframe,
+                      chartType: 'candlestick',
+                      exchange: exch,
+                    });
+                  }
+                  const afterAdd = useAppStore.getState();
+                  const createdTabs = afterAdd.chartTabs.filter((c) => !beforeIds.has(c.id));
+                  const existingTabs = afterAdd.chartTabs.filter((c) => beforeIds.has(c.id));
+                  if (createdTabs.length > 0) {
+                    useAppStore.setState({
+                      chartTabs: [...createdTabs, ...existingTabs],
+                      activeTabId: createdTabs[0].id,
+                      activeWorkspace: 'chart',
+                      selectedInstrumentId: createdTabs[0].instrumentId,
+                      selectedSymbol: createdTabs[0].symbol,
+                      activeTimeframe: createdTabs[0].timeframe,
+                    });
+                  }
+                  useAppStore.getState().setMultiChartLayout('3l');
+                  if (!embedded) {
+                    closeOptionChain();
+                  }
+                  const targetInst = createdTabs[0]?.instrumentId;
+                  const tryStartReplay = () => {
+                    const st = useAppStore.getState();
+                    if (
+                      st.candles.length > 0 &&
+                      (!targetInst || st.selectedInstrumentId === targetInst) &&
+                      !st.isReplayActive
+                    ) {
+                      st.startReplaySelect();
+                      return true;
+                    }
+                    return false;
+                  };
+                  if (!tryStartReplay()) {
+                    const unsub = useAppStore.subscribe(() => {
+                      if (tryStartReplay()) unsub();
+                    });
+                    if (typeof window !== 'undefined') {
+                      window.setTimeout(() => unsub(), 20_000);
+                    }
+                  }
+                }}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  marginLeft: '6px',
+                  padding: '4px 10px',
+                  fontSize: '11.5px',
+                  fontWeight: 700,
+                  borderRadius: '6px',
+                  border: '1px solid rgba(16, 185, 129, 0.45)',
+                  backgroundColor: 'rgba(16, 185, 129, 0.14)',
+                  color: '#10B981',
+                  cursor: data?.strikes?.length ? 'pointer' : 'not-allowed',
+                  opacity: data?.strikes?.length ? 1 : 0.5,
+                  flexShrink: 0,
+                }}
+              >
+                <Scissors size={12} />
+                Bar Replay
+              </button>
             </div>
 
             <div style={{ width: '1px', height: '16px', backgroundColor: themeStyles.containerBorder }} />
@@ -4932,81 +5058,6 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
               currencySymbol={currencySymbol}
               isNseMode={isNseMode}
               isDark={isDark}
-            />
-          ) : viewMode === 'simulator' ? (
-            <OptionReplaySimulatorView
-              data={data}
-              underlying={optionChainUnderlying}
-              currencySymbol={currencySymbol}
-              isNseMode={isNseMode}
-              isDark={isDark}
-              buildContractInstrumentId={(sym) => buildOptionChartInstrumentId(sym, isNseMode ? 'NSE' : 'COINDCX')}
-              onOpen3SplitBarReplay={(targets) => {
-                if (!sharedLicenseManager.checkMultiChartLayoutAccess('3l').allowed) {
-                  useAppStore.getState().setMultiChartLayout('3l');
-                  return;
-                }
-                const exch = isNseMode ? 'FYERS' : 'COINDCX';
-                if (isWebBrowserRuntime()) {
-                  openMultiChartInNewBrowserTab({
-                    layout: '3l',
-                    timeframe: targets[0].timeframe,
-                    exchange: exch,
-                    replay: true,
-                    charts: targets.map((t) => ({ instrumentId: t.instrumentId, symbol: t.symbol })),
-                  });
-                  return;
-                }
-                const beforeIds = new Set(useAppStore.getState().chartTabs.map((c) => c.id));
-                for (const t of targets) {
-                  addChartTab({
-                    symbol: t.symbol,
-                    instrumentId: t.instrumentId,
-                    title: `${t.label} · ${t.timeframe}`,
-                    timeframe: t.timeframe,
-                    chartType: 'candlestick',
-                    exchange: exch,
-                  });
-                }
-                const afterAdd = useAppStore.getState();
-                const createdTabs = afterAdd.chartTabs.filter((c) => !beforeIds.has(c.id));
-                const existingTabs = afterAdd.chartTabs.filter((c) => beforeIds.has(c.id));
-                if (createdTabs.length > 0) {
-                  useAppStore.setState({
-                    chartTabs: [...createdTabs, ...existingTabs],
-                    activeTabId: createdTabs[0].id,
-                    activeWorkspace: 'chart',
-                    selectedInstrumentId: createdTabs[0].instrumentId,
-                    selectedSymbol: createdTabs[0].symbol,
-                    activeTimeframe: createdTabs[0].timeframe,
-                  });
-                }
-                useAppStore.getState().setMultiChartLayout('3l');
-                if (!embedded) {
-                  closeOptionChain();
-                }
-                const targetInst = createdTabs[0]?.instrumentId;
-                const tryStartReplay = () => {
-                  const st = useAppStore.getState();
-                  if (
-                    st.candles.length > 0 &&
-                    (!targetInst || st.selectedInstrumentId === targetInst) &&
-                    !st.isReplayActive
-                  ) {
-                    st.startReplaySelect();
-                    return true;
-                  }
-                  return false;
-                };
-                if (!tryStartReplay()) {
-                  const unsub = useAppStore.subscribe(() => {
-                    if (tryStartReplay()) unsub();
-                  });
-                  if (typeof window !== 'undefined') {
-                    window.setTimeout(() => unsub(), 20_000);
-                  }
-                }
-              }}
             />
           ) : viewMode === 'payoff' ? (
             <OptionChainPayoffBuilderView

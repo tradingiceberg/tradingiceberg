@@ -18,14 +18,21 @@ type IndicatorAlertEvaluator = typeof import('../../utils/alertEngine').evaluate
 let cachedIndicatorAlertEvaluator: IndicatorAlertEvaluator | null = null;
 let indicatorAlertLoaderPromise: Promise<IndicatorAlertEvaluator> | null = null;
 import {
+  findReplayCutIndexForCutoff,
   getMultiChartSlotCount,
+  getVisibleMultiChartTabIds,
   isSpecialMultiChartTab,
   multiChartSyncBus,
   RESET_REPLAY_STATE,
 } from '../../utils/multiChartSyncBus';
+import { historicalDataManager } from '../../services/historical-data-manager';
 import { multiWindowLinkBus } from '../../utils/multiWindowLinkBus';
 import { sanitizeChartSettings } from '../../chart-engine/chart-settings';
-import { parseTimeframeInput, sortTimeframesAscending } from '../../utils/timeframe';
+import {
+  computeReplayCutoffTimestampMs,
+  parseTimeframeInput,
+  sortTimeframesAscending,
+} from '../../utils/timeframe';
 import type { AppState, StoreSet, StoreGet } from '../types';
 import {
   persistChartTabs,
@@ -930,6 +937,83 @@ export const createAlertsWatchlistScannerSlice = (set: StoreSet, get: StoreGet):
         prev.selectedInstrumentId !== targetTab.instrumentId ||
         prev.selectedSymbol !== targetTab.symbol ||
         prev.activeTimeframe !== safeTargetTf;
+
+      const visibleSlotIds = getVisibleMultiChartTabIds(
+        sanitizedTabs,
+        prev.activeTabId,
+        prev.multiChartLayout,
+      );
+      const preserveMultiChartReplay =
+        prev.isReplayActive &&
+        prev.multiChartLayout !== '1x' &&
+        visibleSlotIds.has(tabId);
+
+      if (preserveMultiChartReplay) {
+        const preservedCutoffMs = prev.isReplaySelecting
+          ? null
+          : prev.replayLockedCutoffMs && Number.isFinite(prev.replayLockedCutoffMs) && prev.replayLockedCutoffMs > 0
+            ? prev.replayLockedCutoffMs
+            : computeReplayCutoffTimestampMs(prev.candles, true, prev.activeTimeframe);
+        const warmWindow =
+          historicalDataManager.peekSeriesWindow(targetTab.instrumentId, safeTargetTf) ??
+          historicalDataManager.peekSeriesWindow(targetTab.symbol, safeTargetTf);
+        const warmCandles = warmWindow?.candles ?? [];
+        let nextFull = prev.replayFullCandles;
+        let nextCandles = prev.candles;
+        let nextCutIndex = prev.replayCutIndex;
+        if (switchedInstrumentOrTf) {
+          if (warmCandles.length > 0) {
+            nextFull = warmCandles;
+            if (prev.isReplaySelecting || preservedCutoffMs === null) {
+              nextCandles = warmCandles;
+              nextCutIndex = Math.max(0, warmCandles.length - 1);
+            } else {
+              const cutIdx = findReplayCutIndexForCutoff(warmCandles, preservedCutoffMs);
+              nextCandles = cutIdx >= 0 ? warmCandles.slice(0, cutIdx + 1) : [];
+              nextCutIndex = Math.max(0, cutIdx);
+            }
+          } else {
+            nextFull = [];
+            nextCandles = [];
+            nextCutIndex = 0;
+          }
+        }
+        return {
+          instruments: updatedInstruments,
+          chartTabs: sanitizedTabs,
+          activeTabId: tabId,
+          activeWorkspace: 'chart',
+          selectedInstrumentId: targetTab.instrumentId,
+          selectedSymbol: targetTab.symbol,
+          selectedExchange: targetExchange !== 'ALL' ? targetExchange : prev.selectedExchange,
+          ...exchangeTzSync,
+          ...restoredScaleSettings,
+          activeTimeframe: safeTargetTf,
+          activeChartType: safeTargetCt,
+          candles: nextCandles,
+          ...(switchedInstrumentOrTf
+            ? { activePythonOverlays: [], activePythonMarkers: [] }
+            : {}),
+          candleLoadError: null,
+          crosshairData: null,
+          selectedDrawingId: null,
+          editingDrawingId: null,
+          latestLiveCandle: null,
+          chartVisiblePriceRange: null,
+          chartVisibleLogicalRange: null,
+          chartPriceCoordinateSnapshot: null,
+          isReplayActive: true,
+          isReplaySelecting: prev.isReplaySelecting,
+          isReplayPlaying: false,
+          replayLockedCutoffMs: preservedCutoffMs,
+          replayFullCandles: nextFull,
+          replayCutIndex: nextCutIndex,
+          replayTickIndex: 0,
+          replayCurrentTicks: [],
+          replaySubBarCandles: [],
+          replaySubBarLoading: false,
+        };
+      }
 
       return {
         instruments: updatedInstruments,

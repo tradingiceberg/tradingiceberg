@@ -478,6 +478,7 @@ export interface AppState {
   isReplayActive: boolean;
   isReplaySelecting: boolean;
   replayCutIndex: number;
+  replayLockedCutoffMs: number | null;
   replaySpeedMs: number;
   isReplayPlaying: boolean;
   replayFullCandles: CanonicalCandle[];

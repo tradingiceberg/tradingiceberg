@@ -69,10 +69,12 @@ import {
   getReplaySymbolCandle,
 } from '../../utils/replaySymbolPriceBus';
 import {
+  findReplayCutIndexForCutoff,
   getVisibleMultiChartTabIds,
   multiChartSyncBus,
   RESET_REPLAY_STATE,
 } from '../../utils/multiChartSyncBus';
+import { computeReplayCutoffTimestampMs } from '../../utils/timeframe';
 import { DEFAULT_HOTKEY_BINDINGS, normalizeComboString, type HotkeyBindingMap } from '../../utils/hotkeyManager';
 import { multiWindowLinkBus } from '../../utils/multiWindowLinkBus';
 import { alertAudioManager } from '../../utils/alert-audio';
@@ -669,6 +671,7 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
         isReplaySelecting: false,
         isReplayPlaying: false,
         replayCutIndex: 0,
+        replayLockedCutoffMs: null,
         replayTickIndex: 0,
         replayCurrentTicks: [],
         replaySubBarTimeframe: null,
@@ -876,6 +879,32 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
           snapshotUpdates.push([prev.selectedInstrumentId, activeSnap]);
         }
       }
+      if (prev.isReplayActive) {
+        if (prev.isReplaySelecting) {
+          return {
+            candles,
+            replayFullCandles: candles,
+            replayCutIndex: Math.max(0, candles.length - 1),
+            dataGaps,
+            candleCoverage: coverage,
+            candleLoadError: error,
+            latestLiveCandle: null,
+          };
+        }
+        if (prev.replayLockedCutoffMs !== null) {
+          const cutIdx = findReplayCutIndexForCutoff(candles, prev.replayLockedCutoffMs);
+          const slicedReplay = cutIdx >= 0 ? candles.slice(0, cutIdx + 1) : [];
+          return {
+            candles: slicedReplay,
+            replayFullCandles: candles,
+            replayCutIndex: Math.max(0, cutIdx),
+            dataGaps,
+            candleCoverage: coverage,
+            candleLoadError: error,
+            latestLiveCandle: null,
+          };
+        }
+      }
       const nextSnapshots =
         snapshotUpdates.length > 0
           ? mergeBoundedTickerSnapshots(prev.tickerSnapshots, snapshotUpdates, collectProtectedTickerKeys(prev))
@@ -950,6 +979,7 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
         activeDrawingTool: 'crosshair',
         latestLiveCandle: null,
         replayCutIndex: clamped,
+        replayLockedCutoffMs: computeReplayCutoffTimestampMs(sliced, true, prev.activeTimeframe),
         replayFullCandles: full,
         replayTickIndex: 0,
         replayCurrentTicks: [],
@@ -1009,6 +1039,7 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
           }
           return {
             replayTickIndex: nextTickIdx,
+            replayLockedCutoffMs: tick.timestampMs,
             replaySubBarSource: tick.source ?? prev.replaySubBarSource,
             candles: updatedCandles,
           };
@@ -1069,6 +1100,7 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
         }
         return {
           replayCutIndex: nextIdx,
+          replayLockedCutoffMs: firstTick.timestampMs,
           replayTickIndex: 0,
           replayCurrentTicks: ticks,
           replaySubBarSource: source,
@@ -1101,11 +1133,13 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
       if (nextCandle && hasReplayTargets) {
         syncEval = { bar: nextCandle, tsMs: nextCandle.openTimeMs };
       }
+      const nextSliced = full.slice(0, nextIdx + 1);
       return {
         replayCutIndex: nextIdx,
+        replayLockedCutoffMs: computeReplayCutoffTimestampMs(nextSliced, true, prev.activeTimeframe),
         replayTickIndex: 0,
         replayCurrentTicks: [],
-        candles: full.slice(0, nextIdx + 1),
+        candles: nextSliced,
       };
     });
     // Synchronous evaluation guarantees rapid stepping / 10x sub-bar playback NEVER drops SL/TP or Limit fills
@@ -1138,6 +1172,7 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
         return {
           ...mtmPatch,
           replayTickIndex: prevTickIdx,
+          replayLockedCutoffMs: tick.timestampMs,
           replaySubBarSource: tick.source ?? prev.replaySubBarSource,
           candles: updatedCandles,
         };
@@ -1161,21 +1196,25 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
                 ticks: buildIntraBarTicks(prevCandle, prev.replayTicksPerBar, barDurMs),
                 source: 'synthetic' as ReplaySubBarSource,
               };
+        const backSliced = full.slice(0, prevIdx + 1);
         return {
           ...mtmPatch,
           replayCutIndex: prevIdx,
+          replayLockedCutoffMs: computeReplayCutoffTimestampMs(backSliced, true, prev.activeTimeframe),
           replayTickIndex: Math.max(0, built.ticks.length - 1),
           replayCurrentTicks: built.ticks,
           replaySubBarSource: built.source,
-          candles: full.slice(0, prevIdx + 1),
+          candles: backSliced,
         };
       }
+      const backSlicedBar = full.slice(0, prevIdx + 1);
       return {
         ...mtmPatch,
         replayCutIndex: prevIdx,
+        replayLockedCutoffMs: computeReplayCutoffTimestampMs(backSlicedBar, true, prev.activeTimeframe),
         replayTickIndex: 0,
         replayCurrentTicks: [],
-        candles: full.slice(0, prevIdx + 1),
+        candles: backSlicedBar,
       };
     }),
 
@@ -1339,6 +1378,7 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
         isReplaySelecting: false,
         isReplayPlaying: false,
         replayCutIndex: 0,
+        replayLockedCutoffMs: null,
         replayTickIndex: 0,
         replayCurrentTicks: [],
         replaySubBarTimeframe: null,
