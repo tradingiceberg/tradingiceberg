@@ -3,6 +3,8 @@ import type { OptionChainSnapshot, OptionContractQuote } from '../../types/marke
 export type StrategyTemplateId =
   | 'SHORT_STRANGLE'
   | 'SHORT_STRADDLE'
+  | 'LONG_STRADDLE'
+  | 'LONG_STRANGLE'
   | 'IRON_CONDOR'
   | 'IRON_FLY'
   | 'BULL_PUT_SPREAD'
@@ -187,10 +189,20 @@ export function buildStrategyTemplateLegs(
         makeLeg(atmIdx, 'SELL', 'CALL', '1'),
         makeLeg(atmIdx, 'SELL', 'PUT', '2'),
       ];
+    case 'LONG_STRADDLE':
+      return [
+        makeLeg(atmIdx, 'BUY', 'CALL', '1'),
+        makeLeg(atmIdx, 'BUY', 'PUT', '2'),
+      ];
     case 'SHORT_STRANGLE':
       return [
         makeLeg(atmIdx + otmStep, 'SELL', 'CALL', '1'),
         makeLeg(atmIdx - otmStep, 'SELL', 'PUT', '2'),
+      ];
+    case 'LONG_STRANGLE':
+      return [
+        makeLeg(atmIdx + otmStep, 'BUY', 'CALL', '1'),
+        makeLeg(atmIdx - otmStep, 'BUY', 'PUT', '2'),
       ];
     case 'IRON_CONDOR':
       return [

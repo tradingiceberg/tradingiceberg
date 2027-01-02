@@ -1,0 +1,334 @@
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
+import { OptionChainModal } from '../components/options/OptionChainModal';
+import {
+  buildCombinedStraddleSeries,
+  computeExpectedMoveBand,
+  detectTrendingOiSentiment,
+  detectWriterTraps,
+  resampleTrendingOiPoints,
+  type TrendingOiPoint,
+} from '../components/options/optionAnalyticsEngine';
+import { useAppStore } from '../store/useAppStore';
+import { backendClient } from '../services/backend-client';
+import type { CanonicalCandle, OptionChainSnapshot } from '../types/market';
+
+const makeNseSnapshot = (): OptionChainSnapshot => ({
+  underlying: 'NIFTY',
+  provider: 'NSE',
+  exchange: 'NSE · FYERS',
+  source: 'FYERS_V3_OPTIONS_API',
+  dataProvenance: 'EXCHANGE_REAL',
+  quoteCurrency: 'INR',
+  contractMultiplier: 75,
+  spotPrice: 25300,
+  spotChange24hPct: 0.42,
+  status: 'LIVE',
+  statusReason: null,
+  coverageStatus: 'FULL',
+  availableExpiries: ['05-Jan-2027', '12-Jan-2027'],
+  availableExpiriesMeta: [
+    { code: '05-Jan-2027', formatted: '05 Jan 2027', dte: 3 },
+    { code: '12-Jan-2027', formatted: '12 Jan 2027', dte: 10 },
+  ],
+  selectedExpiry: '05-Jan-2027',
+  dte: 3,
+  totalCallOi: 18_500_000,
+  totalPutOi: 22_100_000,
+  pcrRatio: 1.19,
+  maxPainStrike: 25300,
+  callGammaWallStrike: 25500,
+  putGammaWallStrike: 25100,
+  strikes: [
+    {
+      strike: 25200,
+      isAtm: false,
+      distanceFromSpotPct: -0.4,
+      call: {
+        symbol: 'NSE:NIFTY2710525200CE',
+        strike: 25200,
+        side: 'CALL',
+        expiry: '05-Jan-2027',
+        expiryDateFormatted: '05 Jan 2027',
+        dte: 3,
+        ltp: 185,
+        bid: 184.5,
+        ask: 185.5,
+        oi: 1_200_000,
+        oiChange: -180_000,
+        oiChangePct: -13.04,
+        volume: 95_000,
+        iv: 13.8,
+        delta: 0.64,
+        gamma: 0.0012,
+        theta: -18.5,
+        vega: 7.4,
+        isItm: true,
+      },
+      put: {
+        symbol: 'NSE:NIFTY2710525200PE',
+        strike: 25200,
+        side: 'PUT',
+        expiry: '05-Jan-2027',
+        expiryDateFormatted: '05 Jan 2027',
+        dte: 3,
+        ltp: 68,
+        bid: 67.5,
+        ask: 68.5,
+        oi: 5_400_000,
+        oiChange: 820_000,
+        oiChangePct: 17.9,
+        volume: 210_000,
+        iv: 13.4,
+        delta: -0.36,
+        gamma: 0.0012,
+        theta: -16.2,
+        vega: 7.4,
+        isItm: false,
+      },
+    },
+    {
+      strike: 25300,
+      isAtm: true,
+      distanceFromSpotPct: 0,
+      call: {
+        symbol: 'NSE:NIFTY2710525300CE',
+        strike: 25300,
+        side: 'CALL',
+        expiry: '05-Jan-2027',
+        expiryDateFormatted: '05 Jan 2027',
+        dte: 3,
+        ltp: 112.5,
+        bid: 112,
+        ask: 113,
+        oi: 4_800_000,
+        oiChange: -520_000,
+        oiChangePct: -9.77,
+        volume: 420_000,
+        iv: 13.2,
+        delta: 0.51,
+        gamma: 0.0016,
+        theta: -21.4,
+        vega: 8.6,
+        isItm: false,
+      },
+      put: {
+        symbol: 'NSE:NIFTY2710525300PE',
+        strike: 25300,
+        side: 'PUT',
+        expiry: '05-Jan-2027',
+        expiryDateFormatted: '05 Jan 2027',
+        dte: 3,
+        ltp: 98.5,
+        bid: 98,
+        ask: 99,
+        oi: 5_100_000,
+        oiChange: 910_000,
+        oiChangePct: 21.72,
+        volume: 390_000,
+        iv: 13.0,
+        delta: -0.49,
+        gamma: 0.0016,
+        theta: -20.8,
+        vega: 8.6,
+        isItm: false,
+      },
+    },
+    {
+      strike: 25400,
+      isAtm: false,
+      distanceFromSpotPct: 0.4,
+      call: {
+        symbol: 'NSE:NIFTY2710525400CE',
+        strike: 25400,
+        side: 'CALL',
+        expiry: '05-Jan-2027',
+        expiryDateFormatted: '05 Jan 2027',
+        dte: 3,
+        ltp: 61,
+        bid: 60.5,
+        ask: 61.5,
+        oi: 6_200_000,
+        oiChange: 960_000,
+        oiChangePct: 18.32,
+        volume: 310_000,
+        iv: 12.9,
+        delta: 0.34,
+        gamma: 0.0013,
+        theta: -16.8,
+        vega: 7.2,
+        isItm: false,
+      },
+      put: {
+        symbol: 'NSE:NIFTY2710525400PE',
+        strike: 25400,
+        side: 'PUT',
+        expiry: '05-Jan-2027',
+        expiryDateFormatted: '05 Jan 2027',
+        dte: 3,
+        ltp: 158,
+        bid: 157.5,
+        ask: 158.5,
+        oi: 1_100_000,
+        oiChange: -120_000,
+        oiChangePct: -9.84,
+        volume: 85_000,
+        iv: 13.3,
+        delta: -0.66,
+        gamma: 0.0013,
+        theta: -17.1,
+        vega: 7.2,
+        isItm: true,
+      },
+    },
+  ],
+  updatedAtMs: Date.now(),
+});
+
+const makeCandles = (base: number, step: number, symbol: string): CanonicalCandle[] => {
+  const start = Date.UTC(2027, 0, 2, 4, 0, 0);
+  return Array.from({ length: 12 }, (_, i) => {
+    const o = base + i * step;
+    const c = o + step * 0.7;
+    return {
+      instrumentId: `FYERS:OPTIONS:${symbol}`,
+      symbol,
+      provider: 'FYERS',
+      productType: 'OPTIONS',
+      timeframe: '5m',
+      openTimeMs: start + i * 300_000,
+      open: o,
+      high: Math.max(o, c) + 2,
+      low: Math.min(o, c) - 2,
+      close: c,
+      volume: 1000 + i * 150,
+      isComplete: i < 11,
+      source: 'fyers_option_live',
+      ingestedAt: new Date(start + i * 300_000).toISOString(),
+    };
+  });
+};
+
+describe('Option Chain Pro Analytics Upgrade', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    act(() => {
+      useAppStore.setState({
+        isOptionChainOpen: true,
+        optionChainProvider: 'NSE',
+        optionChainUnderlying: 'NIFTY',
+        optionChainExpiry: '05-Jan-2027',
+        chartSettings: {
+          ...useAppStore.getState().chartSettings,
+          showOiLevels: false,
+        },
+      });
+    });
+  });
+
+  it('computes ±1 SD Expected Move, Writer Traps, Straddle VWAP & Trending OI sentiment flip', () => {
+    const snap = makeNseSnapshot();
+    const band = computeExpectedMoveBand(snap);
+    expect(band).not.toBeNull();
+    expect(band!.upper1Sd).toBeGreaterThan(snap.spotPrice);
+    expect(band!.lower1Sd).toBeLessThan(snap.spotPrice);
+    expect(band!.straddlePrice).toBeCloseTo(211, 1);
+
+    const traps = detectWriterTraps(snap);
+    expect(traps.some((t) => t.kind === 'CALL_WRITER_TRAP' && t.strike === 25300)).toBe(true);
+    expect(traps.some((t) => t.kind === 'FRESH_PUT_WALL' && t.strike === 25300)).toBe(true);
+
+    const ceC = makeCandles(120, -0.5, 'NSE:NIFTY2710525300CE');
+    const peC = makeCandles(105, -0.4, 'NSE:NIFTY2710525300PE');
+    const straddle = buildCombinedStraddleSeries(ceC, peC, 112.5, 98.5);
+    expect(straddle.length).toBe(12);
+    expect(straddle[straddle.length - 1].close).toBeCloseTo(211, 2);
+    expect(straddle[straddle.length - 1].vwap).toBeGreaterThan(0);
+
+    const rawPts: TrendingOiPoint[] = [
+      { tsMs: 1_798_860_000_000, spotPrice: 25220, totalCallOi: 1000, totalPutOi: 800, totalCallOiChg: 500_000, totalPutOiChg: 100_000, netOiDiff: -400_000, pcr: 0.8, atmIv: 13.5 },
+      { tsMs: 1_798_860_300_000, spotPrice: 25310, totalCallOi: 1000, totalPutOi: 1200, totalCallOiChg: 100_000, totalPutOiChg: 750_000, netOiDiff: 650_000, pcr: 1.2, atmIv: 13.1 },
+    ];
+    const resampled = resampleTrendingOiPoints(rawPts, 5);
+    expect(resampled.length).toBe(2);
+    const sent = detectTrendingOiSentiment(resampled);
+    expect(sent.bias).toBe('BULLISH');
+    expect(sent.sentimentFlipped).toBe(true);
+  });
+
+  it('renders Trending OI, Multi-Strike OI, Writer Traps, Straddle+VWAP, 3-Screen Scalper, Basket→Payoff, and OI-on-Chart toggle', async () => {
+    const snap = makeNseSnapshot();
+    vi.spyOn(backendClient, 'fetchOptionChain').mockResolvedValue(snap);
+    vi.spyOn(backendClient, 'saveChartSettings').mockResolvedValue(undefined as never);
+    vi.spyOn(backendClient, 'fetchCandles').mockImplementation(async (params) => {
+      const sym = String(params.symbol || 'NIFTY50');
+      const base = sym.includes('CE') ? 115 : sym.includes('PE') ? 100 : 25290;
+      const candles = makeCandles(base, 0.5, sym);
+      return {
+        instrumentId: params.instrumentId || sym,
+        symbol: sym,
+        timeframe: params.timeframe,
+        count: candles.length,
+        candles,
+        gaps: [],
+        hasMoreBefore: false,
+      };
+    });
+
+    render(<OptionChainModal />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('opt-header-expected-move')).toBeDefined();
+      expect(screen.getByTestId('opt-header-trap-alert')).toBeDefined();
+    });
+
+    // 1. Add CE + PE legs from Chain into Strategy Basket -> opens Payoff with custom legs & Target Spot slider
+    fireEvent.click(screen.getByTestId('opt-basket-call-25300'));
+    fireEvent.click(screen.getByTestId('opt-basket-put-25300'));
+    const basketPill = await screen.findByTestId('opt-strategy-basket-pill');
+    expect(basketPill.textContent).toContain('Basket (2)');
+
+    fireEvent.click(basketPill);
+    await waitFor(() => {
+      expect(screen.getByTestId('option-chain-payoff-view')).toBeDefined();
+      expect(screen.getByTestId('opt-payoff-spot-slider')).toBeDefined();
+      expect(screen.getByTestId('opt-payoff-1sd-band')).toBeDefined();
+    });
+
+    // 2. Trending OI -> Multi-Strike OI -> Writer Traps
+    fireEvent.click(screen.getByTestId('opt-tab-trending'));
+    await waitFor(() => {
+      expect(screen.getByTestId('option-trending-oi-view')).toBeDefined();
+      expect(screen.getByTestId('opt-toi-svg')).toBeDefined();
+    });
+    fireEvent.click(screen.getByTestId('opt-toi-mode-multistrike'));
+    expect(screen.getByTestId('opt-multistrike-panel')).toBeDefined();
+    fireEvent.click(screen.getByTestId('opt-toi-mode-traps'));
+    expect(screen.getByTestId('opt-writer-traps-panel')).toBeDefined();
+    expect(screen.getByTestId('opt-trap-card-25300-call')).toBeDefined();
+
+    // 3. ATM Straddle + VWAP
+    fireEvent.click(screen.getByTestId('opt-tab-straddle'));
+    await waitFor(() => {
+      expect(screen.getByTestId('option-straddle-view')).toBeDefined();
+      expect(screen.getByTestId('opt-straddle-svg')).toBeDefined();
+      expect(screen.getByTestId('opt-straddle-vwap-value')).toBeDefined();
+    });
+
+    // 4. 3-Screen Scalper (Spot + CE + PE)
+    fireEvent.click(screen.getByTestId('opt-tab-scalper'));
+    await waitFor(() => {
+      expect(screen.getByTestId('option-scalper-split-view')).toBeDefined();
+      expect(screen.getByTestId('opt-scalper-pane-spot')).toBeDefined();
+      expect(screen.getByTestId('opt-scalper-pane-call')).toBeDefined();
+      expect(screen.getByTestId('opt-scalper-pane-put')).toBeDefined();
+    });
+
+    // 5. Settings -> OI Walls & ±1 SD on Chart toggle
+    fireEvent.click(screen.getByTestId('opt-greeks-dropdown-btn'));
+    const chartOiToggle = await screen.findByTestId('opt-col-option-chart-oi');
+    const checkbox = chartOiToggle.querySelector('input[type="checkbox"]')!;
+    fireEvent.click(checkbox);
+    expect(useAppStore.getState().chartSettings.showOiLevels).toBe(true);
+  });
+});

@@ -53,6 +53,10 @@ export interface ChartOiLevelsData {
   putWallStrike: number | null;
   putWallOi?: number;
   maxPainStrike: number | null;
+  expectedMoveUpper?: number | null;
+  expectedMoveLower?: number | null;
+  expectedMovePct?: number | null;
+  atmIv?: number | null;
   underlying?: string;
   updatedAt?: number;
 }
@@ -617,6 +621,8 @@ export class CandlestickChartController {
   private oiResistancePriceLine: IPriceLine | null = null;
   private oiSupportPriceLine: IPriceLine | null = null;
   private oiMaxPainPriceLine: IPriceLine | null = null;
+  private oiExpectedUpperPriceLine: IPriceLine | null = null;
+  private oiExpectedLowerPriceLine: IPriceLine | null = null;
   private oiPriceLinesSeriesOwner: string | null = null;
   private oiPriceLinesTargetSeries: ISeriesApi<SeriesType, Time> | null = null;
   private currentOiLevels: ChartOiLevelsData | null = null;
@@ -2276,10 +2282,18 @@ export class CandlestickChartController {
       if (this.oiMaxPainPriceLine) {
         try { series.removePriceLine(this.oiMaxPainPriceLine); } catch {}
       }
+      if (this.oiExpectedUpperPriceLine) {
+        try { series.removePriceLine(this.oiExpectedUpperPriceLine); } catch {}
+      }
+      if (this.oiExpectedLowerPriceLine) {
+        try { series.removePriceLine(this.oiExpectedLowerPriceLine); } catch {}
+      }
     }
     this.oiResistancePriceLine = null;
     this.oiSupportPriceLine = null;
     this.oiMaxPainPriceLine = null;
+    this.oiExpectedUpperPriceLine = null;
+    this.oiExpectedLowerPriceLine = null;
     this.oiPriceLinesSeriesOwner = null;
     this.oiPriceLinesTargetSeries = null;
   }
@@ -2407,6 +2421,61 @@ export class CandlestickChartController {
     } else if (this.oiMaxPainPriceLine) {
       try { targetSeries.removePriceLine(this.oiMaxPainPriceLine); } catch {}
       this.oiMaxPainPriceLine = null;
+    }
+
+    // 4. Expected Move (±1 SD Band from Live ATM IV & DTE)
+    const expPctTag =
+      typeof levels.expectedMovePct === 'number' && Number.isFinite(levels.expectedMovePct) && levels.expectedMovePct > 0
+        ? ` (±${levels.expectedMovePct.toFixed(1)}%)`
+        : '';
+    if (
+      typeof levels.expectedMoveUpper === 'number' &&
+      Number.isFinite(levels.expectedMoveUpper) &&
+      levels.expectedMoveUpper > 0
+    ) {
+      const upperOpts = {
+        price: levels.expectedMoveUpper,
+        color: '#38BDF8',
+        lineWidth: 1 as const,
+        lineStyle: LineStyle.Dotted,
+        axisLabelVisible: true,
+        title: `+1 SD${expPctTag}: ${curSym}${levels.expectedMoveUpper.toLocaleString()}`,
+        axisLabelColor: '#0F1B26',
+        axisLabelTextColor: '#38BDF8',
+      };
+      if (this.oiExpectedUpperPriceLine) {
+        this.oiExpectedUpperPriceLine.applyOptions(upperOpts);
+      } else {
+        this.oiExpectedUpperPriceLine = targetSeries.createPriceLine(upperOpts);
+      }
+    } else if (this.oiExpectedUpperPriceLine) {
+      try { targetSeries.removePriceLine(this.oiExpectedUpperPriceLine); } catch {}
+      this.oiExpectedUpperPriceLine = null;
+    }
+
+    if (
+      typeof levels.expectedMoveLower === 'number' &&
+      Number.isFinite(levels.expectedMoveLower) &&
+      levels.expectedMoveLower > 0
+    ) {
+      const lowerOpts = {
+        price: levels.expectedMoveLower,
+        color: '#38BDF8',
+        lineWidth: 1 as const,
+        lineStyle: LineStyle.Dotted,
+        axisLabelVisible: true,
+        title: `-1 SD${expPctTag}: ${curSym}${levels.expectedMoveLower.toLocaleString()}`,
+        axisLabelColor: '#0F1B26',
+        axisLabelTextColor: '#38BDF8',
+      };
+      if (this.oiExpectedLowerPriceLine) {
+        this.oiExpectedLowerPriceLine.applyOptions(lowerOpts);
+      } else {
+        this.oiExpectedLowerPriceLine = targetSeries.createPriceLine(lowerOpts);
+      }
+    } else if (this.oiExpectedLowerPriceLine) {
+      try { targetSeries.removePriceLine(this.oiExpectedLowerPriceLine); } catch {}
+      this.oiExpectedLowerPriceLine = null;
     }
 
     this.oiPriceLinesSeriesOwner = desiredOwner;

@@ -296,6 +296,25 @@ export const ChartOptionsLevelsSvgGroup: React.FC<ChartOptionsLevelsSvgGroupProp
                     })()}
                   </g>
                 )}
+                {/* 4. Live ±1 SD Expected Move Shaded Zone */}
+                {renderedOiLevels.status !== 'UNAVAILABLE' &&
+                  renderedOiLevels.status !== 'STALE' &&
+                  renderedOiLevels.status !== 'INVALID' &&
+                  renderedOiLevels.expectedMove?.visible &&
+                  renderedOiLevels.expectedMove.upperY !== null &&
+                  renderedOiLevels.expectedMove.lowerY !== null &&
+                  renderedOiLevels.expectedMove.lowerY > renderedOiLevels.expectedMove.upperY && (
+                    <g data-testid="chart-oi-expected-move-band" pointerEvents="none">
+                      <rect
+                        x={0}
+                        y={renderedOiLevels.expectedMove.upperY}
+                        width={plotBounds.width || 2000}
+                        height={renderedOiLevels.expectedMove.lowerY - renderedOiLevels.expectedMove.upperY}
+                        fill="#38BDF8"
+                        fillOpacity={0.045}
+                      />
+                    </g>
+                  )}
               </g>
             )}
             {/* Live Horizontal GEX Levels (Gamma Flip, Call Gamma Wall, Put Gamma Wall) */}

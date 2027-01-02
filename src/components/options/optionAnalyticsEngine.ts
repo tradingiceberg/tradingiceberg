@@ -1,0 +1,611 @@
+import type { CanonicalCandle, OptionChainSnapshot, OptionStrikeRow } from '../../types/market';
+
+export interface ExpectedMoveBand {
+  spotPrice: number;
+  atmIv: number;
+  dteDays: number;
+  oneSdMove: number;
+  oneSdPct: number;
+  upper1Sd: number;
+  lower1Sd: number;
+  straddlePrice: number | null;
+  straddleImpliedMove: number | null;
+}
+
+export interface TrendingOiPoint {
+  tsMs: number;
+  spotPrice: number;
+  totalCallOi: number;
+  totalPutOi: number;
+  totalCallOiChg: number;
+  totalPutOiChg: number;
+  netOiDiff: number; // totalPutOiChg - totalCallOiChg (+ve = Bullish Put Writing, -ve = Bearish Call Writing)
+  pcr: number;
+  atmIv: number;
+  perStrikeOi?: Record<string, { ceOi: number; peOi: number; ceChg: number; peChg: number }>;
+}
+
+export interface TrendingOiSentimentSummary {
+  bias: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+  label: string;
+  color: string;
+  netOiDiff: number;
+  latestPcr: number;
+  pcrDelta: number;
+  sentimentFlipped: boolean;
+  flipDescription: string | null;
+}
+
+export interface WriterTrapAlert {
+  id: string;
+  kind: 'CALL_WRITER_TRAP' | 'PUT_WRITER_TRAP' | 'FRESH_CALL_WALL' | 'FRESH_PUT_WALL';
+  severity: 'HIGH' | 'MEDIUM';
+  strike: number;
+  side: 'CALL' | 'PUT';
+  oi: number;
+  oiChange: number;
+  oiChangePct: number;
+  spotDistancePct: number;
+  title: string;
+  detail: string;
+  contractSymbol: string;
+}
+
+export interface StraddleCandlePoint {
+  openTimeMs: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  vwap: number;
+  ceClose: number;
+  peClose: number;
+}
+
+const TRENDING_OI_STORAGE_PREFIX = 'insiderview_trending_oi_v1::';
+const MAX_STORED_SERIES_KEYS = 4;
+const MAX_POINTS_PER_SERIES = 390; // Full 6.5h Indian market session at 1-min cadence
+
+function getIstDayStamp(nowMs = Date.now()): string {
+  const ist = new Date(nowMs + 19_800_000);
+  return `${ist.getUTCFullYear()}-${String(ist.getUTCMonth() + 1).padStart(2, '0')}-${String(ist.getUTCDate()).padStart(2, '0')}`;
+}
+
+export function buildTrendingOiSeriesKey(
+  provider: string,
+  underlying: string,
+  expiry: string,
+  nowMs = Date.now(),
+): string {
+  const day = getIstDayStamp(nowMs);
+  return `${TRENDING_OI_STORAGE_PREFIX}${day}|${(provider || 'NSE').toUpperCase()}|${(underlying || 'NIFTY').toUpperCase()}|${(expiry || 'NEAR').toUpperCase()}`;
+}
+
+function pruneOldTrendingOiKeys(activeKey: string): void {
+  if (typeof window === 'undefined' || typeof window.localStorage?.key !== 'function') return;
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(TRENDING_OI_STORAGE_PREFIX)) {
+        keys.push(k);
+      }
+    }
+    const todayPrefix = `${TRENDING_OI_STORAGE_PREFIX}${getIstDayStamp()}|`;
+    const keptToday: string[] = [];
+    for (const k of keys) {
+      if (!k.startsWith(todayPrefix)) {
+        window.localStorage.removeItem(k);
+      } else {
+        keptToday.push(k);
+      }
+    }
+    if (keptToday.length > MAX_STORED_SERIES_KEYS) {
+      const removable = keptToday.filter((k) => k !== activeKey);
+      const excess = keptToday.length - MAX_STORED_SERIES_KEYS;
+      for (let i = 0; i < Math.min(excess, removable.length); i += 1) {
+        window.localStorage.removeItem(removable[i]);
+      }
+    }
+  } catch {
+    // Ignore storage access errors in private browsing / headless tests
+  }
+}
+
+export function loadTrendingOiHistory(seriesKey: string): TrendingOiPoint[] {
+  if (typeof window === 'undefined' || typeof window.localStorage?.getItem !== 'function') {
+    return [];
+  }
+  try {
+    const raw = window.localStorage.getItem(seriesKey);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (p): p is TrendingOiPoint =>
+        Boolean(p && typeof p === 'object' && Number.isFinite(p.tsMs) && Number.isFinite(p.netOiDiff)),
+    );
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Records a live intraday Option Chain snapshot into the bounded 1-minute ring buffer.
+ * Same-minute updates overwrite the active minute bar; new minutes append cleanly.
+ */
+export function recordTrendingOiSnapshot(
+  seriesKey: string,
+  snapshot: OptionChainSnapshot | null,
+  nowMs = Date.now(),
+): TrendingOiPoint[] {
+  const existing = loadTrendingOiHistory(seriesKey);
+  if (!snapshot || !Array.isArray(snapshot.strikes) || snapshot.strikes.length === 0) {
+    return existing;
+  }
+
+  let totalCallOi = 0;
+  let totalPutOi = 0;
+  let totalCallOiChg = 0;
+  let totalPutOiChg = 0;
+
+  const spot = snapshot.spotPrice > 0 ? snapshot.spotPrice : 0;
+  const atmRow =
+    snapshot.strikes.find((s) => s.isAtm) ??
+    snapshot.strikes.reduce((best, cur) =>
+      Math.abs(cur.strike - spot) < Math.abs(best.strike - spot) ? cur : best,
+    );
+  const atmIdx = snapshot.strikes.findIndex((s) => s.strike === atmRow?.strike);
+
+  const perStrikeOi: Record<string, { ceOi: number; peOi: number; ceChg: number; peChg: number }> = {};
+
+  snapshot.strikes.forEach((row, idx) => {
+    const cOi = Number.isFinite(row.call.oi) ? row.call.oi : 0;
+    const pOi = Number.isFinite(row.put.oi) ? row.put.oi : 0;
+    const cChg = Number.isFinite(row.call.oiChange) ? row.call.oiChange : 0;
+    const pChg = Number.isFinite(row.put.oiChange) ? row.put.oiChange : 0;
+    totalCallOi += cOi;
+    totalPutOi += pOi;
+    totalCallOiChg += cChg;
+    totalPutOiChg += pChg;
+    // Store ±6 strikes around ATM for multi-strike intraday trajectory without bloating storage
+    if (atmIdx >= 0 && Math.abs(idx - atmIdx) <= 6) {
+      perStrikeOi[String(row.strike)] = {
+        ceOi: Math.round(cOi),
+        peOi: Math.round(pOi),
+        ceChg: Math.round(cChg),
+        peChg: Math.round(pChg),
+      };
+    }
+  });
+
+  const resolvedCallOi = snapshot.totalCallOi > 0 ? snapshot.totalCallOi : totalCallOi;
+  const resolvedPutOi = snapshot.totalPutOi > 0 ? snapshot.totalPutOi : totalPutOi;
+  const pcr = resolvedCallOi > 0 ? Number((resolvedPutOi / resolvedCallOi).toFixed(3)) : snapshot.pcrRatio || 0;
+
+  const cIv = Number(atmRow?.call?.iv ?? 0);
+  const pIv = Number(atmRow?.put?.iv ?? 0);
+  const atmIv = cIv > 0 && pIv > 0 ? Number(((cIv + pIv) / 2).toFixed(2)) : Number((cIv || pIv || 0).toFixed(2));
+
+  const bucketTsMs = Math.floor(nowMs / 60_000) * 60_000;
+  const nextPoint: TrendingOiPoint = {
+    tsMs: bucketTsMs,
+    spotPrice: spot || atmRow?.strike || 0,
+    totalCallOi: Math.round(resolvedCallOi),
+    totalPutOi: Math.round(resolvedPutOi),
+    totalCallOiChg: Math.round(totalCallOiChg),
+    totalPutOiChg: Math.round(totalPutOiChg),
+    netOiDiff: Math.round(totalPutOiChg - totalCallOiChg),
+    pcr,
+    atmIv,
+    perStrikeOi,
+  };
+
+  const nextList = [...existing];
+  const lastIdx = nextList.length - 1;
+  if (lastIdx >= 0 && nextList[lastIdx].tsMs === bucketTsMs) {
+    nextList[lastIdx] = nextPoint;
+  } else if (lastIdx >= 0 && bucketTsMs < nextList[lastIdx].tsMs) {
+    return nextList;
+  } else {
+    nextList.push(nextPoint);
+  }
+
+  const trimmed =
+    nextList.length > MAX_POINTS_PER_SERIES
+      ? nextList.slice(nextList.length - MAX_POINTS_PER_SERIES)
+      : nextList;
+
+  if (typeof window !== 'undefined' && typeof window.localStorage?.setItem === 'function') {
+    try {
+      pruneOldTrendingOiKeys(seriesKey);
+      window.localStorage.setItem(seriesKey, JSON.stringify(trimmed));
+    } catch {
+      // Ignore quota errors
+    }
+  }
+  return trimmed;
+}
+
+export function resampleTrendingOiPoints(
+  points: readonly TrendingOiPoint[],
+  intervalMin: 1 | 3 | 5 | 15,
+): TrendingOiPoint[] {
+  if (intervalMin === 1 || points.length <= 1) return [...points];
+  const bucketMs = intervalMin * 60_000;
+  const byBucket = new Map<number, TrendingOiPoint>();
+  for (const pt of points) {
+    const key = Math.floor(pt.tsMs / bucketMs) * bucketMs;
+    byBucket.set(key, { ...pt, tsMs: key });
+  }
+  return Array.from(byBucket.values()).sort((a, b) => a.tsMs - b.tsMs);
+}
+
+export function detectTrendingOiSentiment(
+  points: readonly TrendingOiPoint[],
+): TrendingOiSentimentSummary {
+  if (points.length === 0) {
+    return {
+      bias: 'NEUTRAL',
+      label: 'Awaiting Intraday Snapshots',
+      color: '#94A3B8',
+      netOiDiff: 0,
+      latestPcr: 0,
+      pcrDelta: 0,
+      sentimentFlipped: false,
+      flipDescription: null,
+    };
+  }
+  const first = points[0];
+  const latest = points[points.length - 1];
+  const netOiDiff = latest.netOiDiff;
+  const pcrDelta = Number((latest.pcr - first.pcr).toFixed(2));
+
+  const biasOf = (pt: TrendingOiPoint): 'BULLISH' | 'BEARISH' | 'NEUTRAL' => {
+    const totalBase = Math.max(1, Math.abs(pt.totalCallOiChg) + Math.abs(pt.totalPutOiChg));
+    const ratio = pt.netOiDiff / totalBase;
+    if (ratio >= 0.08 || (pt.netOiDiff > 0 && pt.pcr >= 1.08)) return 'BULLISH';
+    if (ratio <= -0.08 || (pt.netOiDiff < 0 && pt.pcr <= 0.88)) return 'BEARISH';
+    return 'NEUTRAL';
+  };
+
+  const bias = biasOf(latest);
+  const firstBias = biasOf(first);
+  const sentimentFlipped =
+    points.length >= 2 &&
+    firstBias !== 'NEUTRAL' &&
+    bias !== 'NEUTRAL' &&
+    firstBias !== bias;
+
+  const flipDescription = sentimentFlipped
+    ? firstBias === 'BEARISH'
+      ? 'Intraday Flip: Bearish → Bullish (Put writers took control)'
+      : 'Intraday Flip: Bullish → Bearish (Call writers aggressively adding)'
+    : null;
+
+  const label =
+    bias === 'BULLISH'
+      ? 'Bullish · Put Writers Dominant'
+      : bias === 'BEARISH'
+        ? 'Bearish · Call Writers Dominant'
+        : 'Sideways / Balanced OI';
+  const color = bias === 'BULLISH' ? '#10B981' : bias === 'BEARISH' ? '#F43F5E' : '#F59E0B';
+
+  return {
+    bias,
+    label,
+    color,
+    netOiDiff,
+    latestPcr: latest.pcr,
+    pcrDelta,
+    sentimentFlipped,
+    flipDescription,
+  };
+}
+
+/**
+ * Computes Expected Move (±1 Standard Deviation) from live ATM IV and DTE:
+ *   1 SD Move = Spot × (ATM_IV / 100) × √(DTE / 365)
+ * Also computes ATM Straddle-implied move (0.85 × Straddle) as a practical market cross-check.
+ */
+export function computeExpectedMoveBand(
+  snapshot: OptionChainSnapshot | null,
+): ExpectedMoveBand | null {
+  if (!snapshot || !Array.isArray(snapshot.strikes) || snapshot.strikes.length === 0) {
+    return null;
+  }
+  const spot = Number(snapshot.spotPrice || 0);
+  if (!Number.isFinite(spot) || spot <= 0) return null;
+
+  const atmRow =
+    snapshot.strikes.find((s) => s.isAtm) ??
+    snapshot.strikes.reduce((best, cur) =>
+      Math.abs(cur.strike - spot) < Math.abs(best.strike - spot) ? cur : best,
+    );
+  if (!atmRow) return null;
+
+  const cIv = Number(atmRow.call?.iv ?? 0);
+  const pIv = Number(atmRow.put?.iv ?? 0);
+  const atmIv = cIv > 0 && pIv > 0 ? (cIv + pIv) / 2 : cIv || pIv || 0;
+  const dteDays =
+    typeof snapshot.dte === 'number' && Number.isFinite(snapshot.dte) && snapshot.dte > 0
+      ? Math.max(0.25, snapshot.dte)
+      : 1;
+
+  const ceLtp = Number(atmRow.call?.ltp ?? 0);
+  const peLtp = Number(atmRow.put?.ltp ?? 0);
+  const straddlePrice = ceLtp > 0 && peLtp > 0 ? ceLtp + peLtp : null;
+  const straddleImpliedMove = straddlePrice !== null ? straddlePrice * 0.85 : null;
+
+  let oneSdMove = 0;
+  if (atmIv > 0) {
+    oneSdMove = spot * (atmIv / 100) * Math.sqrt(dteDays / 365);
+  } else if (straddleImpliedMove !== null) {
+    oneSdMove = straddleImpliedMove;
+  }
+  if (!Number.isFinite(oneSdMove) || oneSdMove <= 0) return null;
+
+  const precision = spot >= 100 ? 2 : 4;
+  return {
+    spotPrice: spot,
+    atmIv: Number(atmIv.toFixed(2)),
+    dteDays: Number(dteDays.toFixed(2)),
+    oneSdMove: Number(oneSdMove.toFixed(precision)),
+    oneSdPct: Number(((oneSdMove / spot) * 100).toFixed(2)),
+    upper1Sd: Number((spot + oneSdMove).toFixed(precision)),
+    lower1Sd: Number(Math.max(0, spot - oneSdMove).toFixed(precision)),
+    straddlePrice: straddlePrice !== null ? Number(straddlePrice.toFixed(precision)) : null,
+    straddleImpliedMove: straddleImpliedMove !== null ? Number(straddleImpliedMove.toFixed(precision)) : null,
+  };
+}
+
+/**
+ * Quantsapp-style Writer Trap Detector:
+ * Identifies heavy-OI Call & Put strikes undergoing short-covering unwinding near spot
+ * (writers trapped → high probability directional squeeze) and fresh aggressive OI walls.
+ */
+export function detectWriterTraps(snapshot: OptionChainSnapshot | null): WriterTrapAlert[] {
+  if (!snapshot || !Array.isArray(snapshot.strikes) || snapshot.strikes.length === 0) {
+    return [];
+  }
+  const spot = Number(snapshot.spotPrice || 0);
+  if (!Number.isFinite(spot) || spot <= 0) return [];
+
+  const activeRows = snapshot.strikes.filter((r) => (r.call.oi || 0) > 0 || (r.put.oi || 0) > 0);
+  if (activeRows.length === 0) return [];
+
+  const topCallRows = [...activeRows]
+    .filter((r) => r.call.oi > 0)
+    .sort((a, b) => b.call.oi - a.call.oi)
+    .slice(0, 8);
+  const topPutRows = [...activeRows]
+    .filter((r) => r.put.oi > 0)
+    .sort((a, b) => b.put.oi - a.put.oi)
+    .slice(0, 8);
+
+  const alerts: WriterTrapAlert[] = [];
+
+  const computePct = (oi: number, oiChange: number, givenPct?: number): number => {
+    if (typeof givenPct === 'number' && Number.isFinite(givenPct) && givenPct !== 0) {
+      return givenPct;
+    }
+    const prev = oi - oiChange;
+    if (prev > 0 && oiChange !== 0) {
+      return Number(((oiChange / prev) * 100).toFixed(2));
+    }
+    return 0;
+  };
+
+  for (const row of topCallRows) {
+    const oi = row.call.oi || 0;
+    const chg = row.call.oiChange || 0;
+    const pct = computePct(oi, chg, row.call.oiChangePct);
+    const distPct = Number((((row.strike - spot) / spot) * 100).toFixed(2));
+
+    // Call Writer Trap: heavy Call OI strike unwinding (negative OI change) with spot close to / above strike
+    if (chg < 0 && pct <= -2 && distPct <= 2.5 && distPct >= -3.5) {
+      const severity: 'HIGH' | 'MEDIUM' = pct <= -8 || spot >= row.strike ? 'HIGH' : 'MEDIUM';
+      alerts.push({
+        id: `trap-ce-${row.strike}`,
+        kind: 'CALL_WRITER_TRAP',
+        severity,
+        strike: row.strike,
+        side: 'CALL',
+        oi,
+        oiChange: chg,
+        oiChangePct: pct,
+        spotDistancePct: distPct,
+        title: `Call Writers Trapped @ ${row.strike.toLocaleString()}`,
+        detail: `Heavy CE unwinding (${pct.toFixed(1)}%) near spot — bullish short-covering squeeze likely.`,
+        contractSymbol: row.call.symbol,
+      });
+    } else if (chg > 0 && pct >= 12 && distPct >= -0.5 && distPct <= 3.0) {
+      alerts.push({
+        id: `wall-ce-${row.strike}`,
+        kind: 'FRESH_CALL_WALL',
+        severity: pct >= 25 ? 'HIGH' : 'MEDIUM',
+        strike: row.strike,
+        side: 'CALL',
+        oi,
+        oiChange: chg,
+        oiChangePct: pct,
+        spotDistancePct: distPct,
+        title: `Fresh Call Wall @ ${row.strike.toLocaleString()}`,
+        detail: `Aggressive CE writing (+${pct.toFixed(1)}%) forming overhead resistance.`,
+        contractSymbol: row.call.symbol,
+      });
+    }
+  }
+
+  for (const row of topPutRows) {
+    const oi = row.put.oi || 0;
+    const chg = row.put.oiChange || 0;
+    const pct = computePct(oi, chg, row.put.oiChangePct);
+    const distPct = Number((((row.strike - spot) / spot) * 100).toFixed(2));
+
+    // Put Writer Trap: heavy Put OI strike unwinding (negative OI change) with spot close to / below strike
+    if (chg < 0 && pct <= -2 && distPct >= -2.5 && distPct <= 3.5) {
+      const severity: 'HIGH' | 'MEDIUM' = pct <= -8 || spot <= row.strike ? 'HIGH' : 'MEDIUM';
+      alerts.push({
+        id: `trap-pe-${row.strike}`,
+        kind: 'PUT_WRITER_TRAP',
+        severity,
+        strike: row.strike,
+        side: 'PUT',
+        oi,
+        oiChange: chg,
+        oiChangePct: pct,
+        spotDistancePct: distPct,
+        title: `Put Writers Trapped @ ${row.strike.toLocaleString()}`,
+        detail: `Heavy PE unwinding (${pct.toFixed(1)}%) near spot — bearish breakdown risk.`,
+        contractSymbol: row.put.symbol,
+      });
+    } else if (chg > 0 && pct >= 12 && distPct <= 0.5 && distPct >= -3.0) {
+      alerts.push({
+        id: `wall-pe-${row.strike}`,
+        kind: 'FRESH_PUT_WALL',
+        severity: pct >= 25 ? 'HIGH' : 'MEDIUM',
+        strike: row.strike,
+        side: 'PUT',
+        oi,
+        oiChange: chg,
+        oiChangePct: pct,
+        spotDistancePct: distPct,
+        title: `Fresh Put Support Wall @ ${row.strike.toLocaleString()}`,
+        detail: `Strong PE writing (+${pct.toFixed(1)}%) defending downside support.`,
+        contractSymbol: row.put.symbol,
+      });
+    }
+  }
+
+  const rankKind = (k: WriterTrapAlert['kind']) =>
+    k === 'CALL_WRITER_TRAP' || k === 'PUT_WRITER_TRAP' ? 0 : 1;
+
+  return alerts
+    .sort((a, b) => {
+      const kDiff = rankKind(a.kind) - rankKind(b.kind);
+      if (kDiff !== 0) return kDiff;
+      if (a.severity !== b.severity) return a.severity === 'HIGH' ? -1 : 1;
+      return Math.abs(b.oiChangePct) - Math.abs(a.oiChangePct);
+    })
+    .slice(0, 8);
+}
+
+/**
+ * Combines real Call (`CE`) and Put (`PE`) OHLC candles into a synthetic Straddle / Strangle
+ * combined premium series (`CE + PE`) with exact intraday cumulative VWAP.
+ */
+export function buildCombinedStraddleSeries(
+  ceCandles: readonly CanonicalCandle[],
+  peCandles: readonly CanonicalCandle[],
+  liveCeLtp?: number,
+  livePeLtp?: number,
+): StraddleCandlePoint[] {
+  if (!ceCandles.length || !peCandles.length) return [];
+
+  const peByTs = new Map<number, CanonicalCandle>();
+  for (const c of peCandles) {
+    if (Number.isFinite(c.openTimeMs) && Number.isFinite(c.close) && c.close > 0) {
+      peByTs.set(c.openTimeMs, c);
+    }
+  }
+
+  const sortedCe = [...ceCandles]
+    .filter((c) => Number.isFinite(c.openTimeMs) && Number.isFinite(c.close) && c.close > 0)
+    .sort((a, b) => a.openTimeMs - b.openTimeMs);
+
+  const rawPoints: Array<{
+    openTimeMs: number;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume: number;
+    ceClose: number;
+    peClose: number;
+  }> = [];
+
+  for (const ce of sortedCe) {
+    const pe = peByTs.get(ce.openTimeMs);
+    if (!pe) continue;
+    const open = ce.open + pe.open;
+    const close = ce.close + pe.close;
+    // Realistic combined bar range (avoids unrealistic simultaneous CE-high + PE-high wick spikes)
+    const high = Math.max(open, close, ce.high + pe.low, ce.low + pe.high, (ce.high + pe.high) * 0.99);
+    const low = Math.min(open, close, Math.max(0.05, ce.low + pe.low));
+    const volume = Math.max(0, (ce.volume || 0) + (pe.volume || 0));
+    rawPoints.push({
+      openTimeMs: ce.openTimeMs,
+      open,
+      high,
+      low,
+      close,
+      volume,
+      ceClose: ce.close,
+      peClose: pe.close,
+    });
+  }
+
+  if (rawPoints.length === 0) return [];
+
+  // Anchor final live candle cleanly to live combined LTP when available
+  if (
+    typeof liveCeLtp === 'number' &&
+    Number.isFinite(liveCeLtp) &&
+    liveCeLtp > 0 &&
+    typeof livePeLtp === 'number' &&
+    Number.isFinite(livePeLtp) &&
+    livePeLtp > 0
+  ) {
+    const combinedLive = liveCeLtp + livePeLtp;
+    const last = rawPoints[rawPoints.length - 1];
+    last.close = combinedLive;
+    last.ceClose = liveCeLtp;
+    last.peClose = livePeLtp;
+    last.high = Math.max(last.high, combinedLive);
+    last.low = Math.min(last.low, combinedLive);
+  }
+
+  // Compute cumulative intraday VWAP (resets on IST calendar day boundary)
+  let cumPv = 0;
+  let cumVol = 0;
+  let cumTp = 0;
+  let dayCount = 0;
+  let prevDayKey = '';
+
+  return rawPoints.map((pt) => {
+    const dayKey = getIstDayStamp(pt.openTimeMs);
+    if (dayKey !== prevDayKey) {
+      prevDayKey = dayKey;
+      cumPv = 0;
+      cumVol = 0;
+      cumTp = 0;
+      dayCount = 0;
+    }
+    const typical = (pt.high + pt.low + pt.close) / 3;
+    dayCount += 1;
+    cumTp += typical;
+    if (pt.volume > 0) {
+      cumPv += typical * pt.volume;
+      cumVol += pt.volume;
+    }
+    const vwap = cumVol > 0 ? cumPv / cumVol : cumTp / Math.max(1, dayCount);
+    return {
+      ...pt,
+      vwap: Number(vwap.toFixed(2)),
+    };
+  });
+}
+
+/** Picks default 5 active strikes centered around ATM for Multi-Strike OI comparison. */
+export function pickDefaultMultiStrikes(strikes: readonly OptionStrikeRow[], count = 5): number[] {
+  if (!strikes.length) return [];
+  const atmIdx = Math.max(
+    0,
+    strikes.findIndex((s) => s.isAtm),
+  );
+  const half = Math.floor(count / 2);
+  const start = Math.max(0, Math.min(strikes.length - count, atmIdx - half));
+  return strikes.slice(start, start + count).map((s) => s.strike);
+}

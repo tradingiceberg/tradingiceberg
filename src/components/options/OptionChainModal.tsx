@@ -43,6 +43,17 @@ import { useAppStore } from '../../store/useAppStore';
 import { OptionContractMiniChart } from './OptionContractMiniChart';
 import { OptionPcrChartView } from './OptionPcrChartView';
 import { OptionChainPayoffBuilderView } from './OptionChainPayoffBuilderView';
+import { OptionStraddleChartView } from './OptionStraddleChartView';
+import { OptionTrendingOiView } from './OptionTrendingOiView';
+import { OptionScalperSplitView } from './OptionScalperSplitView';
+import {
+  buildTrendingOiSeriesKey,
+  computeExpectedMoveBand,
+  detectWriterTraps,
+  recordTrendingOiSnapshot,
+  type TrendingOiPoint,
+} from './optionAnalyticsEngine';
+import type { StrategyLeg } from '../scanner/payoff-engine';
 import type { OptionChainSnapshot, OptionStrikeRow, OptionContractQuote } from '../../types/market';
 
 const POPULAR_CRYPTO_SCRIPTS = ['BTC', 'ETH', 'SOL', 'XRP', 'XAUT', 'DOGE', 'BNB', 'SUI', 'LINK'];
@@ -302,6 +313,8 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
   const placePaperOrder = useAppStore((s) => s.placePaperOrder);
   const paperDefaultQty = useAppStore((s) => s.paperDefaultQty);
   const instruments = useAppStore((s) => s.instruments);
+  const showOiLevelsOnChart = useAppStore((s) => s.chartSettings.showOiLevels);
+  const updateChartSettings = useAppStore((s) => s.updateChartSettings);
   const tickerCandidateKeys = useMemo(() => {
     const cleanUnd = normalizeOptionUnderlying(optionChainUnderlying);
     const nseSelected = isNseProvider(optionChainProvider);
@@ -598,12 +611,98 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
   const centerColSpan = 1 + (visibleGreeks.iv ? 1 : 0);
   const totalTableColSpan = callPutColSpan * 2 + centerColSpan;
 
-  const [viewMode, setViewMode] = useState<'chain' | 'chart' | 'pcr' | 'premium' | 'payoff'>('chain');
+  const [viewMode, setViewMode] = useState<'chain' | 'trending' | 'straddle' | 'scalper' | 'chart' | 'pcr' | 'premium' | 'payoff'>('chain');
   const [chartMetric, setChartMetric] = useState<'oi' | 'oiChange'>('oi');
   const [hoveredChartStrike, setHoveredChartStrike] = useState<number | null>(null);
   const [tradeToast, setTradeToast] = useState<string | null>(null);
   const [lastTickDirection, setLastTickDirection] = useState<'up' | 'down' | null>(null);
   const prevSpotRef = useRef<number | null>(null);
+  const [trendingOiHistory, setTrendingOiHistory] = useState<TrendingOiPoint[]>([]);
+  const [strategyBasketLegs, setStrategyBasketLegs] = useState<StrategyLeg[]>([]);
+  const [strategyBasketNonce, setStrategyBasketNonce] = useState<number>(0);
+  const [scalperInitStrikes, setScalperInitStrikes] = useState<{ ce: number; pe: number; nonce: number } | null>(null);
+
+  const expectedMoveBand = useMemo(() => computeExpectedMoveBand(data), [data]);
+  const writerTraps = useMemo(() => detectWriterTraps(data), [data]);
+  const topWriterTrap = useMemo(
+    () => writerTraps.find((t) => t.severity === 'HIGH' && (t.kind === 'CALL_WRITER_TRAP' || t.kind === 'PUT_WRITER_TRAP')) ?? null,
+    [writerTraps],
+  );
+
+  // Automatically record live intraday Trending OI snapshots (client-side bounded ring buffer, zero server writes)
+  useEffect(() => {
+    if (!data || !data.strikes?.length) return;
+    const key = buildTrendingOiSeriesKey(
+      data.provider || optionChainProvider,
+      data.underlying || optionChainUnderlying,
+      data.selectedExpiry || optionChainExpiry || 'NEAR',
+    );
+    const updated = recordTrendingOiSnapshot(key, data);
+    setTrendingOiHistory(updated);
+  }, [data, optionChainProvider, optionChainUnderlying, optionChainExpiry]);
+
+  const handleToggleOiWallsOnChart = useCallback(() => {
+    const nextVal = !showOiLevelsOnChart;
+    updateChartSettings({ showOiLevels: nextVal });
+    const latestSettings = useAppStore.getState().chartSettings;
+    void backendClient.saveChartSettings({ ...latestSettings, showOiLevels: nextVal });
+  }, [showOiLevelsOnChart, updateChartSettings]);
+
+  const handleAddLegToStrategyBasket = useCallback(
+    (action: 'BUY' | 'SELL', side: 'CALL' | 'PUT', strike: number, quote: OptionContractQuote) => {
+      const nextLeg: StrategyLeg = {
+        id: `basket-${Date.now()}-${strike}-${side}`,
+        action,
+        side,
+        strike,
+        lots: 1,
+        premium: Number((quote.ltp > 0 ? quote.ltp : 1).toFixed(2)),
+        iv: Number((quote.iv > 0 ? quote.iv : isNseMode ? 16 : 55).toFixed(2)),
+        enabled: true,
+      };
+      setStrategyBasketLegs((prev) => [...prev, nextLeg]);
+      setStrategyBasketNonce((n) => n + 1);
+      setTradeToast(`Added ${action} ${strike} ${side === 'CALL' ? 'CE' : 'PE'} to Strategy Basket`);
+    },
+    [isNseMode],
+  );
+
+  const handleOpenStraddleInPayoff = useCallback(
+    (ceStrike: number, peStrike: number) => {
+      const ceRow = data?.strikes?.find((s) => s.strike === ceStrike);
+      const peRow = data?.strikes?.find((s) => s.strike === peStrike);
+      if (!ceRow || !peRow) {
+        setViewMode('payoff');
+        return;
+      }
+      const nextLegs: StrategyLeg[] = [
+        {
+          id: `straddle-ce-${Date.now()}`,
+          action: 'SELL',
+          side: 'CALL',
+          strike: ceStrike,
+          lots: 1,
+          premium: Number((ceRow.call.ltp > 0 ? ceRow.call.ltp : 1).toFixed(2)),
+          iv: Number((ceRow.call.iv > 0 ? ceRow.call.iv : isNseMode ? 16 : 55).toFixed(2)),
+          enabled: true,
+        },
+        {
+          id: `straddle-pe-${Date.now()}`,
+          action: 'SELL',
+          side: 'PUT',
+          strike: peStrike,
+          lots: 1,
+          premium: Number((peRow.put.ltp > 0 ? peRow.put.ltp : 1).toFixed(2)),
+          iv: Number((peRow.put.iv > 0 ? peRow.put.iv : isNseMode ? 16 : 55).toFixed(2)),
+          enabled: true,
+        },
+      ];
+      setStrategyBasketLegs(nextLegs);
+      setStrategyBasketNonce((n) => n + 1);
+      setViewMode('payoff');
+    },
+    [data?.strikes, isNseMode],
+  );
 
   // Selected Order Contract Ticket State
   const [selectedContract, setSelectedContract] = useState<{
@@ -2506,6 +2605,20 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                   {currencySymbol}{data?.maxPainStrike ? formatStrike(data.maxPainStrike) : '--'}
                 </strong>
               </span>
+              {expectedMoveBand && (
+                <>
+                  <span style={{ color: themeStyles.containerBorder }}>|</span>
+                  <span
+                    data-testid="opt-header-expected-move"
+                    title={`Expected Move (±1 SD from ATM IV ${expectedMoveBand.atmIv}%): ${currencySymbol}${expectedMoveBand.lower1Sd.toLocaleString()} – ${currencySymbol}${expectedMoveBand.upper1Sd.toLocaleString()}`}
+                  >
+                    <span style={{ color: themeStyles.subtextColor }}>±1 SD </span>
+                    <strong style={{ color: '#38bdf8' }}>
+                      ±{currencySymbol}{Math.round(expectedMoveBand.oneSdMove).toLocaleString()} ({expectedMoveBand.oneSdPct.toFixed(1)}%)
+                    </strong>
+                  </span>
+                </>
+              )}
             </div>
 
             {/* Per lot Toggle (Sensibull style) */}
@@ -2973,6 +3086,7 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                           { key: 'buildup' as const, label: 'Buildup tags', checked: visibleColumns.buildup, onChange: () => handleToggleColumn('buildup'), testId: 'opt-col-option-buildup' },
                           { key: 'iv' as const, label: 'IV', checked: visibleGreeks.iv, onChange: () => handleToggleGreek('iv'), testId: 'opt-greek-option-iv' },
                           { key: 'bidAsk' as const, label: 'Bid / Ask', checked: visibleColumns.bidAsk, onChange: () => handleToggleColumn('bidAsk'), testId: 'opt-col-option-bidask' },
+                          { key: 'chartOi' as const, label: 'OI Walls & ±1 SD on Chart', checked: showOiLevelsOnChart, onChange: handleToggleOiWallsOnChart, testId: 'opt-col-option-chart-oi' },
                         ]
                       ).map((rowItem) => (
                         <label
@@ -3284,6 +3398,9 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
               {(
                 [
                   { id: 'chain' as const, testId: 'opt-tab-chain', label: 'Chain' },
+                  { id: 'trending' as const, testId: 'opt-tab-trending', label: 'Trending OI' },
+                  { id: 'straddle' as const, testId: 'opt-tab-straddle', label: 'Straddle' },
+                  { id: 'scalper' as const, testId: 'opt-tab-scalper', label: 'Scalper 3x' },
                   { id: 'chart' as const, testId: 'opt-tab-chart', label: 'OI Chart' },
                   { id: 'pcr' as const, testId: 'opt-tab-pcr-chart', label: 'PCR' },
                   { id: 'premium' as const, testId: 'opt-tab-premium-chart', label: 'Strike Chart' },
@@ -3398,8 +3515,47 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
             )}
           </div>
 
-          {/* Right Compact OI Totals + ATM Jump */}
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '10px', fontSize: '11px', fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
+          {/* Right Compact OI Totals + Conditional Trap / Basket Pill + ATM Jump */}
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '11px', fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
+            {topWriterTrap && (
+              <button
+                type="button"
+                data-testid="opt-header-trap-alert"
+                onClick={() => setViewMode('trending')}
+                title={topWriterTrap.detail}
+                style={{
+                  padding: '2px 7px',
+                  fontSize: '10.5px',
+                  fontWeight: 700,
+                  borderRadius: '999px',
+                  border: '1px solid rgba(245, 158, 11, 0.45)',
+                  backgroundColor: 'rgba(245, 158, 11, 0.14)',
+                  color: '#f59e0b',
+                  cursor: 'pointer',
+                }}
+              >
+                Trap {formatStrike(topWriterTrap.strike)} {topWriterTrap.side === 'CALL' ? 'CE' : 'PE'}
+              </button>
+            )}
+            {strategyBasketLegs.length > 0 && (
+              <button
+                type="button"
+                data-testid="opt-strategy-basket-pill"
+                onClick={() => setViewMode('payoff')}
+                style={{
+                  padding: '2px 8px',
+                  fontSize: '10.5px',
+                  fontWeight: 700,
+                  borderRadius: '999px',
+                  border: 'none',
+                  backgroundColor: '#2563eb',
+                  color: '#ffffff',
+                  cursor: 'pointer',
+                }}
+              >
+                Basket ({strategyBasketLegs.length}) → Payoff
+              </button>
+            )}
             <span style={{ color: themeStyles.subtextColor }}>
               Call OI:{' '}
               <strong style={{ color: themeStyles.titleColor }}>
@@ -4115,6 +4271,28 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                             </button>
                             <button
                               type="button"
+                              data-testid={`opt-basket-call-${row.strike}`}
+                              title={`Add Sell ${row.strike} CE to Strategy Builder`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleAddLegToStrategyBasket('SELL', 'CALL', row.strike, row.call);
+                              }}
+                              style={{
+                                padding: '2px 4px',
+                                borderRadius: '3px',
+                                border: `1px solid ${themeStyles.inputBorder}`,
+                                backgroundColor: themeStyles.inputBg,
+                                color: themeStyles.textColor,
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                              }}
+                            >
+                              <Plus size={10} />
+                            </button>
+                            <button
+                              type="button"
                               data-testid={`opt-chart-call-${row.strike}`}
                               title={`Open ${row.call.symbol} Strike Price Chart`}
                               onClick={(e) => {
@@ -4353,6 +4531,28 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                             >
                               S
                             </button>
+                            <button
+                              type="button"
+                              data-testid={`opt-basket-put-${row.strike}`}
+                              title={`Add Sell ${row.strike} PE to Strategy Builder`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleAddLegToStrategyBasket('SELL', 'PUT', row.strike, row.put);
+                              }}
+                              style={{
+                                padding: '2px 4px',
+                                borderRadius: '3px',
+                                border: `1px solid ${themeStyles.inputBorder}`,
+                                backgroundColor: themeStyles.inputBg,
+                                color: themeStyles.textColor,
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                              }}
+                            >
+                              <Plus size={10} />
+                            </button>
                           </div>
                         </div>
                       </td>
@@ -4473,12 +4673,90 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
             </tbody>
             </table>
           </div>
+          ) : viewMode === 'trending' ? (
+            <OptionTrendingOiView
+              data={data}
+              history={trendingOiHistory}
+              underlying={optionChainUnderlying}
+              currencySymbol={currencySymbol}
+              isNseMode={isNseMode}
+              isDark={isDark}
+              onInspectStrike={(strike, side) => {
+                const row = data?.strikes?.find((s) => s.strike === strike);
+                if (!row) return;
+                const leg = side === 'CALL' ? row.call : row.put;
+                userManuallySelectedStrikeRef.current = true;
+                setSelectedContract({
+                  symbol: leg.symbol,
+                  strike: row.strike,
+                  side: 'BUY',
+                  type: side,
+                  price: leg.ltp,
+                  iv: leg.iv,
+                  delta: leg.delta,
+                  gamma: leg.gamma,
+                  theta: leg.theta,
+                  vega: leg.vega,
+                });
+                setOrderPrice(leg.ltp);
+                setIsOrderPanelOpen(true);
+              }}
+            />
+          ) : viewMode === 'straddle' ? (
+            <OptionStraddleChartView
+              data={data}
+              underlying={optionChainUnderlying}
+              currencySymbol={currencySymbol}
+              isNseMode={isNseMode}
+              isDark={isDark}
+              buildContractInstrumentId={(sym) => buildOptionChartInstrumentId(sym, isNseMode ? 'NSE' : 'COINDCX')}
+              onOpenPayoffStraddle={handleOpenStraddleInPayoff}
+              onOpenScalperView={(ceStrike, peStrike) => {
+                setScalperInitStrikes({ ce: ceStrike, pe: peStrike, nonce: Date.now() });
+                setViewMode('scalper');
+              }}
+            />
+          ) : viewMode === 'scalper' ? (
+            <OptionScalperSplitView
+              data={data}
+              underlying={optionChainUnderlying}
+              currencySymbol={currencySymbol}
+              isNseMode={isNseMode}
+              isDark={isDark}
+              initialStrikes={scalperInitStrikes}
+              buildContractInstrumentId={(sym) => buildOptionChartInstrumentId(sym, isNseMode ? 'NSE' : 'COINDCX')}
+              onQuickTrade={handleQuickTrade}
+              onOpenFullChartTab={({ instrumentId: instId, symbol: sym, timeframe: tf }) => {
+                const exch = isNseMode ? 'FYERS' : 'COINDCX';
+                if (isWebBrowserRuntime()) {
+                  if (openChartInNewBrowserTab({ instrumentId: instId, symbol: sym, timeframe: tf, exchange: exch })) {
+                    return;
+                  }
+                }
+                addChartTab({
+                  symbol: sym,
+                  instrumentId: instId,
+                  title: `${sym} · ${tf}`,
+                  timeframe: tf,
+                  chartType: 'candlestick',
+                  exchange: exch,
+                });
+                if (!embedded) {
+                  closeOptionChain();
+                } else if (useAppStore.getState().activeWorkspace === 'options') {
+                  useAppStore.getState().setActiveWorkspace('chart');
+                }
+              }}
+            />
           ) : viewMode === 'payoff' ? (
             <OptionChainPayoffBuilderView
               data={data}
               underlying={optionChainUnderlying}
               currencySymbol={currencySymbol}
               isDark={isDark}
+              externalBasketLegs={strategyBasketLegs.length > 0 ? strategyBasketLegs : null}
+              externalBasketNonce={strategyBasketNonce}
+              onClearExternalBasket={() => setStrategyBasketLegs([])}
             />
           ) : viewMode === 'pcr' ? (
             <OptionPcrChartView

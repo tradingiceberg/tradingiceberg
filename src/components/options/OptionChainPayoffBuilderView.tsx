@@ -10,11 +10,14 @@ import { resolveOptionLotMeta } from '../../services/trading/ExchangeSpecEngine'
 import { parseOptionExpiryTimestampMs } from '../../services/trading/OptionPricingEngine';
 import { useAppStore } from '../../store/useAppStore';
 import type { OptionChainSnapshot } from '../../types/market';
+import { computeExpectedMoveBand } from './optionAnalyticsEngine';
 
 const PAYOFF_TEMPLATES: ReadonlyArray<{ id: StrategyTemplateId; label: string }> = [
   { id: 'IRON_CONDOR', label: 'Iron Condor' },
   { id: 'SHORT_STRANGLE', label: 'Short Strangle' },
   { id: 'SHORT_STRADDLE', label: 'Short Straddle' },
+  { id: 'LONG_STRADDLE', label: 'Long Straddle' },
+  { id: 'LONG_STRANGLE', label: 'Long Strangle' },
   { id: 'IRON_FLY', label: 'Iron Fly' },
   { id: 'BULL_PUT_SPREAD', label: 'Bull Put' },
   { id: 'BEAR_CALL_SPREAD', label: 'Bear Call' },
@@ -27,6 +30,9 @@ interface OptionChainPayoffBuilderViewProps {
   underlying: string;
   currencySymbol: string;
   isDark: boolean;
+  externalBasketLegs?: StrategyLeg[] | null;
+  externalBasketNonce?: number;
+  onClearExternalBasket?: () => void;
 }
 
 function fmtMoney(val: number | null, currency: string, signed = false): string {
@@ -43,14 +49,33 @@ export const OptionChainPayoffBuilderView: React.FC<OptionChainPayoffBuilderView
   underlying,
   currencySymbol,
   isDark,
+  externalBasketLegs,
+  externalBasketNonce,
+  onClearExternalBasket,
 }) => {
   const placePaperOrder = useAppStore((s) => s.placePaperOrder);
-  const [template, setTemplate] = useState<StrategyTemplateId>('IRON_CONDOR');
-  const [legs, setLegs] = useState<StrategyLeg[]>(() => buildStrategyTemplateLegs('IRON_CONDOR', data));
+  const [template, setTemplate] = useState<StrategyTemplateId>(
+    externalBasketLegs && externalBasketLegs.length > 0 ? 'CUSTOM' : 'IRON_CONDOR',
+  );
+  const [legs, setLegs] = useState<StrategyLeg[]>(() =>
+    externalBasketLegs && externalBasketLegs.length > 0
+      ? externalBasketLegs
+      : buildStrategyTemplateLegs('IRON_CONDOR', data),
+  );
   const [daysForward, setDaysForward] = useState<number>(0);
   const [ivShiftPct, setIvShiftPct] = useState<number>(0);
+  const [targetSpotShiftPct, setTargetSpotShiftPct] = useState<number>(0);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [basketNotice, setBasketNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (externalBasketLegs && externalBasketLegs.length > 0) {
+      setTemplate('CUSTOM');
+      setLegs(externalBasketLegs);
+      setBasketNotice(`Loaded ${externalBasketLegs.length} custom leg${externalBasketLegs.length > 1 ? 's' : ''} from Option Chain.`);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [externalBasketNonce]);
 
   const marketKey = `${data?.provider ?? ''}:${data?.underlying ?? underlying}`;
   const expiryKey = data?.selectedExpiry ?? '';
@@ -132,6 +157,7 @@ export const OptionChainPayoffBuilderView: React.FC<OptionChainPayoffBuilderView
   const applyTemplate = (tpl: StrategyTemplateId) => {
     setTemplate(tpl);
     setLegs(buildStrategyTemplateLegs(tpl, data));
+    onClearExternalBasket?.();
     setBasketNotice(null);
   };
 
@@ -246,6 +272,13 @@ export const OptionChainPayoffBuilderView: React.FC<OptionChainPayoffBuilderView
   const innerW = svgW - padL - padR;
   const innerH = svgH - padT - padB;
 
+  const expectedMove = useMemo(() => computeExpectedMoveBand(data), [data]);
+
+  const simulatedDateLabel = useMemo(() => {
+    const dt = new Date(Date.now() + daysForward * 86_400_000);
+    return dt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
+  }, [daysForward]);
+
   const chartGeom = useMemo(() => {
     const pts = metrics.points;
     if (pts.length < 2) return null;
@@ -269,10 +302,52 @@ export const OptionChainPayoffBuilderView: React.FC<OptionChainPayoffBuilderView
 
     const expPts = pts.map((p) => `${xFor(p.spot).toFixed(1)},${yFor(p.expiryPnl).toFixed(1)}`).join(' ');
     const tgtPts = pts.map((p) => `${xFor(p.spot).toFixed(1)},${yFor(p.targetPnl).toFixed(1)}`).join(' ');
+    const profitAreaPts = [
+      `${xFor(pts[0].spot).toFixed(1)},${zeroY.toFixed(1)}`,
+      ...pts.map((p) => `${xFor(p.spot).toFixed(1)},${yFor(Math.max(0, p.expiryPnl)).toFixed(1)}`),
+      `${xFor(pts[pts.length - 1].spot).toFixed(1)},${zeroY.toFixed(1)}`,
+    ].join(' ');
+    const lossAreaPts = [
+      `${xFor(pts[0].spot).toFixed(1)},${zeroY.toFixed(1)}`,
+      ...pts.map((p) => `${xFor(p.spot).toFixed(1)},${yFor(Math.min(0, p.expiryPnl)).toFixed(1)}`),
+      `${xFor(pts[pts.length - 1].spot).toFixed(1)},${zeroY.toFixed(1)}`,
+    ].join(' ');
     const spotX = xFor(data?.spotPrice || (minS + maxS) / 2);
+    const targetSpotVal = (data?.spotPrice || (minS + maxS) / 2) * (1 + targetSpotShiftPct / 100);
+    const targetSpotX = xFor(Math.max(minS, Math.min(maxS, targetSpotVal)));
 
-    return { pts, minS, maxS, minY, maxY, xFor, yFor, zeroY, expPts, tgtPts, spotX };
-  }, [metrics.points, data?.spotPrice, innerW, innerH]);
+    return {
+      pts,
+      minS,
+      maxS,
+      minY,
+      maxY,
+      xFor,
+      yFor,
+      zeroY,
+      expPts,
+      tgtPts,
+      profitAreaPts,
+      lossAreaPts,
+      spotX,
+      targetSpotVal,
+      targetSpotX,
+    };
+  }, [metrics.points, data?.spotPrice, targetSpotShiftPct, innerW, innerH]);
+
+  const targetSpotPoint = useMemo(() => {
+    if (!chartGeom) return null;
+    let best = chartGeom.pts[0];
+    let bestDiff = Infinity;
+    for (const p of chartGeom.pts) {
+      const diff = Math.abs(p.spot - chartGeom.targetSpotVal);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        best = p;
+      }
+    }
+    return best;
+  }, [chartGeom]);
 
   const hoveredPoint =
     chartGeom && hoverIdx !== null && chartGeom.pts[hoverIdx] ? chartGeom.pts[hoverIdx] : null;
@@ -449,7 +524,7 @@ export const OptionChainPayoffBuilderView: React.FC<OptionChainPayoffBuilderView
           },
           {
             label: 'Portfolio Greeks',
-            val: `Δ ${metrics.netDelta.toFixed(2)} · Θ ${fmtMoney(metrics.netThetaPerDay, currencySymbol, true)}/d`,
+            val: `Δ ${metrics.netDelta.toFixed(2)} · Θ ${fmtMoney(metrics.netThetaPerDay, currencySymbol, true)}/d · Γ ${metrics.netGamma.toFixed(4)} · ν ${metrics.netVega.toFixed(1)}`,
             color: '#FBBF24',
             testId: 'opt-payoff-greeks',
           },
@@ -538,6 +613,25 @@ export const OptionChainPayoffBuilderView: React.FC<OptionChainPayoffBuilderView
                 );
               })}
 
+              {/* ±1 SD Expected Move Shaded Band */}
+              {expectedMove && (() => {
+                const xLo = Math.max(padL, Math.min(svgW - padR, chartGeom.xFor(expectedMove.lower1Sd)));
+                const xHi = Math.max(padL, Math.min(svgW - padR, chartGeom.xFor(expectedMove.upper1Sd)));
+                if (xHi <= xLo) return null;
+                return (
+                  <g data-testid="opt-payoff-1sd-band">
+                    <rect x={xLo} y={padT} width={xHi - xLo} height={innerH} fill="rgba(56, 189, 248, 0.07)" />
+                    <text x={(xLo + xHi) / 2} y={padT + 11} textAnchor="middle" fill="#38BDF8" fontSize={8.5} fontWeight={600}>
+                      ±1 SD ({expectedMove.lower1Sd.toFixed(0)} – {expectedMove.upper1Sd.toFixed(0)})
+                    </text>
+                  </g>
+                );
+              })()}
+
+              {/* Shaded Green Profit / Red Loss Regions under Expiry Payoff */}
+              <polygon points={chartGeom.profitAreaPts} fill="rgba(16, 185, 129, 0.14)" />
+              <polygon points={chartGeom.lossAreaPts} fill="rgba(244, 63, 94, 0.14)" />
+
               {/* Zero P&L Line */}
               <line
                 x1={padL}
@@ -559,6 +653,29 @@ export const OptionChainPayoffBuilderView: React.FC<OptionChainPayoffBuilderView
                 strokeDasharray="3 3"
                 strokeWidth={1.2}
               />
+
+              {/* Target Simulated Spot Marker */}
+              {targetSpotShiftPct !== 0 && targetSpotPoint && (
+                <>
+                  <line
+                    x1={chartGeom.targetSpotX}
+                    y1={padT}
+                    x2={chartGeom.targetSpotX}
+                    y2={svgH - padB}
+                    stroke="#A855F7"
+                    strokeDasharray="3 2"
+                    strokeWidth={1.3}
+                  />
+                  <circle
+                    cx={chartGeom.targetSpotX}
+                    cy={chartGeom.yFor(targetSpotPoint.targetPnl)}
+                    r={4}
+                    fill="#A855F7"
+                    stroke={palette.bg}
+                    strokeWidth={1.2}
+                  />
+                </>
+              )}
 
               {/* Breakeven Dots */}
               {metrics.breakevens.map((be) => (
@@ -628,11 +745,32 @@ export const OptionChainPayoffBuilderView: React.FC<OptionChainPayoffBuilderView
             </div>
           )}
 
-          {/* Simulation Sliders: Days Forward + IV Shift */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap', fontSize: 11 }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 160 }}>
+          {/* Simulation Sliders: Target Spot + Target Date + IV Shock */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', fontSize: 11 }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 165 }}>
               <span style={{ color: palette.sub, whiteSpace: 'nowrap' }}>
-                Days Forward: <strong>+{daysForward.toFixed(1)}d</strong> / {dteDays.toFixed(1)}d
+                Target Spot:{' '}
+                <strong>
+                  {targetSpotShiftPct >= 0 ? `+${targetSpotShiftPct.toFixed(1)}%` : `${targetSpotShiftPct.toFixed(1)}%`}
+                </strong>
+                {targetSpotPoint && targetSpotShiftPct !== 0
+                  ? ` (${fmtMoney(targetSpotPoint.targetPnl, currencySymbol, true)})`
+                  : ''}
+              </span>
+              <input
+                type="range"
+                data-testid="opt-payoff-spot-slider"
+                min={-10}
+                max={10}
+                step={0.5}
+                value={targetSpotShiftPct}
+                onChange={(e) => setTargetSpotShiftPct(Number(e.target.value))}
+                style={{ flex: 1 }}
+              />
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 170 }}>
+              <span style={{ color: palette.sub, whiteSpace: 'nowrap' }}>
+                Target Date: <strong>{simulatedDateLabel} (+{daysForward.toFixed(1)}d)</strong>
               </span>
               <input
                 type="range"
@@ -645,15 +783,15 @@ export const OptionChainPayoffBuilderView: React.FC<OptionChainPayoffBuilderView
                 style={{ flex: 1 }}
               />
             </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 150 }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 145 }}>
               <span style={{ color: palette.sub, whiteSpace: 'nowrap' }}>
-                IV Shift: <strong>{ivShiftPct >= 0 ? `+${ivShiftPct}%` : `${ivShiftPct}%`}</strong>
+                IV Shock: <strong>{ivShiftPct >= 0 ? `+${ivShiftPct}%` : `${ivShiftPct}%`}</strong>
               </span>
               <input
                 type="range"
                 data-testid="opt-payoff-iv-slider"
-                min={-15}
-                max={15}
+                min={-25}
+                max={25}
                 step={1}
                 value={ivShiftPct}
                 onChange={(e) => setIvShiftPct(Number(e.target.value))}
@@ -665,6 +803,7 @@ export const OptionChainPayoffBuilderView: React.FC<OptionChainPayoffBuilderView
               onClick={() => {
                 setDaysForward(0);
                 setIvShiftPct(0);
+                setTargetSpotShiftPct(0);
               }}
               style={{
                 display: 'inline-flex',

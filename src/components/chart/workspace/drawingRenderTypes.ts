@@ -110,6 +110,10 @@ export interface OptionsLevelsData {
   callGammaWallStrike: number | null;
   putGammaWallStrike: number | null;
   netGexUsd: number;
+  expectedMoveUpper?: number | null;
+  expectedMoveLower?: number | null;
+  expectedMovePct?: number | null;
+  atmIv?: number | null;
   underlying: string;
   updatedAt: number;
 }
@@ -120,6 +124,14 @@ export interface RenderedOiLevels {
   callWall: { strike: number; oi: number; y: number | null; visible: boolean };
   putWall: { strike: number; oi: number; y: number | null; visible: boolean };
   maxPain: { strike: number; y: number | null; visible: boolean };
+  expectedMove?: {
+    upper: number;
+    lower: number;
+    pct: number;
+    upperY: number | null;
+    lowerY: number | null;
+    visible: boolean;
+  };
   underlying: string;
 }
 

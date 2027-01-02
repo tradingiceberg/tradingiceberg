@@ -6,6 +6,7 @@ import {
   isOptionSymbolLike,
   normalizeOptionUnderlyingKey,
 } from '../../../services/trading/OptionPricingEngine';
+import { computeExpectedMoveBand } from '../../options/optionAnalyticsEngine';
 import type { CanonicalCandle, ChartSettings, Instrument } from '../../../types/market';
 import type {
   PlotBounds,
@@ -60,6 +61,10 @@ export function useOptionsLevelsOverlay(params: UseOptionsLevelsOverlayParams): 
     callGammaWallStrike: number | null;
     putGammaWallStrike: number | null;
     netGexUsd: number;
+    expectedMoveUpper?: number | null;
+    expectedMoveLower?: number | null;
+    expectedMovePct?: number | null;
+    atmIv?: number | null;
     underlying: string;
     updatedAt: number;
   } | null>(null);
@@ -249,6 +254,7 @@ export function useOptionsLevelsOverlay(params: UseOptionsLevelsOverlayParams): 
         const gammaFlip = res.gammaFlipStrike ?? res.estimatedGammaFlipStrike ?? null;
         const callGammaWall = res.callGammaWallStrike ?? res.callGexWallStrike ?? null;
         const putGammaWall = res.putGammaWallStrike ?? res.putGexWallStrike ?? null;
+        const expBand = computeExpectedMoveBand(res);
 
         setOptionsLevelsData({
           status: res.status || 'DELAYED',
@@ -267,6 +273,10 @@ export function useOptionsLevelsOverlay(params: UseOptionsLevelsOverlayParams): 
           callGammaWallStrike: callGammaWall,
           putGammaWallStrike: putGammaWall,
           netGexUsd: res.netGexUsd ?? 0,
+          expectedMoveUpper: expBand?.upper1Sd ?? null,
+          expectedMoveLower: expBand?.lower1Sd ?? null,
+          expectedMovePct: expBand?.oneSdPct ?? null,
+          atmIv: expBand?.atmIv ?? null,
           underlying: res.underlying || cleanUnd,
           updatedAt: Date.now(),
         });
@@ -350,11 +360,26 @@ export function useOptionsLevelsOverlay(params: UseOptionsLevelsOverlayParams): 
     const resY = (ctrl && optionsLevelsData.callWallStrike !== null) ? ctrl.priceToCoordinate(optionsLevelsData.callWallStrike) : null;
     const supY = (ctrl && optionsLevelsData.putWallStrike !== null) ? ctrl.priceToCoordinate(optionsLevelsData.putWallStrike) : null;
     const maxPainY = (ctrl && optionsLevelsData.maxPainStrike !== null) ? ctrl.priceToCoordinate(optionsLevelsData.maxPainStrike) : null;
+    const expUpY =
+      ctrl && typeof optionsLevelsData.expectedMoveUpper === 'number'
+        ? ctrl.priceToCoordinate(optionsLevelsData.expectedMoveUpper)
+        : null;
+    const expLoY =
+      ctrl && typeof optionsLevelsData.expectedMoveLower === 'number'
+        ? ctrl.priceToCoordinate(optionsLevelsData.expectedMoveLower)
+        : null;
 
     const height = plotBounds && plotBounds.height > 0 ? plotBounds.height : 600;
     const isResValid = resY !== null && Number.isFinite(resY) && resY >= 0 && resY <= height;
     const isSupValid = supY !== null && Number.isFinite(supY) && supY >= 0 && supY <= height;
     const isMaxPainValid = maxPainY !== null && Number.isFinite(maxPainY) && maxPainY >= 0 && maxPainY <= height;
+    const hasExpBand =
+      typeof optionsLevelsData.expectedMoveUpper === 'number' &&
+      typeof optionsLevelsData.expectedMoveLower === 'number' &&
+      expUpY !== null &&
+      expLoY !== null &&
+      Number.isFinite(expUpY) &&
+      Number.isFinite(expLoY);
 
     return {
       status: optionsLevelsData.status,
@@ -376,6 +401,16 @@ export function useOptionsLevelsOverlay(params: UseOptionsLevelsOverlayParams): 
         y: isMaxPainValid ? maxPainY : null,
         visible: isMaxPainValid && optionsLevelsData.maxPainStrike !== null,
       },
+      expectedMove: hasExpBand
+        ? {
+            upper: optionsLevelsData.expectedMoveUpper!,
+            lower: optionsLevelsData.expectedMoveLower!,
+            pct: optionsLevelsData.expectedMovePct ?? 0,
+            upperY: Math.max(0, Math.min(height, expUpY!)),
+            lowerY: Math.max(0, Math.min(height, expLoY!)),
+            visible: true,
+          }
+        : undefined,
       underlying: optionsLevelsData.underlying,
     };
   };
