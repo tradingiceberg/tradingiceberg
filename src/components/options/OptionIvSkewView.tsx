@@ -44,7 +44,7 @@ export const OptionIvSkewView: React.FC<OptionIvSkewViewProps> = React.memo(
     const spotTarget = useMemo(() => {
       const clean = (data?.underlying || underlying || 'NIFTY').toUpperCase();
       const fyersSym = clean === 'NIFTY' ? 'NIFTY50' : clean === 'BANKNIFTY' ? 'NIFTYBANK' : clean;
-      const isIdx = /^(?:NIFTY50|NIFTYBANK|FINNIFTY|MIDCPNIFTY|NIFTYNXT50)$/.test(fyersSym);
+      const isIdx = /^(?:NIFTY50|NIFTYBANK|FINNIFTY|MIDCPNIFTY|NIFTYNXT50|SENSEX|BANKEX)$/.test(fyersSym);
       return isNseMode
         ? { instrumentId: `FYERS:${isIdx ? 'INDEX' : 'STOCK'}:${fyersSym}`, symbol: fyersSym }
         : { instrumentId: `COINDCX_FUTURES:B-${clean}_USDT`, symbol: `${clean}USDT` };
@@ -53,6 +53,8 @@ export const OptionIvSkewView: React.FC<OptionIvSkewViewProps> = React.memo(
     // Fetch real historical Daily (fallback 1h) candles to compute honest Realized HV / IVP / IVR
     useEffect(() => {
       let cancelled = false;
+      // Immediately clear previous underlying's spot candles so IVR/HV never blends two symbols
+      setSpotCandles([]);
       backendClient
         .fetchCandles({
           instrumentId: spotTarget.instrumentId,

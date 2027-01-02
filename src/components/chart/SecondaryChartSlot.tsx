@@ -488,6 +488,12 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
   const wasReplayActiveRef = useRef(false);
   const lastReplayBackfillCutoffRef = useRef<number | null>(null);
   const lastReplayEvaluatedKeyRef = useRef<string>('');
+  const lastReplayEvaluatedCutoffRef = useRef<number | null>(null);
+  const lastIndicatorSeriesTailRef = useRef<{ len: number; firstMs: number; lastMs: number }>({
+    len: 0,
+    firstMs: 0,
+    lastMs: 0,
+  });
   const rawReplayPositions = useAppStore((s) =>
     s.isReplayActive ? s.paperPositions : EMPTY_REPLAY_POSITIONS,
   );
@@ -884,7 +890,18 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
       const newestBar = sliced[sliced.length - 1];
       setLastPrice(newestBar.close);
       setLatestCandle(newestBar);
-      indicatorDatasetGenRef.current += 1;
+      const prevTail = lastIndicatorSeriesTailRef.current;
+      const firstMs = sliced[0]?.openTimeMs ?? 0;
+      const lastMs = newestBar.openTimeMs;
+      const isMonotonicAppend =
+        prevTail.len > 0 &&
+        sliced.length >= prevTail.len &&
+        firstMs === prevTail.firstMs &&
+        lastMs >= prevTail.lastMs;
+      if (!isMonotonicAppend) {
+        indicatorDatasetGenRef.current += 1;
+      }
+      lastIndicatorSeriesTailRef.current = { len: sliced.length, firstMs, lastMs };
       syncSecondaryIndicatorsRef.current?.(sliced);
       if (hasMatchingDrawingsRef.current) {
         setOverlayTick((t) => (t + 1) % 1_000_000);
@@ -1841,6 +1858,15 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
         pushBarToSeries(c);
         setLastPrice(c.close);
         setLatestCandle(c);
+        // O(1) incremental checkpoint update for enabled system indicators on live bar ticks
+        if (useAppStore.getState().indicators.some((ind) => ind.enabled)) {
+          lastIndicatorSeriesTailRef.current = {
+            len: cache.length,
+            firstMs: cache[0]?.openTimeMs ?? 0,
+            lastMs: c.openTimeMs,
+          };
+          syncSecondaryIndicatorsRef.current?.(cache);
+        }
       });
     };
 
@@ -2042,6 +2068,7 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
         wasReplayActiveRef.current = false;
         lastReplayBackfillCutoffRef.current = null;
         lastReplayEvaluatedKeyRef.current = '';
+        lastReplayEvaluatedCutoffRef.current = null;
         removeReplaySymbolCandle(tab.instrumentId, tab.symbol);
         const targetId = tab.instrumentId || tab.symbol;
         const warm = historicalDataManager.peekSeriesWindow(targetId, tab.timeframe)?.candles ?? [];
@@ -2114,13 +2141,16 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
       const shouldFitViewport = prevCount === 0 || (sliced.length < prevCount && !isCutAlreadyVisible);
       renderSlotData(sliced, shouldFitViewport);
 
-      // Publish 100% real historical CE/PE/secondary candle into the Replay Price Registry
-      // and evaluate replay paper positions/orders directly against real OHLC (zero synthetic BS!)
+      // Publish 100% real historical CE/PE/secondary candle into the Replay Price Registry.
+      // Only trigger SL/TP & Limit fill evaluation on FORWARD steps (never on rewind/cut backward!).
       const latestSliced = sliced[sliced.length - 1];
       if (latestSliced && Number.isFinite(latestSliced.close) && latestSliced.close > 0) {
         publishReplaySymbolCandle(tab.instrumentId, tab.symbol, latestSliced, replayCutoffMs);
+        const prevCutoff = lastReplayEvaluatedCutoffRef.current;
+        const isForwardStep = prevCutoff !== null && replayCutoffMs > prevCutoff;
+        lastReplayEvaluatedCutoffRef.current = replayCutoffMs;
         const evalKey = `${tab.instrumentId}:${latestSliced.openTimeMs}:${latestSliced.close}:${latestSliced.high}:${latestSliced.low}`;
-        if (lastReplayEvaluatedKeyRef.current !== evalKey) {
+        if (isForwardStep && lastReplayEvaluatedKeyRef.current !== evalKey) {
           lastReplayEvaluatedKeyRef.current = evalKey;
           useAppStore
             .getState()
@@ -2171,13 +2201,6 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
             const latestBackfilled = reSliced[reSliced.length - 1];
             if (latestBackfilled && Number.isFinite(latestBackfilled.close) && latestBackfilled.close > 0) {
               publishReplaySymbolCandle(tab.instrumentId, tab.symbol, latestBackfilled, replayCutoffMs);
-              useAppStore
-                .getState()
-                .evaluatePaperOrdersAndPositions(
-                  latestBackfilled,
-                  latestBackfilled.openTimeMs,
-                  tab.instrumentId || tab.symbol,
-                );
             }
           }
         })

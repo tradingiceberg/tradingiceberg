@@ -14,6 +14,7 @@ import {
 } from '../../services/trading/OptionPricingEngine';
 import { persistChartTabs } from '../../store/storageHelpers';
 import { getVisibleMultiChartTabs } from '../../utils/multiChartSyncBus';
+import { removeReplaySymbolCandle } from '../../utils/replaySymbolPriceBus';
 import { useAppStore } from '../../store/useAppStore';
 import type { ChartTabItem, Instrument, OptionChainSnapshot, OptionStrikeRow } from '../../types/market';
 
@@ -23,8 +24,19 @@ interface CachedChainEntry {
 }
 
 const CHAIN_CACHE_TTL_MS = 25_000;
+const MAX_CHAIN_CACHE_ENTRIES = 24;
 const chainCache = new Map<string, CachedChainEntry>();
 const inFlightChains = new Map<string, Promise<OptionChainSnapshot | null>>();
+
+function putChainCacheBounded(key: string, entry: CachedChainEntry): void {
+  if (chainCache.has(key)) chainCache.delete(key);
+  chainCache.set(key, entry);
+  while (chainCache.size > MAX_CHAIN_CACHE_ENTRIES) {
+    const oldest = chainCache.keys().next().value;
+    if (oldest !== undefined) chainCache.delete(oldest);
+    else break;
+  }
+}
 
 function getChainCacheKey(provider: 'NSE' | 'COINDCX', underlying: string, expiry?: string): string {
   return `${provider}::${underlying.toUpperCase()}::${(expiry || '').trim().toUpperCase()}`;
@@ -62,9 +74,9 @@ export async function fetchInlineOptionChain(params: {
     .then((snap) => {
       if (snap && Array.isArray(snap.strikes) && snap.strikes.length > 0) {
         const fetchedAtMs = Date.now();
-        chainCache.set(key, { snapshot: snap, fetchedAtMs });
+        putChainCacheBounded(key, { snapshot: snap, fetchedAtMs });
         if (snap.selectedExpiry) {
-          chainCache.set(getChainCacheKey(params.provider, cleanUnd, snap.selectedExpiry), {
+          putChainCacheBounded(getChainCacheKey(params.provider, cleanUnd, snap.selectedExpiry), {
             snapshot: snap,
             fetchedAtMs,
           });
@@ -198,6 +210,11 @@ export function replaceChartTabWithOptionContract(params: {
       : t,
   );
 
+  // Evict old contract from replay price registry so stale LTPs never bleed across strike changes
+  if (st.isReplayActive) {
+    removeReplaySymbolCandle(targetTab.instrumentId, targetTab.symbol);
+  }
+
   const isActiveTab = st.activeTabId === params.tabId;
   useAppStore.setState({
     instruments: nextInstruments,
@@ -206,6 +223,17 @@ export function replaceChartTabWithOptionContract(params: {
       ? {
           selectedInstrumentId: nextInstId,
           selectedSymbol: cleanSym,
+          // When switching strike on the active pane during Bar Replay, clear replayFullCandles so the
+          // new strike hydrates cleanly and slices at the preserved replayLockedCutoffMs (zero leak!).
+          ...(st.isReplayActive
+            ? {
+                candles: [],
+                replayFullCandles: [],
+                replayCutIndex: 0,
+                replayTickIndex: 0,
+                replayCurrentTicks: [],
+              }
+            : {}),
         }
       : {}),
   });
@@ -859,6 +887,7 @@ export const SpotOptionChainSyncPill: React.FC<SpotOptionChainSyncPillProps> = R
     const multiChartLayout = useAppStore((s) => s.multiChartLayout);
     const chartTabs = useAppStore((s) => s.chartTabs);
     const activeTabId = useAppStore((s) => s.activeTabId);
+    const isReplayActive = useAppStore((s) => s.isReplayActive);
 
     const isSpotOpt = useMemo(
       () => isOptionSymbolLike(spotSymbol, spotInstrumentId),
@@ -891,8 +920,9 @@ export const SpotOptionChainSyncPill: React.FC<SpotOptionChainSyncPillProps> = R
     const lastUnderlyingRef = useRef<string>(cleanUnd);
 
     // When Spot underlying changes (e.g. SBIN -> NIFTY50) while Auto-Link is ON, auto-sync sibling CE & PE panes
+    // (paused during Bar Replay so historical practice contracts are never overwritten by live ATM strikes)
     useEffect(() => {
-      if (!autoLink || siblingOptionCount === 0 || !cleanUnd) {
+      if (!autoLink || isReplayActive || siblingOptionCount === 0 || !cleanUnd) {
         lastUnderlyingRef.current = cleanUnd;
         return;
       }
@@ -907,7 +937,7 @@ export const SpotOptionChainSyncPill: React.FC<SpotOptionChainSyncPillProps> = R
       } else {
         lastUnderlyingRef.current = cleanUnd;
       }
-    }, [cleanUnd, isIndian, autoLink, siblingOptionCount]);
+    }, [cleanUnd, isIndian, autoLink, isReplayActive, siblingOptionCount]);
 
     if (siblingOptionCount === 0 || !cleanUnd) return null;
 

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ExternalLink, Loader2, TrendingDown, TrendingUp } from 'lucide-react';
 import { backendClient } from '../../services/backend-client';
 import { generateOptionCandles } from '../../services/trading/OptionPricingEngine';
+import { trimNsePostCloseAuctionBars } from './optionAnalyticsEngine';
 
 export interface OptionContractMiniChartProps {
   contract: {
@@ -77,10 +78,18 @@ export const OptionContractMiniChart: React.FC<OptionContractMiniChartProps> = R
       })
       .then((res) => {
         if (cancelled) return;
+        const isNse =
+          currencySymbol === '₹' ||
+          provider?.toUpperCase() === 'NSE' ||
+          provider?.toUpperCase() === 'FYERS' ||
+          contract.symbol.toUpperCase().startsWith('NSE:');
         if (res?.candles && res.candles.length > 0) {
-          const mapped: MiniCandle[] = res.candles.slice(-30).map((c) => {
-            const d = new Date(c.openTimeMs);
-            const timeStr = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+          const clean = trimNsePostCloseAuctionBars(res.candles, isNse);
+          const mapped: MiniCandle[] = clean.slice(-30).map((c) => {
+            const shifted = isNse ? new Date(c.openTimeMs + 19_800_000) : new Date(c.openTimeMs);
+            const timeStr = isNse
+              ? `${String(shifted.getUTCHours()).padStart(2, '0')}:${String(shifted.getUTCMinutes()).padStart(2, '0')}`
+              : `${String(shifted.getHours()).padStart(2, '0')}:${String(shifted.getMinutes()).padStart(2, '0')}`;
             return {
               timeStr,
               open: c.open,

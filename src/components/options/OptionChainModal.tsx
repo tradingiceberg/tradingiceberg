@@ -55,6 +55,8 @@ import {
   buildTrendingOiSeriesKey,
   computeExpectedMoveBand,
   detectWriterTraps,
+  isOptionMarketSessionLive,
+  loadTrendingOiHistory,
   recordTrendingOiSnapshot,
   type TrendingOiPoint,
 } from './optionAnalyticsEngine';
@@ -644,15 +646,36 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
     [writerTraps],
   );
 
-  // Automatically record live intraday Trending OI snapshots (client-side bounded ring buffer, zero server writes)
+  // Automatically record live intraday Trending OI snapshots (throttled localStorage persistence — eliminates per-tick JSON stalls)
+  const lastTrendingPersistRef = useRef<{ key: string; bucketMs: number; savedAtMs: number }>({
+    key: '',
+    bucketMs: 0,
+    savedAtMs: 0,
+  });
   useEffect(() => {
-    if (!data || !data.strikes?.length) return;
     const key = buildTrendingOiSeriesKey(
-      data.provider || optionChainProvider,
-      data.underlying || optionChainUnderlying,
-      data.selectedExpiry || optionChainExpiry || 'NEAR',
+      data?.provider || optionChainProvider,
+      data?.underlying || optionChainUnderlying,
+      data?.selectedExpiry || optionChainExpiry || 'NEAR',
     );
-    const updated = recordTrendingOiSnapshot(key, data);
+    if (!data || !data.strikes?.length) {
+      // Immediately clear stale previous-underlying Trending OI history when switching symbol/provider
+      if (lastTrendingPersistRef.current.key !== key) {
+        lastTrendingPersistRef.current = { key, bucketMs: 0, savedAtMs: 0 };
+        setTrendingOiHistory(loadTrendingOiHistory(key));
+      }
+      return;
+    }
+    const nowMs = Date.now();
+    const bucketMs = Math.floor(nowMs / 60_000) * 60_000;
+    const prevMeta = lastTrendingPersistRef.current;
+    const shouldRecord =
+      prevMeta.key !== key ||
+      prevMeta.bucketMs !== bucketMs ||
+      nowMs - prevMeta.savedAtMs >= 10_000;
+    if (!shouldRecord) return;
+    lastTrendingPersistRef.current = { key, bucketMs, savedAtMs: nowMs };
+    const updated = recordTrendingOiSnapshot(key, data, nowMs);
     setTrendingOiHistory(updated);
   }, [data, optionChainProvider, optionChainUnderlying, optionChainExpiry]);
 
@@ -1577,20 +1600,36 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
     if (!isModalActive || noOptionsBrokerConnected) return;
     let active = true;
     let localInFlight = false;
-    const pollIntervalMs = isNseProvider(optionChainProvider)
-      ? (isFyersLiveSource ? 2500 : 4000)
-      : 2500;
-    const intervalId = setInterval(() => {
-      if (!active || localInFlight || foregroundLoadingRef.current) return;
-      if (typeof document !== 'undefined' && document.hidden) return;
-      localInFlight = true;
-      void loadChainRef.current(true).finally(() => {
-        localInFlight = false;
-      });
-    }, pollIntervalMs);
+    let pollTimer: ReturnType<typeof setTimeout> | null = null;
+    const isNse = isNseProvider(optionChainProvider);
+
+    const scheduleNext = () => {
+      if (!active) return;
+      const nseLive = !isNse || isOptionMarketSessionLive(true);
+      const pollIntervalMs = isNse
+        ? nseLive
+          ? isFyersLiveSource
+            ? 2500
+            : 4000
+          : 30_000
+        : 2500;
+      pollTimer = setTimeout(() => {
+        if (!active) return;
+        if (localInFlight || foregroundLoadingRef.current || (typeof document !== 'undefined' && document.hidden)) {
+          scheduleNext();
+          return;
+        }
+        localInFlight = true;
+        void loadChainRef.current(true).finally(() => {
+          localInFlight = false;
+          scheduleNext();
+        });
+      }, pollIntervalMs);
+    };
+    scheduleNext();
     return () => {
       active = false;
-      clearInterval(intervalId);
+      if (pollTimer !== null) clearTimeout(pollTimer);
     };
   }, [isModalActive, noOptionsBrokerConnected, optionChainProvider, isFyersLiveSource]);
 

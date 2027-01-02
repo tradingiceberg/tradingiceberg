@@ -6,6 +6,7 @@ import {
   InlineOptionStrikeSwitcher,
   SpotOptionChainSyncPill,
   clearInlineOptionChainCache,
+  replaceChartTabWithOptionContract,
 } from '../components/chart/InlineOptionStrikeSwitcher';
 import { CandlestickChartController } from '../chart-engine';
 import {
@@ -1218,5 +1219,87 @@ describe('Option Chain Pro Analytics Upgrade', () => {
       useAppStore.getState().exitReplay();
     });
     expect(getReplaySymbolCandle('FYERS:OPTIONS:NSE:NIFTY2710525300CE')).toBeNull();
+  });
+
+  it('evicts stale replay price registry and preserves locked replay cutoff when switching strike inline during Bar Replay', () => {
+    const baseMs = Date.UTC(2027, 0, 1, 3, 45, 0);
+    const ce25300Bars: CanonicalCandle[] = Array.from({ length: 15 }, (_, i) => ({
+      instrumentId: 'FYERS:OPTIONS:NSE:NIFTY2710525300CE',
+      symbol: 'NSE:NIFTY2710525300CE',
+      provider: 'FYERS',
+      productType: 'OPTIONS',
+      timeframe: '5m',
+      openTimeMs: baseMs + i * 300_000,
+      open: 100 + i,
+      high: 105 + i,
+      low: 98 + i,
+      close: 102 + i,
+      volume: 1000,
+      isComplete: true,
+      source: 'fyers_hist',
+      ingestedAt: new Date(baseMs + i * 300_000).toISOString(),
+    }));
+
+    clearReplaySymbolPrices();
+    publishReplaySymbolCandle(
+      'FYERS:OPTIONS:NSE:NIFTY2710525300CE',
+      'NSE:NIFTY2710525300CE',
+      { open: 105, high: 110, low: 104, close: 109, openTimeMs: ce25300Bars[5].openTimeMs },
+      ce25300Bars[5].openTimeMs,
+    );
+    expect(getReplaySymbolCandle('FYERS:OPTIONS:NSE:NIFTY2710525300CE')?.close).toBe(109);
+
+    act(() => {
+      useAppStore.setState({
+        activeWorkspace: 'chart',
+        multiChartLayout: '3l',
+        activeTabId: 'tab-ce-active',
+        selectedInstrumentId: 'FYERS:OPTIONS:NSE:NIFTY2710525300CE',
+        selectedSymbol: 'NSE:NIFTY2710525300CE',
+        activeTimeframe: '5m',
+        chartTabs: [
+          {
+            id: 'tab-ce-active',
+            title: 'NSE:NIFTY2710525300CE · 5m',
+            instrumentId: 'FYERS:OPTIONS:NSE:NIFTY2710525300CE',
+            symbol: 'NSE:NIFTY2710525300CE',
+            exchange: 'FYERS',
+            timeframe: '5m',
+            chartType: 'candlestick',
+            tabType: 'chart',
+          },
+        ],
+        candles: ce25300Bars.slice(0, 6),
+        replayFullCandles: ce25300Bars,
+        isReplayActive: true,
+        isReplaySelecting: false,
+        replayCutIndex: 5,
+        replayLockedCutoffMs: ce25300Bars[5].openTimeMs + 299_999,
+      });
+    });
+
+    const lockedBefore = useAppStore.getState().replayLockedCutoffMs;
+    const ok = replaceChartTabWithOptionContract({
+      tabId: 'tab-ce-active',
+      contractSymbol: 'NSE:NIFTY2710525350CE',
+      strike: 25350,
+      optionType: 'CALL',
+      underlying: 'NIFTY',
+      isIndian: true,
+      expiryCode: '05-01-2027',
+    });
+    expect(ok).toBe(true);
+    // Old strike price evicted from replay bus; active pane clears old candles so new strike hydrates strictly at locked cutoff!
+    expect(getReplaySymbolCandle('FYERS:OPTIONS:NSE:NIFTY2710525300CE')).toBeNull();
+    const after = useAppStore.getState();
+    expect(after.isReplayActive).toBe(true);
+    expect(after.replayLockedCutoffMs).toBe(lockedBefore);
+    expect(after.selectedSymbol).toBe('NSE:NIFTY2710525350CE');
+    expect(after.replayFullCandles.length).toBe(0);
+    expect(after.candles.length).toBe(0);
+
+    act(() => {
+      useAppStore.getState().exitReplay();
+    });
   });
 });

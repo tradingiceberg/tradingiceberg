@@ -471,12 +471,20 @@ export const OptionScalperSplitView: React.FC<OptionScalperSplitViewProps> = Rea
   const lastBucketSyncRef = useRef<number>(0);
 
   const chainKey = `${data?.provider ?? ''}|${data?.underlying ?? underlying}|${data?.selectedExpiry ?? ''}`;
+  const prevChainKeyRef = useRef<string>('');
   useEffect(() => {
-    if (atmRow) {
-      setCeStrike(atmRow.strike);
-      setPeStrike(atmRow.strike);
-    }
-  }, [chainKey, atmRow?.strike]);
+    if (!atmRow) return;
+    const keyChanged = prevChainKeyRef.current !== chainKey;
+    prevChainKeyRef.current = chainKey;
+    // Preserve trader's custom CE/PE strikes (e.g. Strangle) when spot moves across strikes;
+    // only reset to ATM on underlying/expiry switch or when selected strike is missing.
+    setCeStrike((prev) =>
+      keyChanged || prev === null || !strikes.some((s) => s.strike === prev) ? atmRow.strike : prev,
+    );
+    setPeStrike((prev) =>
+      keyChanged || prev === null || !strikes.some((s) => s.strike === prev) ? atmRow.strike : prev,
+    );
+  }, [chainKey, atmRow, strikes]);
 
   useEffect(() => {
     if (initialStrikes) {
@@ -497,7 +505,7 @@ export const OptionScalperSplitView: React.FC<OptionScalperSplitViewProps> = Rea
   const spotTarget = useMemo(() => {
     const clean = (underlying || 'NIFTY').toUpperCase();
     const fyersSym = clean === 'NIFTY' ? 'NIFTY50' : clean === 'BANKNIFTY' ? 'NIFTYBANK' : clean;
-    const isIdx = /^(?:NIFTY50|NIFTYBANK|FINNIFTY|MIDCPNIFTY|NIFTYNXT50)$/.test(fyersSym);
+    const isIdx = /^(?:NIFTY50|NIFTYBANK|FINNIFTY|MIDCPNIFTY|NIFTYNXT50|SENSEX|BANKEX)$/.test(fyersSym);
     return isNseMode
       ? { instrumentId: `FYERS:${isIdx ? 'INDEX' : 'STOCK'}:${fyersSym}`, symbol: fyersSym }
       : { instrumentId: `COINDCX_FUTURES:B-${clean}_USDT`, symbol: `${clean}USDT` };
@@ -581,8 +589,10 @@ export const OptionScalperSplitView: React.FC<OptionScalperSplitViewProps> = Rea
 
     // 1-second live heartbeat: updates candle close countdown + triggers instant bar-close sync
     lastBucketSyncRef.current = alignLiveOptionBarOpenMs(Date.now(), timeframe, isNseMode);
+    let barCloseTimer: number | null = null;
     const clockTimer = window.setInterval(() => {
       if (cancelled) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
       const now = Date.now();
       if (!isOptionMarketSessionLive(isNseMode, now)) return;
       setLiveNowMs(now);
@@ -590,7 +600,9 @@ export const OptionScalperSplitView: React.FC<OptionScalperSplitViewProps> = Rea
       if (nextBucket > lastBucketSyncRef.current) {
         lastBucketSyncRef.current = nextBucket;
         // Wait 2s after exchange bar boundary so FYERS/broker finalizes closed OHLCV bar
-        window.setTimeout(() => {
+        if (barCloseTimer !== null) window.clearTimeout(barCloseTimer);
+        barCloseTimer = window.setTimeout(() => {
+          barCloseTimer = null;
           if (!cancelled && (typeof document === 'undefined' || !document.hidden)) {
             fetchAllThree(true);
           }
@@ -602,27 +614,31 @@ export const OptionScalperSplitView: React.FC<OptionScalperSplitViewProps> = Rea
       cancelled = true;
       window.clearInterval(syncTimer);
       window.clearInterval(clockTimer);
+      if (barCloseTimer !== null) window.clearTimeout(barCloseTimer);
     };
   }, [spotTarget.instrumentId, spotTarget.symbol, ceSymbol, peSymbol, timeframe, isNseMode, buildContractInstrumentId, reloadNonce]);
 
+  // Quantize liveNowMs to candle bucket so 1s countdown ticks NEVER re-clone/re-sort all 3 OHLCV+VWAP series!
+  const liveBucketMs = alignLiveOptionBarOpenMs(liveNowMs, timeframe, isNseMode);
+
   // Apply real-time live ticks + automatic new-bar rollover onto all 3 panes
   const spotSeries = useMemo(() => {
-    const res = applyLiveTickToOhlcSeries(spotRaw, data?.spotPrice, timeframe, isNseMode, spotAccRef.current, liveNowMs);
+    const res = applyLiveTickToOhlcSeries(spotRaw, data?.spotPrice, timeframe, isNseMode, spotAccRef.current, liveBucketMs);
     spotAccRef.current = res.nextAccumulator;
     return attachIntradayVwap(res.candles);
-  }, [spotRaw, data?.spotPrice, timeframe, isNseMode, liveNowMs]);
+  }, [spotRaw, data?.spotPrice, timeframe, isNseMode, liveBucketMs]);
 
   const ceSeries = useMemo(() => {
-    const res = applyLiveTickToOhlcSeries(ceRaw, activeCeRow?.call.ltp, timeframe, isNseMode, ceAccRef.current, liveNowMs);
+    const res = applyLiveTickToOhlcSeries(ceRaw, activeCeRow?.call.ltp, timeframe, isNseMode, ceAccRef.current, liveBucketMs);
     ceAccRef.current = res.nextAccumulator;
     return attachIntradayVwap(res.candles);
-  }, [ceRaw, activeCeRow?.call.ltp, timeframe, isNseMode, liveNowMs]);
+  }, [ceRaw, activeCeRow?.call.ltp, timeframe, isNseMode, liveBucketMs]);
 
   const peSeries = useMemo(() => {
-    const res = applyLiveTickToOhlcSeries(peRaw, activePeRow?.put.ltp, timeframe, isNseMode, peAccRef.current, liveNowMs);
+    const res = applyLiveTickToOhlcSeries(peRaw, activePeRow?.put.ltp, timeframe, isNseMode, peAccRef.current, liveBucketMs);
     peAccRef.current = res.nextAccumulator;
     return attachIntradayVwap(res.candles);
-  }, [peRaw, activePeRow?.put.ltp, timeframe, isNseMode, liveNowMs]);
+  }, [peRaw, activePeRow?.put.ltp, timeframe, isNseMode, liveBucketMs]);
 
   const liveCountdown = useMemo(
     () => formatLiveBarCountdown(timeframe, isNseMode, liveNowMs),

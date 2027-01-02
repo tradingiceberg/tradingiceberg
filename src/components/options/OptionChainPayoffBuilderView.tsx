@@ -98,6 +98,7 @@ export const OptionChainPayoffBuilderView: React.FC<OptionChainPayoffBuilderView
       setLegs(buildStrategyTemplateLegs('IRON_CONDOR', data));
       setDaysForward(0);
       setIvShiftPct(0);
+      setTargetSpotShiftPct(0);
       setBasketNotice(null);
       return;
     }
@@ -106,6 +107,7 @@ export const OptionChainPayoffBuilderView: React.FC<OptionChainPayoffBuilderView
     }
     setDaysForward(0);
     setIvShiftPct(0);
+    setTargetSpotShiftPct(0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [marketKey, expiryKey, Boolean(data?.strikes?.length)]);
 
@@ -166,7 +168,7 @@ export const OptionChainPayoffBuilderView: React.FC<OptionChainPayoffBuilderView
     const targetUnd = normalizeOptionUnderlyingKey(data?.underlying || underlying);
     if (!targetUnd) return [];
     return (paperPositions || []).filter((pos) => {
-      if (!pos || pos.qty <= 0) return false;
+      if (!pos || pos.qty <= 0 || pos.isReplay) return false;
       const isOpt = Boolean(pos.optionDetails) || isOptionSymbolLike(pos.symbol, pos.instrumentId);
       if (!isOpt) return false;
       const posUnd = normalizeOptionUnderlyingKey(
@@ -331,7 +333,7 @@ export const OptionChainPayoffBuilderView: React.FC<OptionChainPayoffBuilderView
     setBasketNotice(
       placed > 0
         ? `Executed ${placed}/${ordered.length} leg${placed > 1 ? 's' : ''} in Paper Trading${hadHedgeOrder ? ' (BUY hedges first)' : ''}${useBidAskFill ? ' @ Bid/Ask' : ''} · Est. Charges ${currencySymbol}${chargesEst.totalCharges.toFixed(2)}`
-        : 'Market closed or risk guard active — use Simulator tab for 24/7 Historical Option Chain Replay!',
+        : 'Market closed or risk guard active — use ✂ Bar Replay for 24/7 Historical 3-Split Option Replay!',
     );
   };
 

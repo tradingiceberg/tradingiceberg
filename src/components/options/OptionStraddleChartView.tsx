@@ -86,14 +86,20 @@ export const OptionStraddleChartView: React.FC<OptionStraddleChartViewProps> = R
     return () => window.removeEventListener('resize', syncSize);
   }, []);
 
-  // Sync default strikes to ATM whenever underlying / expiry changes
+  // Sync default strikes to ATM whenever underlying / expiry changes, preserving custom Strangle strikes on spot moves
   const chainIdentity = `${data?.provider ?? ''}|${data?.underlying ?? underlying}|${data?.selectedExpiry ?? ''}`;
+  const prevChainIdentityRef = useRef<string>('');
   useEffect(() => {
-    if (atmRow) {
-      setCeStrike(atmRow.strike);
-      setPeStrike(atmRow.strike);
-    }
-  }, [chainIdentity, atmRow?.strike]);
+    if (!atmRow) return;
+    const keyChanged = prevChainIdentityRef.current !== chainIdentity;
+    prevChainIdentityRef.current = chainIdentity;
+    setCeStrike((prev) =>
+      keyChanged || prev === null || !strikes.some((s) => s.strike === prev) ? atmRow.strike : prev,
+    );
+    setPeStrike((prev) =>
+      keyChanged || prev === null || !strikes.some((s) => s.strike === prev) ? atmRow.strike : prev,
+    );
+  }, [chainIdentity, atmRow, strikes]);
 
   const activeCeRow = useMemo(
     () => strikes.find((s) => s.strike === ceStrike) ?? atmRow,
@@ -175,15 +181,19 @@ export const OptionStraddleChartView: React.FC<OptionStraddleChartViewProps> = R
     }, 15_000);
 
     lastBucketSyncRef.current = alignLiveOptionBarOpenMs(Date.now(), timeframe, isNseMode);
+    let barCloseTimer: number | null = null;
     const clockTimer = window.setInterval(() => {
       if (cancelled) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
       const now = Date.now();
       if (!isOptionMarketSessionLive(isNseMode, now)) return;
       setLiveNowMs(now);
       const nextBucket = alignLiveOptionBarOpenMs(now, timeframe, isNseMode);
       if (nextBucket > lastBucketSyncRef.current) {
         lastBucketSyncRef.current = nextBucket;
-        window.setTimeout(() => {
+        if (barCloseTimer !== null) window.clearTimeout(barCloseTimer);
+        barCloseTimer = window.setTimeout(() => {
+          barCloseTimer = null;
           if (!cancelled && (typeof document === 'undefined' || !document.hidden)) {
             fetchLegs(true);
           }
@@ -195,13 +205,15 @@ export const OptionStraddleChartView: React.FC<OptionStraddleChartViewProps> = R
       cancelled = true;
       window.clearInterval(syncTimer);
       window.clearInterval(clockTimer);
+      if (barCloseTimer !== null) window.clearTimeout(barCloseTimer);
     };
   }, [ceSymbol, peSymbol, timeframe, isNseMode, buildContractInstrumentId, reloadNonce]);
 
+  const liveBucketMs = alignLiveOptionBarOpenMs(liveNowMs, timeframe, isNseMode);
   const series = useMemo<StraddleCandlePoint[]>(() => {
-    const liveCe = applyLiveTickToOhlcSeries(ceCandles, activeCeRow?.call.ltp, timeframe, isNseMode, ceAccRef.current, liveNowMs);
+    const liveCe = applyLiveTickToOhlcSeries(ceCandles, activeCeRow?.call.ltp, timeframe, isNseMode, ceAccRef.current, liveBucketMs);
     ceAccRef.current = liveCe.nextAccumulator;
-    const livePe = applyLiveTickToOhlcSeries(peCandles, activePeRow?.put.ltp, timeframe, isNseMode, peAccRef.current, liveNowMs);
+    const livePe = applyLiveTickToOhlcSeries(peCandles, activePeRow?.put.ltp, timeframe, isNseMode, peAccRef.current, liveBucketMs);
     peAccRef.current = livePe.nextAccumulator;
     return buildCombinedStraddleSeries(
       liveCe.candles,
@@ -209,7 +221,7 @@ export const OptionStraddleChartView: React.FC<OptionStraddleChartViewProps> = R
       activeCeRow?.call.ltp,
       activePeRow?.put.ltp,
     ).slice(-75);
-  }, [ceCandles, peCandles, activeCeRow?.call.ltp, activePeRow?.put.ltp, timeframe, isNseMode, liveNowMs]);
+  }, [ceCandles, peCandles, activeCeRow?.call.ltp, activePeRow?.put.ltp, timeframe, isNseMode, liveBucketMs]);
 
   const liveCountdown = useMemo(
     () => formatLiveBarCountdown(timeframe, isNseMode, liveNowMs),
