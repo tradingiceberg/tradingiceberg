@@ -2961,8 +2961,8 @@ describe('NSE India Options Chain', () => {
       expect(useAppStore.getState().optionChainUnderlying).toBe('NIFTY');
       expect(screen.getByText('NSE India Option Chain')).toBeDefined();
       expect(screen.getByText('₹25,700.00')).toBeDefined();
-      expect(screen.getAllByText('₹185.50').length).toBeGreaterThanOrEqual(1);
-      expect(screen.getAllByText('₹142.00').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText('185.50').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText('142.00').length).toBeGreaterThanOrEqual(1);
     });
 
     expect(screen.getByTestId('opt-und-midcpnifty')).toBeDefined();

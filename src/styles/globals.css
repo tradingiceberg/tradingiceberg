@@ -9934,6 +9934,18 @@ a[href*="tradingview.com"] {
   filter: brightness(0.97);
 }
 
+.option-chain-row .option-chain-row-actions {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.option-chain-row:hover .option-chain-row-actions,
+.option-chain-row:focus-within .option-chain-row-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
 .option-chain-row.atm-row {
   border-top: 1px solid rgba(148, 163, 184, 0.35);
   border-bottom: 1px solid rgba(148, 163, 184, 0.35);

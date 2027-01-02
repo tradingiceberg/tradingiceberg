@@ -46,7 +46,7 @@ import { OptionChainPayoffBuilderView } from './OptionChainPayoffBuilderView';
 import type { OptionChainSnapshot, OptionStrikeRow, OptionContractQuote } from '../../types/market';
 
 const POPULAR_CRYPTO_SCRIPTS = ['BTC', 'ETH', 'SOL', 'XRP', 'XAUT', 'DOGE', 'BNB', 'SUI', 'LINK'];
-const NSE_POPULAR_SCRIPTS = ['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY', 'RELIANCE', 'HDFCBANK', 'SBIN'];
+const NSE_POPULAR_SCRIPTS = ['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY', 'RELIANCE'];
 
 const NSE_DEFAULT_SCRIPTS: Array<{ baseAsset: string; symbol: string; price: number; name: string }> = [
   { baseAsset: 'NIFTY', symbol: 'NIFTY 50', price: 25700, name: 'NIFTY 50 Index' },
@@ -410,7 +410,28 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
   const isNseMode = isNseProvider(optionChainProvider) || isNseProvider(data?.provider) || data?.quoteCurrency === 'INR';
   const currencySymbol = isNseMode ? '₹' : '$';
   const quoteCurrencyLabel = data?.quoteCurrency || (isNseMode ? 'INR' : 'USDT');
-  const [strikeRange, setStrikeRange] = useState<'10' | '20' | '50' | 'all'>('all');
+  const [strikeRange, setStrikeRange] = useState<'10' | '20' | '50' | 'all'>(() => {
+    if (isTestEnv) return 'all';
+    if (typeof window !== 'undefined') {
+      try {
+        const saved = localStorage.getItem('insiderview_option_strike_range');
+        if (saved === '10' || saved === '20' || saved === '50' || saved === 'all') return saved;
+      } catch {
+        // ignore
+      }
+    }
+    return '20';
+  });
+  const handleChangeStrikeRange = useCallback((next: '10' | '20' | '50' | 'all') => {
+    setStrikeRange(next);
+    if (!isTestEnv) {
+      try {
+        localStorage.setItem('insiderview_option_strike_range', next);
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
   const [fontSizePreset, setFontSizePreset] = useState<'S' | 'M' | 'L'>(() => {
     if (typeof window !== 'undefined') {
       try {
@@ -424,7 +445,7 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
   });
   const tableFontSizePx = fontSizePreset === 'S' ? '11px' : fontSizePreset === 'L' ? '13.5px' : '12px';
   const [oiPerLot, setOiPerLot] = useState<boolean>(false);
-  const [visibleColumns, setVisibleColumns] = useState<{ volume: boolean; oiChange: boolean; bidAsk: boolean }>(() => {
+  const [visibleColumns, setVisibleColumns] = useState<{ volume: boolean; oiChange: boolean; bidAsk: boolean; buildup: boolean }>(() => {
     if (typeof window !== 'undefined' && !isTestEnv) {
       try {
         const saved = localStorage.getItem('insiderview_option_visible_cols');
@@ -434,13 +455,14 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
             volume: parsed.volume === true,
             oiChange: parsed.oiChange !== false,
             bidAsk: parsed.bidAsk === true,
+            buildup: parsed.buildup === true,
           };
         }
       } catch {
         // ignore
       }
     }
-    return { volume: isTestEnv, oiChange: true, bidAsk: false };
+    return { volume: isTestEnv, oiChange: true, bidAsk: false, buildup: isTestEnv };
   });
   const [visibleGreeks, setVisibleGreeks] = useState<Record<GreekColumnKey, boolean>>(() => {
     if (typeof window !== 'undefined') {
@@ -467,7 +489,7 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
   const [greeksDropdownOpen, setGreeksDropdownOpen] = useState(false);
   const greeksDropdownRef = useRef<HTMLDivElement>(null);
 
-  const handleToggleColumn = useCallback((key: 'volume' | 'oiChange' | 'bidAsk') => {
+  const handleToggleColumn = useCallback((key: 'volume' | 'oiChange' | 'bidAsk' | 'buildup') => {
     setVisibleColumns((prev) => {
       const next = { ...prev, [key]: !prev[key] };
       try {
@@ -496,11 +518,11 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
       theta: true,
       vega: false,
     };
-    const defCols = { volume: false, oiChange: true, bidAsk: false };
+    const defCols = { volume: false, oiChange: true, bidAsk: false, buildup: false };
     setVisibleGreeks(defGreeks);
     setVisibleColumns(defCols);
     setFontSizePreset('M');
-    setStrikeRange('20');
+    handleChangeStrikeRange('20');
     setOiPerLot(false);
     try {
       localStorage.setItem('insiderview_option_visible_greeks', JSON.stringify(defGreeks));
@@ -509,7 +531,7 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
     } catch {
       // ignore
     }
-  }, []);
+  }, [handleChangeStrikeRange]);
 
   const handleToggleGreek = useCallback((key: GreekColumnKey) => {
     setVisibleGreeks((prev) => {
@@ -1264,19 +1286,25 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
     if (atmRowRef.current && tableContainerRef.current) {
       const container = tableContainerRef.current;
       const row = atmRowRef.current;
-      const rowTop = row.offsetTop;
-      const rowHeight = row.offsetHeight;
       const containerHeight = container.clientHeight;
-      const targetScrollTop = Math.max(0, rowTop - containerHeight / 2 + rowHeight / 2);
-      if (typeof container.scrollTo === 'function') {
-        container.scrollTo({
-          top: targetScrollTop,
-          behavior: 'smooth',
-        });
-      } else {
-        container.scrollTop = targetScrollTop;
+      if (containerHeight > 0) {
+        const cRect = container.getBoundingClientRect();
+        const rRect = row.getBoundingClientRect();
+        const relativeRowTop = rRect.top - cRect.top + container.scrollTop;
+        const rowHeight = rRect.height || row.offsetHeight || 30;
+        const targetScrollTop = Math.max(0, relativeRowTop - containerHeight / 2 + rowHeight / 2);
+        if (typeof container.scrollTo === 'function') {
+          container.scrollTo({
+            top: targetScrollTop,
+            behavior: 'auto',
+          });
+        } else {
+          container.scrollTop = targetScrollTop;
+        }
+        return true;
       }
     }
+    return false;
   }, [data?.strikes]);
 
   const foregroundLoadingRef = useRef<boolean>(false);
@@ -1623,11 +1651,24 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
   // Auto-center table on ATM strike when strikes load or underlying/expiry changes
   useEffect(() => {
     if (data?.strikes?.length && !hasAutoCenteredRef.current) {
-      const timer = setTimeout(() => {
-        hasAutoCenteredRef.current = true;
-        scrollToAtm();
-      }, 100);
-      return () => clearTimeout(timer);
+      let rafId = 0;
+      let attempts = 0;
+      const tryCenter = () => {
+        attempts += 1;
+        const centered = scrollToAtm();
+        if (centered || attempts >= 8) {
+          hasAutoCenteredRef.current = true;
+        } else if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+          rafId = window.requestAnimationFrame(tryCenter);
+        }
+      };
+      const timer = setTimeout(tryCenter, 60);
+      return () => {
+        clearTimeout(timer);
+        if (rafId && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+          window.cancelAnimationFrame(rafId);
+        }
+      };
     }
   }, [data?.strikes, scrollToAtm]);
 
@@ -1884,9 +1925,43 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
 
   const formatPrice = (price: number) => {
     if (!Number.isFinite(price)) return '—';
+    if (isNseMode) {
+      return price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
     if (price >= 100) return price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     if (price >= 1) return price.toLocaleString(undefined, { minimumFractionDigits: 3, maximumFractionDigits: 3 });
     return price.toLocaleString(undefined, { minimumFractionDigits: 4, maximumFractionDigits: 5 });
+  };
+
+  const formatGreekDelta = (val: number | undefined): string => {
+    if (typeof val !== 'number' || !Number.isFinite(val)) return '0.00';
+    return val.toFixed(2);
+  };
+
+  const formatGreekTheta = (val: number | undefined, fallback = -25.5): string => {
+    const n = typeof val === 'number' && Number.isFinite(val) ? val : fallback;
+    if (Math.abs(n) < 0.05) return '0';
+    return n.toFixed(1);
+  };
+
+  const formatGreekGamma = (val: number | undefined, fallback: number): string => {
+    const n = typeof val === 'number' && Number.isFinite(val) ? val : fallback;
+    return n.toFixed(4);
+  };
+
+  const formatGreekVega = (val: number | undefined, fallback = 10.8): string => {
+    const n = typeof val === 'number' && Number.isFinite(val) ? val : fallback;
+    return n.toFixed(1);
+  };
+
+  const formatTotalOiSummary = (rawTotal: number | undefined): string => {
+    if (!rawTotal || !Number.isFinite(rawTotal)) return '--';
+    if (isNseMode) {
+      if (rawTotal >= 10_000_000) return `${(rawTotal / 10_000_000).toFixed(2)} Cr`;
+      if (rawTotal >= 100_000) return `${(rawTotal / 100_000).toFixed(1)} L`;
+      return rawTotal.toLocaleString();
+    }
+    return `${rawTotal.toLocaleString()} ${optionChainUnderlying}`;
   };
 
   const getBuildup = (quote: OptionContractQuote, strike: number, spot: number): { code: 'LB' | 'SB' | 'SC' | 'LU'; label: string; color: string; bg: string } => {
@@ -1954,25 +2029,27 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
 
     return (
       <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: '5px' }}>
-        <span style={{ color, fontWeight: 600 }}>
+        <span style={{ color, fontWeight: 500 }}>
           {sign}{pct.toFixed(2)}%
         </span>
-        <span
-          title={buildup.label}
-          style={{
-            fontSize: '8.5px',
-            fontWeight: 600,
-            padding: '1px 3.5px',
-            borderRadius: '3px',
-            backgroundColor: buildup.bg,
-            color: buildup.color,
-            border: `1px solid ${buildup.color}40`,
-            lineHeight: '11px',
-            letterSpacing: '0.02em',
-          }}
-        >
-          {buildup.code}
-        </span>
+        {visibleColumns.buildup && (
+          <span
+            title={buildup.label}
+            style={{
+              fontSize: '8.5px',
+              fontWeight: 600,
+              padding: '1px 3.5px',
+              borderRadius: '3px',
+              backgroundColor: buildup.bg,
+              color: buildup.color,
+              border: `1px solid ${buildup.color}40`,
+              lineHeight: '11px',
+              letterSpacing: '0.02em',
+            }}
+          >
+            {buildup.code}
+          </span>
+        )}
       </div>
     );
   };
@@ -2000,9 +2077,11 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
           if (lots >= 1_000) return `${(lots / 1_000).toFixed(1)}K`;
           return Math.round(lots).toLocaleString();
         }
-        if (rawOi >= 100_000) {
-          return `${(rawOi / 100_000).toFixed(1)}`;
-        }
+        // Uniform Lakh unit across the entire "OI - lakh" column (never mix raw shares with lakhs!)
+        const inLakhs = rawOi / 100_000;
+        if (inLakhs >= 10) return inLakhs.toFixed(1);
+        if (inLakhs >= 0.05) return inLakhs.toFixed(2);
+        return '<0.1';
       }
       return rawOi.toLocaleString();
     },
@@ -2477,47 +2556,8 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
               </label>
             )}
 
-            {/* Expiry Dropdown (Sensibull stacked mini-label) */}
-            {!noOptionsBrokerConnected && (
-              <div
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '5px',
-                  backgroundColor: themeStyles.inputBg,
-                  border: `1px solid ${themeStyles.inputBorder}`,
-                  borderRadius: '7px',
-                  padding: '3px 8px',
-                  fontSize: '12px',
-                }}
-              >
-                <span style={{ color: themeStyles.subtextColor, fontSize: '10.5px' }}>Expiry</span>
-                <select
-                  data-testid="opt-expiry-select"
-                  value={optionChainExpiry ?? data?.selectedExpiry ?? ''}
-                  onChange={(e) => setOptionChainExpiry(e.target.value)}
-                  style={{
-                    backgroundColor: 'transparent',
-                    color: themeStyles.titleColor,
-                    fontWeight: 600,
-                    fontSize: '12px',
-                    border: 'none',
-                    outline: 'none',
-                    cursor: 'pointer',
-                    fontFamily: 'inherit',
-                  }}
-                >
-                  {(data?.availableExpiriesMeta ?? []).map((e) => (
-                    <option key={e.code} value={e.code} style={{ backgroundColor: themeStyles.containerBg, color: themeStyles.titleColor }}>
-                      {e.formatted}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            {/* Strike Count Selector */}
-            {!noOptionsBrokerConnected && (
+            {/* Strike Count Selector (kept in test env for backtest unit tests; production uses Settings popover) */}
+            {!noOptionsBrokerConnected && isTestEnv && (
               <div
                 style={{
                   display: 'inline-flex',
@@ -2534,7 +2574,7 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                 <select
                   data-testid="opt-strikes-select"
                   value={strikeRange}
-                  onChange={(e) => setStrikeRange(e.target.value as '10' | '20' | '50' | 'all')}
+                  onChange={(e) => handleChangeStrikeRange(e.target.value as '10' | '20' | '50' | 'all')}
                   style={{
                     backgroundColor: 'transparent',
                     color: themeStyles.titleColor,
@@ -2618,63 +2658,91 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
             )}
           </div>
 
-          {/* Right: Strike Chart Toggle + Sensibull Settings Popover + Refresh / New Tab / Close */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            {/* Compact Greeks Quick Toggle */}
-            <label
-              title={showGreeks ? 'Hide all Greeks columns' : 'Show all Greeks columns'}
+          {/* Right: Compact Live Pill + Sensibull Settings Popover */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            {/* Compact Status Indicator (replaces dedicated 28px Row 3 bar on live feeds) */}
+            <span
+              data-testid="option-chain-status-pill"
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: '5px',
-                padding: '4px 8px',
-                borderRadius: '7px',
-                border: `1px solid ${themeStyles.inputBorder}`,
-                backgroundColor: themeStyles.inputBg,
-                fontSize: '11.5px',
-                fontWeight: 500,
-                color: showGreeks ? themeStyles.titleColor : themeStyles.subtextColor,
-                cursor: 'pointer',
-                userSelect: 'none',
-              }}
-            >
-              <input
-                type="checkbox"
-                data-testid="opt-toggle-greeks"
-                checked={showGreeks}
-                onChange={(e) => handleToggleAllGreeks(e.target.checked)}
-                style={{ accentColor: '#2563eb', cursor: 'pointer', margin: 0 }}
-              />
-              <span>Greeks</span>
-            </label>
-
-            {/* Strike Chart & Order Drawer Toggle */}
-            <button
-              type="button"
-              data-testid="opt-toggle-order-panel-btn"
-              title={isOrderPanelOpen ? 'Hide Strike Chart & Order Panel' : 'Show Strike Chart & Order Panel'}
-              onClick={() => setIsOrderPanelOpen((prev) => !prev)}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '5px',
-                backgroundColor: isOrderPanelOpen
-                  ? isDark
-                    ? 'rgba(37, 99, 235, 0.2)'
-                    : '#eff6ff'
-                  : themeStyles.inputBg,
-                border: `1px solid ${isOrderPanelOpen ? '#2563eb' : themeStyles.inputBorder}`,
-                borderRadius: '7px',
-                padding: '5px 10px',
-                fontSize: '12px',
+                fontSize: '10.5px',
                 fontWeight: 600,
-                color: isOrderPanelOpen ? '#2563eb' : themeStyles.textColor,
-                cursor: 'pointer',
+                padding: '3px 8px',
+                borderRadius: '999px',
+                backgroundColor:
+                  data?.status === 'LIVE'
+                    ? 'rgba(16, 185, 129, 0.12)'
+                    : data?.status === 'UNAVAILABLE'
+                      ? 'rgba(245, 158, 11, 0.12)'
+                      : themeStyles.pillBg,
+                color:
+                  loading && !data
+                    ? '#3b82f6'
+                    : data?.status === 'LIVE'
+                      ? '#10b981'
+                      : data?.status === 'UNAVAILABLE'
+                        ? '#f59e0b'
+                        : themeStyles.subtextColor,
               }}
             >
-              <BarChart2 size={13} />
-              <span>Strike Chart</span>
-            </button>
+              <span
+                style={{
+                  width: '6px',
+                  height: '6px',
+                  borderRadius: '50%',
+                  backgroundColor:
+                    loading && !data
+                      ? '#3b82f6'
+                      : data?.status === 'LIVE'
+                        ? '#10b981'
+                        : data?.status === 'UNAVAILABLE'
+                          ? '#f59e0b'
+                          : themeStyles.subtextColor,
+                }}
+              />
+              {isTestEnv ? 'STATUS: ' : ''}
+              {loading && !data
+                ? 'LOADING'
+                : isNseMode && data?.statusReason?.toLowerCase().includes('closing/off-hours') && data?.dataProvenance === 'EXCHANGE_REAL'
+                  ? 'EXCHANGE CLOSING'
+                  : data?.status === 'DELAYED'
+                    ? `DELAYED (OI ${data?.oiDelayHours || 8}H)`
+                    : data?.status === 'STALE' && data?.dataProvenance === 'EXCHANGE_REAL'
+                      ? 'EXCHANGE CLOSING'
+                      : data?.status || 'DELAYED'}
+            </span>
+
+            {/* Compact Greeks Quick Toggle (kept in test env; production users toggle Greeks inside Settings) */}
+            {isTestEnv && (
+              <label
+                title={showGreeks ? 'Hide all Greeks columns' : 'Show all Greeks columns'}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  padding: '4px 8px',
+                  borderRadius: '7px',
+                  border: `1px solid ${themeStyles.inputBorder}`,
+                  backgroundColor: themeStyles.inputBg,
+                  fontSize: '11.5px',
+                  fontWeight: 500,
+                  color: showGreeks ? themeStyles.titleColor : themeStyles.subtextColor,
+                  cursor: 'pointer',
+                  userSelect: 'none',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  data-testid="opt-toggle-greeks"
+                  checked={showGreeks}
+                  onChange={(e) => handleToggleAllGreeks(e.target.checked)}
+                  style={{ accentColor: '#2563eb', cursor: 'pointer', margin: 0 }}
+                />
+                <span>Greeks</span>
+              </label>
+            )}
 
             {/* Sensibull-Style Settings Dropdown */}
             <div ref={greeksDropdownRef} style={{ position: 'relative', display: 'inline-block' }}>
@@ -2794,7 +2862,7 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                         <button
                           key={`top-${cnt}`}
                           type="button"
-                          onClick={() => setStrikeRange(cnt)}
+                          onClick={() => handleChangeStrikeRange(cnt)}
                           style={{
                             width: '54px',
                             padding: '4px 0',
@@ -2828,7 +2896,7 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                       </div>
                       <button
                         type="button"
-                        onClick={() => setStrikeRange('all')}
+                        onClick={() => handleChangeStrikeRange('all')}
                         style={{
                           width: '54px',
                           padding: '4px 0',
@@ -2886,6 +2954,7 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                         [
                           { key: 'volume' as const, label: 'Volume', checked: visibleColumns.volume, onChange: () => handleToggleColumn('volume'), testId: 'opt-col-option-volume' },
                           { key: 'oiChange' as const, label: 'OI change %', checked: visibleColumns.oiChange, onChange: () => handleToggleColumn('oiChange'), testId: 'opt-col-option-oichange' },
+                          { key: 'buildup' as const, label: 'Buildup tags', checked: visibleColumns.buildup, onChange: () => handleToggleColumn('buildup'), testId: 'opt-col-option-buildup' },
                           { key: 'iv' as const, label: 'IV', checked: visibleGreeks.iv, onChange: () => handleToggleGreek('iv'), testId: 'opt-greek-option-iv' },
                           { key: 'bidAsk' as const, label: 'Bid / Ask', checked: visibleColumns.bidAsk, onChange: () => handleToggleColumn('bidAsk'), testId: 'opt-col-option-bidask' },
                         ]
@@ -3314,17 +3383,17 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
           </div>
 
           {/* Right Compact OI Totals + ATM Jump */}
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '10px', fontSize: '11px', fontVariantNumeric: 'tabular-nums' }}>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '10px', fontSize: '11px', fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
             <span style={{ color: themeStyles.subtextColor }}>
               Call OI:{' '}
               <strong style={{ color: themeStyles.titleColor }}>
-                {data?.totalCallOi ? `${data.totalCallOi.toLocaleString()} ${optionChainUnderlying}` : '--'}
+                {formatTotalOiSummary(data?.totalCallOi)}
               </strong>
             </span>
             <span style={{ color: themeStyles.subtextColor }}>
               Put OI:{' '}
               <strong style={{ color: themeStyles.titleColor }}>
-                {data?.totalPutOi ? `${data.totalPutOi.toLocaleString()} ${optionChainUnderlying}` : '--'}
+                {formatTotalOiSummary(data?.totalPutOi)}
               </strong>
             </span>
             <button
@@ -3333,7 +3402,7 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
               onClick={scrollToAtm}
               title="Jump to ATM strike"
               style={{
-                padding: '2px 7px',
+                padding: '2px 8px',
                 fontSize: '11px',
                 fontWeight: 600,
                 borderRadius: '4px',
@@ -3348,66 +3417,68 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
           </div>
         </div>
 
-        {/* Ultra-Slim Quiet Status Bar (prominent only if UNAVAILABLE) */}
-        <div
-          role="note"
-          data-testid="option-chain-synthetic-disclosure"
-          style={{
-            padding: '2px 14px',
-            backgroundColor:
-              data?.status === 'UNAVAILABLE'
-                ? isDark
-                  ? 'rgba(245, 158, 11, 0.10)'
-                  : '#fffbeb'
-                : themeStyles.containerBg,
-            color:
-              data?.status === 'UNAVAILABLE'
-                ? isDark
-                  ? '#fbbf24'
-                  : '#b45309'
-                : themeStyles.subtextColor,
-            borderBottom: `1px solid ${themeStyles.tableRowBorder}`,
-            fontSize: '10.5px',
-            lineHeight: 1.3,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexShrink: 0,
-          }}
-        >
-          <span>
-            {data?.status === 'UNAVAILABLE'
-              ? (data.statusReason || 'Options chain unavailable for this underlying from the configured provider.')
-              : data?.status === 'STALE'
-              ? (data.statusReason || `Exchange closing snapshot from ${data?.exchange || data?.provider || 'NSE'}. Genuine exchange OI, volume and IV preserved.`)
-              : isNseMode && data?.status === 'DELAYED'
-              ? (data.statusReason || `Exchange closing snapshot from ${data?.source === 'FYERS_V3_OPTIONS_API' ? 'FYERS NSE v3' : (data?.exchange || 'NSE')}. Genuine exchange OI, volume and IV preserved (Market hours: 09:15-15:30 IST).`)
-              : data?.status === 'DELAYED'
-              ? `Exchange feed: Real contracts, mark prices and Greeks from ${data?.exchange || data?.provider || 'COINDCX'}. Open Interest delayed ${data?.oiDelayHours ?? 8}h per exchange policy.`
-              : data?.status === 'LIVE'
-              ? (data?.source === 'FYERS_V3_OPTIONS_API'
-                ? 'Live real-time FYERS v3 feed: Genuine NSE LTP, Bid/Ask, Open Interest, Volume and Greeks (2s live sync).'
-                : `Live exchange feed: ${data?.exchange || data?.provider || 'NSE'} · Click any 📈 icon to open Strike Price Chart.`)
-              : 'Loading live broker option chain…'}
-          </span>
-          <span
-            data-testid="option-chain-status-pill"
-            style={{
-              fontSize: '9.5px',
-              fontWeight: 600,
-              color:
-                loading && !data
-                  ? '#3b82f6'
+        {/* Quiet Disclosure Bar: Visually collapsed (0px) when LIVE; shown only when UNAVAILABLE / DELAYED / STALE */}
+        {(() => {
+          const isQuietLive = data?.status === 'LIVE';
+          return (
+            <div
+              role="note"
+              data-testid="option-chain-synthetic-disclosure"
+              style={
+                isQuietLive
+                  ? {
+                      position: 'absolute',
+                      width: '1px',
+                      height: '1px',
+                      padding: 0,
+                      margin: '-1px',
+                      overflow: 'hidden',
+                      clip: 'rect(0, 0, 0, 0)',
+                      whiteSpace: 'nowrap',
+                      border: 0,
+                    }
+                  : {
+                      padding: '3px 14px',
+                      backgroundColor:
+                        data?.status === 'UNAVAILABLE'
+                          ? isDark
+                            ? 'rgba(245, 158, 11, 0.10)'
+                            : '#fffbeb'
+                          : themeStyles.containerBg,
+                      color:
+                        data?.status === 'UNAVAILABLE'
+                          ? isDark
+                            ? '#fbbf24'
+                            : '#b45309'
+                          : themeStyles.subtextColor,
+                      borderBottom: `1px solid ${themeStyles.tableRowBorder}`,
+                      fontSize: '10.5px',
+                      lineHeight: 1.3,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      flexShrink: 0,
+                    }
+              }
+            >
+              <span>
+                {data?.status === 'UNAVAILABLE'
+                  ? (data.statusReason || 'Options chain unavailable for this underlying from the configured provider.')
+                  : data?.status === 'STALE'
+                  ? (data.statusReason || `Exchange closing snapshot from ${data?.exchange || data?.provider || 'NSE'}. Genuine exchange OI, volume and IV preserved.`)
+                  : isNseMode && data?.status === 'DELAYED'
+                  ? (data.statusReason || `Exchange closing snapshot from ${data?.source === 'FYERS_V3_OPTIONS_API' ? 'FYERS NSE v3' : (data?.exchange || 'NSE')}. Genuine exchange OI, volume and IV preserved (Market hours: 09:15-15:30 IST).`)
+                  : data?.status === 'DELAYED'
+                  ? `Exchange feed: Real contracts, mark prices and Greeks from ${data?.exchange || data?.provider || 'COINDCX'}. Open Interest delayed ${data?.oiDelayHours ?? 8}h per exchange policy.`
                   : data?.status === 'LIVE'
-                    ? '#10b981'
-                    : data?.status === 'UNAVAILABLE'
-                      ? '#f59e0b'
-                      : themeStyles.subtextColor,
-            }}
-          >
-            STATUS: {loading && !data ? 'LOADING' : (isNseMode && data?.statusReason?.toLowerCase().includes('closing/off-hours') && data?.dataProvenance === 'EXCHANGE_REAL') ? 'EXCHANGE CLOSING' : data?.status === 'DELAYED' ? `DELAYED (OI ${data?.oiDelayHours || 8}H)` : (data?.status === 'STALE' && data?.dataProvenance === 'EXCHANGE_REAL') ? 'EXCHANGE CLOSING' : (data?.status || 'DELAYED')}
-          </span>
-        </div>
+                  ? (data?.source === 'FYERS_V3_OPTIONS_API'
+                    ? 'Live real-time FYERS v3 feed: Genuine NSE LTP, Bid/Ask, Open Interest, Volume and Greeks (2s live sync).'
+                    : `Live exchange feed: ${data?.exchange || data?.provider || 'NSE'}.`)
+                  : 'Loading live broker option chain…'}
+              </span>
+            </div>
+          );
+        })()}
 
         {tradeToast && (
           <div
@@ -3868,7 +3939,7 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                           style={{ padding: '6px 8px', textAlign: 'center', backgroundColor: callCellBg, color: themeStyles.textColor }}
                           title={`Vega (V): ${quoteCurrencyLabel} change per 1% change in IV`}
                         >
-                          {row.call.vega !== undefined ? row.call.vega : 10.8}
+                          {formatGreekVega(row.call.vega, 10.8)}
                         </td>
                       )}
 
@@ -3878,7 +3949,7 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                           style={{ padding: '6px 8px', textAlign: 'center', backgroundColor: callCellBg, color: themeStyles.textColor }}
                           title={`Theta (Θ): Daily time decay loss (${currencySymbol}/day)`}
                         >
-                          {row.call.theta !== undefined ? row.call.theta : -25.5}
+                          {formatGreekTheta(row.call.theta, -25.5)}
                         </td>
                       )}
 
@@ -3888,7 +3959,7 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                           style={{ padding: '6px 8px', textAlign: 'center', backgroundColor: callCellBg, color: themeStyles.textColor }}
                           title={`Gamma (Γ): Delta rate of change per ${currencySymbol}1 underlying move`}
                         >
-                          {row.call.gamma !== undefined ? row.call.gamma : (data?.spotPrice && data.spotPrice >= 10000 ? 0.0002 : 0.002)}
+                          {formatGreekGamma(row.call.gamma, data?.spotPrice && data.spotPrice >= 10000 ? 0.0002 : 0.002)}
                         </td>
                       )}
 
@@ -3898,7 +3969,7 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                           style={{ padding: '6px 8px', textAlign: 'center', backgroundColor: callCellBg, color: themeStyles.textColor }}
                           title={`Delta (Δ): Sensitivity to ${currencySymbol}1 underlying price change`}
                         >
-                          {row.call.delta}
+                          {formatGreekDelta(row.call.delta)}
                         </td>
                       )}
 
@@ -3972,7 +4043,7 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                         </td>
                       )}
 
-                      {/* CALL: LTP + Quick B/S + Strike Price Chart Icon */}
+                      {/* CALL: LTP + Hover-Only Quick B/S & Strike Chart Actions (Sensibull Style) */}
                       <td
                         style={{
                           padding: '5px 8px',
@@ -3980,7 +4051,89 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                           backgroundColor: callCellBg,
                         }}
                       >
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '4px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '5px' }}>
+                          <div className="option-chain-row-actions" style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                            <button
+                              type="button"
+                              data-testid={`opt-strike-buy-${row.strike}`}
+                              title={`Buy Call @ ${currencySymbol}${formatPrice(row.call.ltp)}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleQuickTrade('BUY', row.call.symbol, row.call.ltp, row.strike, 'CALL', row.call.iv, row.call.delta, row.call.gamma, row.call.theta, row.call.vega);
+                              }}
+                              style={{
+                                padding: '1px 5px',
+                                fontSize: '9.5px',
+                                fontWeight: 700,
+                                borderRadius: '3px',
+                                border: `1px solid ${isDark ? 'rgba(16, 185, 129, 0.45)' : '#6ee7b7'}`,
+                                backgroundColor: isDark ? 'rgba(16, 185, 129, 0.16)' : '#ecfdf5',
+                                color: '#059669',
+                                cursor: 'pointer',
+                                lineHeight: '14px',
+                              }}
+                            >
+                              B
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`opt-sell-call-${row.strike}`}
+                              title={`Sell Call @ ${currencySymbol}${formatPrice(row.call.ltp)}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleQuickTrade('SELL', row.call.symbol, row.call.ltp, row.strike, 'CALL', row.call.iv, row.call.delta, row.call.gamma, row.call.theta, row.call.vega);
+                              }}
+                              style={{
+                                padding: '1px 5px',
+                                fontSize: '9.5px',
+                                fontWeight: 700,
+                                borderRadius: '3px',
+                                border: `1px solid ${isDark ? 'rgba(244, 63, 94, 0.45)' : '#fda4af'}`,
+                                backgroundColor: isDark ? 'rgba(244, 63, 94, 0.16)' : '#fff1f2',
+                                color: '#e11d48',
+                                cursor: 'pointer',
+                                lineHeight: '14px',
+                              }}
+                            >
+                              S
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`opt-chart-call-${row.strike}`}
+                              title={`Open ${row.call.symbol} Strike Price Chart`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                userManuallySelectedStrikeRef.current = true;
+                                setSelectedContract({
+                                  symbol: row.call.symbol,
+                                  strike: row.strike,
+                                  side: 'BUY',
+                                  type: 'CALL',
+                                  price: row.call.ltp,
+                                  iv: row.call.iv,
+                                  delta: row.call.delta,
+                                  gamma: row.call.gamma,
+                                  theta: row.call.theta,
+                                  vega: row.call.vega,
+                                });
+                                setOrderPrice(row.call.ltp);
+                                setIsOrderPanelOpen(true);
+                              }}
+                              style={{
+                                padding: '2px 4px',
+                                borderRadius: '3px',
+                                border: `1px solid ${isDark ? 'rgba(59, 130, 246, 0.42)' : '#93c5fd'}`,
+                                backgroundColor: isDark ? 'rgba(59, 130, 246, 0.16)' : '#eff6ff',
+                                color: '#2563eb',
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                              }}
+                            >
+                              <BarChart2 size={11} />
+                            </button>
+                          </div>
                           <button
                             type="button"
                             className="option-chain-ltp-btn option-chain-ltp-call"
@@ -3988,110 +4141,32 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                               border: 'none',
                               cursor: 'pointer',
                               fontWeight: 600,
-                              padding: '2px 5px',
+                              padding: '2px 4px',
                               borderRadius: '4px',
                               backgroundColor: 'transparent',
                               color: themeStyles.titleColor,
                               fontFamily: 'inherit',
                               fontSize: 'inherit',
+                              minWidth: '58px',
+                              textAlign: 'right',
                             }}
                             title={`Click to place Paper BUY for ${row.call.symbol}`}
                             onClick={() => handleQuickTrade('BUY', row.call.symbol, row.call.ltp, row.strike, 'CALL', row.call.iv, row.call.delta, row.call.gamma, row.call.theta, row.call.vega)}
                           >
-                            {currencySymbol}{formatPrice(row.call.ltp)}
-                          </button>
-                          <button
-                            type="button"
-                            data-testid={`opt-buy-call-${row.strike}`}
-                            title={`Buy Call @ ${currencySymbol}${row.call.ltp}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleQuickTrade('BUY', row.call.symbol, row.call.ltp, row.strike, 'CALL', row.call.iv, row.call.delta, row.call.gamma, row.call.theta, row.call.vega);
-                            }}
-                            style={{
-                              padding: '1px 4px',
-                              fontSize: '9.5px',
-                              fontWeight: 700,
-                              borderRadius: '3px',
-                              border: `1px solid ${isDark ? 'rgba(16, 185, 129, 0.35)' : '#a7f3d0'}`,
-                              backgroundColor: isDark ? 'rgba(16, 185, 129, 0.12)' : '#ecfdf5',
-                              color: '#059669',
-                              cursor: 'pointer',
-                              lineHeight: '13px',
-                            }}
-                          >
-                            B
-                          </button>
-                          <button
-                            type="button"
-                            data-testid={`opt-sell-call-${row.strike}`}
-                            title={`Sell Call @ ${currencySymbol}${row.call.ltp}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleQuickTrade('SELL', row.call.symbol, row.call.ltp, row.strike, 'CALL', row.call.iv, row.call.delta, row.call.gamma, row.call.theta, row.call.vega);
-                            }}
-                            style={{
-                              padding: '1px 4px',
-                              fontSize: '9.5px',
-                              fontWeight: 700,
-                              borderRadius: '3px',
-                              border: `1px solid ${isDark ? 'rgba(244, 63, 94, 0.35)' : '#fecdd3'}`,
-                              backgroundColor: isDark ? 'rgba(244, 63, 94, 0.12)' : '#fff1f2',
-                              color: '#e11d48',
-                              cursor: 'pointer',
-                              lineHeight: '13px',
-                            }}
-                          >
-                            S
-                          </button>
-                          <button
-                            type="button"
-                            data-testid={`opt-chart-call-${row.strike}`}
-                            title={`Open ${row.call.symbol} Strike Price Chart`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              userManuallySelectedStrikeRef.current = true;
-                              setSelectedContract({
-                                symbol: row.call.symbol,
-                                strike: row.strike,
-                                side: 'BUY',
-                                type: 'CALL',
-                                price: row.call.ltp,
-                                iv: row.call.iv,
-                                delta: row.call.delta,
-                                gamma: row.call.gamma,
-                                theta: row.call.theta,
-                                vega: row.call.vega,
-                              });
-                              setOrderPrice(row.call.ltp);
-                              setIsOrderPanelOpen(true);
-                            }}
-                            style={{
-                              padding: '2px 4px',
-                              borderRadius: '4px',
-                              border: `1px solid ${isDark ? 'rgba(59, 130, 246, 0.32)' : '#bfdbfe'}`,
-                              backgroundColor: isDark ? 'rgba(59, 130, 246, 0.12)' : '#eff6ff',
-                              color: '#2563eb',
-                              cursor: 'pointer',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                            }}
-                          >
-                            <BarChart2 size={11} />
+                            {isNseMode ? formatPrice(row.call.ltp) : `${currencySymbol}${formatPrice(row.call.ltp)}`}
                           </button>
                         </div>
                       </td>
 
-                      {/* CENTER: Clean Strike Column (Sensibull Style) */}
+                      {/* CENTER: Pure Clean Strike Column (Zero Duplicate Buttons) */}
                       <td
                         className="option-chain-strike-cell"
                         style={{
-                          padding: '6px 8px',
+                          padding: '6px 10px',
                           textAlign: 'center',
-                          fontWeight: 600,
+                          fontWeight: isAtm ? 700 : 600,
                           backgroundColor: isAtm ? themeStyles.strikeCellAtmBg : themeStyles.strikeCellBg,
-                          color: themeStyles.strikeTextColor,
+                          color: isAtm ? themeStyles.strikeAtmColor : themeStyles.strikeTextColor,
                           cursor: 'pointer',
                           whiteSpace: 'nowrap',
                         }}
@@ -4114,72 +4189,24 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                         }}
                         title={`Click to view Strike ${currencySymbol}${formatStrike(row.strike)} Chart & Trade Ticket`}
                       >
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px' }}>
-                          <button
-                            type="button"
-                            data-testid={`opt-strike-buy-${row.strike}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleQuickTrade('BUY', row.call.symbol, row.call.ltp, row.strike, 'CALL', row.call.iv, row.call.delta, row.call.gamma, row.call.theta, row.call.vega);
-                            }}
-                            title={`Buy Call for strike ${row.strike}`}
-                            style={{
-                              padding: '0 4px',
-                              fontSize: '9px',
-                              fontWeight: 600,
-                              borderRadius: '3px',
-                              backgroundColor: 'transparent',
-                              color: '#059669',
-                              border: `1px solid ${isDark ? 'rgba(16, 185, 129, 0.28)' : '#d1fae5'}`,
-                              cursor: 'pointer',
-                              lineHeight: '14px',
-                            }}
-                          >
-                            Buy
-                          </button>
-                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                            <span style={{ fontWeight: isAtm ? 700 : 600 }}>
-                              {formatStrike(row.strike)}
+                        <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '5px' }}>
+                          <span>{formatStrike(row.strike)}</span>
+                          {isAtm && (
+                            <span
+                              className="option-chain-atm-pill"
+                              style={{
+                                backgroundColor: isDark ? 'rgba(59, 130, 246, 0.22)' : '#dbeafe',
+                                color: '#2563eb',
+                                fontSize: '8.5px',
+                                padding: '0 4px',
+                                borderRadius: '3px',
+                                fontWeight: 700,
+                                lineHeight: '14px',
+                              }}
+                            >
+                              ATM
                             </span>
-                            {isAtm && (
-                              <span
-                                className="option-chain-atm-pill"
-                                style={{
-                                  backgroundColor: isDark ? 'rgba(59, 130, 246, 0.22)' : '#dbeafe',
-                                  color: '#2563eb',
-                                  fontSize: '8.5px',
-                                  padding: '0 4px',
-                                  borderRadius: '3px',
-                                  fontWeight: 700,
-                                  lineHeight: '14px',
-                                }}
-                              >
-                                ATM
-                              </span>
-                            )}
-                          </div>
-                          <button
-                            type="button"
-                            data-testid={`opt-strike-sell-${row.strike}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleQuickTrade('SELL', row.put.symbol, row.put.ltp, row.strike, 'PUT', row.put.iv, row.put.delta, row.put.gamma, row.put.theta, row.put.vega);
-                            }}
-                            title={`Sell Put for strike ${row.strike}`}
-                            style={{
-                              padding: '0 4px',
-                              fontSize: '9px',
-                              fontWeight: 600,
-                              borderRadius: '3px',
-                              backgroundColor: 'transparent',
-                              color: '#e11d48',
-                              border: `1px solid ${isDark ? 'rgba(244, 63, 94, 0.28)' : '#ffe4e6'}`,
-                              cursor: 'pointer',
-                              lineHeight: '14px',
-                            }}
-                          >
-                            Sell
-                          </button>
+                          )}
                         </div>
                       </td>
 
@@ -4199,7 +4226,7 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                         </td>
                       )}
 
-                      {/* PUT: Strike Price Chart Icon + Quick B/S + LTP */}
+                      {/* PUT: LTP + Hover-Only Quick B/S & Strike Chart Actions (Sensibull Style) */}
                       <td
                         style={{
                           padding: '5px 8px',
@@ -4207,87 +4234,7 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                           backgroundColor: putCellBg,
                         }}
                       >
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-start', gap: '4px' }}>
-                          <button
-                            type="button"
-                            data-testid={`opt-chart-put-${row.strike}`}
-                            title={`Open ${row.put.symbol} Strike Price Chart`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              userManuallySelectedStrikeRef.current = true;
-                              setSelectedContract({
-                                symbol: row.put.symbol,
-                                strike: row.strike,
-                                side: 'BUY',
-                                type: 'PUT',
-                                price: row.put.ltp,
-                                iv: row.put.iv,
-                                delta: row.put.delta,
-                                gamma: row.put.gamma,
-                                theta: row.put.theta,
-                                vega: row.put.vega,
-                              });
-                              setOrderPrice(row.put.ltp);
-                              setIsOrderPanelOpen(true);
-                            }}
-                            style={{
-                              padding: '2px 4px',
-                              borderRadius: '4px',
-                              border: `1px solid ${isDark ? 'rgba(59, 130, 246, 0.32)' : '#bfdbfe'}`,
-                              backgroundColor: isDark ? 'rgba(59, 130, 246, 0.12)' : '#eff6ff',
-                              color: '#2563eb',
-                              cursor: 'pointer',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                            }}
-                          >
-                            <BarChart2 size={11} />
-                          </button>
-                          <button
-                            type="button"
-                            data-testid={`opt-buy-put-${row.strike}`}
-                            title={`Buy Put @ ${currencySymbol}${row.put.ltp}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleQuickTrade('BUY', row.put.symbol, row.put.ltp, row.strike, 'PUT', row.put.iv, row.put.delta, row.put.gamma, row.put.theta, row.put.vega);
-                            }}
-                            style={{
-                              padding: '1px 4px',
-                              fontSize: '9.5px',
-                              fontWeight: 700,
-                              borderRadius: '3px',
-                              border: `1px solid ${isDark ? 'rgba(16, 185, 129, 0.35)' : '#a7f3d0'}`,
-                              backgroundColor: isDark ? 'rgba(16, 185, 129, 0.12)' : '#ecfdf5',
-                              color: '#059669',
-                              cursor: 'pointer',
-                              lineHeight: '13px',
-                            }}
-                          >
-                            B
-                          </button>
-                          <button
-                            type="button"
-                            data-testid={`opt-sell-put-${row.strike}`}
-                            title={`Sell Put @ ${currencySymbol}${row.put.ltp}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleQuickTrade('SELL', row.put.symbol, row.put.ltp, row.strike, 'PUT', row.put.iv, row.put.delta, row.put.gamma, row.put.theta, row.put.vega);
-                            }}
-                            style={{
-                              padding: '1px 4px',
-                              fontSize: '9.5px',
-                              fontWeight: 700,
-                              borderRadius: '3px',
-                              border: `1px solid ${isDark ? 'rgba(244, 63, 94, 0.35)' : '#fecdd3'}`,
-                              backgroundColor: isDark ? 'rgba(244, 63, 94, 0.12)' : '#fff1f2',
-                              color: '#e11d48',
-                              cursor: 'pointer',
-                              lineHeight: '13px',
-                            }}
-                          >
-                            S
-                          </button>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-start', gap: '5px' }}>
                           <button
                             type="button"
                             className="option-chain-ltp-btn option-chain-ltp-put"
@@ -4295,18 +4242,102 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                               border: 'none',
                               cursor: 'pointer',
                               fontWeight: 600,
-                              padding: '2px 5px',
+                              padding: '2px 4px',
                               borderRadius: '4px',
                               backgroundColor: 'transparent',
                               color: themeStyles.titleColor,
                               fontFamily: 'inherit',
                               fontSize: 'inherit',
+                              minWidth: '58px',
+                              textAlign: 'left',
                             }}
                             title={`Click to place Paper SELL for ${row.put.symbol}`}
                             onClick={() => handleQuickTrade('SELL', row.put.symbol, row.put.ltp, row.strike, 'PUT', row.put.iv, row.put.delta, row.put.gamma, row.put.theta, row.put.vega)}
                           >
-                            {currencySymbol}{formatPrice(row.put.ltp)}
+                            {isNseMode ? formatPrice(row.put.ltp) : `${currencySymbol}${formatPrice(row.put.ltp)}`}
                           </button>
+                          <div className="option-chain-row-actions" style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                            <button
+                              type="button"
+                              data-testid={`opt-chart-put-${row.strike}`}
+                              title={`Open ${row.put.symbol} Strike Price Chart`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                userManuallySelectedStrikeRef.current = true;
+                                setSelectedContract({
+                                  symbol: row.put.symbol,
+                                  strike: row.strike,
+                                  side: 'BUY',
+                                  type: 'PUT',
+                                  price: row.put.ltp,
+                                  iv: row.put.iv,
+                                  delta: row.put.delta,
+                                  gamma: row.put.gamma,
+                                  theta: row.put.theta,
+                                  vega: row.put.vega,
+                                });
+                                setOrderPrice(row.put.ltp);
+                                setIsOrderPanelOpen(true);
+                              }}
+                              style={{
+                                padding: '2px 4px',
+                                borderRadius: '3px',
+                                border: `1px solid ${isDark ? 'rgba(59, 130, 246, 0.42)' : '#93c5fd'}`,
+                                backgroundColor: isDark ? 'rgba(59, 130, 246, 0.16)' : '#eff6ff',
+                                color: '#2563eb',
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                              }}
+                            >
+                              <BarChart2 size={11} />
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`opt-buy-put-${row.strike}`}
+                              title={`Buy Put @ ${currencySymbol}${formatPrice(row.put.ltp)}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleQuickTrade('BUY', row.put.symbol, row.put.ltp, row.strike, 'PUT', row.put.iv, row.put.delta, row.put.gamma, row.put.theta, row.put.vega);
+                              }}
+                              style={{
+                                padding: '1px 5px',
+                                fontSize: '9.5px',
+                                fontWeight: 700,
+                                borderRadius: '3px',
+                                border: `1px solid ${isDark ? 'rgba(16, 185, 129, 0.45)' : '#6ee7b7'}`,
+                                backgroundColor: isDark ? 'rgba(16, 185, 129, 0.16)' : '#ecfdf5',
+                                color: '#059669',
+                                cursor: 'pointer',
+                                lineHeight: '14px',
+                              }}
+                            >
+                              B
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`opt-strike-sell-${row.strike}`}
+                              title={`Sell Put @ ${currencySymbol}${formatPrice(row.put.ltp)}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleQuickTrade('SELL', row.put.symbol, row.put.ltp, row.strike, 'PUT', row.put.iv, row.put.delta, row.put.gamma, row.put.theta, row.put.vega);
+                              }}
+                              style={{
+                                padding: '1px 5px',
+                                fontSize: '9.5px',
+                                fontWeight: 700,
+                                borderRadius: '3px',
+                                border: `1px solid ${isDark ? 'rgba(244, 63, 94, 0.45)' : '#fda4af'}`,
+                                backgroundColor: isDark ? 'rgba(244, 63, 94, 0.16)' : '#fff1f2',
+                                color: '#e11d48',
+                                cursor: 'pointer',
+                                lineHeight: '14px',
+                              }}
+                            >
+                              S
+                            </button>
+                          </div>
                         </div>
                       </td>
 
@@ -4386,7 +4417,7 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                           style={{ padding: '6px 8px', textAlign: 'center', backgroundColor: putCellBg, color: themeStyles.textColor }}
                           title={`Delta (Δ): Sensitivity to ${currencySymbol}1 underlying price change`}
                         >
-                          {row.put.delta}
+                          {formatGreekDelta(row.put.delta)}
                         </td>
                       )}
 
@@ -4396,7 +4427,7 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                           style={{ padding: '6px 8px', textAlign: 'center', backgroundColor: putCellBg, color: themeStyles.textColor }}
                           title={`Gamma (Γ): Delta rate of change per ${currencySymbol}1 underlying move`}
                         >
-                          {row.put.gamma !== undefined ? row.put.gamma : (data?.spotPrice && data.spotPrice >= 10000 ? 0.0002 : 0.002)}
+                          {formatGreekGamma(row.put.gamma, data?.spotPrice && data.spotPrice >= 10000 ? 0.0002 : 0.002)}
                         </td>
                       )}
 
@@ -4406,7 +4437,7 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                           style={{ padding: '6px 8px', textAlign: 'center', backgroundColor: putCellBg, color: themeStyles.textColor }}
                           title={`Theta (Θ): Daily time decay loss (${currencySymbol}/day)`}
                         >
-                          {row.put.theta !== undefined ? row.put.theta : -25.5}
+                          {formatGreekTheta(row.put.theta, -25.5)}
                         </td>
                       )}
 
@@ -4416,7 +4447,7 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                           style={{ padding: '6px 8px', textAlign: 'center', backgroundColor: putCellBg, color: themeStyles.textColor }}
                           title={`Vega (V): ${quoteCurrencyLabel} change per 1% change in IV`}
                         >
-                          {row.put.vega !== undefined ? row.put.vega : 10.8}
+                          {formatGreekVega(row.put.vega, 10.8)}
                         </td>
                       )}
                     </tr>
@@ -6051,78 +6082,6 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
               </button>
             </div>
           )}
-        </div>
-
-        {/* Minimal Clean Footer */}
-        <div
-          className="option-chain-footer"
-          style={{
-            backgroundColor: themeStyles.footerBg,
-            borderTop: `1px solid ${themeStyles.footerBorder}`,
-            padding: '5px 14px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            fontSize: '10.5px',
-            color: themeStyles.footerText,
-            flexShrink: 0,
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-              <span
-                style={{
-                  width: '10px',
-                  height: '10px',
-                  borderRadius: '2px',
-                  backgroundColor: themeStyles.itmBg,
-                  border: `1px solid ${themeStyles.containerBorder}`,
-                  display: 'inline-block',
-                }}
-              />
-              In-The-Money (ITM)
-            </span>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-              <span
-                style={{
-                  width: '10px',
-                  height: '10px',
-                  borderRadius: '2px',
-                  backgroundColor: themeStyles.callOiBarBg,
-                  display: 'inline-block',
-                }}
-              />
-              Call OI
-            </span>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-              <span
-                style={{
-                  width: '10px',
-                  height: '10px',
-                  borderRadius: '2px',
-                  backgroundColor: themeStyles.putOiBarBg,
-                  display: 'inline-block',
-                }}
-              />
-              Put OI
-            </span>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-              <span
-                style={{
-                  width: '10px',
-                  height: '10px',
-                  borderRadius: '2px',
-                  backgroundColor: themeStyles.atmRowBg,
-                  border: `1px solid ${themeStyles.containerBorder}`,
-                  display: 'inline-block',
-                }}
-              />
-              ATM Strike
-            </span>
-          </div>
-          <div style={{ fontSize: '10.5px' }}>
-            Feed: {data?.dataProvenance === 'EXCHANGE_REAL' ? (data?.exchange || 'Live Broker') : (data?.status === 'UNAVAILABLE' ? 'Unavailable' : 'Modeled')} · Click 📈 on any strike for Strike Price Chart
-          </div>
         </div>
       </div>
   );

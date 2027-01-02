@@ -40,7 +40,11 @@ import {
 import { historicalDataManager } from './services/historical-data-manager';
 import { rendererFrameCapController } from './utils/frameRateLimiter';
 import { persistUiSessionSnapshot, useAppStore } from './store/useAppStore';
-import { resolveOptionChainParamsFromSearch } from './store/storageHelpers';
+import {
+  getDedicatedUrlViewFromLocation,
+  resolveOptionChainParamsFromSearch,
+} from './store/storageHelpers';
+import { isWebBrowserRuntime } from './utils/webWorkspaceTab';
 import { alertAudioManager } from './utils/alert-audio';
 import type { UnifiedAlertEvent } from './types/scanner';
 import type { ChartType, Instrument } from './types/market';
@@ -2059,9 +2063,15 @@ const AppContent: React.FC = () => {
             <LegacyImportBanner />
           </Suspense>
         </PanelErrorBoundary>
-        <PanelErrorBoundary panelName="Top Toolbar" variant="strip">
-          <TopToolbar />
-        </PanelErrorBoundary>
+        {!(
+          isWebBrowserRuntime() &&
+          getDedicatedUrlViewFromLocation() === 'option-chain' &&
+          (activeWorkspace === 'options' || activeTab?.tabType === 'option-chain')
+        ) && (
+          <PanelErrorBoundary panelName="Top Toolbar" variant="strip">
+            <TopToolbar />
+          </PanelErrorBoundary>
+        )}
         <SimulationStatusBanner />
         {activeWorkspace === 'cot' || activeTab?.tabType === 'cot' ? (
           <div
