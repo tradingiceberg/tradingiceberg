@@ -2072,13 +2072,14 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
     ) {
       void loadCachedWebCandles(targetIdentifier, activeTimeframe)
         .then((idbCandles) => {
+          const minIdbInstantBars = isHigherCalendarTf ? 25 : 60;
           if (
             isCancelled ||
             networkLoadSettled ||
             switchAbort.signal.aborted ||
             activeSeriesKeyRef.current !== reqSeriesKey ||
             useAppStore.getState().isReplayActive ||
-            idbCandles.length < 15
+            idbCandles.length < minIdbInstantBars
           ) {
             return;
           }
@@ -5919,49 +5920,6 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
             zIndex: 2,
           }}
         />
-
-        {isLoadingCandles && (
-          <div
-            data-testid="chart-timeframe-loading-pill"
-            role="status"
-            aria-live="polite"
-            style={{
-              position: 'absolute',
-              top: 44,
-              left: '50%',
-              transform: 'translateX(-50%)',
-              zIndex: 18,
-              pointerEvents: 'none',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 7,
-              padding: '5px 12px',
-              borderRadius: 999,
-              background: appTheme === 'light' ? 'rgba(255,255,255,0.92)' : 'rgba(13, 18, 30, 0.88)',
-              border: appTheme === 'light' ? '1px solid rgba(15,23,42,0.12)' : '1px solid rgba(148,163,184,0.22)',
-              color: appTheme === 'light' ? '#0F172A' : '#E2E8F0',
-              fontSize: 11.5,
-              fontWeight: 600,
-              boxShadow: '0 6px 20px rgba(0, 0, 0, 0.28)',
-              backdropFilter: 'blur(8px)',
-            }}
-          >
-            <span
-              style={{
-                width: 11,
-                height: 11,
-                borderRadius: '50%',
-                border: '2px solid rgba(41, 98, 255, 0.28)',
-                borderTopColor: '#2962FF',
-                display: 'inline-block',
-                animation: 'spin 0.7s linear infinite',
-              }}
-            />
-            <span>
-              Loading {selectedSymbol} · {activeTimeframe}…
-            </span>
-          </div>
-        )}
 
         <CandleCloseCountdownBadge
           controllerRef={controllerRef}
