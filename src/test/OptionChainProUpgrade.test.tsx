@@ -568,24 +568,30 @@ describe('Option Chain Pro Analytics Upgrade', () => {
 
     render(<CandlestickChartWorkspace />);
 
-    const oiHud = await screen.findByTestId('chart-oi-hud-summary');
-    const gexHud = await screen.findByTestId('chart-gex-hud-summary');
+    await waitFor(() => {
+      expect(setOiSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          underlying: 'SBIN',
+          callWallStrike: 1100,
+          putWallStrike: 1050,
+          maxPainStrike: 1080,
+        }),
+        true,
+      );
+      expect(setGexSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          underlying: 'SBIN',
+          gammaFlipStrike: 1075,
+          callGammaWallStrike: 1090,
+          putGammaWallStrike: 1060,
+        }),
+        true,
+      );
+    });
 
-    // Must NOT reject as INVALID
+    // Must NOT reject as INVALID and must keep top-right chart canvas clean (no HUD pill clutter)
     expect(screen.queryByTestId('options-chain-invalid-banner')).toBeNull();
-    // Shows exact Indian ₹ strikes + off-screen zoom hint
-    expect(oiHud.textContent).toContain('Call Wall ₹1,100');
-    expect(oiHud.textContent).toContain('Put Wall ₹1,050');
-    expect(oiHud.textContent).toContain('Zoom Y-axis');
-    // Uses TRUE GEX walls (1090 / 1060) & Indian Cr formatting
-    expect(gexHud.textContent).toContain('GEX (NSE)');
-    expect(gexHud.textContent).toContain('Flip ₹1,075');
-    expect(gexHud.textContent).toContain('+GEX ₹1,090');
-    expect(gexHud.textContent).toContain('-GEX ₹1,060');
-    expect(gexHud.textContent).toContain('₹4.3Cr');
-
-    expect(setOiSpy).toHaveBeenCalled();
-    expect(setGexSpy).toHaveBeenCalled();
+    expect(screen.queryByTestId('chart-options-hud-strip')).toBeNull();
   });
 
   it('switches strike (+/-, dropdown, CE/PE flip) inline without leaving chart and syncs 3-Split CE/PE panes to ATM & new Spot underlying', async () => {
