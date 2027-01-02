@@ -393,6 +393,7 @@ export const MobileLicenseModal: React.FC<MobileLicenseModalProps> = ({
   if (hintedBannerMeta && !showFullSheet && !snapshot.seatLimitExceeded) {
     const reqTier: 'LITE' | 'PRO' = hintedBannerMeta.requiredTier === 'LITE' ? 'LITE' : 'PRO';
     const isAtMaxPlan =
+      Boolean(hintedBannerMeta.isPlanCap) ||
       LICENSE_TIER_RANK[snapshot.effectiveTier] >= LICENSE_TIER_RANK[reqTier];
     const accentGlow = reqTier === 'PRO' ? '#F59E0B' : isLightTheme ? '#0284C7' : '#38BDF8';
     const currency: 'INR' | 'USD' = billingProvider === 'razorpay' ? 'INR' : 'USD';

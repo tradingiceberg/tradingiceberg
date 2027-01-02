@@ -241,9 +241,7 @@ export function useRealtimeChartStream(params: UseRealtimeChartStreamParams): vo
           ? (payload.candles as CanonicalCandle[]).filter(isValidCanonicalCandle)
           : [];
         if (rawCandles.length > 0) {
-          for (const rc of rawCandles) {
-            backendClient.upsertCachedCandle(eventInstId, eventTf, rc);
-          }
+          backendClient.upsertCachedCandles(eventInstId, eventTf, rawCandles);
           const targetSym = String(payload.symbol || '').toUpperCase();
           const curSym = selectedSymbol.toUpperCase();
           const normTargetSym = targetSym.replace(/^(?:NSE|BSE):/i, '').replace(/[-_/]/g, '');
@@ -341,11 +339,14 @@ export function useRealtimeChartStream(params: UseRealtimeChartStreamParams): vo
         const rawCandle = payload.candle as CanonicalCandle | undefined;
         const rawCompleted = payload.completedCandle as CanonicalCandle | undefined;
 
-        if (rawCompleted && isValidCanonicalCandle(rawCompleted)) {
-          backendClient.upsertCachedCandle(eventInstId, eventTf, rawCompleted);
-        }
-        if (rawCandle && isValidCanonicalCandle(rawCandle)) {
-          backendClient.upsertCachedCandle(eventInstId, eventTf, rawCandle);
+        const validCompleted = rawCompleted && isValidCanonicalCandle(rawCompleted) ? rawCompleted : null;
+        const validCandle = rawCandle && isValidCanonicalCandle(rawCandle) ? rawCandle : null;
+        if (validCompleted && validCandle) {
+          backendClient.upsertCachedCandles(eventInstId, eventTf, [validCompleted, validCandle]);
+        } else if (validCompleted) {
+          backendClient.upsertCachedCandle(eventInstId, eventTf, validCompleted);
+        } else if (validCandle) {
+          backendClient.upsertCachedCandle(eventInstId, eventTf, validCandle);
         }
 
         const liveApplied =

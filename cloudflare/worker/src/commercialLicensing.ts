@@ -771,7 +771,7 @@ export async function checkBrokerSlotAvailable(
   isReconnect: boolean;
   currentCount: number;
   maxBrokers: number;
-  requiredTier: 'LITE' | 'PRO';
+  requiredTier: null;
 }> {
   const ent = await getEffectiveUserEntitlement(env, {
     userId: params.userId,
@@ -808,8 +808,7 @@ export async function checkBrokerSlotAvailable(
   const isReconnect = Boolean(target && connected.has(target));
   const currentCount = connected.size;
   const allowed = isReconnect || currentCount < maxBrokers;
-  const requiredTier: 'LITE' | 'PRO' = maxBrokers < 5 ? 'LITE' : 'PRO';
-  return { allowed, isReconnect, currentCount, maxBrokers, requiredTier };
+  return { allowed, isReconnect, currentCount, maxBrokers, requiredTier: null };
 }
 
 export async function getUserLicenseStatus(

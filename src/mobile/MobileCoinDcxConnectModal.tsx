@@ -41,6 +41,7 @@ import {
   triggerMobileHaptic,
 } from './mobileNativeBridge';
 import { sharedCloudSyncClient } from '../services/cloudSyncClient';
+import { sharedCloudBrokerSyncManager } from '../services/trading/cloudBrokerSyncManager';
 import { useSheetSwipeDismiss } from './useSheetSwipeDismiss';
 import type { MobilePalette } from './MobileScreens';
 
@@ -318,9 +319,12 @@ export const MobileCoinDcxConnectModal: React.FC<{
         setApiKey('');
         setApiSecret('');
         setWithdrawOffChecked(false);
+        await sharedCloudBrokerSyncManager
+          .refresh({ force: true, workerUrl, authToken: effectiveToken })
+          .catch(() => {});
+        if (!mountedRef.current) return;
         onUpdated(res.status);
-        setFeedback({ ok: true, text: res.message || 'CoinDCX Live API connected & verified!' });
-        void loadRiskCapsFromServer();
+        onClose();
       } else {
         setFeedback({ ok: false, text: res.error || 'Failed to verify CoinDCX credentials.' });
       }
@@ -573,6 +577,10 @@ export const MobileCoinDcxConnectModal: React.FC<{
         setRiskCapsLoaded(false);
         setRiskCapsOpen(false);
         syncRiskCapInputs(null);
+        await sharedCloudBrokerSyncManager
+          .refresh({ force: true, workerUrl, authToken: effectiveToken })
+          .catch(() => {});
+        if (!mountedRef.current) return;
         onUpdated({
           connected: false,
           verified: false,

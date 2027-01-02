@@ -851,7 +851,15 @@ export class CommercialLicenseManager {
     const defaultLimits = getLicenseLimitsForTier(effectiveTier, Number(data.maxDevices) || undefined);
     const limits: LicenseLimits =
       data.limits && typeof data.limits === 'object'
-        ? { ...defaultLimits, ...(data.limits as Partial<LicenseLimits>) }
+        ? {
+            ...defaultLimits,
+            ...(data.limits as Partial<LicenseLimits>),
+            // Guarantee older cached payloads or legacy servers never downgrade the 16-broker unlock
+            maxBrokers: Math.max(
+              defaultLimits.maxBrokers,
+              Number((data.limits as Partial<LicenseLimits>).maxBrokers) || 0,
+            ),
+          }
         : defaultLimits;
     const features: LicenseFeatureMap = {
       ...getLicenseFeaturesForTier(effectiveTier),

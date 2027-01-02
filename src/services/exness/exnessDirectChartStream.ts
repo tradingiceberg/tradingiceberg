@@ -10,9 +10,14 @@ import type { CanonicalCandle, InstrumentTickerSnapshot, Timeframe } from '../..
 import {
   getNominalTimeframeDurationSec,
   isForexMarketClosedAt,
+  isSecondsTimeframe,
   isTickTimeframe,
   parseTimeframeInput,
 } from '../../utils/timeframe';
+import {
+  getWebHistoryCacheUserId,
+  mergeAndSaveCachedWebCandles,
+} from '../../mobile/webHistoryCache';
 import {
   isExnessDirectCandleSource,
   isQuoteOrLiveCandleSource,
@@ -114,7 +119,9 @@ interface ActiveExnessDirectStreamEntry {
   lastEmittedState: ExnessStreamLifecycleState | null;
   lastHealthyTickMs: number;
   lastTickAtMs: number;
+  lastTickWallMs: number;
   lastGapResyncAtMs: number;
+  lastBoundaryResyncAtMs: number;
   inFlight: boolean;
   stopped: boolean;
   timer: ReturnType<typeof setTimeout> | null;
@@ -141,7 +148,7 @@ export function isExnessDirectEligibleInstrument(
   const symClean = String(symbol || '')
     .trim()
     .toUpperCase()
-    .replace(/^[A-Z0-9_-]+:/, '')
+    .replace(/^(?:[A-Z0-9_-]+:)+/, '')
     .replace(/[^A-Z0-9]/g, '');
 
   if (
@@ -175,7 +182,7 @@ export function isExness24x7CryptoCfd(symbol?: string | null): boolean {
   const symClean = String(symbol || '')
     .trim()
     .toUpperCase()
-    .replace(/^[A-Z0-9_-]+:/, '')
+    .replace(/^(?:[A-Z0-9_-]+:)+/, '')
     .replace(/[^A-Z0-9]/g, '');
   return EXNESS_24_7_CRYPTO_CFD_REGEX.test(symClean);
 }
@@ -366,6 +373,7 @@ export async function tryFetchExnessDirectCandlesForChart(params: {
 
   const dedupeKey = `EXNESS::${activeFeed.accountId}::${params.symbol.trim().toUpperCase()}::${tfPlan.baseTf}::${params.endTimeMs ? Math.floor(params.endTimeMs) : 'latest'}::${effectiveFetchLimit}::${params.fast ? 'fast' : 'full'}`;
 
+  const reqStartedIso = new Date().toISOString();
   activeExnessHistoryLoads += 1;
   let res: Awaited<ReturnType<typeof fetchExnessDirectCandlesClient>>;
   try {
@@ -450,7 +458,7 @@ export async function tryFetchExnessDirectCandlesForChart(params: {
     .trim()
     .toUpperCase();
   const provider = params.provider || 'EXNESS_API';
-  const ingestedAt = new Date().toISOString();
+  const ingestedAt = reqStartedIso;
 
   const baseCandles: CanonicalCandle[] = res.candles.map((c) => ({
     instrumentId: identity,
@@ -592,7 +600,7 @@ export class ExnessDirectChartStreamManager {
     entry: ActiveExnessDirectStreamEntry,
     gapFromMs: number,
     gapToMs: number,
-    opts?: { forceTail?: boolean; minBars?: number },
+    opts?: { forceTail?: boolean; minBars?: number; isBoundary?: boolean },
   ): void {
     if (entry.stopped || isTickTimeframe(entry.timeframe)) return;
     const tfSec = getNominalTimeframeDurationSec(entry.timeframe) ?? 60;
@@ -602,8 +610,18 @@ export class ExnessDirectChartStreamManager {
     if (!opts?.forceTail && (!Number.isFinite(gapMs) || gapMs < tfMs * 1.5)) return;
 
     const nowMs = Date.now();
-    const cooldownMs = opts?.forceTail ? FORCED_TAIL_RESYNC_COOLDOWN_MS : GAP_RESYNC_COOLDOWN_MS;
-    if (nowMs - entry.lastGapResyncAtMs < cooldownMs) return;
+    const isBoundary = Boolean(opts?.isBoundary);
+    if (isBoundary) {
+      if (
+        nowMs - entry.lastBoundaryResyncAtMs < FORCED_TAIL_RESYNC_COOLDOWN_MS ||
+        nowMs - entry.lastGapResyncAtMs < FORCED_TAIL_RESYNC_COOLDOWN_MS
+      ) {
+        return;
+      }
+    } else {
+      const cooldownMs = opts?.forceTail ? FORCED_TAIL_RESYNC_COOLDOWN_MS : GAP_RESYNC_COOLDOWN_MS;
+      if (nowMs - entry.lastGapResyncAtMs < cooldownMs) return;
+    }
 
     // Never fire gap backfill across normal Forex weekend closures for non-crypto CFDs
     if (
@@ -615,11 +633,24 @@ export class ExnessDirectChartStreamManager {
       return;
     }
 
-    entry.lastGapResyncAtMs = nowMs;
+    // Urgent gap/silence backfills preempt any pending small boundary reconcile timer
+    if (!isBoundary && entry.boundaryReconcileTimer) {
+      clearTimeout(entry.boundaryReconcileTimer);
+      entry.boundaryReconcileTimer = null;
+    }
+
+    const prevBoundaryMs = entry.lastBoundaryResyncAtMs;
+    const prevGapMs = entry.lastGapResyncAtMs;
+    if (isBoundary) {
+      entry.lastBoundaryResyncAtMs = nowMs;
+    } else {
+      entry.lastGapResyncAtMs = nowMs;
+    }
     const missingBars = Math.max(
       opts?.minBars ?? 4,
       Math.min(180, Math.ceil(Math.max(tfMs, gapMs) / tfMs) + 3),
     );
+    const cacheUserAtStart = getWebHistoryCacheUserId();
     void tryFetchExnessDirectCandlesForChart({
       instrumentId: entry.instrumentId,
       symbol: entry.symbol,
@@ -631,25 +662,43 @@ export class ExnessDirectChartStreamManager {
       fetchFn: entry.fetchFn,
     })
       .then((res) => {
-        if (entry.stopped || !res || res.candles.length === 0) return;
+        if (entry.stopped) return;
+        if (!res || res.candles.length === 0) {
+          // Reset cooldown on transient failure/empty so retry isn't locked out for 15s
+          if (isBoundary) entry.lastBoundaryResyncAtMs = prevBoundaryMs;
+          else entry.lastGapResyncAtMs = prevGapMs;
+          return;
+        }
         const latest = res.candles[res.candles.length - 1];
         if (!entry.currentCandle || latest.openTimeMs > entry.currentCandle.openTimeMs) {
           entry.currentCandle = { ...latest };
         } else if (latest.openTimeMs === entry.currentCandle.openTimeMs) {
           // Restore authoritative broker Open, High, Low, Volume & source while preserving a strictly fresher live tick close
           const live = entry.currentCandle;
+          const liveIngestMs = live.ingestedAt ? Date.parse(live.ingestedAt) : NaN;
+          const restIngestMs = latest.ingestedAt ? Date.parse(latest.ingestedAt) : NaN;
           const keepLiveClose =
-            Boolean(live.ingestedAt && latest.ingestedAt && live.ingestedAt > latest.ingestedAt);
+            Number.isFinite(liveIngestMs) &&
+            Number.isFinite(restIngestMs) &&
+            liveIngestMs > restIngestMs;
           entry.currentCandle = {
             ...latest,
             open: latest.open,
             high: Math.max(live.high, latest.high),
             low: Math.min(live.low, latest.low),
             close: keepLiveClose ? live.close : latest.close,
-            volume: Math.max(latest.volume, live.volume),
+            volume: latest.volume > 0 ? latest.volume : live.volume,
             source: EXNESS_DIRECT_REST_SOURCE,
             isComplete: false,
+            ingestedAt: keepLiveClose ? live.ingestedAt : latest.ingestedAt,
           };
+        }
+        entry.lastTickWallMs = Date.now();
+        entry.lastTickAtMs = Math.max(entry.lastTickAtMs, latest.openTimeMs);
+        if (typeof indexedDB !== 'undefined' && !isSecondsTimeframe(entry.timeframe)) {
+          void mergeAndSaveCachedWebCandles(entry.instrumentId, entry.timeframe, res.candles, {
+            expectedUserId: cacheUserAtStart,
+          }).catch(() => {});
         }
         this.emitStreamEvent('candles_reconciled', {
           instrumentId: entry.instrumentId,
@@ -663,7 +712,10 @@ export class ExnessDirectChartStreamManager {
         });
       })
       .catch(() => {
-        // Non-fatal: live ticks continue unaffected
+        if (!entry.stopped) {
+          if (isBoundary) entry.lastBoundaryResyncAtMs = prevBoundaryMs;
+          else entry.lastGapResyncAtMs = prevGapMs;
+        }
       });
   }
 
@@ -685,6 +737,7 @@ export class ExnessDirectChartStreamManager {
       this.triggerGapReconciliation(entry, prevOpenMs, nextOpenMs, {
         forceTail: true,
         minBars: 4,
+        isBoundary: true,
       });
     }, BOUNDARY_RECONCILE_DELAY_MS);
   }
@@ -1119,7 +1172,9 @@ export class ExnessDirectChartStreamManager {
       lastEmittedState: 'CONNECTED',
       lastHealthyTickMs: Date.now(),
       lastTickAtMs: initialTickAtMs,
+      lastTickWallMs: initialTickAtMs > 0 ? Math.min(Date.now(), initialTickAtMs) : 0,
       lastGapResyncAtMs: 0,
+      lastBoundaryResyncAtMs: 0,
       inFlight: false,
       stopped: false,
       timer: null,
@@ -1344,20 +1399,29 @@ export class ExnessDirectChartStreamManager {
       return prev;
     }
 
+    const nowWallMs = Date.now();
     const prevTickMs = entry.lastTickAtMs;
-    const tickSilenceMs = prevTickMs > 0 ? Math.max(0, tsMs - prevTickMs) : 0;
+    const prevWallMs = entry.lastTickWallMs;
+    // Prefer wall-clock elapsed delta when broker/browser clocks differ; fall back to event delta when deterministic timestamps jump
+    const wallSilenceMs = prevWallMs > 0 ? Math.max(0, nowWallMs - prevWallMs) : 0;
+    const eventSilenceMs = prevTickMs > 0 ? Math.max(0, tsMs - prevTickMs) : 0;
+    const tickSilenceMs =
+      prevWallMs > 0 && Math.abs(tsMs - nowWallMs) <= 120_000
+        ? wallSilenceMs
+        : eventSilenceMs;
     const crossedBar = Boolean(prev && bucketOpenMs > prev.openTimeMs);
     const skippedMultipleBars = Boolean(prev && bucketOpenMs > prev.openTimeMs + tfMs * 1.5);
     const silenceAcrossBoundary = Boolean(
-      crossedBar && prevTickMs > 0 && tickSilenceMs > Math.min(tfMs, 30_000),
+      crossedBar && (prevTickMs > 0 || prevWallMs > 0) && tickSilenceMs > Math.min(tfMs, 30_000),
     );
     const longIntrabarSilence = Boolean(
       !crossedBar &&
         prev &&
-        prevTickMs > 0 &&
+        (prevTickMs > 0 || prevWallMs > 0) &&
         tickSilenceMs > Math.max(45_000, Math.min(tfMs * 0.5, 120_000)),
     );
     entry.lastTickAtMs = tsMs;
+    entry.lastTickWallMs = nowWallMs;
 
     if (prev && (skippedMultipleBars || silenceAcrossBoundary || longIntrabarSilence)) {
       // Live tick jumped past >= 1 bar or arrived after a multi-second silence gap -> immediately

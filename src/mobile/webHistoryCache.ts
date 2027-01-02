@@ -67,6 +67,7 @@ interface CachedSeriesRecord {
 }
 
 const memoryFallback = new Map<string, CachedSeriesRecord>();
+const seriesWriteQueues = new Map<string, Promise<void>>();
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 let writeCounter = 0;
 let activeCacheUserId = 'guest';
@@ -557,14 +558,23 @@ export function mergeAndDedupeCandles(
       bar.close > 0
     ) {
       // Keep fresher bar if timestamps match, while ALWAYS letting authoritative broker REST
-      // bars heal quote-synthesized / live-rolled candles regardless of wall-clock ingestedAt!
+      // bars heal quote-synthesized / live-rolled candles and never letting incomplete bars
+      // downgrade completed candles or undefined ingestedAt drop fresh updates!
       const prev = byTs.get(bar.openTimeMs);
       if (!prev) {
         byTs.set(bar.openTimeMs, bar);
-      } else if (isQuoteOrLiveCandleSource(prev.source) || isQuoteOrLiveCandleSource(bar.source)) {
+      } else if (
+        isQuoteOrLiveCandleSource(prev.source) ||
+        isQuoteOrLiveCandleSource(bar.source) ||
+        prev.isComplete !== bar.isComplete
+      ) {
         byTs.set(bar.openTimeMs, mergeCandlePreservingRange(prev, bar));
-      } else if (bar.ingestedAt >= prev.ingestedAt) {
-        byTs.set(bar.openTimeMs, bar);
+      } else {
+        const prevMs = prev.ingestedAt ? Date.parse(prev.ingestedAt) : NaN;
+        const barMs = bar.ingestedAt ? Date.parse(bar.ingestedAt) : NaN;
+        if (!Number.isFinite(prevMs) || (Number.isFinite(barMs) && barMs >= prevMs) || !Number.isFinite(barMs)) {
+          byTs.set(bar.openTimeMs, bar);
+        }
       }
     }
   }
@@ -922,6 +932,49 @@ export async function saveCachedWebCandles(
   writeCounter += 1;
   if (writeCounter % 8 === 0) {
     void pruneOldIdbSeries(db, false);
+  }
+}
+
+/**
+ * Serialized read-merge-write helper for IndexedDB candle persistence.
+ * Prevents concurrent tail reconciles and full history loads from clobbering each other
+ * or shrinking cached history to a tiny reconciled slice.
+ */
+export async function mergeAndSaveCachedWebCandles(
+  instrumentId: string,
+  timeframe: Timeframe,
+  incomingCandles: readonly CanonicalCandle[],
+  options?: { exhaustedBefore?: boolean; expectedUserId?: string },
+): Promise<void> {
+  if (!incomingCandles || incomingCandles.length === 0) return;
+  const writeUser = options?.expectedUserId
+    ? normalizeUserScope(options.expectedUserId)
+    : activeCacheUserId;
+  if (activeCacheUserId !== writeUser) return;
+  const key = makeSeriesCacheKey(instrumentId, timeframe, { userId: writeUser });
+  const prevChain = seriesWriteQueues.get(key) ?? Promise.resolve();
+  const nextChain = prevChain
+    .catch(() => {})
+    .then(async () => {
+      if (activeCacheUserId !== writeUser) return;
+      const prevIdb = await loadCachedWebCandles(instrumentId, timeframe).catch(() => []);
+      if (activeCacheUserId !== writeUser) return;
+      const { merged } = mergeAndDedupeCandles(prevIdb, incomingCandles, MAX_CACHED_BARS_PER_SERIES, {
+        timeframe,
+        instrumentId,
+      });
+      await saveCachedWebCandles(instrumentId, timeframe, merged, {
+        ...(options?.exhaustedBefore ? { exhaustedBefore: true } : {}),
+        expectedUserId: writeUser,
+      });
+    });
+  seriesWriteQueues.set(key, nextChain);
+  try {
+    await nextChain;
+  } finally {
+    if (seriesWriteQueues.get(key) === nextChain) {
+      seriesWriteQueues.delete(key);
+    }
   }
 }
 

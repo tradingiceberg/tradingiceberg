@@ -14,6 +14,8 @@ import {
 import { useAppStore } from '../../store/useAppStore';
 import { BrokerBrandIcon } from '../common/BrokerBrandIcon';
 import { sharedCloudSyncClient, DEFAULT_CLOUD_SYNC_URL } from '../../services/cloudSyncClient';
+import { backendClient } from '../../services/backend-client';
+import { historicalDataManager } from '../../services/historical-data-manager';
 import { getConnectedBrokersSummary } from '../../services/byoFeedPolicy';
 import { isLiveBrokerExecutionEnabled } from '../../config/featureFlags';
 import { sharedLicenseManager } from '../../services/licenseManager';
@@ -353,6 +355,15 @@ export const BrokerConnectPanel: React.FC<BrokerConnectPanelProps> = () => {
       if (res.ok) {
         const refreshed = await fetchUserBrokerConnections(base, cs.token);
         setCloudConnections(refreshed);
+        await sharedCloudBrokerSyncManager
+          .refresh({ force: true, workerUrl: base, authToken: cs.token })
+          .catch(() => {});
+        historicalDataManager.clear();
+        backendClient.invalidateCache();
+        const st = useAppStore.getState();
+        st.setCandleLoadError(null);
+        st.bumpTradingBrokerVaultVersion();
+        st.bumpProviderConfigVersion();
         setDataFeedMsg(`${brokerName} set as your active personal NSE chart data feed.`);
       } else {
         setDataFeedMsg(res.error || `Could not set ${brokerName} as primary data feed.`);

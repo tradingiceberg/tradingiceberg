@@ -191,6 +191,21 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
   const [requestInput, setRequestInput] = useState('');
   const [requestedBrokers, setRequestedBrokers] = useState<string[]>(() => loadRequestedBrokers());
   const [requestAck, setRequestAck] = useState<string | null>(null);
+  const [hubStatusBanner, setHubStatusBanner] = useState<string | null>(null);
+  const hubBannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showHubConnectedBanner = (brokerLabel: string) => {
+    triggerMobileHaptic('success', hapticsEnabled);
+    if (isSimulationModeActive()) {
+      setSimulationModeActive(false);
+    }
+    setHubStatusBanner(`${brokerLabel} connected · Live market data ready.`);
+    if (hubBannerTimerRef.current) clearTimeout(hubBannerTimerRef.current);
+    hubBannerTimerRef.current = setTimeout(() => {
+      hubBannerTimerRef.current = null;
+      setHubStatusBanner(null);
+    }, 4_000);
+  };
 
   // Mobile Delta Exchange Live Connect state (enabled only when allowCoinDcxRealTrading === true)
   const initialCloudSnap = sharedCloudBrokerSyncManager.getSnapshot();
@@ -303,6 +318,11 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
     setCompareOpen(false);
     setRequestOpen(false);
     setRequestAck(null);
+    setHubStatusBanner(null);
+    if (hubBannerTimerRef.current) {
+      clearTimeout(hubBannerTimerRef.current);
+      hubBannerTimerRef.current = null;
+    }
     setShowDataFeedsPeek(false);
     setMobilePrimaryOverride(null);
     setMobileDataFeedMsg(null);
@@ -316,6 +336,52 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
       if (snap.binance) setBinanceStatus(snap.binance);
     }
   }, [open, allowCoinDcxRealTrading]);
+
+  // Live-subscribe to Cloud Broker Sync snapshots while Hub is open so sub-sheet connects
+  // (Exness, cTrader, Delta, Binance, MT5) reflect CONNECTED immediately without a stale flash!
+  useEffect(() => {
+    if (!open) return;
+    const unsub = sharedCloudBrokerSyncManager.subscribe((snap) => {
+      if (!snap) return;
+      if (allowCoinDcxRealTrading && snap.delta) setDeltaStatus(snap.delta);
+      if (snap.ctrader) setCtraderStatus(snap.ctrader);
+      if (snap.mt5) setMt5Status(snap.mt5);
+      if (snap.exnessApi) setExnessApiStatus(snap.exnessApi);
+      if (snap.binance) setBinanceStatus(snap.binance);
+    });
+    return () => {
+      unsub();
+      if (hubBannerTimerRef.current) {
+        clearTimeout(hubBannerTimerRef.current);
+        hubBannerTimerRef.current = null;
+      }
+    };
+  }, [open, allowCoinDcxRealTrading]);
+
+  // Listen for Spotware cTrader OAuth callback postMessage on Mobile Web (strict Worker origin check)
+  useEffect(() => {
+    if (!open || !ctraderConnectOpen) return;
+    const onMsg = (ev: MessageEvent) => {
+      const cs = sharedCloudSyncClient.getState();
+      let expectedOrigin = '';
+      try {
+        expectedOrigin = new URL((workerUrl || cs.serverUrl || DEFAULT_CLOUD_SYNC_URL).trim()).origin;
+      } catch {
+        expectedOrigin = '';
+      }
+      if (!expectedOrigin || ev.origin !== expectedOrigin) return;
+      const data = ev.data as { type?: string; code?: string } | null;
+      if (data && data.type === 'insiderview:ctrader-oauth-code' && typeof data.code === 'string' && data.code.trim()) {
+        setCtraderAuthCode(data.code.trim());
+        setCtraderFeedback({
+          ok: true,
+          text: 'cTrader authorization code received! Tap "Connect cTrader Open API" to finish.',
+        });
+      }
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, [open, ctraderConnectOpen, workerUrl]);
 
   // Hydrate fresh cloud broker statuses when Hub opens or workerUrl changes (independent of volatile authToken)
   useEffect(() => {
@@ -501,7 +567,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
           return;
         }
         setRequestAck(
-          `Connected broker limit reached (${connectedCount}/${limit.maxAllowed} on current plan). Disconnect a broker or upgrade in License & Plan.`,
+          `Connected broker limit reached (${connectedCount}/${limit.maxAllowed} on current plan). Disconnect an existing broker to add a new one.`,
         );
         return;
       }
@@ -613,6 +679,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
       setDeltaApiKey('');
       setDeltaApiSecret('');
       setDeltaConnectOpen(false);
+      showHubConnectedBanner('Delta Exchange');
     } finally {
       setDeltaBusy(false);
     }
@@ -1256,7 +1323,12 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                           .catch(() => {});
                       }
                       if (res.ok) {
+                        setCtraderAuthCode('');
+                        setCtraderClientId('');
+                        setCtraderClientSecret('');
+                        setCtraderDirectToken('');
                         setCtraderConnectOpen(false);
+                        showHubConnectedBanner('cTrader Open API');
                         return;
                       }
                       setCtraderFeedback({
@@ -1946,14 +2018,11 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                   if (res.ok && res.status) {
                     setBinanceStatus(res.status);
                     setBinanceApiKeyInput('');
-                    if (isSimulationModeActive()) {
-                      setSimulationModeActive(false);
-                    }
-                    triggerMobileHaptic('success', hapticsEnabled);
                     await sharedCloudBrokerSyncManager
                       .refresh({ force: true, workerUrl: ctx.baseUrl, authToken: ctx.token })
                       .catch(() => {});
                     setBinanceConnectOpen(false);
+                    showHubConnectedBanner('Binance');
                     return;
                   }
                   setBinanceFeedback({ ok: res.ok, text: res.message });
@@ -2290,7 +2359,10 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
               workerUrl={workerUrl}
               authToken={authToken}
               onPurposeChange={(next) => setExnessPurpose(next)}
-              onConnectSuccess={() => setExnessConnectOpen(false)}
+              onConnectSuccess={() => {
+                setExnessConnectOpen(false);
+                showHubConnectedBanner('Exness Direct API');
+              }}
               onBeforeLiveTrade={async (actionLabel) => {
                 const integrity = await getNativeDeviceIntegrityStatus();
                 if (integrity && (!integrity.ok || integrity.liveTradingBlocked)) {
@@ -2829,6 +2901,29 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                 </strong>
               </button>
             </div>
+
+            {/* Auto-Close Connected Confirmation Banner */}
+            {hubStatusBanner && (
+              <div
+                data-testid="mobile-broker-hub-connected-banner"
+                style={{
+                  padding: '8px 11px',
+                  borderRadius: 10,
+                  backgroundColor: 'rgba(16, 185, 129, 0.14)',
+                  border: '1px solid rgba(16, 185, 129, 0.4)',
+                  color: P.green,
+                  fontSize: 11.5,
+                  fontWeight: 700,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 7,
+                  flexShrink: 0,
+                }}
+              >
+                <CheckCircle2 size={14} />
+                <span>{hubStatusBanner}</span>
+              </div>
+            )}
 
             {/* Search Input */}
             <div style={{ position: 'relative', flexShrink: 0 }}>

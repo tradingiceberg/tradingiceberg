@@ -18,6 +18,7 @@ import {
 import { backendClient } from './backend-client';
 import { resolveBrokerQueueKey, sharedBrokerRequestQueue } from './brokerRequestQueue';
 import {
+  isExness24x7CryptoCfd,
   isExnessDirectEligibleInstrument,
   resolveExnessBaseTimeframeForTarget,
 } from './exness/exnessDirectChartStream';
@@ -221,6 +222,10 @@ export class HistoricalDataManager {
   private readonly footprintMap = new Map<string, FootprintSeriesWindow>();
   private readonly inFlightInitialLoads = new Map<string, Promise<HistoricalPageResult>>();
   private readonly inFlightCandleLoads = new Map<string, Promise<HistoricalPageResult>>();
+  private readonly inFlightTailReconciles = new Map<
+    string,
+    Promise<{ updatedWindow: boolean; candles: CanonicalCandle[] | null }>
+  >();
   private readonly inFlightFootprintLoads = new Map<string, Promise<FootprintCandle[]>>();
   private readonly initialLoadSeq = new Map<string, number>();
   private readonly pendingLiveUpdates = new Map<string, { candle: CanonicalCandle; completed?: CanonicalCandle; receivedAtMs: number }>();
@@ -265,6 +270,7 @@ export class HistoricalDataManager {
     this.footprintMap.clear();
     this.inFlightInitialLoads.clear();
     this.inFlightCandleLoads.clear();
+    this.inFlightTailReconciles.clear();
     this.inFlightFootprintLoads.clear();
     this.pendingLiveUpdates.clear();
     this.providerRateLimitUntilMs.clear();
@@ -367,6 +373,7 @@ export class HistoricalDataManager {
     // 1. Direct exact-timeframe RAM SWR hit (skip to fresher finer-TF preview when exact entry has an unfilled live gap)
     const exactEntry = this.peekSeriesWindow(instrumentIdOrSymbol, timeframe);
     if (exactEntry && isWindowFreshAndContinuous(exactEntry, timeframe) && !exactEntry.hasUnfilledLiveGap) {
+      exactEntry.candlesShared = true;
       return exactEntry;
     }
 
@@ -391,7 +398,8 @@ export class HistoricalDataManager {
     }
 
     if (!bestDerived || !bestSourceEntry) {
-      if (isWindowFreshAndContinuous(exactEntry ?? undefined, timeframe)) {
+      if (exactEntry && isWindowFreshAndContinuous(exactEntry, timeframe)) {
+        exactEntry.candlesShared = true;
         return exactEntry;
       }
       return null;
@@ -433,6 +441,9 @@ export class HistoricalDataManager {
       }
     }
     if (!entry) return null;
+    if (entry.hasUnfilledLiveGap) {
+      return null;
+    }
     const tfSec = getNominalTimeframeDurationSec(timeframe) ?? 60;
     const tfMs = tfSec * 1000;
     const nowMs = Date.now();
@@ -466,6 +477,7 @@ export class HistoricalDataManager {
       return null;
     }
     this.touchSeries(key, entry);
+    entry.candlesShared = true;
     return entry;
   }
 
@@ -502,6 +514,7 @@ export class HistoricalDataManager {
     this.footprintMap.clear();
     this.inFlightInitialLoads.clear();
     this.inFlightCandleLoads.clear();
+    this.inFlightTailReconciles.clear();
     this.inFlightFootprintLoads.clear();
     this.initialLoadSeq.clear();
     this.pendingLiveUpdates.clear();
@@ -1161,6 +1174,10 @@ export class HistoricalDataManager {
                   candlesShared: true,
                   lastError: null,
                   lastAccessedAtMs: nowMs,
+                  fetchedAtMs: baseWin.fetchedAtMs ?? nowMs,
+                  lastLiveSyncAtMs: baseWin.lastLiveSyncAtMs ?? nowMs,
+                  needsTailReconcile: Boolean(baseWin.needsTailReconcile),
+                  hasUnfilledLiveGap: false,
                 };
                 this.seriesMap.delete(key);
                 this.seriesMap.set(key, derivedEntry);
@@ -1354,6 +1371,7 @@ export class HistoricalDataManager {
         this.evictInactiveSeriesIfNeeded(key);
       }
 
+      entry.candlesShared = true;
       return {
         candles: entry.candles,
         gaps: entry.gaps,
@@ -1548,6 +1566,7 @@ export class HistoricalDataManager {
           protectLeft: true,
         });
         this.touchSeries(key, entry);
+        entry.candlesShared = true;
 
         return {
           candles: entry.candles,
@@ -1566,6 +1585,7 @@ export class HistoricalDataManager {
         const msg = err instanceof Error ? err.message : String(err);
         entry.lastError = msg;
         entry.lastErrorAtMs = Date.now();
+        entry.candlesShared = true;
         return {
           candles: entry.candles,
           gaps: entry.gaps,
@@ -1818,18 +1838,69 @@ export class HistoricalDataManager {
       };
     }
 
-    const incoming = completedCandle ? [completedCandle, candle] : [candle];
-    entry.candles = mergeSortedCandles(entry.candles, incoming);
-    const mergedLive =
-      entry.candles.find((c) => c.openTimeMs === candle.openTimeMs) ??
-      mergeCandlePreservingRange(entry.liveCandle, candle);
-    const mergedCompleted = completedCandle
-      ? (entry.candles.find((c) => c.openTimeMs === completedCandle.openTimeMs) ?? completedCandle)
-      : null;
+    // O(1) tail fast-path for standard live ticks on the active candle (avoids Map + sort of 50k bars per tick!)
+    let mergedLive: CanonicalCandle;
+    let mergedCompleted: CanonicalCandle | null = null;
+    const len = entry.candles.length;
+    const tail = len > 0 ? entry.candles[len - 1] : null;
+    if (!completedCandle && tail && candle.openTimeMs >= tail.openTimeMs) {
+      if (candle.openTimeMs === tail.openTimeMs) {
+        mergedLive = mergeCandlePreservingRange(tail, candle);
+        if (entry.candlesShared) {
+          const copy = entry.candles.slice();
+          copy[len - 1] = mergedLive;
+          entry.candles = copy;
+          entry.candlesShared = false;
+        } else {
+          entry.candles[len - 1] = mergedLive;
+        }
+      } else {
+        mergedLive = candle;
+        if (entry.candlesShared) {
+          const copy = entry.candles.slice();
+          copy.push(mergedLive);
+          entry.candles = copy;
+          entry.candlesShared = false;
+        } else {
+          entry.candles.push(mergedLive);
+        }
+      }
+    } else if (
+      completedCandle &&
+      tail &&
+      completedCandle.openTimeMs === tail.openTimeMs &&
+      candle.openTimeMs > completedCandle.openTimeMs
+    ) {
+      mergedCompleted = mergeCandlePreservingRange(tail, completedCandle);
+      mergedLive = candle;
+      if (entry.candlesShared) {
+        const copy = entry.candles.slice();
+        copy[len - 1] = mergedCompleted;
+        copy.push(mergedLive);
+        entry.candles = copy;
+        entry.candlesShared = false;
+      } else {
+        entry.candles[len - 1] = mergedCompleted;
+        entry.candles.push(mergedLive);
+      }
+    } else {
+      const incoming = completedCandle ? [completedCandle, candle] : [candle];
+      entry.candles = mergeSortedCandles(entry.candles, incoming);
+      entry.candlesShared = false;
+      mergedLive =
+        entry.candles.find((c) => c.openTimeMs === candle.openTimeMs) ??
+        mergeCandlePreservingRange(entry.liveCandle, candle);
+      mergedCompleted = completedCandle
+        ? (entry.candles.find((c) => c.openTimeMs === completedCandle.openTimeMs) ?? completedCandle)
+        : null;
+    }
+
     entry.liveCandle = mergedLive;
+    entry.lastLiveSyncAtMs = Math.max(entry.lastLiveSyncAtMs ?? 0, Date.now());
     this.enforceWindowBudget(entry, visibleRange);
     this.touchSeries(entry.key, entry);
     this.rollUpLiveCandleIntoHigherCachedTimeframes(entry.instrumentId || instrumentIdOrSymbol, timeframe, mergedLive);
+    entry.candlesShared = true;
     return {
       updatedWindow: true,
       candles: entry.candles,
@@ -1857,7 +1928,7 @@ export class HistoricalDataManager {
 
     for (const sibling of this.seriesMap.values()) {
       if (sibling.timeframe === sourceTimeframe) continue;
-      if (sibling.hasMoreAfter || sibling.candles.length === 0) continue;
+      if (sibling.hasMoreAfter || sibling.hasUnfilledLiveGap || sibling.candles.length === 0) continue;
       const sibInst = (sibling.instrumentId || sibling.symbol).trim().toUpperCase();
       if (sibInst !== normInst && !isSameInstrumentId(sibInst, normInst)) continue;
 
@@ -1873,7 +1944,9 @@ export class HistoricalDataManager {
           ? 'UTC'
           : schedule;
       const isInsideTailBar =
-        liveBar.openTimeMs >= last.openTimeMs && liveBar.openTimeMs < last.openTimeMs + targetBucketMs;
+        targetBucketMs < 86_400_000 &&
+        liveBar.openTimeMs >= last.openTimeMs &&
+        liveBar.openTimeMs < last.openTimeMs + targetBucketMs;
       const bucketOpen = isInsideTailBar
         ? last.openTimeMs
         : alignLocalCandleBucketOpenMs(
@@ -1887,7 +1960,7 @@ export class HistoricalDataManager {
       const prevSyncMs = sibling.lastLiveSyncAtMs ?? 0;
 
       if (bucketOpen === last.openTimeMs) {
-        if (last.isComplete) continue;
+        if (last.isComplete && nowMs >= last.openTimeMs + targetBucketMs - 2_000) continue;
         if (prevSyncMs > 0 && liveBar.openTimeMs - prevSyncMs > Math.max(srcBucketMs * 2, 60_000)) {
           sibling.needsTailReconcile = true;
         }
@@ -1898,11 +1971,23 @@ export class HistoricalDataManager {
           close: liveBar.close,
           isComplete: bucketOpen + targetBucketMs <= nowMs && liveBar.isComplete,
         };
-        sibling.candles = [...sibling.candles.slice(0, -1), updated];
-        sibling.candlesShared = false;
+        if (sibling.candlesShared) {
+          const copy = sibling.candles.slice();
+          copy[copy.length - 1] = updated;
+          sibling.candles = copy;
+          sibling.candlesShared = false;
+        } else {
+          sibling.candles[sibling.candles.length - 1] = updated;
+        }
         sibling.liveCandle = updated;
         sibling.lastLiveSyncAtMs = Math.max(prevSyncMs, liveBar.openTimeMs + srcBucketMs);
       } else if (bucketOpen > last.openTimeMs) {
+        // Avoid synthetic rollover on daily/weekly/monthly session boundaries for NSE/FOREX_NY
+        if (targetBucketMs >= 86_400_000 && (effectiveSchedule === 'NSE_IST' || effectiveSchedule === 'FOREX_NY')) {
+          sibling.needsTailReconcile = true;
+          sibling.hasUnfilledLiveGap = true;
+          continue;
+        }
         // Only roll into the exact next bucket when `liveBar` is actually the opening sub-bar
         // (`liveBar.openTimeMs === bucketOpen`) and no multi-minute silence gap occurred before close!
         const isImmediateNextBar = bucketOpen === last.openTimeMs + targetBucketMs;
@@ -1925,8 +2010,16 @@ export class HistoricalDataManager {
           source: rollupSource,
           isComplete: bucketOpen + targetBucketMs <= nowMs && liveBar.isComplete,
         };
-        sibling.candles = [...sibling.candles.slice(0, -1), closedPrev, rolled];
-        sibling.candlesShared = false;
+        if (sibling.candlesShared) {
+          const copy = sibling.candles.slice();
+          copy[copy.length - 1] = closedPrev;
+          copy.push(rolled);
+          sibling.candles = copy;
+          sibling.candlesShared = false;
+        } else {
+          sibling.candles[sibling.candles.length - 1] = closedPrev;
+          sibling.candles.push(rolled);
+        }
         sibling.liveCandle = rolled;
         sibling.lastLiveSyncAtMs = liveBar.openTimeMs + srcBucketMs;
         sibling.needsTailReconcile = true;
@@ -1951,11 +2044,18 @@ export class HistoricalDataManager {
     if (!normInst) return 0;
     const schedule = resolveLocalResampleSchedule(normInst);
     const nowMs = Number.isFinite(timestampMs) && timestampMs > 0 ? timestampMs : Date.now();
-    const isoNow = new Date(nowMs).toISOString();
+    const isForexLike =
+      (normInst.startsWith('EXNESS') || normInst.includes('FOREX') || normInst.startsWith('MT5:') || normInst.startsWith('CTRADER:')) &&
+      !isExness24x7CryptoCfd(normInst);
+    let isoNow: string | null = null;
+    const getIsoNow = () => {
+      if (isoNow === null) isoNow = new Date(nowMs).toISOString();
+      return isoNow;
+    };
     let updatedCount = 0;
 
     for (const sibling of this.seriesMap.values()) {
-      if (sibling.hasMoreAfter || sibling.candles.length === 0) continue;
+      if (sibling.hasMoreAfter || sibling.hasUnfilledLiveGap || sibling.candles.length === 0) continue;
       if (isTickTimeframe(sibling.timeframe)) continue;
       const sibInst = (sibling.instrumentId || sibling.symbol).trim().toUpperCase();
       if (sibInst !== normInst && !isSameInstrumentId(sibInst, normInst)) continue;
@@ -1966,8 +2066,15 @@ export class HistoricalDataManager {
       const last = sibling.candles[sibling.candles.length - 1];
       if (!last) continue;
 
+      // Never let stale weekend broker quotes mutate or fabricate closed-market Forex bars
+      if (isForexLike && isForexMarketClosedAt(nowMs, last.openTimeMs, sibInst)) {
+        continue;
+      }
+
       const isInsideTailBar =
-        nowMs >= last.openTimeMs && nowMs < last.openTimeMs + targetBucketMs;
+        targetBucketMs < 86_400_000 &&
+        nowMs >= last.openTimeMs &&
+        nowMs < last.openTimeMs + targetBucketMs;
       const effectiveSchedule =
         isExnessDirectCandleSource(last.source) &&
         targetBucketMs < 86_400_000 &&
@@ -1988,7 +2095,11 @@ export class HistoricalDataManager {
       const syncGapMs = prevSyncMs > 0 ? Math.max(0, nowMs - prevSyncMs) : 0;
 
       if (bucketOpen === last.openTimeMs) {
-        if (syncGapMs > Math.min(targetBucketMs * 0.5, 45_000)) {
+        if (last.isComplete && nowMs >= last.openTimeMs + targetBucketMs - 2_000) continue;
+        if (
+          targetBucketMs >= 60_000 &&
+          syncGapMs > Math.max(15_000, Math.min(targetBucketMs * 0.5, 45_000))
+        ) {
           sibling.needsTailReconcile = true;
         }
         sibling.lastLiveSyncAtMs = Math.max(prevSyncMs, nowMs);
@@ -2003,11 +2114,13 @@ export class HistoricalDataManager {
           low: nextLow,
           close: price,
           isComplete: false,
-          ingestedAt: isoNow,
+          ingestedAt: getIsoNow(),
         };
-        // Copy-on-write: shallow-clone once if `candles` reference was previously shared with Zustand/React
+        // Copy-on-write: single-allocation shallow clone once if `candles` reference was previously shared with Zustand/React
         if (sibling.candlesShared) {
-          sibling.candles = [...sibling.candles.slice(0, -1), updated];
+          const copy = sibling.candles.slice();
+          copy[copy.length - 1] = updated;
+          sibling.candles = copy;
           sibling.candlesShared = false;
         } else {
           sibling.candles[sibling.candles.length - 1] = updated;
@@ -2015,17 +2128,22 @@ export class HistoricalDataManager {
         sibling.liveCandle = updated;
         updatedCount += 1;
       } else if (bucketOpen > last.openTimeMs) {
+        // Avoid synthetic rollover on daily/weekly/monthly session boundaries for NSE/FOREX_NY
+        if (targetBucketMs >= 86_400_000 && (effectiveSchedule === 'NSE_IST' || effectiveSchedule === 'FOREX_NY')) {
+          sibling.needsTailReconcile = true;
+          sibling.hasUnfilledLiveGap = true;
+          continue;
+        }
         const isImmediateNextBar =
           bucketOpen === last.openTimeMs + targetBucketMs ||
           (targetBucketMs >= 86_400_000 && bucketOpen <= last.openTimeMs + targetBucketMs * 1.5);
         // Reject synthetic bar rollover whenever ticks went silent before the bar close or arrived
-        // well past the new bar's open (prevents freezing incomplete prior bars & fabricating gap dojis!).
+        // well past the new bar's open (even if `prevSyncMs === 0`!).
         const maxPreCloseSilenceMs = Math.min(targetBucketMs, 30_000);
         const maxPostOpenDelayMs = Math.min(targetBucketMs, 90_000);
         const hasBoundaryGap =
-          prevSyncMs > 0 &&
-          (prevSyncMs < bucketOpen - maxPreCloseSilenceMs ||
-            nowMs - bucketOpen > maxPostOpenDelayMs);
+          (prevSyncMs > 0 && prevSyncMs < bucketOpen - maxPreCloseSilenceMs) ||
+          nowMs - bucketOpen > maxPostOpenDelayMs;
         if (!isImmediateNextBar || hasBoundaryGap) {
           sibling.needsTailReconcile = true;
           sibling.hasUnfilledLiveGap = true;
@@ -2050,13 +2168,23 @@ export class HistoricalDataManager {
           volume: 0,
           isComplete: false,
           source: rollupSource,
-          ingestedAt: isoNow,
+          ingestedAt: getIsoNow(),
         };
-        sibling.candles = [...sibling.candles.slice(0, -1), closedPrev, rolled];
-        sibling.candlesShared = false;
+        if (sibling.candlesShared) {
+          const copy = sibling.candles.slice();
+          copy[copy.length - 1] = closedPrev;
+          copy.push(rolled);
+          sibling.candles = copy;
+          sibling.candlesShared = false;
+        } else {
+          sibling.candles[sibling.candles.length - 1] = closedPrev;
+          sibling.candles.push(rolled);
+        }
         sibling.liveCandle = rolled;
         sibling.lastLiveSyncAtMs = nowMs;
-        sibling.needsTailReconcile = true;
+        if (targetBucketMs >= 60_000) {
+          sibling.needsTailReconcile = true;
+        }
         updatedCount += 1;
       }
     }
@@ -2086,7 +2214,8 @@ export class HistoricalDataManager {
       return { updatedWindow: false, candles: null };
     }
     entry.candles = mergeSortedCandles(entry.candles, reconciled);
-    entry.candlesShared = false;
+    const mergedTailMs =
+      entry.candles.length > 0 ? entry.candles[entry.candles.length - 1].openTimeMs : 0;
     if (
       reconciledTail &&
       (!entry.liveCandle || reconciledTail.openTimeMs >= entry.liveCandle.openTimeMs)
@@ -2096,7 +2225,10 @@ export class HistoricalDataManager {
           ? mergeCandlePreservingRange(entry.liveCandle, reconciledTail)
           : reconciledTail;
     }
-    if (!isQuoteOrLiveCandleSource(reconciledTail.source)) {
+    if (
+      !isQuoteOrLiveCandleSource(reconciledTail.source) &&
+      reconciledTail.openTimeMs >= mergedTailMs
+    ) {
       const recNowMs = Date.now();
       const recTfMs = (getNominalTimeframeDurationSec(timeframe) ?? 60) * 1000;
       entry.needsTailReconcile = false;
@@ -2106,6 +2238,7 @@ export class HistoricalDataManager {
     }
     this.enforceWindowBudget(entry, visibleRange);
     this.touchSeries(entry.key, entry);
+    entry.candlesShared = true;
     return { updatedWindow: true, candles: entry.candles };
   }
 
@@ -2119,6 +2252,7 @@ export class HistoricalDataManager {
     symbol: string;
     timeframe: Timeframe;
     limit?: number;
+    ownerId?: string;
     signal?: AbortSignal;
     visibleRange?: { from: number; to: number } | null;
   }): Promise<{ updatedWindow: boolean; candles: CanonicalCandle[] | null }> {
@@ -2128,24 +2262,38 @@ export class HistoricalDataManager {
     if (!existing || existing.hasMoreAfter || existing.candles.length === 0) {
       return { updatedWindow: false, candles: null };
     }
-    try {
-      const resp = await backendClient.fetchCandles({
-        instrumentId: params.instrumentId,
-        symbol: params.symbol,
-        timeframe: params.timeframe,
-        limit: Math.max(6, Math.min(40, params.limit ?? 12)),
-        bypassCache: true,
-        fast: true,
-        autoBackfill: false,
-        ...(params.signal ? { signal: params.signal } : {}),
-      });
-      if (params.signal?.aborted || !resp?.candles || resp.candles.length === 0) {
+    const existingInFlight = this.inFlightTailReconciles.get(key);
+    if (existingInFlight) {
+      return existingInFlight;
+    }
+    const promise: Promise<{ updatedWindow: boolean; candles: CanonicalCandle[] | null }> = (async () => {
+      try {
+        const resp = await backendClient.fetchCandles({
+          instrumentId: params.instrumentId,
+          symbol: params.symbol,
+          timeframe: params.timeframe,
+          limit: Math.max(6, Math.min(40, params.limit ?? 12)),
+          bypassCache: true,
+          fast: true,
+          autoBackfill: false,
+          ...(params.ownerId ? { ownerId: params.ownerId } : {}),
+          ...(params.signal ? { signal: params.signal } : {}),
+        });
+        if (params.signal?.aborted || !resp?.candles || resp.candles.length === 0) {
+          return { updatedWindow: false, candles: null };
+        }
+        backendClient.upsertCachedCandles(identity, params.timeframe, resp.candles);
+        return this.reconcileCandles(identity, params.timeframe, resp.candles, params.visibleRange);
+      } catch {
         return { updatedWindow: false, candles: null };
       }
-      return this.reconcileCandles(identity, params.timeframe, resp.candles, params.visibleRange);
-    } catch {
-      return { updatedWindow: false, candles: null };
-    }
+    })().finally(() => {
+      if (this.inFlightTailReconciles.get(key) === promise) {
+        this.inFlightTailReconciles.delete(key);
+      }
+    });
+    this.inFlightTailReconciles.set(key, promise);
+    return promise;
   }
 
   // ── Lazy & Paginated Footprint Support (Phase 5) ──────────────────────────

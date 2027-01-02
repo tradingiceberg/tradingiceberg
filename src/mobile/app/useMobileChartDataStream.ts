@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { sharedCloudSyncClient } from '../../services/cloudSyncClient';
 import {
   BYO_BROKER_REQUIRED_MESSAGE,
+  isFamilyAuthorizedForData,
   isInstrumentAuthorizedForData,
   subscribeByoAuthPolicy,
 } from '../../services/byoFeedPolicy';
+import { sharedCloudBrokerSyncManager } from '../../services/trading/cloudBrokerSyncManager';
 import {
   isSimulationModeActive,
   sharedSimulationFeedEngine,
@@ -78,8 +80,28 @@ export function useMobileChartDataStream(params: UseMobileChartDataStreamParams)
 
   useEffect(() => {
     setSimModeActive(isSimulationModeActive());
+    const computeMobileByoAuthSig = () => {
+      const cloud = sharedCloudBrokerSyncManager.getSnapshot();
+      return JSON.stringify({
+        indian: isFamilyAuthorizedForData('INDIAN'),
+        forex: isFamilyAuthorizedForData('FOREX'),
+        coindcx: isFamilyAuthorizedForData('COINDCX'),
+        delta: isFamilyAuthorizedForData('DELTA'),
+        binance: isFamilyAuthorizedForData('BINANCE'),
+        primaryIndian: cloud?.activeDataBrokers?.indian ?? null,
+        activeForex: cloud?.activeDataBrokers?.forex ?? null,
+        exnessAccount: cloud?.exnessApi?.connected ? cloud.exnessApi.accountId : null,
+        mt5Online: Boolean(cloud?.mt5?.connected && cloud?.mt5?.eaOnline),
+      });
+    };
+    let prevAuthSig = computeMobileByoAuthSig();
     const unsubSim = subscribeSimulationMode((next) => setSimModeActive(next));
-    const unsubAuth = subscribeByoAuthPolicy(() => setByoAuthTick((v) => v + 1));
+    const unsubAuth = subscribeByoAuthPolicy(() => {
+      const nextSig = computeMobileByoAuthSig();
+      if (nextSig === prevAuthSig) return;
+      prevAuthSig = nextSig;
+      setByoAuthTick((v) => v + 1);
+    });
     return () => {
       unsubSim();
       unsubAuth();

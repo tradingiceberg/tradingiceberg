@@ -31,6 +31,10 @@ import {
 import { Mt5BridgePanel } from './Mt5BridgePanel';
 import { ExnessDirectApiPanel } from './ExnessDirectApiPanel';
 import { sharedCloudBrokerSyncManager } from '../../services/trading/cloudBrokerSyncManager';
+import { backendClient } from '../../services/backend-client';
+import { historicalDataManager } from '../../services/historical-data-manager';
+import { isSimulationModeActive } from '../../services/simulationFeedEngine';
+import { exitSimulationMode } from '../../services/simulationModeController';
 import { disconnectCoinDcxLiveApi } from '../../services/coindcxLiveClient';
 import { sharedCloudSyncClient, DEFAULT_CLOUD_SYNC_URL } from '../../services/cloudSyncClient';
 import { connectCoinDcxLiveApi } from '../../services/coindcxLiveClient';
@@ -131,10 +135,33 @@ export const TradingBrokerLoginModal: React.FC = () => {
   const isLight = appTheme === 'light';
 
   const finishBrokerConnectAndReturnToHub = () => {
+    // Synchronously wipe transient secret inputs from React memory before closing
+    setCloudFields({});
+    setCloudAuthCodeOrUrl('');
+    setDeltaKey('');
+    setDeltaSecret('');
+    setCtraderAuthCode('');
+    setCtraderClientId('');
+    setCtraderClientSecret('');
+    setCtraderDirectToken('');
+    setBinanceApiKeyInput('');
+    setApiKey('');
+    setApiSecret('');
+    setAppSecret('');
+    setAccessToken('');
+    setFyersRefreshToken('');
+    setFyersPin('');
     bumpTradingBrokerVaultVersion();
     const st = useAppStore.getState();
-    st.bumpProviderConfigVersion();
-    st.openBottomTradingMode('connect');
+    if (isSimulationModeActive()) {
+      exitSimulationMode();
+    } else {
+      historicalDataManager.clear();
+      backendClient.invalidateCache();
+      st.setCandleLoadError(null);
+      st.bumpProviderConfigVersion();
+    }
+    st.openBrokerConnectPanel();
     closeModal();
   };
 
@@ -636,15 +663,14 @@ export const TradingBrokerLoginModal: React.FC = () => {
       if (res.ok) {
         void sharedCloudBrokerSyncManager.syncBrokerPurpose(broker.id, connectionPurpose);
         const syncedCloud = await tryMirrorDesktopBrokerToCloud(liveBrokerId, connectionPurpose);
-        setStatusMsg({
-          ok: true,
-          text: syncedCloud
-            ? `${res.message} · Synced across Desktop, Web & Mobile.`
-            : res.message,
-        });
+        if (syncedCloud) {
+          await sharedCloudBrokerSyncManager.refresh({ force: true }).catch(() => {});
+        }
         if (brokerPurposeAllowsTrading(connectionPurpose)) {
           connectTradingAccount(liveBrokerId);
         }
+        finishBrokerConnectAndReturnToHub();
+        return;
       } else {
         setStatusMsg({ ok: false, text: res.message });
       }
@@ -920,6 +946,14 @@ export const TradingBrokerLoginModal: React.FC = () => {
       if (res.connections) {
         setCloudConn(res.connections.find((c) => c.brokerId === indianMeta.id) ?? null);
         bumpTradingBrokerVaultVersion();
+      }
+      if (res.ok) {
+        await sharedCloudBrokerSyncManager.refresh({ force: true }).catch(() => {});
+        historicalDataManager.clear();
+        backendClient.invalidateCache();
+        const st = useAppStore.getState();
+        st.setCandleLoadError(null);
+        st.bumpProviderConfigVersion();
       }
       setStatusMsg({
         ok: res.ok,

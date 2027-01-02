@@ -11,6 +11,7 @@ import {
   setUserBrokerPurpose,
 } from '../../cloudflare/worker/src/brokerCloudSync';
 import {
+  clearIndianBrokerIsolateCaches,
   connectUserBroker,
   fetchPersonalBrokerNseCandlesDetailed,
   fetchPersonalBrokerNseQuote,
@@ -139,7 +140,23 @@ function createCrossPlatformBrokerMockDb() {
           }
           if (q.includes('FROM user_broker_connections WHERE user_id = ?')) {
             const userId = String(args[0]);
-            const rows = Array.from(userBrokers.values()).filter((r) => r.user_id === userId);
+            let rows = Array.from(userBrokers.values()).filter((r) => r.user_id === userId);
+            if (q.includes("status = 'connected'")) {
+              rows = rows.filter(
+                (r) =>
+                  r.status === 'connected' &&
+                  !['coindcx_live', 'delta_live', 'ctrader_live', 'mt5_bridge', 'exness_direct_api', 'binance_byo'].includes(
+                    String(r.broker_id),
+                  ),
+              );
+            }
+            if (q.includes('ORDER BY is_primary DESC')) {
+              rows = rows.sort(
+                (a, b) =>
+                  Number(b.is_primary || 0) - Number(a.is_primary || 0) ||
+                  Number(b.updated_at_ms || 0) - Number(a.updated_at_ms || 0),
+              );
+            }
             return { results: rows as T[] };
           }
           return { results: [] as T[] };
@@ -162,6 +179,7 @@ describe('Unified Per-User Cross-Platform Cloud Broker Sync (Desktop + Web + And
 
   beforeEach(() => {
     setLiveBrokerExecutionOverrideForTests(true);
+    clearIndianBrokerIsolateCaches();
     vi.restoreAllMocks();
     if (typeof window !== 'undefined' && typeof window.localStorage?.clear === 'function') {
       window.localStorage.clear();
@@ -397,8 +415,8 @@ describe('Unified Per-User Cross-Platform Cloud Broker Sync (Desktop + Web + And
       timestampMs: Date.now() + 500,
     });
     expect(bar?.close).toBe(2952.0);
-    expect(bar?.source).toBe('cloud_broker_zerodha');
-    expect(received.some((r) => r.type === 'live_candle_update' && r.source === 'cloud_broker_zerodha')).toBe(true);
+    expect(bar?.source).toBe('cloud_broker_zerodha_live');
+    expect(received.some((r) => r.type === 'live_candle_update' && r.source === 'cloud_broker_zerodha_live')).toBe(true);
 
     streamMgr.releaseOwner('desktop-main');
     expect(streamMgr.isStreaming('FYERS:NSE:RELIANCE', '15m')).toBe(false);
@@ -676,6 +694,7 @@ describe('Unified Per-User Cross-Platform Cloud Broker Sync (Desktop + Web + And
     });
 
     // 2) Diagnostic path: Dhan Data API 806 returns DATA_API_REQUIRED (NOT NOT_CONNECTED / false 403)
+    clearIndianBrokerIsolateCaches('user_dhan_1');
     simulateDataApiError = true;
     const errRes = await fetchPersonalBrokerNseCandlesDetailed(
       env,
@@ -687,6 +706,158 @@ describe('Unified Per-User Cross-Platform Cloud Broker Sync (Desktop + Web + And
     if (!errRes.ok) {
       expect(errRes.reason).toBe('DATA_API_REQUIRED');
       expect(errRes.error).toMatch(/Data API/i);
+    }
+  });
+
+  it('Audited Indian broker fixes: Upstox real ISIN + 360d cap + multi-broker failover, Dhan pre-2017 epoch, FYERS 1M vs 1m & UNSUPPORTED_TIMEFRAME', async () => {
+    const { db } = createCrossPlatformBrokerMockDb();
+    const env: WorkerEnv = {
+      DB: db,
+      JWT_SECRET: 'indian-audit-jwt-secret-2026',
+      VAULT_MASTER_KEY: 'indian-audit-vmk-2026-dedicated',
+    };
+
+    const upstoxUrls: string[] = [];
+    const fyersUrls: string[] = [];
+    const dhanDailyPayloads: Array<Record<string, unknown>> = [];
+
+    const mockFetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes('api.dhan.co/v2/profile')) {
+        return new Response(JSON.stringify({ dhanClientId: '10088801' }), { status: 200 });
+      }
+      if (url.includes('api.upstox.com/v2/user/profile')) {
+        return new Response(JSON.stringify({ data: { user_id: 'UPX9001' } }), { status: 200 });
+      }
+      if (url.includes('api-t1.fyers.in/api/v3/profile')) {
+        return new Response(JSON.stringify({ s: 'ok', data: { fy_id: 'FY7788' } }), { status: 200 });
+      }
+      if (url.includes('api.dhan.co/v2/charts/historical')) {
+        if (typeof init?.body === 'string') {
+          dhanDailyPayloads.push(JSON.parse(init.body) as Record<string, unknown>);
+        }
+        // Pre-July-2017 Unix epoch (2016-07-01 00:00:00 UTC = 1467331200s) — MUST NOT be shifted +10 years!
+        const sec2016 = Math.floor(Date.UTC(2016, 6, 1, 0, 0, 0) / 1000);
+        return new Response(
+          JSON.stringify({
+            open: [500],
+            high: [515],
+            low: [495],
+            close: [510],
+            volume: [120000],
+            timestamp: [sec2016],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('api.dhan.co/v2/charts/intraday')) {
+        // Simulate primary Dhan lacking Data API subscription so Worker fails over to connected Upstox!
+        return new Response(
+          JSON.stringify({ errorCode: 'DH-906', errorMessage: 'Data APIs not Subscribed (806)' }),
+          { status: 400 },
+        );
+      }
+      if (url.includes('api.upstox.com/v2/historical-candle/')) {
+        upstoxUrls.push(url);
+        return new Response(
+          JSON.stringify({
+            status: 'success',
+            data: {
+              candles: [
+                ['2026-05-04T09:15:00+05:30', 2900, 2930, 2890, 2925, 450000, 0],
+                ['2026-05-05T09:15:00+05:30', 2925, 2960, 2920, 2955, 510000, 0],
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('api-t1.fyers.in/data/history')) {
+        fyersUrls.push(url);
+        const d1 = Math.floor(Date.UTC(2026, 2, 10, 0, 0, 0) / 1000);
+        const d2 = Math.floor(Date.UTC(2026, 3, 10, 0, 0, 0) / 1000);
+        return new Response(
+          JSON.stringify({
+            s: 'ok',
+            candles: [
+              [d1, 22000, 22500, 21900, 22400, 1000],
+              [d2, 22400, 23100, 22300, 23000, 1200],
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ ok: false }), { status: 404 });
+    });
+
+    // 1) Dhan pre-2017 daily timestamp stays in 2016 (not +10 years) and omits expiryCode for EQUITY
+    await connectUserBroker(
+      env,
+      'user_dhan_2016',
+      { brokerId: 'dhan', mode: 'manual', credentials: { clientId: '10088801', accessToken: 'tok_dhan' } },
+      'https://edge.test',
+      mockFetch,
+    );
+    const dhan2016 = await fetchPersonalBrokerNseCandlesDetailed(
+      env,
+      'user_dhan_2016',
+      { symbol: 'RELIANCE.NS', timeframe: '1D', limit: 10 },
+      mockFetch,
+    );
+    expect(dhan2016.ok).toBe(true);
+    if (dhan2016.ok) {
+      expect(new Date(dhan2016.candles[0].openTimeMs).getUTCFullYear()).toBe(2016);
+    }
+    expect(dhanDailyPayloads[0]?.expiryCode).toBeUndefined();
+
+    // 2) Connect Upstox as secondary for the same user -> intraday RELIANCE automatically fails over from Dhan 806 to Upstox real ISIN!
+    await connectUserBroker(
+      env,
+      'user_dhan_2016',
+      { brokerId: 'upstox', mode: 'manual', credentials: { accessToken: 'tok_upx' } },
+      'https://edge.test',
+      mockFetch,
+    );
+    const failoverRes = await fetchPersonalBrokerNseCandlesDetailed(
+      env,
+      'user_dhan_2016',
+      { symbol: 'RELIANCE', timeframe: '15m', limit: 20 },
+      mockFetch,
+    );
+    expect(failoverRes.ok).toBe(true);
+    if (failoverRes.ok) {
+      expect(failoverRes.brokerId).toBe('upstox');
+      expect(failoverRes.source).toBe('personal_broker:upstox');
+      expect(failoverRes.candles.length).toBeGreaterThanOrEqual(2);
+    }
+    expect(upstoxUrls.some((u) => u.includes(encodeURIComponent('NSE_EQ|INE002A01018')))).toBe(true);
+
+    // 3) FYERS 1M (monthly) MUST NOT fold to 1m (minute), and invalid TF returns UNSUPPORTED_TIMEFRAME
+    await connectUserBroker(
+      env,
+      'user_fyers_tf',
+      { brokerId: 'fyers', mode: 'manual', credentials: { appId: 'APP99-100', accessToken: 'tok_fyers' } },
+      'https://edge.test',
+      mockFetch,
+    );
+    const monthlyRes = await fetchPersonalBrokerNseCandlesDetailed(
+      env,
+      'user_fyers_tf',
+      { symbol: 'NIFTY50', timeframe: '1M', limit: 12 },
+      mockFetch,
+    );
+    expect(monthlyRes.ok).toBe(true);
+    expect(fyersUrls.some((u) => u.includes('resolution=D'))).toBe(true);
+    expect(fyersUrls.some((u) => u.includes('resolution=1&'))).toBe(false);
+
+    const badTfRes = await fetchPersonalBrokerNseCandlesDetailed(
+      env,
+      'user_fyers_tf',
+      { symbol: 'NIFTY50', timeframe: '99z', limit: 10 },
+      mockFetch,
+    );
+    expect(badTfRes.ok).toBe(false);
+    if (!badTfRes.ok) {
+      expect(badTfRes.reason).toBe('UNSUPPORTED_TIMEFRAME');
     }
   });
 });

@@ -25,6 +25,7 @@ import {
   type UserBrokerConnectionItem,
 } from '../services/userBrokerClient';
 import { getUnifiedBrokerById } from '../services/trading/brokerCatalog';
+import { sharedCloudBrokerSyncManager } from '../services/trading/cloudBrokerSyncManager';
 import { sharedCloudSyncClient } from '../services/cloudSyncClient';
 import {
   authenticateNativeBiometric,
@@ -226,6 +227,12 @@ export const MobileBrokerConnectModal: React.FC<{
       if (activeBrokerReqRef.current !== reqBrokerId) return;
       if (res.ok) {
         triggerMobileHaptic('success', hapticsEnabled);
+        setFields({});
+        setAuthCodeOrUrl('');
+        await sharedCloudBrokerSyncManager
+          .refresh({ force: true, workerUrl, authToken: freshToken })
+          .catch(() => {});
+        if (activeBrokerReqRef.current !== reqBrokerId) return;
         if (res.connections) onUpdated(res.connections);
         onClose();
       } else {
@@ -250,6 +257,10 @@ export const MobileBrokerConnectModal: React.FC<{
       if (activeBrokerReqRef.current !== reqBrokerId) return;
       if (res.ok && res.connections) {
         triggerMobileHaptic('success', hapticsEnabled);
+        await sharedCloudBrokerSyncManager
+          .refresh({ force: true, workerUrl, authToken: freshToken })
+          .catch(() => {});
+        if (activeBrokerReqRef.current !== reqBrokerId) return;
         onUpdated(res.connections);
         setFeedback({ ok: true, text: `${broker.name} set as your primary Indian data broker.` });
       } else {
@@ -282,6 +293,10 @@ export const MobileBrokerConnectModal: React.FC<{
       if (activeBrokerReqRef.current !== reqBrokerId) return;
       if (res.ok && res.connections) {
         triggerMobileHaptic('medium', hapticsEnabled);
+        await sharedCloudBrokerSyncManager
+          .refresh({ force: true, workerUrl, authToken: freshToken })
+          .catch(() => {});
+        if (activeBrokerReqRef.current !== reqBrokerId) return;
         onUpdated(res.connections);
         setFeedback({ ok: true, text: `${broker.name} disconnected & credentials permanently erased.` });
       } else {

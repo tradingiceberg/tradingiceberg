@@ -271,6 +271,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
 
   const connectionState = useAppStore((s) => s.connectionState);
   const providerConfigVersion = useAppStore((s) => s.providerConfigVersion);
+  const prevProviderConfigVersionRef = useRef(providerConfigVersion);
   const appTheme = useAppStore((s) => s.appTheme);
   const indicators = useAppStore((s) => s.indicators);
   const selectedIndicatorId = useAppStore((s) => s.selectedIndicatorId);
@@ -1906,22 +1907,28 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
     seriesSwitchedAtMsRef.current = Date.now();
     setIsLoadingOlderHistory(false);
 
+    const providerJustChanged = prevProviderConfigVersionRef.current !== providerConfigVersion;
+    prevProviderConfigVersionRef.current = providerConfigVersion;
+
     // Instant SWR memory cache hit: render immediately with zero flicker or delay.
-    // Track whether the hit is an EXACT timeframe in RAM vs a derived SWR preview from a finer TF
-    // so derived SWR previews STILL trigger 1-hop fast Exness loading instead of slow 8-page fetches!
-    const exactCachedWindow = historicalDataManager.peekSeriesWindow(
-      effectiveInstrumentId || selectedSymbol,
-      activeTimeframe,
-    );
+    // Bypass stale SWR/IDB caches when providerConfigVersion just bumped (broker connect/switch).
+    const exactCachedWindow = providerJustChanged
+      ? null
+      : historicalDataManager.peekSeriesWindow(
+          effectiveInstrumentId || selectedSymbol,
+          activeTimeframe,
+        );
     const hasExactWarmRam = Boolean(
       exactCachedWindow &&
         exactCachedWindow.candles.length >= 20 &&
         !exactCachedWindow.hasUnfilledLiveGap,
     );
-    const cachedWindow = historicalDataManager.peekSwrSeriesWindow(
-      effectiveInstrumentId || selectedSymbol,
-      activeTimeframe,
-    );
+    const cachedWindow = providerJustChanged
+      ? null
+      : historicalDataManager.peekSwrSeriesWindow(
+          effectiveInstrumentId || selectedSymbol,
+          activeTimeframe,
+        );
     if (cachedWindow && cachedWindow.candles.length > 0) {
       setCandlesAndGaps(
         cachedWindow.candles,
@@ -2036,6 +2043,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
     // IndexedDB `< 5ms` Instant First-Paint on cold RAM (e.g. browser refresh or evicted TF):
     // paint cached bars immediately while `loadInitialWindow` silently merges the tiny live delta!
     if (
+      !providerJustChanged &&
       !cachedWindow &&
       !simActive &&
       !isSecondsTimeframe(activeTimeframe) &&
@@ -2070,7 +2078,8 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
         symbol: selectedSymbol,
         timeframe: activeTimeframe,
         limit: stage1Limit,
-        staleWhileRevalidate: true,
+        ...(providerJustChanged ? { bypassCache: true } : {}),
+        staleWhileRevalidate: !providerJustChanged,
         ownerId,
         ...(useExnessFastFirstPaint ? { fast: true } : {}),
         signal: switchAbort.signal,

@@ -1905,7 +1905,7 @@ export async function handleWorkerRequest(
           { symbol, timeframe, limit, endTimeMs },
           fetchFn,
         );
-        if (personalIndian.ok && personalIndian.candles.length > 0) {
+        if (personalIndian.ok) {
           return jsonResponse(
             {
               ok: true,
@@ -1915,6 +1915,7 @@ export async function handleWorkerRequest(
               align: alignMode,
               window: endTimeMs ? 'history' : 'personal_indian',
               endTimeMs: endTimeMs ?? null,
+              hasMoreBefore: personalIndian.hasMoreBefore,
               source: personalIndian.source,
               count: personalIndian.candles.length,
               candles: personalIndian.candles,
@@ -1936,7 +1937,8 @@ export async function handleWorkerRequest(
                 : personalIndian.reason === 'RATE_LIMITED'
                   ? 429
                   : personalIndian.reason === 'UNSUPPORTED_SYMBOL' ||
-                      personalIndian.reason === 'UNSUPPORTED_BROKER'
+                      personalIndian.reason === 'UNSUPPORTED_BROKER' ||
+                      personalIndian.reason === 'UNSUPPORTED_TIMEFRAME'
                     ? 400
                     : 502;
           return jsonResponse(
@@ -3129,7 +3131,7 @@ export async function handleWorkerRequest(
           currentCount: brokerSlot.currentCount,
           maxBrokers: brokerSlot.maxBrokers,
           requiredTier: brokerSlot.requiredTier,
-          error: `Broker limit reached (${brokerSlot.currentCount}/${brokerSlot.maxBrokers} connected). Disconnect a broker or upgrade to ${brokerSlot.requiredTier}.`,
+          error: `Maximum connected brokers reached (${brokerSlot.currentCount}/${brokerSlot.maxBrokers}). Disconnect an unused broker before connecting another.`,
         },
         403,
         cors,
@@ -3409,7 +3411,7 @@ export async function handleWorkerRequest(
           currentCount: deltaSlot.currentCount,
           maxBrokers: deltaSlot.maxBrokers,
           requiredTier: deltaSlot.requiredTier,
-          error: `Broker limit reached (${deltaSlot.currentCount}/${deltaSlot.maxBrokers} connected). Disconnect a broker or upgrade to ${deltaSlot.requiredTier}.`,
+          error: `Maximum connected brokers reached (${deltaSlot.currentCount}/${deltaSlot.maxBrokers}). Disconnect an unused broker before connecting another.`,
         },
         403,
         cors,
@@ -3504,7 +3506,7 @@ export async function handleWorkerRequest(
           currentCount: binanceSlot.currentCount,
           maxBrokers: binanceSlot.maxBrokers,
           requiredTier: binanceSlot.requiredTier,
-          error: `Broker limit reached (${binanceSlot.currentCount}/${binanceSlot.maxBrokers} connected). Disconnect a broker or upgrade to ${binanceSlot.requiredTier}.`,
+          error: `Maximum connected brokers reached (${binanceSlot.currentCount}/${binanceSlot.maxBrokers}). Disconnect an unused broker before connecting another.`,
         },
         403,
         cors,
@@ -3801,7 +3803,7 @@ export async function handleWorkerRequest(
           currentCount: ctraderSlot.currentCount,
           maxBrokers: ctraderSlot.maxBrokers,
           requiredTier: ctraderSlot.requiredTier,
-          error: `Broker limit reached (${ctraderSlot.currentCount}/${ctraderSlot.maxBrokers} connected). Disconnect a broker or upgrade to ${ctraderSlot.requiredTier}.`,
+          error: `Maximum connected brokers reached (${ctraderSlot.currentCount}/${ctraderSlot.maxBrokers}). Disconnect an unused broker before connecting another.`,
         },
         403,
         cors,
@@ -4205,7 +4207,7 @@ export async function handleWorkerRequest(
           currentCount: mt5Slot.currentCount,
           maxBrokers: mt5Slot.maxBrokers,
           requiredTier: mt5Slot.requiredTier,
-          error: `Broker limit reached (${mt5Slot.currentCount}/${mt5Slot.maxBrokers} connected). Disconnect a broker or upgrade to ${mt5Slot.requiredTier}.`,
+          error: `Maximum connected brokers reached (${mt5Slot.currentCount}/${mt5Slot.maxBrokers}). Disconnect an unused broker before connecting another.`,
         },
         403,
         cors,
@@ -4536,8 +4538,8 @@ export async function handleWorkerRequest(
       return jsonResponse(
         {
           ok: false,
-          code: 'BROKER_SLOT_LIMIT',
-          error: `Your current plan allows up to ${exnessSlot.maxBrokers} connected broker(s). Upgrade to ${exnessSlot.requiredTier} to connect Exness Direct API.`,
+          code: 'BROKER_LIMIT_REACHED',
+          error: `Maximum connected brokers reached (${exnessSlot.currentCount}/${exnessSlot.maxBrokers}). Disconnect an unused broker before connecting Exness Direct API.`,
           currentCount: exnessSlot.currentCount,
           maxBrokers: exnessSlot.maxBrokers,
           requiredTier: exnessSlot.requiredTier,
@@ -4965,7 +4967,7 @@ export async function handleWorkerRequest(
           currentCount: coindcxSlot.currentCount,
           maxBrokers: coindcxSlot.maxBrokers,
           requiredTier: coindcxSlot.requiredTier,
-          error: `Broker limit reached (${coindcxSlot.currentCount}/${coindcxSlot.maxBrokers} connected). Disconnect a broker or upgrade to ${coindcxSlot.requiredTier}.`,
+          error: `Maximum connected brokers reached (${coindcxSlot.currentCount}/${coindcxSlot.maxBrokers}). Disconnect an unused broker before connecting another.`,
         },
         403,
         cors,

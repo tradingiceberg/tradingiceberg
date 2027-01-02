@@ -886,10 +886,16 @@ const AppContent: React.FC = () => {
         ensureAuthorizedInstrumentForConnectedBroker();
       }
       if (bumpTimer) clearTimeout(bumpTimer);
+      const versionBeforePolicyBump = useAppStore.getState().providerConfigVersion;
       bumpTimer = setTimeout(() => {
         bumpTimer = null;
+        // Skip duplicate reload if broker connect modal already cleared caches & bumped providerConfigVersion
+        if (useAppStore.getState().providerConfigVersion !== versionBeforePolicyBump) {
+          return;
+        }
         historicalDataManager.clear();
         backendClient.invalidateCache();
+        useAppStore.getState().setCandleLoadError(null);
         useAppStore.getState().bumpProviderConfigVersion();
       }, 60);
     });

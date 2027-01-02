@@ -652,11 +652,17 @@ export async function fetchMobileOhlcCandles(
           signal,
         );
       let res = await runCandleFetch(cloudTok);
+      let errJson401: { code?: string; error?: string } | null = null;
       if (res.status === 401 && sharedCloudSyncClient.getState().refreshToken) {
-        const refreshed = await sharedCloudSyncClient.refreshSession().catch(() => null);
-        if (refreshed && refreshed !== cloudTok) {
-          cloudTok = refreshed;
-          res = await runCandleFetch(cloudTok);
+        errJson401 = (await res.clone().json().catch(() => null)) as { code?: string; error?: string } | null;
+        // Skip TradingIceberg JWT refresh if the 401 is a broker daily session expiry (`AUTH_EXPIRED`)
+        if (errJson401?.code !== 'AUTH_EXPIRED') {
+          const refreshed = await sharedCloudSyncClient.refreshSession().catch(() => null);
+          if (refreshed && refreshed !== cloudTok) {
+            cloudTok = refreshed;
+            res = await runCandleFetch(cloudTok);
+            errJson401 = null;
+          }
         }
       }
       if (res.ok) {
@@ -723,7 +729,9 @@ export async function fetchMobileOhlcCandles(
         }
         workerErrorDetail = json.error ? ` (${json.error})` : ' (empty candles)';
       } else {
-        const errJson = (await res.json().catch(() => null)) as { code?: string; error?: string } | null;
+        const errJson =
+          errJson401 ??
+          ((await res.json().catch(() => null)) as { code?: string; error?: string } | null);
         if (
           errJson?.error &&
           errJson.code !== 'BYO_BROKER_REQUIRED' &&

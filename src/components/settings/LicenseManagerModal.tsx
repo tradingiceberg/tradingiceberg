@@ -619,6 +619,7 @@ export const LicenseManagerModal: React.FC = () => {
   if (hintedBannerMeta && !showFullPlanManager && !snapshot.seatLimitExceeded) {
     const requiredTier = hintedBannerMeta.requiredTier === 'LITE' ? 'LITE' : 'PRO';
     const isAlreadyAtHighestRequiredTier =
+      Boolean(hintedBannerMeta.isPlanCap) ||
       LICENSE_TIER_RANK[snapshot.effectiveTier] >= LICENSE_TIER_RANK[requiredTier];
     const accentGlow = requiredTier === 'PRO' ? '#F59E0B' : isLight ? '#0284C7' : '#38BDF8';
     const litePricing = getUpgradeCardPricing('LITE');

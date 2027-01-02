@@ -12,6 +12,7 @@
 
 import type { D1DatabaseLike, WorkerEnv } from './types';
 import {
+  clearIndianBrokerIsolateCaches,
   listUserBrokerConnections,
   type UserBrokerConnectionView,
 } from './userBrokers';
@@ -224,6 +225,8 @@ export async function setUserBrokerPurpose(
     await updateMt5CloudPurpose(env, userId, originUrl, cleanPurpose).catch(() => {});
   } else if (cleanId === 'exness') {
     await updateExnessDirectPurpose(env, userId, cleanPurpose).catch(() => {});
+  } else {
+    clearIndianBrokerIsolateCaches(userId);
   }
 
   const purposes = await listUserBrokerPurposes(env, userId);
@@ -406,14 +409,16 @@ export async function buildUnifiedBrokerSyncState(
   if (exnessApi.connected) connectedBrokerIds.push('exness');
   if (mt5.connected) connectedBrokerIds.push('mt5');
 
-  // Resolve active personal Indian data broker (must be connected AND not restricted to 'trading' only)
-  const dataEligibleIndian = indian.filter(
-    (c) => c.connected && (mergedPurposes[c.brokerId] ?? 'both') !== 'trading',
-  );
-  const primaryIndianDataBroker =
-    dataEligibleIndian.find((c) => c.isPrimary)?.brokerId ??
-    dataEligibleIndian[0]?.brokerId ??
-    null;
+  // Resolve active personal Indian data broker (must be connected AND not restricted to 'trading' only),
+  // matching userBrokers.ts order (`is_primary DESC, updated_at_ms DESC`)!
+  const dataEligibleIndian = indian
+    .filter((c) => c.connected && (mergedPurposes[c.brokerId] ?? 'both') !== 'trading')
+    .sort(
+      (a, b) =>
+        Number(Boolean(b.isPrimary)) - Number(Boolean(a.isPrimary)) ||
+        Number(b.updatedAtMs || 0) - Number(a.updatedAtMs || 0),
+    );
+  const primaryIndianDataBroker = dataEligibleIndian[0]?.brokerId ?? null;
 
   // Resolve active personal Forex/Metals data broker
   let activeForexData: 'exness_api' | 'mt5' | 'ctrader' | null = null;

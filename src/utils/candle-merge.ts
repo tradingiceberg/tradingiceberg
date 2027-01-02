@@ -16,8 +16,6 @@ export function isQuoteOrLiveCandleSource(source?: string | null): boolean {
   if (
     upper === 'FYERS_WS' ||
     upper.startsWith('FYERS_WS_') ||
-    upper === 'BINANCE_WS' ||
-    upper === 'COINDCX_WS' ||
     upper === 'DUKASCOPY_ECN' ||
     upper === 'WS'
   ) {
@@ -46,6 +44,11 @@ export function makeLiveRollupCandleSource(baseSource?: string | null): string {
   if (!clean) return 'live_quote_rollup';
   if (isQuoteOrLiveCandleSource(clean)) return clean;
   return `${clean}_live_rollup`;
+}
+
+function parseIngestedTimeMs(iso?: string | null): number {
+  if (!iso || typeof iso !== 'string') return NaN;
+  return Date.parse(iso);
 }
 
 /**
@@ -88,10 +91,20 @@ export function mergeCandlePreservingRange(
   // or still-incomplete update ticks inside the active window; closing bars
   // (`incoming.isComplete === true`) fall through so they can promote finality.
   if (!prevIsLive && !incoming.isComplete) {
-    const mergedVol =
-      incoming.volume && incoming.volume > 0 ? incoming.volume : prev.volume;
+    const mergedVol = incIsLive
+      ? Math.max(prev.volume || 0, incoming.volume || 0)
+      : incoming.volume && incoming.volume > 0
+        ? incoming.volume
+        : prev.volume;
+    const prevIngestMs = parseIngestedTimeMs(prev.ingestedAt);
+    const incIngestMs = parseIngestedTimeMs(incoming.ingestedAt);
+    const keepNewerAuthoritativeClose =
+      !incIsLive &&
+      Number.isFinite(prevIngestMs) &&
+      Number.isFinite(incIngestMs) &&
+      prevIngestMs > incIngestMs;
     const mergedOpen = prev.open;
-    const mergedClose = incoming.close;
+    const mergedClose = keepNewerAuthoritativeClose ? prev.close : incoming.close;
     return {
       ...prev,
       ...incoming,
@@ -114,6 +127,7 @@ export function mergeCandlePreservingRange(
           : prev.tradeCount,
       isComplete: prev.isComplete,
       source: prev.source,
+      ingestedAt: keepNewerAuthoritativeClose ? prev.ingestedAt : incoming.ingestedAt || prev.ingestedAt,
     };
   }
 
@@ -126,10 +140,14 @@ export function mergeCandlePreservingRange(
     const authoritativeFinalReplace = Boolean(incoming.isComplete);
     // When reconciling a still-forming authoritative bar over a live-ticked forming bar,
     // preserve a strictly newer live close tick while restoring true broker Open, High, Low & Volume.
+    const prevIngestMs = parseIngestedTimeMs(prev.ingestedAt);
+    const incIngestMs = parseIngestedTimeMs(incoming.ingestedAt);
     const keepNewerLiveClose =
       !authoritativeFinalReplace &&
       !prev.isComplete &&
-      Boolean(prev.ingestedAt && incoming.ingestedAt && prev.ingestedAt > incoming.ingestedAt);
+      Number.isFinite(prevIngestMs) &&
+      Number.isFinite(incIngestMs) &&
+      prevIngestMs > incIngestMs;
     const mergedClose = keepNewerLiveClose ? prev.close : incoming.close;
     return {
       ...prev,
@@ -143,9 +161,22 @@ export function mergeCandlePreservingRange(
         : Math.min(mergedOpen, prev.low, incoming.low, mergedClose),
       close: mergedClose,
       volume: mergedVol,
+      buyVolume:
+        typeof incoming.buyVolume === 'number' && incoming.buyVolume > 0
+          ? incoming.buyVolume
+          : prev.buyVolume,
+      sellVolume:
+        typeof incoming.sellVolume === 'number' && incoming.sellVolume > 0
+          ? incoming.sellVolume
+          : prev.sellVolume,
+      tradeCount:
+        typeof incoming.tradeCount === 'number' && incoming.tradeCount > 0
+          ? incoming.tradeCount
+          : prev.tradeCount,
       isComplete: authoritativeFinalReplace ? true : Boolean(incoming.isComplete),
       hasIncompleteVolume: incoming.hasIncompleteVolume ?? (incoming.isComplete ? false : prev.hasIncompleteVolume),
       source: incoming.source,
+      ingestedAt: keepNewerLiveClose ? prev.ingestedAt : incoming.ingestedAt || prev.ingestedAt,
     };
   }
 

@@ -257,7 +257,8 @@ export const ExnessDirectApiPanel: React.FC<ExnessDirectApiPanelProps> = ({
       if (!mountedRef.current) return;
       if (res.ok && res.status) {
         setStatus(res.status);
-        setPrivateKey(''); // Wipe raw signing key from UI memory immediately after encrypted vault save
+        setApiKey(''); // Wipe API key and raw signing key from UI memory immediately after encrypted vault save
+        setPrivateKey('');
         saveBrokerPurpose('exness', safePurpose);
         lastRequestedPurposeRef.current = safePurpose;
         hydratedFromServerRef.current = true;

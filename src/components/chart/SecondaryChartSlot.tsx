@@ -45,7 +45,10 @@ import { resolveChartCandlePrecision } from './workspace/chartWorkspaceHelpers';
 import { resolveExchangeIanaTimezone } from '../../utils/timezones';
 import { backendClient } from '../../services/backend-client';
 import { sharedCTraderChartStream } from '../../services/ctrader/ctraderChartStream';
-import { sharedExnessDirectChartStream } from '../../services/exness/exnessDirectChartStream';
+import {
+  isExnessDirectEligibleInstrument,
+  sharedExnessDirectChartStream,
+} from '../../services/exness/exnessDirectChartStream';
 import { sharedMt5ChartStream } from '../../services/mt5/mt5ChartStream';
 import { sharedIndianCloudChartStream } from '../../services/indian/indianCloudChartStream';
 import {
@@ -57,7 +60,10 @@ import { historicalDataManager } from '../../services/historical-data-manager';
 import { persistChartTabs } from '../../store/storageHelpers';
 import { useAppStore } from '../../store/useAppStore';
 import { rendererFrameCapController } from '../../utils/frameRateLimiter';
-import { mergeCandlePreservingRange } from '../../utils/candle-merge';
+import {
+  isQuoteOrLiveCandleSource,
+  mergeCandlePreservingRange,
+} from '../../utils/candle-merge';
 import { isMarketSessionOpen } from '../../utils/marketHours';
 import { resolveCandleDurationMs } from '../../utils/tickReplayEngine';
 import {
@@ -894,9 +900,18 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
     rendererFrameCapController.registerChartPanel(panelKey, false);
 
     let isMounted = true;
+    const slotAbortCtrl = new AbortController();
+    const slotOwnerId = `chart-slot:${tab.id}`;
     const secondaryLimit = rendererFrameCapController.getProfileBudgets().secondarySlotLimit;
-    const applySlotCandles = (rawList: readonly CanonicalCandle[]) => {
+    const applySlotCandles = (rawList: readonly CanonicalCandle[], fitViewport = true) => {
       if (!isMounted || !rawList || rawList.length === 0) return;
+      if (isExnessDirectEligibleInstrument(tab.instrumentId, tab.symbol)) {
+        sharedExnessDirectChartStream.seedCurrentCandle(
+          tab.instrumentId || tab.symbol,
+          tab.timeframe,
+          rawList[rawList.length - 1],
+        );
+      }
       const st = useAppStore.getState();
       if (st.isReplayActive) {
         // Merge into replayFullCandlesRef so backfilled historical bars are never wiped
@@ -920,29 +935,51 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
           if (cutMs !== null && cutMs > 0) {
             const cutSlice = buildLeakFreeReplaySlice(mergedFull, cutMs);
             if (cutSlice.length > 0) {
-              renderSlotData(cutSlice, true);
+              renderSlotData(cutSlice, fitViewport);
             }
             // NEVER fall through to renderSlotData(rawList, true) while Replay is active — prevents future leak!
             return;
           }
         }
       }
-      renderSlotData(rawList, true);
+      renderSlotData(rawList, fitViewport);
     };
 
     const minFullBars = tab.timeframe === '1M' || tab.timeframe === '3M' ? 5 : 20;
+    const exactCached = historicalDataManager.getSeriesWindow(tab.instrumentId || tab.symbol, tab.timeframe);
     const cached =
-      historicalDataManager.getSeriesWindow(tab.instrumentId || tab.symbol, tab.timeframe) ??
+      exactCached ??
       historicalDataManager.peekSwrSeriesWindow(tab.instrumentId || tab.symbol, tab.timeframe);
     const hasFullExactCache =
-      Boolean(historicalDataManager.getSeriesWindow(tab.instrumentId || tab.symbol, tab.timeframe)) &&
+      Boolean(exactCached) &&
       Boolean(cached && cached.candles.length >= minFullBars);
     if (hasFullExactCache && cached) {
       initialLoadSettledRef.current = true;
-      applySlotCandles(cached.candles);
+      applySlotCandles(cached.candles, true);
+      const tailCandle = cached.candles[cached.candles.length - 1];
+      const needsCachedTailReconcile =
+        Boolean(cached.needsTailReconcile) ||
+        Boolean(tailCandle && isQuoteOrLiveCandleSource(tailCandle.source));
+      if (needsCachedTailReconcile) {
+        void historicalDataManager
+          .reconcileRecentTail({
+            instrumentId: tab.instrumentId,
+            symbol: tab.symbol,
+            timeframe: tab.timeframe,
+            limit: 12,
+            ownerId: slotOwnerId,
+            signal: slotAbortCtrl.signal,
+          })
+          .then((tailRec) => {
+            if (isMounted && tailRec.updatedWindow && tailRec.candles && tailRec.candles.length > 0) {
+              applySlotCandles(tailRec.candles, false);
+            }
+          })
+          .catch(() => {});
+      }
     } else {
       if (cached && cached.candles.length >= 5) {
-        applySlotCandles(cached.candles);
+        applySlotCandles(cached.candles, true);
       }
       // Never treat a 1–19 bar live-only/gap-heal cache fragment as complete history!
       void historicalDataManager
@@ -951,13 +988,15 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
           symbol: tab.symbol,
           timeframe: tab.timeframe,
           limit: secondaryLimit,
+          ownerId: slotOwnerId,
+          signal: slotAbortCtrl.signal,
           bypassCache: Boolean(cached && cached.candles.length < minFullBars),
         })
         .then(async (data) => {
-          if (!isMounted) return;
+          if (!isMounted || slotAbortCtrl.signal.aborted) return;
           if (data?.candles && data.candles.length >= minFullBars) {
             initialLoadSettledRef.current = true;
-            applySlotCandles(data.candles);
+            applySlotCandles(data.candles, true);
             if (data.needsTailReconcile && !data.error) {
               void historicalDataManager
                 .reconcileRecentTail({
@@ -965,10 +1004,12 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
                   symbol: tab.symbol,
                   timeframe: tab.timeframe,
                   limit: 12,
+                  ownerId: slotOwnerId,
+                  signal: slotAbortCtrl.signal,
                 })
                 .then((tailRec) => {
                   if (isMounted && tailRec.updatedWindow && tailRec.candles && tailRec.candles.length > 0) {
-                    applySlotCandles(tailRec.candles);
+                    applySlotCandles(tailRec.candles, false);
                   }
                 })
                 .catch(() => {});
@@ -977,27 +1018,29 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
           }
           // Retry once with bypassCache + staleWhileRevalidate:false if initial load returned < minFullBars
           await new Promise((resolve) => setTimeout(resolve, 250));
-          if (!isMounted) return;
+          if (!isMounted || slotAbortCtrl.signal.aborted) return;
           const retried = await historicalDataManager.loadInitialWindow({
             instrumentId: tab.instrumentId,
             symbol: tab.symbol,
             timeframe: tab.timeframe,
             limit: secondaryLimit,
+            ownerId: slotOwnerId,
+            signal: slotAbortCtrl.signal,
             bypassCache: true,
             staleWhileRevalidate: false,
           });
-          if (!isMounted) return;
+          if (!isMounted || slotAbortCtrl.signal.aborted) return;
           initialLoadSettledRef.current = true;
           if (retried?.candles?.length && retried.candles.length >= (data?.candles?.length ?? 0)) {
-            applySlotCandles(retried.candles);
+            applySlotCandles(retried.candles, true);
           } else if (data?.candles?.length) {
-            applySlotCandles(data.candles);
+            applySlotCandles(data.candles, true);
           } else if (cached?.candles?.length) {
-            applySlotCandles(cached.candles);
+            applySlotCandles(cached.candles, true);
           }
         })
         .catch((err) => {
-          if (isMounted) {
+          if (isMounted && !slotAbortCtrl.signal.aborted) {
             initialLoadSettledRef.current = true;
             console.warn(`[SecondaryChartSlot ${tab.symbol}] candle load error:`, err);
           }
@@ -1270,6 +1313,7 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
 
     return () => {
       isMounted = false;
+      slotAbortCtrl.abort();
       loadingOlderRef.current = false;
       initialLoadSettledRef.current = false;
       renderedCountRef.current = 0;
@@ -1676,7 +1720,7 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
             }
             for (const bar of payload.candles) {
               if (isValidCanonicalCandle(bar)) {
-                byTime.set(bar.openTimeMs, bar);
+                byTime.set(bar.openTimeMs, mergeCandlePreservingRange(byTime.get(bar.openTimeMs), bar));
               }
             }
             mergedList = Array.from(byTime.values()).sort((a, b) => a.openTimeMs - b.openTimeMs);

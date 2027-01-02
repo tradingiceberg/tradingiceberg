@@ -52,19 +52,19 @@ import {
 } from './exness/exnessDirectChartStream';
 import {
   getWebHistoryCacheUserId,
-  loadCachedWebCandles,
   loadCachedWebSeriesWithMeta,
   markWebSeriesExhaustedBefore,
   mergeAndDedupeCandles,
+  mergeAndSaveCachedWebCandles,
   planPanLeftFetchFromCache,
   purgeAllCachedWebCandles,
   purgeCachedWebCandlesByBroker,
   resolveCacheBrokerId,
-  saveCachedWebCandles,
 } from '../mobile/webHistoryCache';
 import { sharedBrokerRequestQueue } from './brokerRequestQueue';
 import {
   isIndianCloudEligibleInstrument,
+  isIndianMarketClosedAt,
   sharedIndianCloudChartStream,
   tryFetchPersonalIndianCandlesForChart,
 } from './indian/indianCloudChartStream';
@@ -551,6 +551,9 @@ export class BackendCommunicationClient {
           ? entry.candles[entry.candles.length - 1].openTimeMs
           : 0;
       const isForex = identityKey.startsWith('EXNESS') || identityKey.includes('FOREX');
+      const isIndianClosed =
+        isIndianCloudEligibleInstrument(identityKey, params.symbol) &&
+        isIndianMarketClosedAt(nowMs, identityKey);
       const maxFreshLagMs = isSecondsTimeframe(params.timeframe)
         ? Math.max(4_000, tfMs * 3)
         : 2 * tfMs + 60_000;
@@ -563,6 +566,7 @@ export class BackendCommunicationClient {
         !hasUnreconciledLiveTail &&
         latestCandleMs > 0 &&
         (latestCandleMs >= nowMs - maxFreshLagMs ||
+          isIndianClosed ||
           (isForex && isForexMarketClosedAt(nowMs, latestCandleMs, identityKey)));
       const isExnessDirectCached =
         entry.candles.length > 0 &&
@@ -971,6 +975,7 @@ export class BackendCommunicationClient {
           timeframe: params.timeframe,
           limit: params.limit ?? 350,
           endTimeMs: params.endTimeMs,
+          signal: params.signal,
         });
         if (indHistory && indHistory.candles.length > 0) {
           const indResp = {
@@ -980,7 +985,10 @@ export class BackendCommunicationClient {
             count: indHistory.candles.length,
             candles: indHistory.candles,
             gaps: [] as DataGap[],
-            hasMoreBefore: indHistory.candles.length >= Math.min(20, params.limit ?? 350),
+            hasMoreBefore:
+              typeof indHistory.hasMoreBefore === 'boolean'
+                ? indHistory.hasMoreBefore
+                : indHistory.candles.length >= Math.min(20, params.limit ?? 350),
           };
           if (!isRangeQuery && !params.bypassCache) {
             this.seriesCache.set(key, {
@@ -992,6 +1000,17 @@ export class BackendCommunicationClient {
             });
           }
           return indResp;
+        }
+        if (indHistory && indHistory.hasMoreBefore === false && !indHistory.error) {
+          return {
+            instrumentId: identityKey,
+            symbol: params.symbol.toUpperCase(),
+            timeframe: params.timeframe,
+            count: 0,
+            candles: [],
+            gaps: [] as DataGap[],
+            hasMoreBefore: false,
+          };
         }
         if (indHistory?.error) {
           return {
@@ -1005,7 +1024,10 @@ export class BackendCommunicationClient {
             error: indHistory.error,
           };
         }
-      } catch {
+      } catch (err) {
+        if (params.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          throw err;
+        }
         // Silent zero-downtime fallback to local FYERS / default Insiderview Cloud NSE feed
       }
     }
@@ -1090,7 +1112,7 @@ export class BackendCommunicationClient {
                   timeframe: params.timeframe,
                   instrumentId: identityKey,
                 });
-                void saveCachedWebCandles(identityKey, params.timeframe, merged, {
+                void mergeAndSaveCachedWebCandles(identityKey, params.timeframe, merged, {
                   expectedUserId: cacheUserAtStart,
                 });
                 sharedExnessDirectChartStream.seedCurrentCandle(
@@ -1211,18 +1233,10 @@ export class BackendCommunicationClient {
           }
           if (canUseBrowserIdb) {
             const exhaustedFlag = exnHistory.hasMoreBefore === false && !exnHistory.error;
-            void loadCachedWebCandles(identityKey, params.timeframe)
-              .then((prevIdb) => {
-                const { merged } = mergeAndDedupeCandles(prevIdb, exnResp.candles, 5_000, {
-                  timeframe: params.timeframe,
-                  instrumentId: identityKey,
-                });
-                return saveCachedWebCandles(identityKey, params.timeframe, merged, {
-                  ...(exhaustedFlag ? { exhaustedBefore: true } : {}),
-                  expectedUserId: cacheUserAtStart,
-                });
-              })
-              .catch(() => {});
+            void mergeAndSaveCachedWebCandles(identityKey, params.timeframe, exnResp.candles, {
+              ...(exhaustedFlag ? { exhaustedBefore: true } : {}),
+              expectedUserId: cacheUserAtStart,
+            }).catch(() => {});
           }
           return exnResp;
         }
@@ -1887,8 +1901,24 @@ export class BackendCommunicationClient {
       return;
     }
     const openMs = candle.openTimeMs;
-    const updated = [...entry.candles];
+    const len = entry.candles.length;
+    const prevTail = len > 0 ? entry.candles[len - 1] : null;
+    if (
+      prevTail &&
+      prevTail.openTimeMs === openMs &&
+      prevTail.open === candle.open &&
+      prevTail.high === candle.high &&
+      prevTail.low === candle.low &&
+      prevTail.close === candle.close &&
+      prevTail.volume === candle.volume &&
+      prevTail.isComplete === candle.isComplete &&
+      prevTail.source === candle.source
+    ) {
+      return;
+    }
+    const updated = entry.candles.slice();
     let matched = false;
+    let appendedNewBar = false;
     for (let i = updated.length - 1; i >= 0; i--) {
       if (updated[i].openTimeMs === openMs) {
         updated[i] = mergeCandlePreservingRange(updated[i], candle);
@@ -1898,23 +1928,84 @@ export class BackendCommunicationClient {
       if (updated[i].openTimeMs < openMs && i === updated.length - 1) {
         updated.push(candle);
         matched = true;
+        appendedNewBar = true;
         break;
       }
     }
     if (!matched) {
       updated.push(candle);
       updated.sort((a, b) => a.openTimeMs - b.openTimeMs);
+      appendedNewBar = updated[updated.length - 1]?.openTimeMs === openMs;
     }
     if (updated.length > 2000) {
       updated.splice(0, updated.length - 2000);
     }
     const isLiveCandleUpdate = isQuoteOrLiveCandleSource(candle.source);
+    const nextHasLiveRollover = isLiveCandleUpdate
+      ? appendedNewBar
+        ? true
+        : Boolean(entry.hasLiveRollover)
+      : false;
     this.seriesCache.delete(key);
     this.seriesCache.set(key, {
       ...entry,
       candles: updated,
       cachedAtMs: isLiveCandleUpdate ? entry.cachedAtMs : Date.now(),
-      hasLiveRollover: isLiveCandleUpdate ? true : false,
+      hasLiveRollover: nextHasLiveRollover,
+    });
+  }
+
+  public upsertCachedCandles(
+    instrumentIdOrSymbol: string,
+    timeframe: string,
+    candles: readonly CanonicalCandle[],
+  ): void {
+    if (!candles || candles.length === 0) return;
+    if (candles.length === 1) {
+      this.upsertCachedCandle(instrumentIdOrSymbol, timeframe, candles[0]);
+      return;
+    }
+    const key = this.getCacheKey(instrumentIdOrSymbol, timeframe);
+    const entry = this.seriesCache.get(key);
+    if (!entry) return;
+
+    const prevTailMs =
+      entry.candles.length > 0 ? entry.candles[entry.candles.length - 1].openTimeMs : -Infinity;
+    const byTime = new Map<number, CanonicalCandle>();
+    for (const c of entry.candles) {
+      byTime.set(c.openTimeMs, c);
+    }
+    let appendedLiveBar = false;
+    let authoritativeMaxMs = -Infinity;
+    for (const c of candles) {
+      if (!c || !Number.isFinite(c.openTimeMs)) continue;
+      const existed = byTime.has(c.openTimeMs);
+      byTime.set(c.openTimeMs, mergeCandlePreservingRange(byTime.get(c.openTimeMs), c));
+      if (isQuoteOrLiveCandleSource(c.source)) {
+        if (!existed && c.openTimeMs > prevTailMs) {
+          appendedLiveBar = true;
+        }
+      } else if (c.openTimeMs > authoritativeMaxMs) {
+        authoritativeMaxMs = c.openTimeMs;
+      }
+    }
+    let updated = Array.from(byTime.values()).sort((a, b) => a.openTimeMs - b.openTimeMs);
+    if (updated.length > 2000) {
+      updated = updated.slice(updated.length - 2000);
+    }
+    const nextTailMs = updated.length > 0 ? updated[updated.length - 1].openTimeMs : -Infinity;
+    const healedTail = authoritativeMaxMs >= nextTailMs && Number.isFinite(authoritativeMaxMs);
+    const nextHasLiveRollover = healedTail
+      ? false
+      : appendedLiveBar
+        ? true
+        : Boolean(entry.hasLiveRollover);
+    this.seriesCache.delete(key);
+    this.seriesCache.set(key, {
+      ...entry,
+      candles: updated,
+      cachedAtMs: healedTail ? Date.now() : entry.cachedAtMs,
+      hasLiveRollover: nextHasLiveRollover,
     });
   }
 

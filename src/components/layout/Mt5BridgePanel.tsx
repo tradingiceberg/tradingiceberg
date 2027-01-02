@@ -59,6 +59,10 @@ import {
   type BrokerConnectionPurpose,
 } from '../../services/trading/brokerConnectionPurpose';
 import { DEFAULT_CLOUD_SYNC_URL, sharedCloudSyncClient } from '../../services/cloudSyncClient';
+import { sharedCloudBrokerSyncManager } from '../../services/trading/cloudBrokerSyncManager';
+import { backendClient } from '../../services/backend-client';
+import { historicalDataManager } from '../../services/historical-data-manager';
+import { useAppStore } from '../../store/useAppStore';
 
 export interface Mt5PanelTheme {
   bg: string;
@@ -392,6 +396,13 @@ export const Mt5BridgePanel: React.FC<Mt5BridgePanelProps> = ({
         saveBrokerPurpose('mt5', safePurpose);
         onPurposeChange?.(safePurpose);
         invalidateMt5ChartFeedCache();
+        void sharedCloudBrokerSyncManager
+          .refresh({ force: true, workerUrl: baseUrl, authToken: token })
+          .catch(() => {});
+        historicalDataManager.clear();
+        backendClient.invalidateCache();
+        useAppStore.getState().setCandleLoadError(null);
+        useAppStore.getState().bumpProviderConfigVersion();
         setFeedback({
           ok: true,
           text:
@@ -422,6 +433,12 @@ export const Mt5BridgePanel: React.FC<Mt5BridgePanelProps> = ({
         setOrders([]);
         sharedMt5ChartStream.stopAll();
         invalidateMt5ChartFeedCache();
+        void sharedCloudBrokerSyncManager
+          .refresh({ force: true, workerUrl: baseUrl, authToken: token })
+          .catch(() => {});
+        historicalDataManager.clear();
+        backendClient.invalidateCache();
+        useAppStore.getState().bumpProviderConfigVersion();
         setFeedback({ ok: true, text: res.message || 'MT5 Cloud Relay disconnected.' });
         onStatusChange?.(Boolean(localStatus?.running), Boolean(localStatus?.eaOnline));
       } else {

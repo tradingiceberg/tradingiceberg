@@ -21,6 +21,11 @@ import {
 import { sharedCloudSyncClient } from '../services/cloudSyncClient';
 import { HistoricalDataManager } from '../services/historical-data-manager';
 import { backendClient } from '../services/backend-client';
+import {
+  isQuoteOrLiveCandleSource,
+  mergeCandlePreservingRange,
+} from '../utils/candle-merge';
+import { useAppStore } from '../store/useAppStore';
 import type { CanonicalCandle } from '../types/market';
 
 function makeCandles(
@@ -965,6 +970,78 @@ describe('4 Institutional Charting & Compliance Upgrades', () => {
       expect(highRes.candles.length).toBe(10);
       expect(hdm.peekSeriesWindow('EXNESS:FOREX:EURUSD', '1h')?.candles.length).toBe(10);
       hdm.clearAll();
+    });
+
+    it('treats BINANCE_WS/COINDCX_WS as authoritative, preserves REST volume on live ticks, enforces CoW immutability, and keeps Broker Hub open on connect', async () => {
+      // 1) Native exchange kline streams are authoritative (not quote-only)
+      expect(isQuoteOrLiveCandleSource('BINANCE_WS')).toBe(false);
+      expect(isQuoteOrLiveCandleSource('COINDCX_WS')).toBe(false);
+      expect(isQuoteOrLiveCandleSource('exness_direct_api_live')).toBe(true);
+
+      // 2) Branch 1: live quote tick with volume=1 must NEVER overwrite authoritative REST volume=500
+      const baseMs = Date.UTC(2026, 5, 3, 10, 0, 0);
+      const restBar: CanonicalCandle = {
+        instrumentId: 'EXNESS:CRYPTO:BTCUSD',
+        symbol: 'BTCUSD',
+        provider: 'EXNESS_API',
+        productType: 'FOREX',
+        timeframe: '15m',
+        openTimeMs: baseMs,
+        open: 60_000,
+        high: 60_100,
+        low: 59_950,
+        close: 60_050,
+        volume: 500,
+        isComplete: false,
+        source: 'exness_direct_api',
+        ingestedAt: new Date(baseMs + 5_000).toISOString(),
+      };
+      const liveTickBar: CanonicalCandle = {
+        ...restBar,
+        close: 60_080,
+        high: 60_080,
+        low: 60_080,
+        volume: 1,
+        source: 'exness_direct_api_live',
+        ingestedAt: new Date(baseMs + 8_000).toISOString(),
+      };
+      const merged = mergeCandlePreservingRange(restBar, liveTickBar);
+      expect(merged.volume).toBe(500);
+      expect(merged.close).toBe(60_080);
+      expect(merged.open).toBe(60_000);
+
+      // 3) Copy-on-Write: exposed candles array from loadInitialWindow must NEVER be mutated in place by live ticks
+      const hdm = new HistoricalDataManager();
+      const bars = makeCandles('EXNESS:CRYPTO:BTCUSD', 'BTCUSD', '15m', baseMs, 900_000, 10);
+      vi.spyOn(backendClient, 'fetchCandles').mockResolvedValue({
+        instrumentId: 'EXNESS:CRYPTO:BTCUSD',
+        symbol: 'BTCUSD',
+        timeframe: '15m',
+        count: bars.length,
+        candles: bars,
+        gaps: [],
+        hasMoreBefore: true,
+      });
+      const initial = await hdm.loadInitialWindow({
+        instrumentId: 'EXNESS:CRYPTO:BTCUSD',
+        symbol: 'BTCUSD',
+        timeframe: '15m',
+        limit: 10,
+      });
+      const exposedRef = initial.candles;
+      const snapshotCloseBefore = exposedRef[exposedRef.length - 1].close;
+      const lastOpen = exposedRef[exposedRef.length - 1].openTimeMs;
+      hdm.applyLiveQuoteTickToAllCachedTimeframes('EXNESS:CRYPTO:BTCUSD', snapshotCloseBefore + 42, lastOpen + 10_000);
+      expect(exposedRef[exposedRef.length - 1].close).toBe(snapshotCloseBefore);
+      expect(hdm.peekSeriesWindow('EXNESS:CRYPTO:BTCUSD', '15m')?.candles).not.toBe(exposedRef);
+      expect(hdm.peekSeriesWindow('EXNESS:CRYPTO:BTCUSD', '15m')?.candles.at(-1)?.close).toBe(snapshotCloseBefore + 42);
+      hdm.clearAll();
+
+      // 4) Non-toggling openBrokerConnectPanel keeps Broker Hub OPEN even when already open on 'connect'
+      useAppStore.setState({ isPaperBottomPanelOpen: true, bottomTradingMode: 'connect' });
+      useAppStore.getState().openBrokerConnectPanel();
+      expect(useAppStore.getState().isPaperBottomPanelOpen).toBe(true);
+      expect(useAppStore.getState().bottomTradingMode).toBe('connect');
     });
   });
 });

@@ -15,9 +15,11 @@ import {
   getNominalTimeframeDurationSec,
   isSecondsTimeframe,
   isTickTimeframe,
+  parseTimeframeInput,
 } from '../../utils/timeframe';
 import {
   alignLocalCandleBucketOpenMs,
+  resampleCanonicalCandlesLocally,
   resolveLocalResampleSchedule,
 } from '../../utils/local-candle-resampler';
 import { tickAggregator } from '../../chart-engine/tick-aggregator';
@@ -30,8 +32,36 @@ import {
 import { brokerPurposeAllowsData, getSavedBrokerPurpose } from '../trading/brokerConnectionPurpose';
 
 const INDIAN_CLOUD_NATIVE_TFS = new Set<string>([
-  '1m', '2m', '3m', '5m', '10m', '15m', '30m', '1h', '2h', '4h', '1D', '1W', '1M',
+  '1m', '2m', '3m', '5m', '10m', '15m', '30m', '45m',
+  '1h', '2h', '4h', '6h', '8h', '12h',
+  '1D', '1W', '1M', '3M', '6M', '12M',
 ]);
+
+function resolveIndianCloudBaseTf(timeframe: Timeframe): { baseTf: Timeframe; ratio: number; needsResample: boolean } | null {
+  const tf = String(timeframe || '').trim();
+  if (!tf || isSecondsTimeframe(tf) || isTickTimeframe(tf)) return null;
+  if (INDIAN_CLOUD_NATIVE_TFS.has(tf)) {
+    return { baseTf: tf as Timeframe, ratio: 1, needsResample: false };
+  }
+  const parsed = parseTimeframeInput(tf);
+  if (!parsed || parsed.unit === 'T' || parsed.unit === 's') return null;
+  const { count, unit } = parsed;
+  if (unit === 'm') {
+    for (const [div, base] of [[30, '30m'], [15, '15m'], [10, '10m'], [5, '5m'], [3, '3m'], [1, '1m']] as const) {
+      if (count % div === 0) return { baseTf: base, ratio: count / div, needsResample: true };
+    }
+    return { baseTf: '1m', ratio: count, needsResample: true };
+  }
+  if (unit === 'h') {
+    if (count % 4 === 0) return { baseTf: '4h', ratio: count / 4, needsResample: true };
+    if (count % 2 === 0) return { baseTf: '2h', ratio: count / 2, needsResample: true };
+    return { baseTf: '1h', ratio: count, needsResample: true };
+  }
+  if (unit === 'D') return { baseTf: '1D', ratio: count, needsResample: count > 1 };
+  if (unit === 'W') return { baseTf: '1W', ratio: count, needsResample: count > 1 };
+  if (unit === 'M') return { baseTf: '1M', ratio: count, needsResample: count > 1 };
+  return null;
+}
 
 const DEFAULT_POLL_MS = 1_800;
 const MAX_BACKOFF_MS = 12_000;
@@ -158,8 +188,8 @@ export function isIndianCloudEligibleInstrument(
   ) {
     return true;
   }
-  return /^(NIFTY|BANKNIFTY|FINNIFTY|MIDCPNIFTY|SENSEX|RELIANCE|TCS|INFY|HDFCBANK|ICICIBANK|SBIN|ITC|LT|BHARTIARTL|BAJFINANCE|MARUTI|TATAMOTORS|SUNPHARMA|AXISBANK|KOTAKBANK)/.test(
-    symUpper.replace(/^[A-Z]+:/, ''),
+  return /^(NIFTY|BANKNIFTY|FINNIFTY|MIDCPNIFTY|SENSEX|BANKEX|INDIAVIX|RELIANCE|TCS|INFY|HDFCBANK|ICICIBANK|SBIN|ITC|LT|BHARTIARTL|BAJFINANCE|BAJAJFINSV|MARUTI|TATAMOTORS|TATASTEEL|TATACONSUM|SUNPHARMA|AXISBANK|KOTAKBANK|HINDUNILVR|ASIANPAINT|TITAN|ULTRACEMCO|WIPRO|HCLTECH|TECHM|ONGC|NTPC|POWERGRID|COALINDIA|ADANIENT|ADANIPORTS|JSWSTEEL|M&M|NESTLEIND|DRREDDY|CIPLA|DIVISLAB|APOLLOHOSP|GRASIM|EICHERMOT|HEROMOTOCO|INDUSINDBK|SBILIFE|HDFCLIFE|BRITANNIA|BPCL|BEL|TRENT|SHRIRAMFIN|BAJAJ-AUTO)\b/.test(
+    symUpper.replace(/^[A-Z]+:/, '').replace(/\.(NS|BO)$/, ''),
   );
 }
 
@@ -169,10 +199,9 @@ export async function resolveActiveIndianCloudFeed(opts?: {
 }): Promise<ActiveIndianCloudFeedConfig | null> {
   const cs = sharedCloudSyncClient.getState();
   let token = (cs.token || '').trim();
-  if (!token && cs.refreshToken) {
-    token = (await sharedCloudSyncClient.ensureFreshAccessToken()) || '';
-  } else if (opts?.forceRefresh && cs.refreshToken) {
-    token = (await sharedCloudSyncClient.ensureFreshAccessToken()) || token;
+  if (cs.refreshToken) {
+    const fresh = await sharedCloudSyncClient.ensureFreshAccessToken();
+    if (fresh) token = fresh.trim();
   }
   if (!token) return null;
 
@@ -205,57 +234,80 @@ export async function tryFetchPersonalIndianCandlesForChart(params: {
   timeframe: Timeframe;
   limit?: number;
   endTimeMs?: number;
+  signal?: AbortSignal;
   fetchFn?: typeof fetch;
-}): Promise<{ candles: CanonicalCandle[]; brokerId: string; source: string; error?: string } | null> {
+}): Promise<{ candles: CanonicalCandle[]; brokerId: string; source: string; hasMoreBefore?: boolean; error?: string } | null> {
   if (!isIndianCloudEligibleInstrument(params.instrumentId, params.symbol)) {
     return null;
   }
-  if (
-    isSecondsTimeframe(params.timeframe) ||
-    isTickTimeframe(params.timeframe) ||
-    !INDIAN_CLOUD_NATIVE_TFS.has(params.timeframe)
-  ) {
+  const tfPlan = resolveIndianCloudBaseTf(params.timeframe);
+  if (!tfPlan) {
     return null;
   }
 
   const active = await resolveActiveIndianCloudFeed({ fetchFn: params.fetchFn });
   if (!active) return null;
 
+  const requestedLimit = Math.max(20, Math.min(1000, params.limit ?? 350));
+  const fetchLimit = tfPlan.needsResample
+    ? Math.min(1000, Math.max(60, Math.ceil(requestedLimit * tfPlan.ratio) + tfPlan.ratio))
+    : requestedLimit;
+
   const doFetch = params.fetchFn ?? fetch;
   const qs = new URLSearchParams({
     provider: 'FYERS',
     symbol: params.symbol.trim().toUpperCase(),
-    timeframe: params.timeframe,
-    limit: String(Math.max(20, Math.min(1000, params.limit ?? 350))),
+    timeframe: tfPlan.baseTf,
+    limit: String(fetchLimit),
   });
   if (typeof params.endTimeMs === 'number' && Number.isFinite(params.endTimeMs) && params.endTimeMs > 0) {
     qs.set('endTimeMs', String(Math.floor(params.endTimeMs)));
   }
 
-  try {
-    const res = await doFetch(`${active.workerUrl}/api/market/candles?${qs.toString()}`, {
+  const reqStartedIso = new Date().toISOString();
+  const runRequest = (bearer: string) =>
+    doFetch(`${active.workerUrl}/api/market/candles?${qs.toString()}`, {
       method: 'GET',
       headers: {
-        Authorization: `Bearer ${active.token}`,
+        Authorization: `Bearer ${bearer}`,
         Accept: 'application/json',
       },
+      ...(params.signal ? { signal: params.signal } : {}),
     });
-    const source = `cloud_broker_${active.brokerId}`;
+
+  try {
+    let res = await runRequest(active.token);
+    let errJsonOn401: { code?: string; error?: string } | null = null;
+    if (res.status === 401 && !params.fetchFn && !params.signal?.aborted) {
+      errJsonOn401 = (await res.clone().json().catch(() => null)) as { code?: string; error?: string } | null;
+      // Only refresh TradingIceberg session JWT if the 401 is NOT a broker daily token expiry (`AUTH_EXPIRED`)
+      if (errJsonOn401?.code !== 'AUTH_EXPIRED' && sharedCloudSyncClient.getState().refreshToken) {
+        const freshTok = await sharedCloudSyncClient.refreshSession().catch(() => null);
+        if (freshTok && freshTok !== active.token) {
+          res = await runRequest(freshTok);
+          errJsonOn401 = null;
+        }
+      }
+    }
+    const defaultSource = `cloud_broker_${active.brokerId}`;
     if (!res.ok) {
-      const errJson = (await res.json().catch(() => null)) as { code?: string; error?: string } | null;
+      const errJson =
+        errJsonOn401 ??
+        ((await res.json().catch(() => null)) as { code?: string; error?: string } | null);
       if (
         errJson?.error &&
         errJson.code !== 'BYO_BROKER_REQUIRED' &&
         errJson.code !== 'BYO_RETIRED' &&
         res.status !== 403
       ) {
-        return { candles: [], brokerId: active.brokerId, source, error: errJson.error };
+        return { candles: [], brokerId: active.brokerId, source: defaultSource, hasMoreBefore: false, error: errJson.error };
       }
       return null;
     }
     const json = (await res.json().catch(() => null)) as {
       ok?: boolean;
       source?: string;
+      hasMoreBefore?: boolean;
       candles?: Array<{
         openTimeMs: number;
         open: number;
@@ -266,20 +318,32 @@ export async function tryFetchPersonalIndianCandlesForChart(params: {
         isComplete?: boolean;
       }>;
     } | null;
-    if (!json?.ok || !Array.isArray(json.candles) || json.candles.length === 0) return null;
+    if (!json?.ok || !Array.isArray(json.candles)) return null;
+
+    const actualBrokerId =
+      typeof json.source === 'string' && json.source.startsWith('personal_broker:')
+        ? json.source.slice('personal_broker:'.length).trim().toLowerCase() || active.brokerId
+        : active.brokerId;
+    const source = `cloud_broker_${actualBrokerId}`;
+
+    if (json.candles.length === 0) {
+      if (json.hasMoreBefore === false) {
+        return { candles: [], brokerId: actualBrokerId, source, hasMoreBefore: false };
+      }
+      return null;
+    }
 
     const identity = (params.instrumentId || `FYERS:NSE:${params.symbol.trim().toUpperCase()}`)
       .trim()
       .toUpperCase();
-    const ingestedAt = new Date().toISOString();
-    const candles: CanonicalCandle[] = json.candles
+    const baseCandles: CanonicalCandle[] = json.candles
       .filter((c) => Number.isFinite(c.openTimeMs) && Number.isFinite(c.close) && c.close > 0)
       .map((c, idx, arr) => ({
         instrumentId: identity,
         symbol: params.symbol.trim().toUpperCase(),
         provider: 'FYERS',
         productType: 'SPOT',
-        timeframe: params.timeframe,
+        timeframe: tfPlan.baseTf,
         openTimeMs: c.openTimeMs,
         open: c.open,
         high: c.high,
@@ -288,11 +352,36 @@ export async function tryFetchPersonalIndianCandlesForChart(params: {
         volume: Number.isFinite(Number(c.volume)) ? Number(c.volume) : 0,
         isComplete: c.isComplete ?? idx < arr.length - 1,
         source,
-        ingestedAt,
+        ingestedAt: reqStartedIso,
       }));
+    if (baseCandles.length === 0) return null;
+
+    let candles = baseCandles;
+    if (tfPlan.needsResample) {
+      const resampled = resampleCanonicalCandlesLocally(
+        baseCandles,
+        params.timeframe,
+        identity,
+        Date.now(),
+        { dropIncompleteLeading: json.hasMoreBefore !== false },
+      );
+      const filtered =
+        typeof params.endTimeMs === 'number' && Number.isFinite(params.endTimeMs) && params.endTimeMs > 0
+          ? resampled.filter((c) => c.openTimeMs <= params.endTimeMs!)
+          : resampled;
+      candles = filtered.length > requestedLimit ? filtered.slice(-requestedLimit) : filtered;
+    }
     if (candles.length === 0) return null;
-    return { candles, brokerId: active.brokerId, source };
-  } catch {
+    return {
+      candles,
+      brokerId: actualBrokerId,
+      source,
+      ...(typeof json.hasMoreBefore === 'boolean' ? { hasMoreBefore: json.hasMoreBefore } : {}),
+    };
+  } catch (err) {
+    if (params.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      throw err;
+    }
     return null;
   }
 }
@@ -526,7 +615,7 @@ export class IndianCloudChartStreamManager {
     if (!entry || entry.stopped || !Number.isFinite(tick.price) || tick.price <= 0) return null;
 
     const tsMs = tick.timestampMs ?? Date.now();
-    const sourceTag = `cloud_broker_${entry.brokerId}`;
+    const sourceTag = `cloud_broker_${entry.brokerId}_live`;
     const prevBus = liveMarketBus.getLatestQuote(norm);
     const quoteSnapshot: InstrumentTickerSnapshot = {
       instrumentId: norm,
@@ -692,6 +781,12 @@ export class IndianCloudChartStreamManager {
       });
       if (entry.stopped) return;
       if (res.status === 401) {
+        const errJson = (await res.clone().json().catch(() => null)) as { code?: string; error?: string } | null;
+        if (errJson?.code === 'AUTH_EXPIRED') {
+          entry.consecutiveErrors += 1;
+          this.schedule(entry, MAX_BACKOFF_MS);
+          return;
+        }
         const refreshed = await resolveActiveIndianCloudFeed({ forceRefresh: true, fetchFn: entry.fetchFn });
         if (entry.stopped || !refreshed) {
           this.teardown(entry);

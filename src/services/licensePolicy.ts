@@ -84,7 +84,7 @@ export function getLicenseHintBannerMeta(
   hint: LicenseModalHint | null | undefined,
   currentTier: LicenseTier,
   features?: Partial<LicenseFeatureMap> | null,
-): { title: string; description: string; requiredTier: Exclude<LicenseTier, 'FREE'> } | null {
+): { title: string; description: string; requiredTier: Exclude<LicenseTier, 'FREE'>; isPlanCap?: boolean } | null {
   if (!hint) return null;
   const curLimits = getLicenseLimitsForTier(currentTier);
   const nextTier: Exclude<LicenseTier, 'FREE'> = currentTier === 'FREE' ? 'LITE' : 'PRO';
@@ -126,8 +126,9 @@ export function getLicenseHintBannerMeta(
   if (hint === 'brokerLimit') {
     return {
       title: `Connected Broker Limit Reached (${curLimits.maxBrokers} on ${currentTier})`,
-      description: `Your ${currentTier} plan supports up to ${curLimits.maxBrokers} connected brokers simultaneously across all supported Indian, Crypto, and Forex feeds.`,
+      description: `All plans (Free, Lite & Pro) include up to ${curLimits.maxBrokers} connected brokers simultaneously. Disconnect an unused broker in Broker Hub to link a new one.`,
       requiredTier: 'PRO',
+      isPlanCap: true,
     };
   }
   if (hint === 'alertLimit') {
