@@ -303,8 +303,9 @@ describe('MetaTrader 5 (MT5) Zero-DLL EA + Local HTTP Bridge + Cloud Relay', () 
     expect(src).toContain('endTimeUtcMs');
     expect(src).toContain('JsonHasKey(cmdJson, "stopLoss")');
     expect(src).toContain('if(InpPollIntervalMs >= 900) return;');
-    // Strictly zero DLL imports
+    // Strictly zero DLL imports and zero MQL5-invalid `const string &` input params
     expect(src).not.toMatch(/#import\s+["'][^"']+\.dll["']/i);
+    expect(src).not.toMatch(/const\s+string\s*&/);
 
     const repoMq5Path = path.resolve(process.cwd(), 'mt5', 'TradingIceberg_MT5_Bridge.mq5');
     expect(fs.existsSync(repoMq5Path)).toBe(true);
@@ -312,6 +313,7 @@ describe('MetaTrader 5 (MT5) Zero-DLL EA + Local HTTP Bridge + Cloud Relay', () 
     expect(repoMq5).toContain('#include <Trade\\Trade.mqh>');
     expect(repoMq5).toContain('RefreshServerUtcOffsetSec()');
     expect(repoMq5).toContain('WebRequest("POST"');
+    expect(repoMq5).not.toMatch(/const\s+string\s*&/);
   });
 
   it('runs real 127.0.0.1 Local MT5 HTTP Bridge: enforces auth, ingests EA heartbeats, executes order/candle/SLTP/close round-trips, and enforces 403 READ_ONLY_DATA_MODE', async () => {

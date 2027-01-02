@@ -42,7 +42,7 @@ export interface Mt5EaGeneratorOptions {
   magicNumber?: number;
 }
 
-export const MT5_EA_VERSION = '1.1.0';
+export const MT5_EA_VERSION = '1.1.1';
 export const MT5_EA_FILENAME = 'TradingIceberg_MT5_Bridge.mq5';
 export const MT5_DEFAULT_LOCAL_PORT = 41939;
 export const MT5_DEFAULT_LOCAL_URL = `http://127.0.0.1:${MT5_DEFAULT_LOCAL_PORT}`;
@@ -181,7 +181,7 @@ long RefreshServerUtcOffsetSec()
       long diff = (long)srv - (long)gmt;
       // Snap to nearest 15 minutes (900s) to absorb minor clock/network skew while preserving UTC+2/UTC+3/UTC+5:30
       long snapped = (long)MathRound((double)diff / 900.0) * 900;
-      if(MathAbs(snapped) <= 14 * 3600)
+      if(snapped >= -50400 && snapped <= 50400)
          g_serverOffsetSec = snapped;
    }
    return g_serverOffsetSec;
@@ -222,7 +222,7 @@ string FormatNum(double v, int digits = 5)
 //+------------------------------------------------------------------+
 //| Utility: Minimal zero-dependency flat JSON field extractors      |
 //+------------------------------------------------------------------+
-int JsonFindKeyPos(const string &json, const string &key)
+int JsonFindKeyPos(string json, string key)
 {
    string pattern = "\\"" + key + "\\"";
    int patLen = StringLen(pattern);
@@ -255,12 +255,12 @@ int JsonFindKeyPos(const string &json, const string &key)
    return -1;
 }
 
-bool JsonHasKey(const string &json, const string &key)
+bool JsonHasKey(string json, string key)
 {
    return JsonFindKeyPos(json, key) >= 0;
 }
 
-string JsonExtractString(const string &json, const string &key)
+string JsonExtractString(string json, string key)
 {
    int colonPos = JsonFindKeyPos(json, key);
    if(colonPos < 0) return "";
@@ -299,7 +299,7 @@ string JsonExtractString(const string &json, const string &key)
    return result;
 }
 
-double JsonExtractDouble(const string &json, const string &key, double fallback = 0.0)
+double JsonExtractDouble(string json, string key, double fallback = 0.0)
 {
    int colonPos = JsonFindKeyPos(json, key);
    if(colonPos < 0) return fallback;
@@ -335,13 +335,13 @@ double JsonExtractDouble(const string &json, const string &key, double fallback 
    return StringToDouble(StringSubstr(json, start, p - start));
 }
 
-long JsonExtractLong(const string &json, const string &key, long fallback = 0)
+long JsonExtractLong(string json, string key, long fallback = 0)
 {
    double val = JsonExtractDouble(json, key, (double)fallback);
    return (long)MathRound(val);
 }
 
-int JsonExtractArrayObjects(const string &json, const string &arrayKey, string &items[])
+int JsonExtractArrayObjects(string json, string arrayKey, string &items[])
 {
    ArrayResize(items, 0);
    int colonPos = JsonFindKeyPos(json, arrayKey);
@@ -390,7 +390,7 @@ int JsonExtractArrayObjects(const string &json, const string &arrayKey, string &
    return ArraySize(items);
 }
 
-int JsonExtractStringArray(const string &json, const string &arrayKey, string &items[])
+int JsonExtractStringArray(string json, string arrayKey, string &items[])
 {
    ArrayResize(items, 0);
    int colonPos = JsonFindKeyPos(json, arrayKey);
@@ -469,7 +469,7 @@ string StripKnownSymbolSuffix(string raw)
    return upper;
 }
 
-bool TryActivateSymbol(const string &candidate)
+bool TryActivateSymbol(string candidate)
 {
    if(StringLen(candidate) == 0) return false;
    if(SymbolSelect(candidate, true))
@@ -477,7 +477,7 @@ bool TryActivateSymbol(const string &candidate)
    return false;
 }
 
-void CacheBrokerSymbol(const string &key, const string &resolved)
+void CacheBrokerSymbol(string key, string resolved)
 {
    int sz = ArraySize(g_symCacheKey);
    for(int i = 0; i < sz; i++)
@@ -610,7 +610,7 @@ void SeedDefaultWatchlist()
 //+------------------------------------------------------------------+
 //| Execution helpers: filling mode, lot & price normalization       |
 //+------------------------------------------------------------------+
-ENUM_ORDER_TYPE_FILLING ResolveFillingMode(const string &brokerSym)
+ENUM_ORDER_TYPE_FILLING ResolveFillingMode(string brokerSym)
 {
    long filling = SymbolInfoInteger(brokerSym, SYMBOL_FILLING_MODE);
    if((filling & SYMBOL_FILLING_FOK) == SYMBOL_FILLING_FOK)
@@ -620,7 +620,7 @@ ENUM_ORDER_TYPE_FILLING ResolveFillingMode(const string &brokerSym)
    return ORDER_FILLING_RETURN;
 }
 
-double NormalizeLots(const string &brokerSym, double rawLots)
+double NormalizeLots(string brokerSym, double rawLots)
 {
    double minLot  = SymbolInfoDouble(brokerSym, SYMBOL_VOLUME_MIN);
    double maxLot  = SymbolInfoDouble(brokerSym, SYMBOL_VOLUME_MAX);
@@ -637,7 +637,7 @@ double NormalizeLots(const string &brokerSym, double rawLots)
    return NormalizeDouble(norm, 4);
 }
 
-double NormalizePriceForSymbol(const string &brokerSym, double price)
+double NormalizePriceForSymbol(string brokerSym, double price)
 {
    if(price <= 0) return 0.0;
    int digits = (int)SymbolInfoInteger(brokerSym, SYMBOL_DIGITS);
@@ -647,7 +647,7 @@ double NormalizePriceForSymbol(const string &brokerSym, double price)
    return NormalizeDouble(price, digits);
 }
 
-ENUM_TIMEFRAMES MapTimeframeString(const string &tf)
+ENUM_TIMEFRAMES MapTimeframeString(string tf)
 {
    if(tf == "1m")  return PERIOD_M1;
    if(tf == "2m")  return PERIOD_M2;
@@ -676,7 +676,7 @@ ENUM_TIMEFRAMES MapTimeframeString(const string &tf)
 //+------------------------------------------------------------------+
 //| Build JSON snapshot for POST /ea/heartbeat                       |
 //+------------------------------------------------------------------+
-string BuildQuoteJsonObject(const string &canonicalSym, const string &brokerSym)
+string BuildQuoteJsonObject(string canonicalSym, string brokerSym)
 {
    MqlTick tick;
    if(!SymbolInfoTick(brokerSym, tick) || (tick.bid <= 0 && tick.ask <= 0))
@@ -841,7 +841,7 @@ string BuildHeartbeatPayload()
 //+------------------------------------------------------------------+
 //| HTTP POST helper via native MQL5 WebRequest()                    |
 //+------------------------------------------------------------------+
-bool HttpPostJson(const string &endpointPath, const string &bodyJson, string &responseText, int timeoutMs = 4500)
+bool HttpPostJson(string endpointPath, string bodyJson, string &responseText, int timeoutMs = 4500)
 {
    responseText = "";
    if(StringLen(g_bridgeBase) == 0)
@@ -899,7 +899,7 @@ bool HttpPostJson(const string &endpointPath, const string &bodyJson, string &re
 //+------------------------------------------------------------------+
 //| Post command execution acknowledgment back to bridge             |
 //+------------------------------------------------------------------+
-void SendCommandAck(const string &commandId, bool ok, long retcode, const string &message, const string &extraFieldsJson = "")
+void SendCommandAck(string commandId, bool ok, long retcode, string message, string extraFieldsJson = "")
 {
    string payload = "{"
       + "\\"commandId\\":\\"" + JsonEscape(commandId) + "\\","
@@ -917,7 +917,7 @@ void SendCommandAck(const string &commandId, bool ok, long retcode, const string
 //+------------------------------------------------------------------+
 //| Execute queued commands from Insiderview                         |
 //+------------------------------------------------------------------+
-void ExecuteBridgeCommand(const string &cmdJson)
+void ExecuteBridgeCommand(string cmdJson)
 {
    string cmdId  = JsonExtractString(cmdJson, "id");
    string action = JsonExtractString(cmdJson, "action");
@@ -983,7 +983,7 @@ void ExecuteBridgeCommand(const string &cmdJson)
 
       if(copied <= 0)
       {
-         SendCommandAck(cmdId, false, GetLastError(), "CopyRates returned 0 bars for " + brokerSym + " " + tfStr);
+         SendCommandAck(cmdId, false, (long)GetLastError(), "CopyRates returned 0 bars for " + brokerSym + " " + tfStr);
          return;
       }
 
@@ -1019,7 +1019,7 @@ void ExecuteBridgeCommand(const string &cmdJson)
       SendCommandAck(cmdId, false, 10026, "MT5 EA is in Data Feed Only mode (set InpAllowLiveOrders=true to trade).");
       return;
    }
-   if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) || !AccountInfoInteger(ACCOUNT_TRADE_ALLOWED))
+   if(TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) == 0 || AccountInfoInteger(ACCOUNT_TRADE_ALLOWED) == 0)
    {
       SendCommandAck(cmdId, false, 10027, "Enable Algo Trading in MetaTrader 5 toolbar before placing live orders.");
       return;
@@ -1061,7 +1061,7 @@ void ExecuteBridgeCommand(const string &cmdJson)
       string comment  = StringLen(clientId) > 0 ? ("TI:" + StringSubstr(clientId, 0, 24)) : "TradingIceberg";
 
       g_trade.SetExpertMagicNumber(InpMagicNumber);
-      g_trade.SetDeviationInPoints(InpDeviationPoints);
+      g_trade.SetDeviationInPoints((ulong)InpDeviationPoints);
       g_trade.SetTypeFilling(ResolveFillingMode(brokerSym));
 
       bool sent = false;
@@ -1191,15 +1191,15 @@ void ExecuteBridgeCommand(const string &cmdJson)
          return;
       }
       string brokerSym = PositionGetString(POSITION_SYMBOL);
-      g_trade.SetDeviationInPoints(InpDeviationPoints);
+      g_trade.SetDeviationInPoints((ulong)InpDeviationPoints);
       g_trade.SetTypeFilling(ResolveFillingMode(brokerSym));
 
       bool ok = false;
       double posVol = PositionGetDouble(POSITION_VOLUME);
       if(partialVol > 0 && partialVol < posVol)
-         ok = g_trade.PositionClosePartial(ticket, NormalizeLots(brokerSym, partialVol), InpDeviationPoints);
+         ok = g_trade.PositionClosePartial(ticket, NormalizeLots(brokerSym, partialVol), (ulong)InpDeviationPoints);
       else
-         ok = g_trade.PositionClose(ticket, InpDeviationPoints);
+         ok = g_trade.PositionClose(ticket, (ulong)InpDeviationPoints);
 
       SendCommandAck(cmdId, ok, (long)g_trade.ResultRetcode(), g_trade.ResultRetcodeDescription(), "\\"ticket\\":\\"" + IntegerToString((long)ticket) + "\\"");
       return;
@@ -1277,7 +1277,7 @@ int OnInit()
    RefreshServerUtcOffsetSec();
    SeedDefaultWatchlist();
    g_trade.SetExpertMagicNumber(InpMagicNumber);
-   g_trade.SetDeviationInPoints(InpDeviationPoints);
+   g_trade.SetDeviationInPoints((ulong)InpDeviationPoints);
 
    int intervalMs = MathMax(250, MathMin(10000, InpPollIntervalMs));
    EventSetMillisecondTimer(intervalMs);
