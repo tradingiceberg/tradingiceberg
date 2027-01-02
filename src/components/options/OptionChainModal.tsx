@@ -49,6 +49,8 @@ import { OptionChainPayoffBuilderView } from './OptionChainPayoffBuilderView';
 import { OptionStraddleChartView } from './OptionStraddleChartView';
 import { OptionTrendingOiView } from './OptionTrendingOiView';
 import { OptionScalperSplitView } from './OptionScalperSplitView';
+import { OptionIvSkewView } from './OptionIvSkewView';
+import { OptionReplaySimulatorView } from './OptionReplaySimulatorView';
 import {
   buildTrendingOiSeriesKey,
   computeExpectedMoveBand,
@@ -624,7 +626,7 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
   const centerColSpan = 1 + (visibleGreeks.iv ? 1 : 0);
   const totalTableColSpan = callPutColSpan * 2 + centerColSpan;
 
-  const [viewMode, setViewMode] = useState<'chain' | 'trending' | 'straddle' | 'scalper' | 'chart' | 'pcr' | 'premium' | 'payoff'>('chain');
+  const [viewMode, setViewMode] = useState<'chain' | 'trending' | 'straddle' | 'scalper' | 'ivskew' | 'simulator' | 'chart' | 'pcr' | 'premium' | 'payoff'>('chain');
   const [chartMetric, setChartMetric] = useState<'oi' | 'oiChange'>('oi');
   const [hoveredChartStrike, setHoveredChartStrike] = useState<number | null>(null);
   const [tradeToast, setTradeToast] = useState<string | null>(null);
@@ -3414,6 +3416,8 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                   { id: 'trending' as const, testId: 'opt-tab-trending', label: 'Trending OI' },
                   { id: 'straddle' as const, testId: 'opt-tab-straddle', label: 'Straddle' },
                   { id: 'scalper' as const, testId: 'opt-tab-scalper', label: 'Scalper 3x' },
+                  { id: 'ivskew' as const, testId: 'opt-tab-ivskew', label: 'IV & Skew' },
+                  { id: 'simulator' as const, testId: 'opt-tab-simulator', label: 'Simulator' },
                   { id: 'chart' as const, testId: 'opt-tab-chart', label: 'OI Chart' },
                   { id: 'pcr' as const, testId: 'opt-tab-pcr-chart', label: 'PCR' },
                   { id: 'premium' as const, testId: 'opt-tab-premium-chart', label: 'Strike Chart' },
@@ -4853,6 +4857,22 @@ export const OptionChainModal: React.FC<OptionChainModalProps> = ({ embedded = f
                   useAppStore.getState().setActiveWorkspace('chart');
                 }
               }}
+            />
+          ) : viewMode === 'ivskew' ? (
+            <OptionIvSkewView
+              data={data}
+              underlying={optionChainUnderlying}
+              currencySymbol={currencySymbol}
+              isNseMode={isNseMode}
+              isDark={isDark}
+            />
+          ) : viewMode === 'simulator' ? (
+            <OptionReplaySimulatorView
+              data={data}
+              underlying={optionChainUnderlying}
+              currencySymbol={currencySymbol}
+              isNseMode={isNseMode}
+              isDark={isDark}
             />
           ) : viewMode === 'payoff' ? (
             <OptionChainPayoffBuilderView

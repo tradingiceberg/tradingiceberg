@@ -12,13 +12,23 @@ import {
   applyLiveTickToOhlcSeries,
   buildCombinedStraddleSeries,
   computeExpectedMoveBand,
+  computeIvRankPercentile,
+  computeIvSkewAnalysis,
+  computeSyntheticFuture,
+  computeWindowOiChangeStrikes,
   detectTrendingOiSentiment,
   detectWriterTraps,
   formatLiveBarCountdown,
   resampleTrendingOiPoints,
+  synthesizeReplayOptionChainSnapshot,
   trimNsePostCloseAuctionBars,
   type TrendingOiPoint,
 } from '../components/options/optionAnalyticsEngine';
+import {
+  estimateOptionCharges,
+  estimateStrategyMargin,
+  type StrategyLeg,
+} from '../components/scanner/payoff-engine';
 import {
   hasExplicitChartUrlParams,
   loadInitialChartTabs,
@@ -734,5 +744,218 @@ describe('Option Chain Pro Analytics Upgrade', () => {
     } finally {
       window.history.replaceState({}, '', prevUrl);
     }
+  });
+
+  it('computes SPAN+Hedge Margin, NSE Charges, Synthetic Future, IV Skew, IVP/IVR, Rolling Window OI & Replay Chain', () => {
+    const snap = makeNseSnapshot();
+    const synth = computeSyntheticFuture(snap);
+    expect(synth).not.toBeNull();
+    // 25300 + 112.5 - 98.5 = 25314
+    expect(synth!.syntheticFuture).toBeCloseTo(25314, 1);
+    expect(synth!.basis).toBeCloseTo(14, 1);
+
+    const skew = computeIvSkewAnalysis(snap);
+    expect(skew).not.toBeNull();
+    expect(skew!.points.length).toBe(3);
+
+    // 30 daily spot candles with realistic oscillation for IVP/IVR
+    const startMs = Date.UTC(2026, 10, 1, 3, 45, 0);
+    const dailySpot: CanonicalCandle[] = Array.from({ length: 32 }, (_, i) => {
+      const c = 25000 + Math.sin(i * 0.6) * 180 + i * 8;
+      return {
+        instrumentId: 'FYERS:INDEX:NIFTY50',
+        symbol: 'NIFTY50',
+        provider: 'FYERS',
+        productType: 'INDEX',
+        timeframe: '1D',
+        openTimeMs: startMs + i * 86_400_000,
+        open: c - 20,
+        high: c + 60,
+        low: c - 60,
+        close: c,
+        volume: 100000,
+        isComplete: true,
+        source: 'fyers_daily',
+        ingestedAt: new Date(startMs + i * 86_400_000).toISOString(),
+      };
+    });
+    const ivp = computeIvRankPercentile(13.2, dailySpot, true);
+    expect(ivp).not.toBeNull();
+    expect(ivp!.ivPercentile).toBeGreaterThanOrEqual(0);
+    expect(ivp!.ivPercentile).toBeLessThanOrEqual(100);
+
+    // Margin: Hedged Iron Condor has real hedgeBenefit over naked margin
+    const condor: StrategyLeg[] = [
+      { id: '1', action: 'BUY', side: 'PUT', strike: 25100, lots: 1, premium: 40, iv: 13.5, enabled: true },
+      { id: '2', action: 'SELL', side: 'PUT', strike: 25200, lots: 1, premium: 68, iv: 13.4, enabled: true },
+      { id: '3', action: 'SELL', side: 'CALL', strike: 25400, lots: 1, premium: 61, iv: 12.9, enabled: true },
+      { id: '4', action: 'BUY', side: 'CALL', strike: 25500, lots: 1, premium: 32, iv: 12.8, enabled: true },
+    ];
+    const mEst = estimateStrategyMargin(condor, 25300, 75, true);
+    expect(mEst.isHedged).toBe(true);
+    expect(mEst.hedgeBenefit).toBeGreaterThan(0);
+    expect(mEst.estimatedMargin).toBeLessThan(mEst.nakedMargin);
+
+    const chg = estimateOptionCharges(condor, 75, true, 25300);
+    expect(chg.orderCount).toBe(4);
+    expect(chg.brokerage).toBe(80);
+    expect(chg.totalCharges).toBeGreaterThan(80);
+
+    // Window OI Change (15m)
+    const hist: TrendingOiPoint[] = [
+      {
+        tsMs: 1_798_860_000_000,
+        spotPrice: 25280,
+        totalCallOi: 100,
+        totalPutOi: 100,
+        totalCallOiChg: 0,
+        totalPutOiChg: 0,
+        netOiDiff: 0,
+        pcr: 1,
+        atmIv: 13,
+        perStrikeOi: { '25300': { ceOi: 4_000_000, peOi: 4_000_000, ceChg: 0, peChg: 0 } },
+      },
+      {
+        tsMs: 1_798_860_900_000,
+        spotPrice: 25310,
+        totalCallOi: 100,
+        totalPutOi: 120,
+        totalCallOiChg: 0,
+        totalPutOiChg: 900_000,
+        netOiDiff: 900_000,
+        pcr: 1.2,
+        atmIv: 13,
+        perStrikeOi: { '25300': { ceOi: 4_100_000, peOi: 4_900_000, ceChg: 100_000, peChg: 900_000 } },
+      },
+    ];
+    const winOi = computeWindowOiChangeStrikes(hist, 15, snap);
+    expect(winOi.hasWindowData).toBe(true);
+    expect(winOi.bars[0].peWindowChg).toBe(900_000);
+    expect(winOi.dominantSide).toBe('BULLISH');
+
+    // Replay Option Chain Snapshot synthesis
+    const sim = synthesizeReplayOptionChainSnapshot({
+      underlying: 'NIFTY',
+      spotPrice: 25300,
+      barTimeMs: Date.UTC(2027, 0, 2, 5, 0, 0),
+      dteDays: 3,
+      baseAtmIvPct: 14,
+      strikeStep: 50,
+      lotSize: 75,
+      isNse: true,
+    });
+    expect(sim.strikes.length).toBe(17);
+    const atm = sim.strikes.find((r) => r.isAtm)!;
+    expect(atm.strike).toBe(25300);
+    expect(atm.call.ltp).toBeGreaterThan(0);
+    expect(atm.put.ltp).toBeGreaterThan(0);
+  });
+
+  it('renders IV & Skew view, Historical Replay Simulator with Virtual Straddle + Step + Square-Off, Window OI, and Real-Like Payoff Margin + Open Positions Sync', async () => {
+    const snap = makeNseSnapshot();
+    vi.spyOn(backendClient, 'fetchOptionChain').mockResolvedValue(snap);
+    vi.spyOn(backendClient, 'fetchCandles').mockImplementation(async (params) => {
+      const len = params.timeframe === '1D' ? 32 : 45;
+      const stepMs = params.timeframe === '1D' ? 86_400_000 : 300_000;
+      const start = Date.UTC(2027, 0, 1, 4, 0, 0);
+      const bars: CanonicalCandle[] = Array.from({ length: len }, (_, i) => {
+        const c = 25260 + Math.sin(i * 0.4) * 45 + i * 2;
+        return {
+          instrumentId: params.instrumentId || 'FYERS:INDEX:NIFTY50',
+          symbol: params.symbol || 'NIFTY50',
+          provider: 'FYERS',
+          productType: 'INDEX',
+          timeframe: params.timeframe,
+          openTimeMs: start + i * stepMs,
+          open: c - 5,
+          high: c + 12,
+          low: c - 12,
+          close: c,
+          volume: 10000,
+          isComplete: true,
+          source: 'fyers_hist',
+          ingestedAt: new Date(start + i * stepMs).toISOString(),
+        };
+      });
+      return {
+        instrumentId: params.instrumentId || 'FYERS:INDEX:NIFTY50',
+        symbol: params.symbol || 'NIFTY50',
+        timeframe: params.timeframe,
+        count: bars.length,
+        candles: bars,
+        gaps: [],
+        hasMoreBefore: false,
+      };
+    });
+
+    // Seed an open Paper Option position for NIFTY to verify Load Open Positions in Payoff
+    act(() => {
+      useAppStore.setState({
+        paperPositions: [
+          {
+            id: 'pos-nifty-ce-1',
+            instrumentId: 'FYERS:OPTIONS:NSE:NIFTY2710525300CE',
+            symbol: 'NSE:NIFTY2710525300CE',
+            side: 'SELL',
+            qty: 1,
+            entryPrice: 120,
+            entryTimeMs: Date.now() - 600_000,
+            currentPrice: 112.5,
+            unrealizedPnl: 562.5,
+            unrealizedPnlPercent: 6.25,
+            multiplier: 75,
+            currency: 'INR',
+            optionDetails: {
+              strike: 25300,
+              optionType: 'CALL',
+              expiryMs: Date.now() + 3 * 86_400_000,
+              iv: 13.2,
+              delta: 0.51,
+              underlyingSymbol: 'NIFTY',
+              contractSymbol: 'NSE:NIFTY2710525300CE',
+            },
+          },
+        ],
+      });
+    });
+
+    render(<OptionChainModal />);
+    await waitFor(() => expect(screen.getByTestId('opt-tab-payoff')).toBeDefined());
+
+    // 1. Payoff Builder: Est. Margin, Est. Charges, Bid/Ask fill, Load Open Positions
+    fireEvent.click(screen.getByTestId('opt-tab-payoff'));
+    await waitFor(() => {
+      expect(screen.getByTestId('opt-payoff-margin')).toBeDefined();
+      expect(screen.getByTestId('opt-payoff-charges')).toBeDefined();
+      expect(screen.getByTestId('opt-payoff-load-positions-btn').textContent).toContain('Open Pos (1)');
+    });
+    fireEvent.click(screen.getByTestId('opt-payoff-load-positions-btn'));
+    expect(screen.getByTestId('opt-payoff-basket-notice').textContent).toContain('Loaded 1 open Paper position');
+
+    // 2. IV & Skew view
+    fireEvent.click(screen.getByTestId('opt-tab-ivskew'));
+    await waitFor(() => {
+      expect(screen.getByTestId('option-iv-skew-view')).toBeDefined();
+      expect(screen.getByTestId('opt-iv-synth-future-card')).toBeDefined();
+      expect(screen.getByTestId('opt-iv-skew-svg')).toBeDefined();
+    });
+
+    // 3. Trending OI -> 15m / 30m / 1h Window OI panel
+    fireEvent.click(screen.getByTestId('opt-tab-trending'));
+    await waitFor(() => expect(screen.getByTestId('opt-toi-mode-window')).toBeDefined());
+    fireEvent.click(screen.getByTestId('opt-toi-mode-window'));
+    expect(screen.getByTestId('opt-window-oi-panel')).toBeDefined();
+
+    // 4. Historical Bar Replay Option Simulator
+    fireEvent.click(screen.getByTestId('opt-tab-simulator'));
+    await waitFor(() => {
+      expect(screen.getByTestId('option-replay-simulator-view')).toBeDefined();
+      expect(screen.getByTestId('opt-sim-preset-short_straddle')).toBeDefined();
+    });
+    fireEvent.click(screen.getByTestId('opt-sim-preset-short_straddle'));
+    await waitFor(() => expect(screen.getByTestId('opt-sim-squareoff-all')).toBeDefined());
+    fireEvent.click(screen.getByTestId('opt-sim-step-bar'));
+    fireEvent.click(screen.getByTestId('opt-sim-squareoff-all'));
+    expect(screen.queryByTestId('opt-sim-squareoff-all')).toBeNull();
   });
 });

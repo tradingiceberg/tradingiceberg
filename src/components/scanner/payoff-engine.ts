@@ -485,3 +485,212 @@ export function analyzeStrategyPayoff(
     riskRewardRatio,
   };
 }
+
+export interface StrategyMarginEstimate {
+  estimatedMargin: number;
+  nakedMargin: number;
+  hedgeBenefit: number;
+  netPremiumFlow: number; // +ve Credit received, -ve Debit paid
+  isHedged: boolean;
+}
+
+/**
+ * Estimates realistic NSE F&O / Crypto SPAN + Exposure margin with true same-side spread
+ * and cross-side straddle/strangle hedge offsets (for Paper Trading & Strategy Payoff planning).
+ */
+export function estimateStrategyMargin(
+  legs: readonly StrategyLeg[],
+  spotPrice: number,
+  lotSize: number,
+  isNse: boolean,
+): StrategyMarginEstimate {
+  const active = legs.filter(
+    (l) =>
+      l.enabled &&
+      Number.isFinite(l.lots) &&
+      l.lots > 0 &&
+      Number.isFinite(l.strike) &&
+      l.strike > 0 &&
+      Number.isFinite(l.premium),
+  );
+  if (active.length === 0 || !Number.isFinite(spotPrice) || spotPrice <= 0) {
+    return {
+      estimatedMargin: 0,
+      nakedMargin: 0,
+      hedgeBenefit: 0,
+      netPremiumFlow: 0,
+      isHedged: false,
+    };
+  }
+
+  const mult = Math.max(1, Number.isFinite(lotSize) ? lotSize : 1);
+  // Realistic SPAN + Exposure base rate (% of contract notional)
+  const baseSpanRate = isNse ? (spotPrice >= 15_000 ? 0.115 : 0.18) : 0.15;
+  const exposureRate = isNse ? 0.03 : 0.025;
+
+  let netPremiumFlow = 0;
+  let totalBuyPremium = 0;
+  let nakedCallMargin = 0;
+  let nakedPutMargin = 0;
+
+  type SideBucket = { strike: number; qty: number; premium: number };
+  const sellCalls: SideBucket[] = [];
+  const buyCalls: SideBucket[] = [];
+  const sellPuts: SideBucket[] = [];
+  const buyPuts: SideBucket[] = [];
+
+  for (const leg of active) {
+    const qty = leg.lots * mult;
+    if (leg.action === 'BUY') {
+      const cost = leg.premium * qty;
+      totalBuyPremium += cost;
+      netPremiumFlow -= cost;
+      (leg.side === 'CALL' ? buyCalls : buyPuts).push({ strike: leg.strike, qty, premium: leg.premium });
+    } else {
+      const credit = leg.premium * qty;
+      netPremiumFlow += credit;
+      const otmAmt =
+        leg.side === 'CALL'
+          ? Math.max(0, leg.strike - spotPrice)
+          : Math.max(0, spotPrice - leg.strike);
+      const otmDiscount = Math.min(0.25, (otmAmt / spotPrice) * 1.6);
+      const legNaked = spotPrice * qty * (baseSpanRate * (1 - otmDiscount) + exposureRate);
+      if (leg.side === 'CALL') {
+        nakedCallMargin += legNaked;
+        sellCalls.push({ strike: leg.strike, qty, premium: leg.premium });
+      } else {
+        nakedPutMargin += legNaked;
+        sellPuts.push({ strike: leg.strike, qty, premium: leg.premium });
+      }
+    }
+  }
+
+  const computeSideHedgedMargin = (
+    sells: SideBucket[],
+    buys: SideBucket[],
+    side: 'CALL' | 'PUT',
+  ): { margin: number; matched: boolean } => {
+    if (sells.length === 0) return { margin: 0, matched: false };
+    const remBuys = buys.map((b) => ({ ...b })).sort((a, b) => (side === 'CALL' ? a.strike - b.strike : b.strike - a.strike));
+    let sideMargin = 0;
+    let anyMatched = false;
+
+    for (const s of sells) {
+      let remSell = s.qty;
+      for (const b of remBuys) {
+        if (remSell <= 0 || b.qty <= 0) continue;
+        const matchedQty = Math.min(remSell, b.qty);
+        remSell -= matchedQty;
+        b.qty -= matchedQty;
+        anyMatched = true;
+        const widthRisk = Math.abs(b.strike - s.strike) * matchedQty;
+        const expBuffer = spotPrice * matchedQty * exposureRate;
+        const fullNaked = spotPrice * matchedQty * (baseSpanRate + exposureRate);
+        sideMargin += Math.min(fullNaked, widthRisk + expBuffer);
+      }
+      if (remSell > 0) {
+        const otmAmt =
+          side === 'CALL'
+            ? Math.max(0, s.strike - spotPrice)
+            : Math.max(0, spotPrice - s.strike);
+        const otmDiscount = Math.min(0.25, (otmAmt / spotPrice) * 1.6);
+        sideMargin += spotPrice * remSell * (baseSpanRate * (1 - otmDiscount) + exposureRate);
+      }
+    }
+    return { margin: sideMargin, matched: anyMatched };
+  };
+
+  const callHedged = computeSideHedgedMargin(sellCalls, buyCalls, 'CALL');
+  const putHedged = computeSideHedgedMargin(sellPuts, buyPuts, 'PUT');
+  const nakedTotal = nakedCallMargin + nakedPutMargin + totalBuyPremium;
+
+  // Cross-side SPAN offset: short call & short put cannot BOTH expire ITM simultaneously
+  let combinedSellMargin: number;
+  const hasBothSidesSold = sellCalls.length > 0 && sellPuts.length > 0;
+  if (hasBothSidesSold) {
+    const heavier = Math.max(callHedged.margin, putHedged.margin);
+    const lighter = Math.min(callHedged.margin, putHedged.margin);
+    combinedSellMargin = heavier + lighter * 0.25;
+  } else {
+    combinedSellMargin = callHedged.margin + putHedged.margin;
+  }
+
+  // Buyer-only strategy requires exact net debit; seller/spread requires margin + net buy premium outlay
+  const estimatedMargin =
+    sellCalls.length === 0 && sellPuts.length === 0
+      ? totalBuyPremium
+      : Math.max(totalBuyPremium, combinedSellMargin + Math.max(0, -netPremiumFlow));
+  const hedgeBenefit = Math.max(0, nakedTotal - estimatedMargin);
+
+  return {
+    estimatedMargin: Number(estimatedMargin.toFixed(2)),
+    nakedMargin: Number(nakedTotal.toFixed(2)),
+    hedgeBenefit: Number(hedgeBenefit.toFixed(2)),
+    netPremiumFlow: Number(netPremiumFlow.toFixed(2)),
+    isHedged: callHedged.matched || putHedged.matched || hasBothSidesSold,
+  };
+}
+
+export interface OptionChargesEstimate {
+  totalCharges: number;
+  brokerage: number;
+  sttAndTaxes: number;
+  orderCount: number;
+}
+
+/**
+ * Estimates realistic statutory charges for option basket execution:
+ * - NSE F&O: ₹20 flat brokerage/order + 0.1% Sell STT + 0.03503% NSE txn + 0.003% Buy stamp + 18% GST.
+ * - Crypto Options: 0.03% notional fee capped at 12.5% of option premium.
+ */
+export function estimateOptionCharges(
+  legs: readonly StrategyLeg[],
+  lotSize: number,
+  isNse: boolean,
+  spotPrice = 0,
+): OptionChargesEstimate {
+  const active = legs.filter((l) => l.enabled && l.lots > 0 && l.premium > 0);
+  if (active.length === 0) {
+    return { totalCharges: 0, brokerage: 0, sttAndTaxes: 0, orderCount: 0 };
+  }
+  const mult = Math.max(1, Number.isFinite(lotSize) ? lotSize : 1);
+
+  if (!isNse) {
+    let totalFee = 0;
+    for (const leg of active) {
+      const qty = leg.lots * mult;
+      const premVal = leg.premium * qty;
+      const notional = (spotPrice > 0 ? spotPrice : leg.strike) * qty;
+      totalFee += Math.min(premVal * 0.125, notional * 0.0003);
+    }
+    return {
+      totalCharges: Number(totalFee.toFixed(2)),
+      brokerage: Number(totalFee.toFixed(2)),
+      sttAndTaxes: 0,
+      orderCount: active.length,
+    };
+  }
+
+  let buyTurnover = 0;
+  let sellTurnover = 0;
+  for (const leg of active) {
+    const tv = leg.premium * leg.lots * mult;
+    if (leg.action === 'BUY') buyTurnover += tv;
+    else sellTurnover += tv;
+  }
+  const totalTurnover = buyTurnover + sellTurnover;
+  const brokerage = active.length * 20;
+  const stt = sellTurnover * 0.001;
+  const txnCharge = totalTurnover * 0.0003503;
+  const sebiFee = totalTurnover * 0.000001;
+  const stampDuty = buyTurnover * 0.00003;
+  const gst = (brokerage + txnCharge + sebiFee) * 0.18;
+  const sttAndTaxes = stt + txnCharge + sebiFee + stampDuty + gst;
+
+  return {
+    totalCharges: Number((brokerage + sttAndTaxes).toFixed(2)),
+    brokerage: Number(brokerage.toFixed(2)),
+    sttAndTaxes: Number(sttAndTaxes.toFixed(2)),
+    orderCount: active.length,
+  };
+}

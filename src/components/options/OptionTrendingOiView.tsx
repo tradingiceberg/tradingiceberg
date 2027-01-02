@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, BarChart2, Flame, ShieldAlert, TrendingDown, TrendingUp } from 'lucide-react';
 import type { OptionChainSnapshot, OptionStrikeRow } from '../../types/market';
 import {
+  computeWindowOiChangeStrikes,
   detectTrendingOiSentiment,
   detectWriterTraps,
   pickDefaultMultiStrikes,
@@ -47,8 +48,9 @@ export const OptionTrendingOiView: React.FC<OptionTrendingOiViewProps> = React.m
   isDark,
   onInspectStrike,
 }) => {
-  const [subMode, setSubMode] = useState<'trending' | 'multi-strike' | 'traps'>('trending');
+  const [subMode, setSubMode] = useState<'trending' | 'window-oi' | 'multi-strike' | 'traps'>('trending');
   const [intervalMin, setIntervalMin] = useState<1 | 3 | 5 | 15>(5);
+  const [windowOiMin, setWindowOiMin] = useState<15 | 30 | 60>(15);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [selectedStrikes, setSelectedStrikes] = useState<number[]>([]);
 
@@ -64,6 +66,10 @@ export const OptionTrendingOiView: React.FC<OptionTrendingOiViewProps> = React.m
   );
   const sentiment = useMemo(() => detectTrendingOiSentiment(points), [points]);
   const traps = useMemo(() => detectWriterTraps(data), [data]);
+  const windowOi = useMemo(
+    () => computeWindowOiChangeStrikes(history, windowOiMin, data),
+    [history, windowOiMin, data],
+  );
 
   const multiStrikeRows = useMemo<OptionStrikeRow[]>(() => {
     if (!strikes.length) return [];
@@ -198,6 +204,7 @@ export const OptionTrendingOiView: React.FC<OptionTrendingOiViewProps> = React.m
           {(
             [
               { id: 'trending' as const, label: 'Trending OI', testId: 'opt-toi-mode-trending' },
+              { id: 'window-oi' as const, label: '15m / 30m / 1h OI', testId: 'opt-toi-mode-window' },
               { id: 'multi-strike' as const, label: 'Multi-Strike OI', testId: 'opt-toi-mode-multistrike' },
               { id: 'traps' as const, label: `Writer Traps (${traps.length})`, testId: 'opt-toi-mode-traps' },
             ]
@@ -241,6 +248,31 @@ export const OptionTrendingOiView: React.FC<OptionTrendingOiViewProps> = React.m
             {sentiment.bias === 'BULLISH' ? <TrendingUp size={12} /> : <TrendingDown size={12} />}
             {sentiment.label}
           </span>
+
+          {subMode === 'window-oi' && (
+            <div style={{ display: 'inline-flex', padding: 2, borderRadius: 6, backgroundColor: palette.bg, border: `1px solid ${palette.border}`, gap: 2 }}>
+              {([15, 30, 60] as const).map((wm) => (
+                <button
+                  key={wm}
+                  type="button"
+                  data-testid={`opt-toi-window-${wm}m`}
+                  onClick={() => setWindowOiMin(wm)}
+                  style={{
+                    padding: '2px 7px',
+                    borderRadius: 4,
+                    border: 'none',
+                    fontSize: 11,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    backgroundColor: windowOiMin === wm ? '#2563EB' : 'transparent',
+                    color: windowOiMin === wm ? '#FFFFFF' : palette.sub,
+                  }}
+                >
+                  {wm === 60 ? '1h' : `${wm}m`}
+                </button>
+              ))}
+            </div>
+          )}
 
           {subMode === 'trending' && (
             <div style={{ display: 'inline-flex', padding: 2, borderRadius: 6, backgroundColor: palette.bg, border: `1px solid ${palette.border}`, gap: 2 }}>
@@ -678,6 +710,93 @@ export const OptionTrendingOiView: React.FC<OptionTrendingOiViewProps> = React.m
                   </div>
                 );
               })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Rolling Time-Window Strike OI Change (15m / 30m / 1h) */}
+      {subMode === 'window-oi' && (
+        <div
+          data-testid="opt-window-oi-panel"
+          style={{
+            padding: 12,
+            borderRadius: 8,
+            backgroundColor: palette.panel,
+            border: `1px solid ${palette.border}`,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, fontSize: 12 }}>
+            <strong>
+              Rolling {windowOiMin === 60 ? '1 Hour' : `${windowOiMin}-Min`} Strike-Wise OI Change ({underlying})
+            </strong>
+            <span style={{ fontSize: 11, color: palette.sub }}>
+              {windowOi.hasWindowData
+                ? `Span: ${windowOi.actualSpanMin}m · CE ${fmtSignedOi(windowOi.totalCeChg, isNseMode)} · PE ${fmtSignedOi(windowOi.totalPeChg, isNseMode)}`
+                : 'Recording live 1-min intraday strike snapshots — bars appear automatically after 2 minutes.'}
+            </span>
+          </div>
+
+          {windowOi.hasWindowData && windowOi.bars.length > 0 ? (() => {
+            const maxAbs = Math.max(
+              1,
+              ...windowOi.bars.map((b) => Math.max(Math.abs(b.ceWindowChg), Math.abs(b.peWindowChg))),
+            );
+            return (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {windowOi.bars.map((b) => {
+                  const cePct = (Math.abs(b.ceWindowChg) / maxAbs) * 100;
+                  const pePct = (Math.abs(b.peWindowChg) / maxAbs) * 100;
+                  return (
+                    <div
+                      key={b.strike}
+                      data-testid={`opt-window-oi-row-${b.strike}`}
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: '1fr 82px 1fr',
+                        alignItems: 'center',
+                        gap: 8,
+                        padding: '4px 8px',
+                        borderRadius: 6,
+                        backgroundColor: b.isAtm ? (isDark ? 'rgba(56, 189, 248, 0.12)' : '#EFF6FF') : palette.bg,
+                        fontSize: 11,
+                        fontVariantNumeric: 'tabular-nums',
+                      }}
+                    >
+                      {/* Call Window Change (Right-aligned bar) */}
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6 }}>
+                        <span style={{ color: b.ceWindowChg >= 0 ? '#F43F5E' : '#10B981', fontWeight: 600 }}>
+                          {fmtSignedOi(b.ceWindowChg, isNseMode)}
+                        </span>
+                        <div style={{ width: '55%', height: 8, borderRadius: 4, backgroundColor: isDark ? '#1E293B' : '#E2E8F0', display: 'flex', justifyContent: 'flex-end', overflow: 'hidden' }}>
+                          <div style={{ width: `${cePct}%`, height: '100%', backgroundColor: b.ceWindowChg >= 0 ? '#F43F5E' : '#10B981' }} />
+                        </div>
+                      </div>
+
+                      <div style={{ textAlign: 'center', fontWeight: 700, color: b.isAtm ? '#38BDF8' : palette.text }}>
+                        {b.strike.toLocaleString()} {b.isAtm ? 'ATM' : ''}
+                      </div>
+
+                      {/* Put Window Change (Left-aligned bar) */}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <div style={{ width: '55%', height: 8, borderRadius: 4, backgroundColor: isDark ? '#1E293B' : '#E2E8F0', overflow: 'hidden' }}>
+                          <div style={{ width: `${pePct}%`, height: '100%', backgroundColor: b.peWindowChg >= 0 ? '#10B981' : '#F43F5E' }} />
+                        </div>
+                        <span style={{ color: b.peWindowChg >= 0 ? '#10B981' : '#F43F5E', fontWeight: 600 }}>
+                          {fmtSignedOi(b.peWindowChg, isNseMode)}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })() : (
+            <div style={{ padding: 20, textAlign: 'center', color: palette.sub, fontSize: 12 }}>
+              Keep Option Chain open during market hours — rolling 15m / 30m / 1h strike deltas build automatically with zero synthetic fabrication.
             </div>
           )}
         </div>

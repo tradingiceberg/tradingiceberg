@@ -1,13 +1,20 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Layers, Play, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { Briefcase, Layers, Play, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import {
   analyzeStrategyPayoff,
   buildStrategyTemplateLegs,
+  estimateOptionCharges,
+  estimateStrategyMargin,
   type StrategyLeg,
   type StrategyTemplateId,
 } from '../scanner/payoff-engine';
 import { resolveOptionLotMeta } from '../../services/trading/ExchangeSpecEngine';
-import { parseOptionExpiryTimestampMs } from '../../services/trading/OptionPricingEngine';
+import {
+  isOptionSymbolLike,
+  normalizeOptionUnderlyingKey,
+  parseOptionContract,
+  parseOptionExpiryTimestampMs,
+} from '../../services/trading/OptionPricingEngine';
 import { useAppStore } from '../../store/useAppStore';
 import type { OptionChainSnapshot } from '../../types/market';
 import { computeExpectedMoveBand } from './optionAnalyticsEngine';
@@ -54,6 +61,7 @@ export const OptionChainPayoffBuilderView: React.FC<OptionChainPayoffBuilderView
   onClearExternalBasket,
 }) => {
   const placePaperOrder = useAppStore((s) => s.placePaperOrder);
+  const paperPositions = useAppStore((s) => s.paperPositions);
   const [template, setTemplate] = useState<StrategyTemplateId>(
     externalBasketLegs && externalBasketLegs.length > 0 ? 'CUSTOM' : 'IRON_CONDOR',
   );
@@ -65,6 +73,7 @@ export const OptionChainPayoffBuilderView: React.FC<OptionChainPayoffBuilderView
   const [daysForward, setDaysForward] = useState<number>(0);
   const [ivShiftPct, setIvShiftPct] = useState<number>(0);
   const [targetSpotShiftPct, setTargetSpotShiftPct] = useState<number>(0);
+  const [useBidAskFill, setUseBidAskFill] = useState<boolean>(true);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [basketNotice, setBasketNotice] = useState<string | null>(null);
 
@@ -143,6 +152,59 @@ export const OptionChainPayoffBuilderView: React.FC<OptionChainPayoffBuilderView
     [adjustedLegs, data?.spotPrice, lotSize, dteDays, daysForward, isNse],
   );
 
+  const marginEst = useMemo(
+    () => estimateStrategyMargin(adjustedLegs, data?.spotPrice || 0, lotSize, isNse),
+    [adjustedLegs, data?.spotPrice, lotSize, isNse],
+  );
+
+  const chargesEst = useMemo(
+    () => estimateOptionCharges(adjustedLegs, lotSize, isNse, data?.spotPrice || 0),
+    [adjustedLegs, lotSize, isNse, data?.spotPrice],
+  );
+
+  const matchingOpenPaperPositions = useMemo(() => {
+    const targetUnd = normalizeOptionUnderlyingKey(data?.underlying || underlying);
+    if (!targetUnd) return [];
+    return (paperPositions || []).filter((pos) => {
+      if (!pos || pos.qty <= 0) return false;
+      const isOpt = Boolean(pos.optionDetails) || isOptionSymbolLike(pos.symbol, pos.instrumentId);
+      if (!isOpt) return false;
+      const posUnd = normalizeOptionUnderlyingKey(
+        pos.optionDetails?.underlyingSymbol || parseOptionContract(pos.symbol).underlying || pos.symbol,
+      );
+      return posUnd === targetUnd;
+    });
+  }, [paperPositions, data?.underlying, underlying]);
+
+  const handleLoadOpenPaperPositions = () => {
+    if (matchingOpenPaperPositions.length === 0) {
+      setBasketNotice(`No active Paper Option positions open for ${data?.underlying || underlying}.`);
+      return;
+    }
+    const loaded: StrategyLeg[] = matchingOpenPaperPositions.map((pos, idx) => {
+      const parsed = parseOptionContract(pos.symbol);
+      const strike = pos.optionDetails?.strike ?? parsed.strike;
+      const side: 'CALL' | 'PUT' = pos.optionDetails?.optionType ?? parsed.optionType ?? 'CALL';
+      const liveQ = lookupQuote(strike, side);
+      return {
+        id: `open-pos-${pos.id}-${idx}`,
+        action: pos.side === 'SELL' ? 'SELL' : 'BUY',
+        side,
+        strike,
+        lots: Math.max(1, Number(pos.qty) || 1),
+        premium: Number((pos.entryPrice > 0 ? pos.entryPrice : liveQ?.ltp ?? 10).toFixed(2)),
+        iv: Number((liveQ?.iv && liveQ.iv > 0 ? liveQ.iv : pos.optionDetails?.iv ?? (isNse ? 16 : 55)).toFixed(2)),
+        enabled: true,
+      };
+    });
+    setTemplate('CUSTOM');
+    setLegs(loaded);
+    onClearExternalBasket?.();
+    setBasketNotice(
+      `Loaded ${loaded.length} open Paper position${loaded.length > 1 ? 's' : ''} into Payoff — click "+ Add Leg" to simulate What-If adjustments.`,
+    );
+  };
+
   const availableStrikes = useMemo(
     () => (data?.strikes ?? []).map((s) => s.strike).sort((a, b) => a - b),
     [data?.strikes],
@@ -205,6 +267,11 @@ export const OptionChainPayoffBuilderView: React.FC<OptionChainPayoffBuilderView
       setBasketNotice('Add at least one active leg first.');
       return;
     }
+    // Buy-First Hedge Execution: execute protective BUY legs before SELL legs (exact Sensibull/Dhan margin order)
+    const ordered = [
+      ...active.filter((l) => l.action === 'BUY'),
+      ...active.filter((l) => l.action === 'SELL'),
+    ];
     let placed = 0;
     const provider = isNse ? 'FYERS' : 'COINDCX';
     const curr = isNse ? 'INR' : 'USD';
@@ -214,16 +281,30 @@ export const OptionChainPayoffBuilderView: React.FC<OptionChainPayoffBuilderView
       { isIndian: isNse, fallbackDteDays: data?.dte },
     );
 
-    for (const leg of active) {
+    for (const leg of ordered) {
       const q = lookupQuote(leg.strike, leg.side);
       const contractSym =
         q?.symbol ||
         `${(data?.underlying || underlying).toUpperCase()}-${leg.strike}-${leg.side === 'CALL' ? 'CE' : 'PE'}`;
       const cleanSym = contractSym.replace(/^(?:FYERS:OPTIONS:|COINDCX:OPTIONS:|OPTION:|NSE:|BSE:)/i, '');
+      const realisticFillPrice =
+        useBidAskFill && q
+          ? leg.action === 'BUY'
+            ? q.ask > 0
+              ? q.ask
+              : q.ltp > 0
+                ? q.ltp
+                : leg.premium
+            : q.bid > 0
+              ? q.bid
+              : q.ltp > 0
+                ? q.ltp
+                : leg.premium
+          : leg.premium;
       const res = placePaperOrder({
         side: leg.action,
         type: 'MARKET',
-        price: leg.premium,
+        price: Number(realisticFillPrice.toFixed(2)),
         qty: leg.lots,
         symbol: contractSym,
         instrumentId: `${provider}:OPTIONS:${cleanSym}`,
@@ -246,10 +327,11 @@ export const OptionChainPayoffBuilderView: React.FC<OptionChainPayoffBuilderView
       });
       if (res.ok) placed += 1;
     }
+    const hadHedgeOrder = active.some((l) => l.action === 'BUY') && active.some((l) => l.action === 'SELL');
     setBasketNotice(
       placed > 0
-        ? `Executed ${placed}/${active.length} strategy leg${placed > 1 ? 's' : ''} in Paper Trading!`
-        : 'Market closed or risk guard active — enable Replay Mode or place Limit orders.',
+        ? `Executed ${placed}/${ordered.length} leg${placed > 1 ? 's' : ''} in Paper Trading${hadHedgeOrder ? ' (BUY hedges first)' : ''}${useBidAskFill ? ' @ Bid/Ask' : ''} · Est. Charges ${currencySymbol}${chargesEst.totalCharges.toFixed(2)}`
+        : 'Market closed or risk guard active — use Simulator tab for 24/7 Historical Option Chain Replay!',
     );
   };
 
@@ -423,7 +505,53 @@ export const OptionChainPayoffBuilderView: React.FC<OptionChainPayoffBuilderView
           ))}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <label
+            title="Fill BUY legs at Ask and SELL legs at Bid for realistic paper execution"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              fontSize: 10.5,
+              color: palette.sub,
+              cursor: 'pointer',
+              padding: '3px 7px',
+              borderRadius: 6,
+              border: `1px solid ${palette.border}`,
+              backgroundColor: palette.panel,
+            }}
+          >
+            <input
+              type="checkbox"
+              data-testid="opt-payoff-bidask-toggle"
+              checked={useBidAskFill}
+              onChange={(e) => setUseBidAskFill(e.target.checked)}
+              style={{ margin: 0 }}
+            />
+            Bid/Ask Fill
+          </label>
+          <button
+            type="button"
+            data-testid="opt-payoff-load-positions-btn"
+            onClick={handleLoadOpenPaperPositions}
+            title="Load open Paper Option positions into Payoff to test What-If adjustments"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              padding: '5px 9px',
+              borderRadius: 6,
+              border: `1px solid ${matchingOpenPaperPositions.length > 0 ? '#38BDF8' : palette.border}`,
+              backgroundColor: matchingOpenPaperPositions.length > 0 ? 'rgba(56, 189, 248, 0.14)' : palette.panel,
+              color: matchingOpenPaperPositions.length > 0 ? '#38BDF8' : palette.sub,
+              fontSize: 11,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            <Briefcase size={12} />
+            Open Pos ({matchingOpenPaperPositions.length})
+          </button>
           <button
             type="button"
             data-testid="opt-payoff-add-leg-btn"
@@ -521,6 +649,18 @@ export const OptionChainPayoffBuilderView: React.FC<OptionChainPayoffBuilderView
                 : '--',
             color: palette.text,
             testId: 'opt-payoff-breakevens',
+          },
+          {
+            label: 'Est. Margin',
+            val: `${fmtMoney(marginEst.estimatedMargin, currencySymbol)}${marginEst.hedgeBenefit > 500 ? ` · Saved ${fmtMoney(marginEst.hedgeBenefit, currencySymbol)}` : ''}`,
+            color: '#A78BFA',
+            testId: 'opt-payoff-margin',
+          },
+          {
+            label: 'Est. Charges',
+            val: `${currencySymbol}${chargesEst.totalCharges.toFixed(2)} (${chargesEst.orderCount} leg${chargesEst.orderCount === 1 ? '' : 's'})`,
+            color: palette.sub,
+            testId: 'opt-payoff-charges',
           },
           {
             label: 'Portfolio Greeks',
