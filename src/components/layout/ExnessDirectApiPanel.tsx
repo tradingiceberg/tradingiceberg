@@ -56,6 +56,7 @@ interface ExnessDirectApiPanelProps {
   authToken?: string | null;
   onPurposeChange?: (next: BrokerConnectionPurpose) => void;
   onStatusChange?: (connected: boolean) => void;
+  onConnectSuccess?: () => void;
   onBeforeLiveTrade?: (actionLabel: string) => Promise<string | null>;
 }
 
@@ -68,6 +69,7 @@ export const ExnessDirectApiPanel: React.FC<ExnessDirectApiPanelProps> = ({
   authToken,
   onPurposeChange,
   onStatusChange,
+  onConnectSuccess,
   onBeforeLiveTrade,
 }) => {
   const [subTab, setSubTab] = useState<'setup' | 'trade'>('setup');
@@ -261,9 +263,15 @@ export const ExnessDirectApiPanel: React.FC<ExnessDirectApiPanelProps> = ({
         hydratedFromServerRef.current = true;
         onPurposeChange?.(safePurpose);
         invalidateExnessDirectChartFeedCache();
-        void sharedCloudBrokerSyncManager.refresh({ force: true, workerUrl: baseUrl, authToken: token });
+        await sharedCloudBrokerSyncManager
+          .refresh({ force: true, workerUrl: baseUrl, authToken: token })
+          .catch(() => {});
         lastReportedRef.current = true;
         onStatusChange?.(true);
+        if (onConnectSuccess) {
+          onConnectSuccess();
+          return;
+        }
         setFeedback({
           ok: true,
           text:

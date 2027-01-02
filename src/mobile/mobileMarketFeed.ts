@@ -621,6 +621,7 @@ export async function fetchMobileOhlcCandles(
       '',
   ).trim();
   let workerErrorDetail = '';
+  let directBrokerError = '';
   if (cleanWorker && cloudTok) {
     try {
       const qs = new URLSearchParams({
@@ -662,6 +663,7 @@ export async function fetchMobileOhlcCandles(
         const json = (await res.json()) as {
           ok?: boolean;
           error?: string;
+          source?: string;
           candles?: Array<{
             openTimeMs: number;
             open: number;
@@ -675,6 +677,10 @@ export async function fetchMobileOhlcCandles(
           }>;
         };
         if (json.ok && Array.isArray(json.candles) && json.candles.length > 0) {
+          const normalizedSource =
+            typeof json.source === 'string' && json.source.startsWith('personal_broker:')
+              ? `cloud_broker_${json.source.slice('personal_broker:'.length)}`
+              : 'cloudflare_edge';
           const mappedCandles: CanonicalCandle[] = json.candles.map((c) => {
             const hasSplit =
               typeof c.buyVolume === 'number' &&
@@ -697,7 +703,7 @@ export async function fetchMobileOhlcCandles(
               volume: c.volume,
               ...(hasSplit ? { buyVolume: c.buyVolume, sellVolume: c.sellVolume } : {}),
               isComplete: c.isComplete !== false,
-              source: 'cloudflare_edge',
+              source: normalizedSource,
               ingestedAt: nowIso,
             };
           });
@@ -717,7 +723,19 @@ export async function fetchMobileOhlcCandles(
         }
         workerErrorDetail = json.error ? ` (${json.error})` : ' (empty candles)';
       } else {
-        workerErrorDetail = ` (HTTP ${res.status})`;
+        const errJson = (await res.json().catch(() => null)) as { code?: string; error?: string } | null;
+        if (
+          errJson?.error &&
+          errJson.code !== 'BYO_BROKER_REQUIRED' &&
+          errJson.code !== 'BYO_RETIRED' &&
+          res.status !== 403
+        ) {
+          directBrokerError = errJson.error;
+        } else {
+          workerErrorDetail = errJson?.error
+            ? ` (${errJson.error})`
+            : ` (HTTP ${res.status})`;
+        }
       }
     } catch (err) {
       if (signal?.aborted) throw err;
@@ -749,6 +767,9 @@ export async function fetchMobileOhlcCandles(
     }
   }
 
+  if (directBrokerError) {
+    throw new Error(directBrokerError);
+  }
   throw new Error(`${BYO_BROKER_REQUIRED_MESSAGE}${workerErrorDetail}`);
 }
 

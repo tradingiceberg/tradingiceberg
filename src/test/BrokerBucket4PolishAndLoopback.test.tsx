@@ -494,11 +494,17 @@ describe('Bucket 4 — OAuth Loopback, D1 Broker Requests, Mobile CoinDCX Vela T
     fireEvent.change(screen.getByTestId('mobile-delta-leverage'), { target: { value: '10' } });
     fireEvent.click(screen.getByTestId('mobile-delta-connect-btn'));
 
+    // Auto-closes Delta connect sheet on success and lands back on Broker Hub with CONNECTED badge
     await waitFor(() => {
-      expect(screen.getByTestId('mobile-delta-feedback').textContent).toContain('Delta Exchange India connected');
+      expect(screen.queryByTestId('mobile-delta-connect-view')).toBeNull();
+      expect(screen.getByTestId('mobile-hub-badge-delta').textContent).toBe('CONNECTED');
     });
 
-    // Disconnect / Wipe keys works
+    // Re-open connected Delta sheet and verify Disconnect / Wipe keys works
+    fireEvent.click(screen.getByTestId('mobile-hub-broker-card-delta'));
+    await waitFor(() => {
+      expect(screen.getByTestId('mobile-delta-disconnect-btn')).toBeTruthy();
+    });
     fireEvent.click(screen.getByTestId('mobile-delta-disconnect-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('mobile-delta-feedback').textContent).toContain('wiped from cloud vault');

@@ -152,7 +152,7 @@ import {
   connectUserBroker,
   disconnectUserBroker,
   fetchPersonalBrokerNseBulkQuotes,
-  fetchPersonalBrokerNseCandles,
+  fetchPersonalBrokerNseCandlesDetailed,
   fetchPersonalBrokerNseQuote,
   isValidIndianBrokerId,
   listTopBrokerRequests,
@@ -1899,13 +1899,13 @@ export async function handleWorkerRequest(
         upperProv === 'BSE' ||
         upperProv === 'MCX'
       ) {
-        const personalIndian = await fetchPersonalBrokerNseCandles(
+        const personalIndian = await fetchPersonalBrokerNseCandlesDetailed(
           env,
           claims.sub,
           { symbol, timeframe, limit, endTimeMs },
           fetchFn,
         );
-        if (personalIndian && personalIndian.candles.length > 0) {
+        if (personalIndian.ok && personalIndian.candles.length > 0) {
           return jsonResponse(
             {
               ok: true,
@@ -1925,6 +1925,32 @@ export async function handleWorkerRequest(
               'Cache-Control': 'private, no-store, max-age=0',
               'X-OHLC-Cache': 'PERSONAL_INDIAN_BROKER',
             },
+          );
+        }
+        if (!personalIndian.ok && personalIndian.reason !== 'NOT_CONNECTED') {
+          const status =
+            personalIndian.reason === 'AUTH_EXPIRED'
+              ? 401
+              : personalIndian.reason === 'DATA_API_REQUIRED'
+                ? 402
+                : personalIndian.reason === 'RATE_LIMITED'
+                  ? 429
+                  : personalIndian.reason === 'UNSUPPORTED_SYMBOL' ||
+                      personalIndian.reason === 'UNSUPPORTED_BROKER'
+                    ? 400
+                    : 502;
+          return jsonResponse(
+            {
+              ok: false,
+              code: personalIndian.reason,
+              brokerId: personalIndian.brokerId,
+              error: personalIndian.error,
+              candles: [],
+              count: 0,
+            },
+            status,
+            cors,
+            { 'Cache-Control': 'private, no-store, max-age=0' },
           );
         }
       }

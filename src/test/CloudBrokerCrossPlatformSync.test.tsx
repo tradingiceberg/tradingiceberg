@@ -12,6 +12,7 @@ import {
 } from '../../cloudflare/worker/src/brokerCloudSync';
 import {
   connectUserBroker,
+  fetchPersonalBrokerNseCandlesDetailed,
   fetchPersonalBrokerNseQuote,
 } from '../../cloudflare/worker/src/userBrokers';
 import { TradingBrokerExecutionManager } from '../../electron/brokers/broker-execution-manager';
@@ -590,6 +591,102 @@ describe('Unified Per-User Cross-Platform Cloud Broker Sync (Desktop + Web + And
       expect(mgr3.getPersistedLocalMt5BridgeConfig()).toBeNull();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Fetches NIFTY50 15m candles via DhanHQ v2 intraday API and surfaces honest DATA_API_REQUIRED diagnostic instead of false 403', async () => {
+    const { db } = createCrossPlatformBrokerMockDb();
+    const env: WorkerEnv = {
+      DB: db,
+      JWT_SECRET: 'dhan-candles-jwt-secret-2026',
+      VAULT_MASTER_KEY: 'dhan-candles-vmk-2026-dedicated',
+    };
+
+    let simulateDataApiError = false;
+    const seenPayloads: Array<Record<string, unknown>> = [];
+    const mockDhanFetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes('api.dhan.co/v2/profile')) {
+        return new Response(JSON.stringify({ dhanClientId: '10099902', tokenValidity: '24h' }), {
+          status: 200,
+        });
+      }
+      if (url.includes('api.dhan.co/v2/charts/intraday')) {
+        if (typeof init?.body === 'string') {
+          seenPayloads.push(JSON.parse(init.body) as Record<string, unknown>);
+        }
+        if (simulateDataApiError) {
+          return new Response(
+            JSON.stringify({
+              errorType: 'Data_Error',
+              errorCode: 'DH-906',
+              errorMessage: 'Data APIs not Subscribed (806)',
+            }),
+            { status: 400 },
+          );
+        }
+        const t0 = Math.floor(Date.UTC(2026, 4, 4, 3, 45, 0) / 1000); // 09:15 IST
+        return new Response(
+          JSON.stringify({
+            open: [24100, 24125, 24140],
+            high: [24130, 24150, 24180],
+            low: [24090, 24110, 24135],
+            close: [24125, 24140, 24170],
+            volume: [0, 0, 0],
+            timestamp: [t0, t0 + 900, t0 + 1800],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ ok: false }), { status: 404 });
+    });
+
+    const connected = await connectUserBroker(
+      env,
+      'user_dhan_1',
+      {
+        brokerId: 'dhan',
+        mode: 'manual',
+        credentials: { clientId: '10099902', accessToken: 'dhan_jwt_live_token' },
+      },
+      'https://edge.test',
+      mockDhanFetch,
+    );
+    expect(connected.status).toBe(200);
+
+    // 1) Happy path: DhanHQ v2 intraday returns real NIFTY50 15m candles
+    const okRes = await fetchPersonalBrokerNseCandlesDetailed(
+      env,
+      'user_dhan_1',
+      { symbol: 'NIFTY50', timeframe: '15m', limit: 100 },
+      mockDhanFetch,
+    );
+    expect(okRes.ok).toBe(true);
+    if (okRes.ok) {
+      expect(okRes.brokerId).toBe('dhan');
+      expect(okRes.source).toBe('personal_broker:dhan');
+      expect(okRes.candles.length).toBe(3);
+      expect(okRes.candles[0].open).toBe(24100);
+      expect(okRes.candles[2].close).toBe(24170);
+    }
+    expect(seenPayloads[0]).toMatchObject({
+      securityId: '13',
+      exchangeSegment: 'IDX_I',
+      instrument: 'INDEX',
+      interval: '15',
+    });
+
+    // 2) Diagnostic path: Dhan Data API 806 returns DATA_API_REQUIRED (NOT NOT_CONNECTED / false 403)
+    simulateDataApiError = true;
+    const errRes = await fetchPersonalBrokerNseCandlesDetailed(
+      env,
+      'user_dhan_1',
+      { symbol: 'NIFTY50', timeframe: '15m', limit: 100 },
+      mockDhanFetch,
+    );
+    expect(errRes.ok).toBe(false);
+    if (!errRes.ok) {
+      expect(errRes.reason).toBe('DATA_API_REQUIRED');
+      expect(errRes.error).toMatch(/Data API/i);
     }
   });
 });

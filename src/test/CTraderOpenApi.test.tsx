@@ -764,13 +764,14 @@ describe('Spotware cTrader Open API v2 — Protocol, RFC 6455 TLS, Worker Vault 
     });
     vi.spyOn(sharedCloudSyncClient, 'ensureFreshAccessToken').mockResolvedValue('jwt_test_token');
 
+    let ctraderConnectedStatus: Record<string, unknown> | null = null;
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
       if (url.endsWith('/api/ctrader/status')) {
         return new Response(
           JSON.stringify({
             ok: true,
-            status: {
+            status: ctraderConnectedStatus ?? {
               connected: false,
               verified: false,
               appOAuthConfigured: true,
@@ -789,38 +790,40 @@ describe('Spotware cTrader Open API v2 — Protocol, RFC 6455 TLS, Worker Vault 
         );
       }
       if (url.endsWith('/api/ctrader/connect')) {
+        ctraderConnectedStatus = {
+          connected: true,
+          verified: true,
+          appOAuthConfigured: true,
+          authSource: 'app_oauth',
+          maskedLabel: 'IC Markets DEMO #***123',
+          environment: 'demo',
+          connectionPurpose: 'both',
+          selectedAccountId: 1001,
+          selectedAccount: {
+            ctidTraderAccountId: 1001,
+            isLive: false,
+            traderLogin: 5000123,
+            brokerTitleShort: 'IC Markets',
+            depositCurrency: 'USD',
+          },
+          accounts: [
+            {
+              ctidTraderAccountId: 1001,
+              isLive: false,
+              traderLogin: 5000123,
+              brokerTitleShort: 'IC Markets',
+              depositCurrency: 'USD',
+            },
+          ],
+          tokenExpiresAtMs: Date.now() + 86_400_000,
+          connectedAtMs: Date.now(),
+          updatedAtMs: Date.now(),
+        };
         return new Response(
           JSON.stringify({
             ok: true,
             message: 'Connected IC Markets (DEMO · 1 account discovered).',
-            status: {
-              connected: true,
-              verified: true,
-              appOAuthConfigured: true,
-              authSource: 'app_oauth',
-              maskedLabel: 'IC Markets DEMO #***123',
-              environment: 'demo',
-              selectedAccountId: 1001,
-              selectedAccount: {
-                ctidTraderAccountId: 1001,
-                isLive: false,
-                traderLogin: 5000123,
-                brokerTitleShort: 'IC Markets',
-                depositCurrency: 'USD',
-              },
-              accounts: [
-                {
-                  ctidTraderAccountId: 1001,
-                  isLive: false,
-                  traderLogin: 5000123,
-                  brokerTitleShort: 'IC Markets',
-                  depositCurrency: 'USD',
-                },
-              ],
-              tokenExpiresAtMs: Date.now() + 86_400_000,
-              connectedAtMs: Date.now(),
-              updatedAtMs: Date.now(),
-            },
+            status: ctraderConnectedStatus,
           }),
           { status: 200 },
         );
@@ -928,6 +931,13 @@ describe('Spotware cTrader Open API v2 — Protocol, RFC 6455 TLS, Worker Vault 
 
     fireEvent.click(screen.getByTestId('broker-verify-connect-btn'));
 
+    // Auto-closes connection window on connect and returns straight to Broker Hub tab!
+    await waitFor(() => {
+      expect(screen.queryByTestId('broker-verify-connect-btn')).not.toBeInTheDocument();
+    });
+
+    // Re-open connected cTrader card from Broker Hub to place a live order
+    fireEvent.click(screen.getByTestId('broker-connect-ctrader-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('broker-modal-tab-trade')).toBeInTheDocument();
     });

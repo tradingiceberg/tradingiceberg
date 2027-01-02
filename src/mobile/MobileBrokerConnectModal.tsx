@@ -226,8 +226,8 @@ export const MobileBrokerConnectModal: React.FC<{
       if (activeBrokerReqRef.current !== reqBrokerId) return;
       if (res.ok) {
         triggerMobileHaptic('success', hapticsEnabled);
-        setFeedback({ ok: true, text: res.message || `${broker.name} connected!` });
         if (res.connections) onUpdated(res.connections);
+        onClose();
       } else {
         setFeedback({ ok: false, text: res.error || `Could not connect ${broker.name}.` });
       }

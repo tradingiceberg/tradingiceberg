@@ -1388,6 +1388,42 @@ const DHAN_SECURITY_MAP: Readonly<Record<string, { segment: 'IDX_I' | 'NSE_EQ' |
   WIPRO: { segment: 'NSE_EQ', securityId: 3787 },
   HCLTECH: { segment: 'NSE_EQ', securityId: 7229 },
   ADANIENT: { segment: 'NSE_EQ', securityId: 25 },
+  ADANIPORTS: { segment: 'NSE_EQ', securityId: 15083 },
+  ASIANPAINT: { segment: 'NSE_EQ', securityId: 236 },
+  'BAJAJ-AUTO': { segment: 'NSE_EQ', securityId: 16669 },
+  BAJAJFINSV: { segment: 'NSE_EQ', securityId: 16675 },
+  BEL: { segment: 'NSE_EQ', securityId: 383 },
+  BPCL: { segment: 'NSE_EQ', securityId: 526 },
+  BRITANNIA: { segment: 'NSE_EQ', securityId: 547 },
+  CIPLA: { segment: 'NSE_EQ', securityId: 694 },
+  COALINDIA: { segment: 'NSE_EQ', securityId: 20374 },
+  DIVISLAB: { segment: 'NSE_EQ', securityId: 10940 },
+  DLF: { segment: 'NSE_EQ', securityId: 14732 },
+  DRREDDY: { segment: 'NSE_EQ', securityId: 881 },
+  EICHERMOT: { segment: 'NSE_EQ', securityId: 910 },
+  GRASIM: { segment: 'NSE_EQ', securityId: 1232 },
+  HAL: { segment: 'NSE_EQ', securityId: 2303 },
+  HDFCLIFE: { segment: 'NSE_EQ', securityId: 467 },
+  HEROMOTOCO: { segment: 'NSE_EQ', securityId: 1348 },
+  HINDALCO: { segment: 'NSE_EQ', securityId: 1363 },
+  HINDUNILVR: { segment: 'NSE_EQ', securityId: 1394 },
+  INDUSINDBK: { segment: 'NSE_EQ', securityId: 5258 },
+  JSWSTEEL: { segment: 'NSE_EQ', securityId: 11723 },
+  'M&M': { segment: 'NSE_EQ', securityId: 2031 },
+  NESTLEIND: { segment: 'NSE_EQ', securityId: 17963 },
+  NTPC: { segment: 'NSE_EQ', securityId: 11630 },
+  ONGC: { segment: 'NSE_EQ', securityId: 2475 },
+  PNB: { segment: 'NSE_EQ', securityId: 10666 },
+  POWERGRID: { segment: 'NSE_EQ', securityId: 14977 },
+  SBILIFE: { segment: 'NSE_EQ', securityId: 21808 },
+  TATACONSUM: { segment: 'NSE_EQ', securityId: 3432 },
+  TATAPOWER: { segment: 'NSE_EQ', securityId: 3426 },
+  TECHM: { segment: 'NSE_EQ', securityId: 13538 },
+  TITAN: { segment: 'NSE_EQ', securityId: 3506 },
+  TRENT: { segment: 'NSE_EQ', securityId: 1964 },
+  ULTRACEMCO: { segment: 'NSE_EQ', securityId: 11532 },
+  VEDL: { segment: 'NSE_EQ', securityId: 3063 },
+  APOLLOHOSP: { segment: 'NSE_EQ', securityId: 157 },
 };
 
 export function normalizeIndianRootSymbol(rawSymbol: string): string {
@@ -1605,29 +1641,500 @@ async function getPrimaryConnectedBrokerSession(
   };
 }
 
-export async function fetchPersonalBrokerNseCandles(
-  env: WorkerEnv,
-  userId: string,
-  params: { symbol: string; timeframe: string; limit?: number; endTimeMs?: number },
-  fetchFn: BrokerFetchLike = (input, init) => fetch(input, init),
-): Promise<{
-  candles: Array<{
-    openTimeMs: number;
-    open: number;
-    high: number;
-    low: number;
-    close: number;
-    volume: number;
-    isComplete: boolean;
-  }>;
-  source: string;
-  symbol: string;
-} | null> {
-  const session = await getPrimaryConnectedBrokerSession(env, userId);
-  if (!session || session.brokerId !== 'fyers' || !session.apiKey || !session.accessToken) {
-    return null;
+export interface PersonalIndianCandleBar {
+  openTimeMs: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  isComplete: boolean;
+}
+
+export type PersonalIndianCandlesDetailedResult =
+  | {
+      ok: true;
+      brokerId: IndianBrokerId;
+      candles: PersonalIndianCandleBar[];
+      source: string;
+      symbol: string;
+    }
+  | {
+      ok: false;
+      reason:
+        | 'NOT_CONNECTED'
+        | 'DATA_API_REQUIRED'
+        | 'AUTH_EXPIRED'
+        | 'UNSUPPORTED_SYMBOL'
+        | 'UNSUPPORTED_BROKER'
+        | 'RATE_LIMITED'
+        | 'UPSTREAM_ERROR';
+      brokerId?: IndianBrokerId;
+      error: string;
+    };
+
+const IST_OFFSET_MS = 19_800_000;
+const DHAN_1980_EPOCH_OFFSET_SEC = 315_532_800;
+
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : String(n);
+}
+
+function formatIstYmd(utcMs: number): string {
+  const d = new Date(utcMs + IST_OFFSET_MS);
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+}
+
+function formatIstDateTime(utcMs: number): string {
+  const d = new Date(utcMs + IST_OFFSET_MS);
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}:${pad2(d.getUTCSeconds())}`;
+}
+
+function normalizeDhanEpochMs(rawTs: number): number {
+  if (!Number.isFinite(rawTs) || rawTs <= 0) return 0;
+  if (rawTs > 1e12) return Math.round(rawTs);
+  if (rawTs >= 1_500_000_000) return Math.round(rawTs * 1000);
+  // Legacy DhanHQ v1 used seconds since 1980-01-01
+  return Math.round((rawTs + DHAN_1980_EPOCH_OFFSET_SEC) * 1000);
+}
+
+function alignIndianCandleBucketMs(openTimeMs: number, targetTf: string, targetSec: number): number {
+  if (targetTf === '1W') {
+    const ist = new Date(openTimeMs + IST_OFFSET_MS);
+    const dow = ist.getUTCDay();
+    const diffToMon = dow === 0 ? -6 : 1 - dow;
+    return Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate() + diffToMon);
+  }
+  if (targetTf === '1M') {
+    const ist = new Date(openTimeMs + IST_OFFSET_MS);
+    return Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), 1);
+  }
+  if (targetTf === '1D' || targetTf === '1d') {
+    const ist = new Date(openTimeMs + IST_OFFSET_MS);
+    return Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate());
+  }
+  const stepMs = Math.max(60_000, targetSec * 1000);
+  const ist = new Date(openTimeMs + IST_OFFSET_MS);
+  const istMid = Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate());
+  const sessionOpenUtc = istMid - IST_OFFSET_MS + (9 * 60 + 15) * 60_000;
+  if (openTimeMs >= sessionOpenUtc) {
+    return sessionOpenUtc + Math.floor((openTimeMs - sessionOpenUtc) / stepMs) * stepMs;
+  }
+  return sessionOpenUtc - Math.ceil((sessionOpenUtc - openTimeMs) / stepMs) * stepMs;
+}
+
+function resampleIndianCandles(
+  bars: readonly PersonalIndianCandleBar[],
+  targetTf: string,
+  targetSec: number,
+  nowMs = Date.now(),
+): PersonalIndianCandleBar[] {
+  if (bars.length === 0) return [];
+  const targetMs = Math.max(60_000, targetSec * 1000);
+  const buckets = new Map<number, PersonalIndianCandleBar>();
+  for (let i = 0; i < bars.length; i += 1) {
+    const c = bars[i];
+    const bucketOpen = alignIndianCandleBucketMs(c.openTimeMs, targetTf, targetSec);
+    const prev = buckets.get(bucketOpen);
+    if (!prev) {
+      buckets.set(bucketOpen, {
+        openTimeMs: bucketOpen,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+        volume: c.volume,
+        isComplete: bucketOpen + targetMs <= nowMs && c.isComplete,
+      });
+    } else {
+      prev.high = Math.max(prev.high, c.high);
+      prev.low = Math.min(prev.low, c.low);
+      prev.close = c.close;
+      prev.volume += c.volume;
+      prev.isComplete = bucketOpen + targetMs <= nowMs && c.isComplete;
+    }
+  }
+  return Array.from(buckets.values()).sort((a, b) => a.openTimeMs - b.openTimeMs);
+}
+
+async function fetchDhanBrokerCandles(
+  session: StoredPersonalBrokerSession,
+  params: { symbol: string; timeframe: string; limit: number; endTimeMs?: number },
+  fetchFn: BrokerFetchLike,
+): Promise<PersonalIndianCandlesDetailedResult> {
+  const symUpper = params.symbol.trim().toUpperCase();
+  const spec = resolveDhanSecuritySpec(symUpper);
+  if (!spec) {
+    return {
+      ok: false,
+      reason: 'UNSUPPORTED_SYMBOL',
+      brokerId: 'dhan',
+      error: `Symbol ${symUpper} is not mapped for DhanHQ charts yet. Try NIFTY50, BANKNIFTY, FINNIFTY, SENSEX, or major NIFTY 50 stocks.`,
+    };
   }
 
+  const tfRaw = String(params.timeframe || '15m').trim();
+  const tfMap: Record<
+    string,
+    { mode: 'intraday' | 'daily'; interval?: '1' | '5' | '15' | '25' | '60'; sec: number; resample: boolean; minDays: number }
+  > = {
+    '1m': { mode: 'intraday', interval: '1', sec: 60, resample: false, minDays: 7 },
+    '2m': { mode: 'intraday', interval: '1', sec: 120, resample: true, minDays: 7 },
+    '3m': { mode: 'intraday', interval: '1', sec: 180, resample: true, minDays: 10 },
+    '5m': { mode: 'intraday', interval: '5', sec: 300, resample: false, minDays: 18 },
+    '10m': { mode: 'intraday', interval: '5', sec: 600, resample: true, minDays: 25 },
+    '15m': { mode: 'intraday', interval: '15', sec: 900, resample: false, minDays: 35 },
+    '30m': { mode: 'intraday', interval: '15', sec: 1800, resample: true, minDays: 55 },
+    '45m': { mode: 'intraday', interval: '15', sec: 2700, resample: true, minDays: 70 },
+    '1h': { mode: 'intraday', interval: '60', sec: 3600, resample: false, minDays: 80 },
+    '2h': { mode: 'intraday', interval: '60', sec: 7200, resample: true, minDays: 85 },
+    '4h': { mode: 'intraday', interval: '60', sec: 14400, resample: true, minDays: 85 },
+    '1D': { mode: 'daily', sec: 86400, resample: false, minDays: 540 },
+    '1d': { mode: 'daily', sec: 86400, resample: false, minDays: 540 },
+    '1W': { mode: 'daily', sec: 604800, resample: true, minDays: 1400 },
+    '1w': { mode: 'daily', sec: 604800, resample: true, minDays: 1400 },
+    '1M': { mode: 'daily', sec: 2592000, resample: true, minDays: 2500 },
+  };
+  const cfg = tfMap[tfRaw] ?? tfMap[tfRaw.toLowerCase()] ?? tfMap['15m'];
+  const canonicalTf = tfRaw === '1d' ? '1D' : tfRaw === '1w' ? '1W' : tfRaw;
+  const instrument =
+    spec.segment === 'IDX_I'
+      ? 'INDEX'
+      : spec.segment === 'NSE_FNO'
+        ? /FUT$/i.test(symUpper)
+          ? 'FUTIDX'
+          : 'OPTIDX'
+        : 'EQUITY';
+
+  const nowMs = Date.now();
+  const toMs = params.endTimeMs && params.endTimeMs > 0 ? Math.min(params.endTimeMs, nowMs) : nowMs;
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+    'access-token': session.accessToken,
+    ...(session.clientId ? { 'client-id': session.clientId } : {}),
+  };
+
+  const classifyDhanFailure = (status: number, bodyObj: Record<string, unknown> | null): PersonalIndianCandlesDetailedResult => {
+    const rawCode = String(bodyObj?.errorCode || bodyObj?.internalErrorCode || '');
+    const rawMsg = String(bodyObj?.errorMessage || bodyObj?.internalErrorMessage || bodyObj?.message || '');
+    const combined = `${rawCode} ${rawMsg}`.trim();
+    if (
+      /806|DH-906|data\s*api|not\s*subscrib|subscribe/i.test(combined)
+    ) {
+      return {
+        ok: false,
+        reason: 'DATA_API_REQUIRED',
+        brokerId: 'dhan',
+        error: `DhanHQ Data API subscription is required on your Dhan account for historical charts (${combined || `HTTP ${status}`}). Activate Data API on web.dhan.co or connect FYERS/Upstox.`,
+      };
+    }
+    if (status === 401 || /DH-901|808|809|token|expired|unauthoriz|invalid.*jwt/i.test(combined)) {
+      return {
+        ok: false,
+        reason: 'AUTH_EXPIRED',
+        brokerId: 'dhan',
+        error: 'DhanHQ access token expired (24h validity). Reconnect Dhan in Broker Hub to refresh.',
+      };
+    }
+    if (status === 429 || /DH-904|805|rate\s*limit|too\s*many/i.test(combined)) {
+      return {
+        ok: false,
+        reason: 'RATE_LIMITED',
+        brokerId: 'dhan',
+        error: 'DhanHQ API rate limit reached; retrying shortly.',
+      };
+    }
+    return {
+      ok: false,
+      reason: 'UPSTREAM_ERROR',
+      brokerId: 'dhan',
+      error: combined
+        ? `DhanHQ chart API error: ${combined}`
+        : `DhanHQ chart API returned HTTP ${status}.`,
+    };
+  };
+
+  const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ac ? setTimeout(() => ac.abort(), 9_000) : null;
+  try {
+    let r: Response;
+    let bodyJson: Record<string, unknown> | null = null;
+    if (cfg.mode === 'daily') {
+      const wantDays = Math.max(cfg.minDays, Math.ceil(params.limit * (cfg.sec / 86400) * 1.6));
+      const fromMs = Math.max(Date.UTC(2010, 0, 1), toMs - wantDays * 86_400_000);
+      r = await fetchFn('https://api.dhan.co/v2/charts/historical', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          securityId: String(spec.securityId),
+          exchangeSegment: spec.segment,
+          instrument,
+          expiryCode: 0,
+          oi: false,
+          fromDate: formatIstYmd(fromMs),
+          toDate: formatIstYmd(toMs + 86_400_000),
+        }),
+        signal: ac?.signal,
+      });
+      bodyJson = (await r.json().catch(() => null)) as Record<string, unknown> | null;
+    } else {
+      // Dhan intraday allows max 90 days per request; cap safely at 85 days
+      const estimatedTradingDays = Math.ceil((params.limit * cfg.sec) / (6.25 * 3600)) + 6;
+      const wantDays = Math.min(85, Math.max(cfg.minDays, Math.ceil(estimatedTradingDays * 1.55)));
+      const fromMs = Math.max(Date.UTC(2020, 0, 1), toMs - wantDays * 86_400_000);
+      const runIntraday = (useDateOnly: boolean) =>
+        fetchFn('https://api.dhan.co/v2/charts/intraday', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            securityId: String(spec.securityId),
+            exchangeSegment: spec.segment,
+            instrument,
+            interval: cfg.interval || '15',
+            oi: false,
+            fromDate: useDateOnly ? formatIstYmd(fromMs) : formatIstDateTime(fromMs),
+            toDate: useDateOnly ? formatIstYmd(toMs) : formatIstDateTime(toMs),
+          }),
+          signal: ac?.signal,
+        });
+      r = await runIntraday(false);
+      bodyJson = (await r.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!r.ok && r.status === 400) {
+        const msgStr = String(bodyJson?.errorMessage || bodyJson?.internalErrorMessage || '');
+        if (/date|format|time/i.test(msgStr)) {
+          r = await runIntraday(true);
+          bodyJson = (await r.json().catch(() => null)) as Record<string, unknown> | null;
+        }
+      }
+    }
+
+    if (!r.ok) {
+      return classifyDhanFailure(r.status, bodyJson);
+    }
+    const payload = (bodyJson?.data && typeof bodyJson.data === 'object'
+      ? (bodyJson.data as Record<string, unknown>)
+      : bodyJson) as {
+      open?: unknown[];
+      high?: unknown[];
+      low?: unknown[];
+      close?: unknown[];
+      volume?: unknown[];
+      timestamp?: unknown[];
+      errorCode?: unknown;
+      errorMessage?: unknown;
+    } | null;
+
+    if (!payload || !Array.isArray(payload.timestamp) || !Array.isArray(payload.close)) {
+      if (payload?.errorCode || payload?.errorMessage) {
+        return classifyDhanFailure(400, payload as Record<string, unknown>);
+      }
+      return {
+        ok: false,
+        reason: 'UPSTREAM_ERROR',
+        brokerId: 'dhan',
+        error: `DhanHQ returned no candle history for ${symUpper} (${canonicalTf}).`,
+      };
+    }
+
+    const len = Math.min(
+      payload.timestamp.length,
+      Array.isArray(payload.open) ? payload.open.length : 0,
+      Array.isArray(payload.high) ? payload.high.length : 0,
+      Array.isArray(payload.low) ? payload.low.length : 0,
+      payload.close.length,
+    );
+    const baseSec = cfg.mode === 'daily' ? 86400 : Number(cfg.interval || 15) * 60;
+    const rawBars: PersonalIndianCandleBar[] = [];
+    for (let i = 0; i < len; i += 1) {
+      const openTimeMs = normalizeDhanEpochMs(Number(payload.timestamp[i]));
+      const open = Number(payload.open![i]);
+      const high = Number(payload.high![i]);
+      const low = Number(payload.low![i]);
+      const close = Number(payload.close[i]);
+      const volume = Array.isArray(payload.volume) ? Number(payload.volume[i]) || 0 : 0;
+      if (!openTimeMs || !Number.isFinite(open) || !Number.isFinite(close) || close <= 0) continue;
+      if (params.endTimeMs && params.endTimeMs > 0 && openTimeMs > params.endTimeMs) continue;
+      rawBars.push({
+        openTimeMs,
+        open,
+        high: Number.isFinite(high) ? high : Math.max(open, close),
+        low: Number.isFinite(low) ? low : Math.min(open, close),
+        close,
+        volume: Math.max(0, volume),
+        isComplete: openTimeMs + baseSec * 1000 <= nowMs,
+      });
+    }
+    rawBars.sort((a, b) => a.openTimeMs - b.openTimeMs);
+    const finalBars = cfg.resample
+      ? resampleIndianCandles(rawBars, canonicalTf, cfg.sec, nowMs)
+      : rawBars;
+    if (finalBars.length === 0) {
+      return {
+        ok: false,
+        reason: 'UPSTREAM_ERROR',
+        brokerId: 'dhan',
+        error: `DhanHQ returned 0 bars for ${symUpper} (${canonicalTf}) in the requested window.`,
+      };
+    }
+    const sliced = finalBars.length > params.limit ? finalBars.slice(-params.limit) : finalBars;
+    return {
+      ok: true,
+      brokerId: 'dhan',
+      candles: sliced,
+      source: 'personal_broker:dhan',
+      symbol: symUpper,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      reason: 'UPSTREAM_ERROR',
+      brokerId: 'dhan',
+      error: `DhanHQ chart request failed: ${err instanceof Error ? err.message : 'network timeout'}`,
+    };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function fetchUpstoxBrokerCandles(
+  session: StoredPersonalBrokerSession,
+  params: { symbol: string; timeframe: string; limit: number; endTimeMs?: number },
+  fetchFn: BrokerFetchLike,
+): Promise<PersonalIndianCandlesDetailedResult> {
+  const symUpper = params.symbol.trim().toUpperCase();
+  const instKey = resolveUpstoxInstrumentKey(symUpper);
+  const tfRaw = String(params.timeframe || '15m').trim();
+  const canonicalTf = tfRaw === '1d' ? '1D' : tfRaw === '1w' ? '1W' : tfRaw;
+  const tfMap: Record<string, { interval: '1minute' | '30minute' | 'day' | 'week' | 'month'; sec: number; resample: boolean; days: number }> = {
+    '1m': { interval: '1minute', sec: 60, resample: false, days: 10 },
+    '2m': { interval: '1minute', sec: 120, resample: true, days: 12 },
+    '3m': { interval: '1minute', sec: 180, resample: true, days: 14 },
+    '5m': { interval: '1minute', sec: 300, resample: true, days: 18 },
+    '10m': { interval: '1minute', sec: 600, resample: true, days: 22 },
+    '15m': { interval: '1minute', sec: 900, resample: true, days: 26 },
+    '30m': { interval: '30minute', sec: 1800, resample: false, days: 90 },
+    '1h': { interval: '30minute', sec: 3600, resample: true, days: 150 },
+    '2h': { interval: '30minute', sec: 7200, resample: true, days: 180 },
+    '4h': { interval: '30minute', sec: 14400, resample: true, days: 240 },
+    '1D': { interval: 'day', sec: 86400, resample: false, days: 600 },
+    '1W': { interval: 'week', sec: 604800, resample: false, days: 1800 },
+    '1M': { interval: 'month', sec: 2592000, resample: false, days: 3600 },
+  };
+  const cfg = tfMap[canonicalTf] ?? tfMap['15m'];
+  const nowMs = Date.now();
+  const toMs = params.endTimeMs && params.endTimeMs > 0 ? Math.min(params.endTimeMs, nowMs) : nowMs;
+  const fromMs = Math.max(Date.UTC(2010, 0, 1), toMs - cfg.days * 86_400_000);
+  const encodedKey = encodeURIComponent(instKey);
+  const headers = { Accept: 'application/json', Authorization: `Bearer ${session.accessToken}` };
+
+  const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ac ? setTimeout(() => ac.abort(), 9_000) : null;
+  try {
+    const histUrl = `https://api.upstox.com/v2/historical-candle/${encodedKey}/${cfg.interval}/${formatIstYmd(toMs)}/${formatIstYmd(fromMs)}`;
+    const wantsIntradayToday = !params.endTimeMs && (cfg.interval === '1minute' || cfg.interval === '30minute');
+    const [histRes, intraRes] = await Promise.all([
+      fetchFn(histUrl, { headers, signal: ac?.signal }),
+      wantsIntradayToday
+        ? fetchFn(`https://api.upstox.com/v2/historical-candle/intraday/${encodedKey}/${cfg.interval}`, {
+            headers,
+            signal: ac?.signal,
+          }).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    if (histRes.status === 401 || intraRes?.status === 401) {
+      return {
+        ok: false,
+        reason: 'AUTH_EXPIRED',
+        brokerId: 'upstox',
+        error: 'Upstox access token expired. Reconnect Upstox in Broker Hub to refresh.',
+      };
+    }
+    if (histRes.status === 429) {
+      return {
+        ok: false,
+        reason: 'RATE_LIMITED',
+        brokerId: 'upstox',
+        error: 'Upstox API rate limit reached; retrying shortly.',
+      };
+    }
+
+    const byTs = new Map<number, PersonalIndianCandleBar>();
+    const baseSec = cfg.interval === '1minute' ? 60 : cfg.interval === '30minute' ? 1800 : cfg.sec;
+    const ingestUpstoxRows = async (res: Response | null) => {
+      if (!res || !res.ok) return;
+      const json = (await res.json().catch(() => null)) as { data?: { candles?: unknown[] } } | null;
+      const rows = json?.data?.candles;
+      if (!Array.isArray(rows)) return;
+      for (const row of rows) {
+        if (!Array.isArray(row) || row.length < 6) continue;
+        const openTimeMs = typeof row[0] === 'string' ? Date.parse(row[0]) : Number(row[0]);
+        const open = Number(row[1]);
+        const high = Number(row[2]);
+        const low = Number(row[3]);
+        const close = Number(row[4]);
+        const volume = Number(row[5]) || 0;
+        if (!Number.isFinite(openTimeMs) || !Number.isFinite(close) || close <= 0) continue;
+        if (params.endTimeMs && params.endTimeMs > 0 && openTimeMs > params.endTimeMs) continue;
+        byTs.set(openTimeMs, {
+          openTimeMs,
+          open,
+          high,
+          low,
+          close,
+          volume: Math.max(0, volume),
+          isComplete: openTimeMs + baseSec * 1000 <= nowMs,
+        });
+      }
+    };
+    await ingestUpstoxRows(histRes);
+    await ingestUpstoxRows(intraRes);
+
+    const rawSorted = Array.from(byTs.values()).sort((a, b) => a.openTimeMs - b.openTimeMs);
+    const finalBars = cfg.resample
+      ? resampleIndianCandles(rawSorted, canonicalTf, cfg.sec, nowMs)
+      : rawSorted;
+    if (finalBars.length === 0) {
+      return {
+        ok: false,
+        reason: 'UPSTREAM_ERROR',
+        brokerId: 'upstox',
+        error: `Upstox returned no historical candles for ${symUpper} (${canonicalTf}).`,
+      };
+    }
+    const sliced = finalBars.length > params.limit ? finalBars.slice(-params.limit) : finalBars;
+    return {
+      ok: true,
+      brokerId: 'upstox',
+      candles: sliced,
+      source: 'personal_broker:upstox',
+      symbol: symUpper,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      reason: 'UPSTREAM_ERROR',
+      brokerId: 'upstox',
+      error: `Upstox chart request failed: ${err instanceof Error ? err.message : 'network timeout'}`,
+    };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function fetchFyersBrokerCandles(
+  session: StoredPersonalBrokerSession,
+  params: { symbol: string; timeframe: string; limit: number; endTimeMs?: number },
+  fetchFn: BrokerFetchLike,
+): Promise<PersonalIndianCandlesDetailedResult> {
+  if (!session.apiKey || !session.accessToken) {
+    return {
+      ok: false,
+      reason: 'AUTH_EXPIRED',
+      brokerId: 'fyers',
+      error: 'FYERS session credentials incomplete. Reconnect FYERS in Broker Hub.',
+    };
+  }
   const tf = String(params.timeframe || '15m').trim();
   const resMap: Record<string, { resolution: string; sec: number }> = {
     '1m': { resolution: '1', sec: 60 },
@@ -1671,9 +2178,39 @@ export async function fetchPersonalBrokerNseCandles(
       },
       signal: ac?.signal,
     });
-    if (!r.ok) return null;
-    const json = (await r.json()) as { s?: string; candles?: unknown[] };
-    if (json?.s !== 'ok' || !Array.isArray(json.candles) || json.candles.length === 0) return null;
+    if (r.status === 401 || r.status === 403) {
+      return {
+        ok: false,
+        reason: 'AUTH_EXPIRED',
+        brokerId: 'fyers',
+        error: 'FYERS access token expired. Reconnect FYERS in Broker Hub to refresh.',
+      };
+    }
+    if (r.status === 429) {
+      return {
+        ok: false,
+        reason: 'RATE_LIMITED',
+        brokerId: 'fyers',
+        error: 'FYERS API rate limit reached; retrying shortly.',
+      };
+    }
+    if (!r.ok) {
+      return {
+        ok: false,
+        reason: 'UPSTREAM_ERROR',
+        brokerId: 'fyers',
+        error: `FYERS history API returned HTTP ${r.status}.`,
+      };
+    }
+    const json = (await r.json()) as { s?: string; message?: string; candles?: unknown[] };
+    if (json?.s !== 'ok' || !Array.isArray(json.candles) || json.candles.length === 0) {
+      return {
+        ok: false,
+        reason: 'UPSTREAM_ERROR',
+        brokerId: 'fyers',
+        error: json?.message ? `FYERS: ${json.message}` : `FYERS returned no candles for ${params.symbol.toUpperCase()}.`,
+      };
+    }
 
     const nowMs = Date.now();
     const out = json.candles
@@ -1695,15 +2232,82 @@ export async function fetchPersonalBrokerNseCandles(
 
     const sliced = out.length > limit ? out.slice(-limit) : out;
     return {
+      ok: true,
+      brokerId: 'fyers',
       candles: sliced,
       source: 'personal_broker:fyers',
       symbol: params.symbol.trim().toUpperCase(),
     };
-  } catch {
-    return null;
+  } catch (err) {
+    return {
+      ok: false,
+      reason: 'UPSTREAM_ERROR',
+      brokerId: 'fyers',
+      error: `FYERS history request failed: ${err instanceof Error ? err.message : 'network timeout'}`,
+    };
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+export async function fetchPersonalBrokerNseCandlesDetailed(
+  env: WorkerEnv,
+  userId: string,
+  params: { symbol: string; timeframe: string; limit?: number; endTimeMs?: number },
+  fetchFn: BrokerFetchLike = (input, init) => fetch(input, init),
+): Promise<PersonalIndianCandlesDetailedResult> {
+  const session = await getPrimaryConnectedBrokerSession(env, userId);
+  if (!session) {
+    return {
+      ok: false,
+      reason: 'NOT_CONNECTED',
+      error: 'Connect your own Indian broker in Broker Hub to stream live NSE market data.',
+    };
+  }
+  const safeLimit = Math.max(20, Math.min(1000, Math.floor(params.limit ?? 300)));
+  const normParams = {
+    symbol: params.symbol,
+    timeframe: params.timeframe,
+    limit: safeLimit,
+    endTimeMs: params.endTimeMs,
+  };
+
+  if (session.brokerId === 'dhan') {
+    return fetchDhanBrokerCandles(session, normParams, fetchFn);
+  }
+  if (session.brokerId === 'fyers') {
+    return fetchFyersBrokerCandles(session, normParams, fetchFn);
+  }
+  if (session.brokerId === 'upstox') {
+    return fetchUpstoxBrokerCandles(session, normParams, fetchFn);
+  }
+  const brokerMeta = getIndianBrokerDescriptor(session.brokerId);
+  const brokerLabel = brokerMeta?.name || session.brokerId.toUpperCase();
+  return {
+    ok: false,
+    reason: 'UNSUPPORTED_BROKER',
+    brokerId: session.brokerId,
+    error: `${brokerLabel} is connected for live quotes, but ${brokerLabel} historical chart sync is not enabled yet. Connect Dhan (Data API), FYERS, or Upstox for full NSE historical charts.`,
+  };
+}
+
+export async function fetchPersonalBrokerNseCandles(
+  env: WorkerEnv,
+  userId: string,
+  params: { symbol: string; timeframe: string; limit?: number; endTimeMs?: number },
+  fetchFn: BrokerFetchLike = (input, init) => fetch(input, init),
+): Promise<{
+  candles: PersonalIndianCandleBar[];
+  source: string;
+  symbol: string;
+} | null> {
+  const res = await fetchPersonalBrokerNseCandlesDetailed(env, userId, params, fetchFn);
+  if (!res.ok) return null;
+  return {
+    candles: res.candles,
+    source: res.source,
+    symbol: res.symbol,
+  };
 }
 
 /**

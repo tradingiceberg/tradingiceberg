@@ -603,19 +603,16 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
         workerUrl: baseUrl,
         authToken: token,
       });
-      void sharedCloudBrokerSyncManager.refresh({
-        force: true,
-        workerUrl: baseUrl,
-        authToken: token,
-      });
+      await sharedCloudBrokerSyncManager
+        .refresh({
+          force: true,
+          workerUrl: baseUrl,
+          authToken: token,
+        })
+        .catch(() => {});
       setDeltaApiKey('');
       setDeltaApiSecret('');
-      setDeltaFeedback({
-        ok: true,
-        text:
-          res.message ||
-          `Delta Exchange (${deltaEnv === 'india' ? 'India' : 'Global'}) connected & synced across Desktop, Web & Mobile.`,
-      });
+      setDeltaConnectOpen(false);
     } finally {
       setDeltaBusy(false);
     }
@@ -1250,15 +1247,21 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                         setCtraderStatus(res.status);
                         saveBrokerPurpose('ctrader', res.status.connectionPurpose || effectivePurpose);
                         invalidateCTraderChartFeedCache();
-                        void sharedCloudBrokerSyncManager.refresh({
-                          force: true,
-                          workerUrl: baseUrl,
-                          authToken: token,
-                        });
+                        await sharedCloudBrokerSyncManager
+                          .refresh({
+                            force: true,
+                            workerUrl: baseUrl,
+                            authToken: token,
+                          })
+                          .catch(() => {});
+                      }
+                      if (res.ok) {
+                        setCtraderConnectOpen(false);
+                        return;
                       }
                       setCtraderFeedback({
-                        ok: res.ok,
-                        text: res.ok ? res.message || 'cTrader Open API connected.' : res.error || 'Connect failed.',
+                        ok: false,
+                        text: res.error || 'Connect failed.',
                       });
                     } finally {
                       setCtraderBusy(false);
@@ -1940,7 +1943,6 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                     workerUrl: ctx.baseUrl,
                     authToken: ctx.token,
                   });
-                  setBinanceFeedback({ ok: res.ok, text: res.message });
                   if (res.ok && res.status) {
                     setBinanceStatus(res.status);
                     setBinanceApiKeyInput('');
@@ -1948,7 +1950,13 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
                       setSimulationModeActive(false);
                     }
                     triggerMobileHaptic('success', hapticsEnabled);
+                    await sharedCloudBrokerSyncManager
+                      .refresh({ force: true, workerUrl: ctx.baseUrl, authToken: ctx.token })
+                      .catch(() => {});
+                    setBinanceConnectOpen(false);
+                    return;
                   }
+                  setBinanceFeedback({ ok: res.ok, text: res.message });
                 } finally {
                   setBinanceBusy(false);
                 }
@@ -2282,6 +2290,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
               workerUrl={workerUrl}
               authToken={authToken}
               onPurposeChange={(next) => setExnessPurpose(next)}
+              onConnectSuccess={() => setExnessConnectOpen(false)}
               onBeforeLiveTrade={async (actionLabel) => {
                 const integrity = await getNativeDeviceIntegrityStatus();
                 if (integrity && (!integrity.ok || integrity.liveTradingBlocked)) {

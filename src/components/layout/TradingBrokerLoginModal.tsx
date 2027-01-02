@@ -130,6 +130,14 @@ export const TradingBrokerLoginModal: React.FC = () => {
   const appTheme = useAppStore((s) => s.appTheme);
   const isLight = appTheme === 'light';
 
+  const finishBrokerConnectAndReturnToHub = () => {
+    bumpTradingBrokerVaultVersion();
+    const st = useAppStore.getState();
+    st.bumpProviderConfigVersion();
+    st.openBottomTradingMode('connect');
+    closeModal();
+  };
+
   const resolvedUnifiedId =
     activeUnifiedId ?? (activeLiveBroker ? mapDesktopLiveIdToUnified(activeLiveBroker) : null);
   const broker = getUnifiedBrokerById(resolvedUnifiedId);
@@ -697,15 +705,11 @@ export const TradingBrokerLoginModal: React.FC = () => {
           setApiKey('');
           setApiSecret('');
           void sharedCloudBrokerSyncManager.syncBrokerPurpose('coindcx', connectionPurpose);
-          void sharedCloudBrokerSyncManager.refresh({ force: true });
-          setStatusMsg({
-            ok: true,
-            text: 'CoinDCX Live API verified & synced across Desktop, Web & Mobile.',
-          });
+          await sharedCloudBrokerSyncManager.refresh({ force: true }).catch(() => {});
           if (brokerPurposeAllowsTrading(connectionPurpose)) {
             connectTradingAccount('COINDCX');
           }
-          bumpTradingBrokerVaultVersion();
+          finishBrokerConnectAndReturnToHub();
           return;
         }
         // Headless test / local desk fallback
@@ -732,17 +736,15 @@ export const TradingBrokerLoginModal: React.FC = () => {
           connectionPurpose,
           liveBrokerId === 'COINDCX' ? coindcxWithdrawOffConfirmed : undefined,
         );
-        const syncSuffix = syncedCloud ? ' · Synced across Desktop, Web & Mobile.' : '';
-        if (brokerPurposeAllowsTrading(connectionPurpose)) {
-          setStatusMsg({ ok: true, text: `${res.message}${syncSuffix}` });
-          connectTradingAccount(liveBrokerId);
-        } else {
-          if (connectedTradingAccount === liveBrokerId) disconnectTradingAccount();
-          setStatusMsg({
-            ok: true,
-            text: `${broker.name} connected in Data Feed Only mode (live order execution locked)${syncSuffix}`,
-          });
+        if (syncedCloud) {
+          await sharedCloudBrokerSyncManager.refresh({ force: true }).catch(() => {});
         }
+        if (brokerPurposeAllowsTrading(connectionPurpose)) {
+          connectTradingAccount(liveBrokerId);
+        } else if (connectedTradingAccount === liveBrokerId) {
+          disconnectTradingAccount();
+        }
+        finishBrokerConnectAndReturnToHub();
       } else {
         setStatusMsg({ ok: false, text: res.message });
       }
@@ -900,14 +902,8 @@ export const TradingBrokerLoginModal: React.FC = () => {
           setCloudConn(refreshed.find((c) => c.brokerId === indianMeta.id) ?? null);
         }
       }
-      void sharedCloudBrokerSyncManager.refresh({ force: true });
-      bumpTradingBrokerVaultVersion();
-      setStatusMsg({
-        ok: true,
-        text:
-          res.message ||
-          `${indianMeta.name} connected & synced across Desktop, Web & Mobile.`,
-      });
+      await sharedCloudBrokerSyncManager.refresh({ force: true }).catch(() => {});
+      finishBrokerConnectAndReturnToHub();
     } finally {
       setBusy(false);
     }
@@ -1089,14 +1085,15 @@ export const TradingBrokerLoginModal: React.FC = () => {
       if (res.status) {
         setDeltaStatus(res.status);
         void sharedCloudBrokerSyncManager.syncBrokerPurpose('delta', connectionPurpose);
-        void sharedCloudBrokerSyncManager.refresh({ force: true });
-        bumpTradingBrokerVaultVersion();
+        await sharedCloudBrokerSyncManager.refresh({ force: true }).catch(() => {});
+      }
+      if (res.ok) {
+        finishBrokerConnectAndReturnToHub();
+        return;
       }
       setStatusMsg({
-        ok: res.ok,
-        text: res.ok
-          ? res.message || 'Delta Exchange API connected & synced across Desktop, Web & Mobile.'
-          : res.error || 'Delta verification failed.',
+        ok: false,
+        text: res.error || 'Delta verification failed.',
       });
     } finally {
       setBusy(false);
@@ -1302,12 +1299,15 @@ export const TradingBrokerLoginModal: React.FC = () => {
         setCtraderEnv(res.status.environment);
         saveBrokerPurpose('ctrader', res.status.connectionPurpose || connectionPurpose);
         invalidateCTraderChartFeedCache();
-        void sharedCloudBrokerSyncManager.refresh({ force: true });
-        bumpTradingBrokerVaultVersion();
+        await sharedCloudBrokerSyncManager.refresh({ force: true }).catch(() => {});
+      }
+      if (res.ok) {
+        finishBrokerConnectAndReturnToHub();
+        return;
       }
       setStatusMsg({
-        ok: res.ok,
-        text: res.ok ? res.message || 'cTrader Open API connected.' : res.error || 'cTrader connection failed.',
+        ok: false,
+        text: res.error || 'cTrader connection failed.',
       });
     } finally {
       setBusy(false);
@@ -4397,12 +4397,14 @@ export const TradingBrokerLoginModal: React.FC = () => {
                     binanceMutationEpochRef.current += 1;
                     try {
                       const res = await connectBinanceByoApiKey(cleanKey);
-                      setStatusMsg({ ok: res.ok, text: res.message });
                       if (res.ok && res.status) {
                         setBinanceStatus(res.status);
                         setBinanceApiKeyInput('');
-                        bumpTradingBrokerVaultVersion();
+                        await sharedCloudBrokerSyncManager.refresh({ force: true }).catch(() => {});
+                        finishBrokerConnectAndReturnToHub();
+                        return;
                       }
+                      setStatusMsg({ ok: res.ok, text: res.message });
                     } finally {
                       setBusy(false);
                     }
@@ -4734,6 +4736,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
                     defaultSymbol={selectedSymbol || 'XAUUSD'}
                     onPurposeChange={(next) => setConnectionPurpose(next)}
                     onStatusChange={() => bumpTradingBrokerVaultVersion()}
+                    onConnectSuccess={finishBrokerConnectAndReturnToHub}
                   />
                 </div>
               )}

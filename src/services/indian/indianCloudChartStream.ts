@@ -206,7 +206,7 @@ export async function tryFetchPersonalIndianCandlesForChart(params: {
   limit?: number;
   endTimeMs?: number;
   fetchFn?: typeof fetch;
-}): Promise<{ candles: CanonicalCandle[]; brokerId: string; source: string } | null> {
+}): Promise<{ candles: CanonicalCandle[]; brokerId: string; source: string; error?: string } | null> {
   if (!isIndianCloudEligibleInstrument(params.instrumentId, params.symbol)) {
     return null;
   }
@@ -240,7 +240,19 @@ export async function tryFetchPersonalIndianCandlesForChart(params: {
         Accept: 'application/json',
       },
     });
-    if (!res.ok) return null;
+    const source = `cloud_broker_${active.brokerId}`;
+    if (!res.ok) {
+      const errJson = (await res.json().catch(() => null)) as { code?: string; error?: string } | null;
+      if (
+        errJson?.error &&
+        errJson.code !== 'BYO_BROKER_REQUIRED' &&
+        errJson.code !== 'BYO_RETIRED' &&
+        res.status !== 403
+      ) {
+        return { candles: [], brokerId: active.brokerId, source, error: errJson.error };
+      }
+      return null;
+    }
     const json = (await res.json().catch(() => null)) as {
       ok?: boolean;
       source?: string;
@@ -259,7 +271,6 @@ export async function tryFetchPersonalIndianCandlesForChart(params: {
     const identity = (params.instrumentId || `FYERS:NSE:${params.symbol.trim().toUpperCase()}`)
       .trim()
       .toUpperCase();
-    const source = `cloud_broker_${active.brokerId}`;
     const ingestedAt = new Date().toISOString();
     const candles: CanonicalCandle[] = json.candles
       .filter((c) => Number.isFinite(c.openTimeMs) && Number.isFinite(c.close) && c.close > 0)

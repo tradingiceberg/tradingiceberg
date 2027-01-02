@@ -993,6 +993,18 @@ export class BackendCommunicationClient {
           }
           return indResp;
         }
+        if (indHistory?.error) {
+          return {
+            instrumentId: identityKey,
+            symbol: params.symbol.toUpperCase(),
+            timeframe: params.timeframe,
+            count: 0,
+            candles: [],
+            gaps: [] as DataGap[],
+            hasMoreBefore: false,
+            error: indHistory.error,
+          };
+        }
       } catch {
         // Silent zero-downtime fallback to local FYERS / default Insiderview Cloud NSE feed
       }
