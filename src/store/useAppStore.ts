@@ -41,6 +41,7 @@ import {
 } from '../types/market';
 import { sanitizeOrderflowMarkersSettings } from '../utils/orderflowChartMarkers';
 import { DEFAULT_HOTKEY_BINDINGS, sanitizeHotkeyBindings } from '../utils/hotkeyManager';
+import { isWebRootChartTabContext } from '../utils/webWorkspaceTab';
 import type { WindowLinkGroup } from '../utils/multiWindowLinkBus';
 import { DEFAULT_CHART_SETTINGS } from '../chart-engine/chart-settings';
 import { DEFAULT_FOOTPRINT_SETTINGS, sanitizeFootprintSettings } from '../chart-engine/footprint-settings';
@@ -646,8 +647,9 @@ export const useAppStore = create<AppState>((set, get) => {
   })(),
   isVisualOrderActive: false,
   draftVisualOrder: null,
-  activeWorkspace:
-    initialActiveTab?.tabType === 'scanner'
+  activeWorkspace: isWebRootChartTabContext()
+    ? 'chart'
+    : initialActiveTab?.tabType === 'scanner'
       ? 'scanner'
       : initialActiveTab?.tabType === 'option-chain'
         ? 'options'

@@ -24,8 +24,8 @@ import { normalizePaperAccountId } from '../../services/trading/DualPaperAccount
 import { convertAmountToAccountCurrency } from '../../services/trading/ExchangeSpecEngine';
 import {
   buildOptionChainBrowserTabParams,
+  buildWorkspaceBrowserTabUrl,
   isWebBrowserRuntime,
-  openWorkspaceInNewBrowserTab,
 } from '../../utils/webWorkspaceTab';
 import type { TradingBrokerAccountSummary } from '../../types/market';
 
@@ -118,6 +118,24 @@ export const BottomTradingLeftTabs: React.FC<BottomTradingLeftTabsProps> = ({ co
 
   const isScannerActive = activeWorkspace === 'scanner';
   const isOptionsActive = activeWorkspace === 'options';
+  const isWebBrowser = isWebBrowserRuntime();
+  const selectedInstrumentId = useAppStore((s) => s.selectedInstrumentId);
+  const selectedSymbol = useAppStore((s) => s.selectedSymbol);
+  const optionChainBrowserHref = useMemo(() => {
+    if (!isWebBrowser) return '#';
+    const st = useAppStore.getState();
+    const activeInst = st.instruments.find((i) => i.id === selectedInstrumentId);
+    const params = buildOptionChainBrowserTabParams(activeInst, selectedSymbol, selectedInstrumentId);
+    return buildWorkspaceBrowserTabUrl('option-chain', params);
+  }, [isWebBrowser, selectedInstrumentId, selectedSymbol]);
+  const scannerBrowserHref = useMemo(
+    () => (isWebBrowser ? buildWorkspaceBrowserTabUrl('scanner') : '#'),
+    [isWebBrowser],
+  );
+  const journalBrowserHref = useMemo(
+    () => (isWebBrowser ? buildWorkspaceBrowserTabUrl('journal') : '#'),
+    [isWebBrowser],
+  );
 
   const liveExecEnabled = isLiveBrokerExecutionEnabled();
   const isLiveConnected =
@@ -321,185 +339,285 @@ export const BottomTradingLeftTabs: React.FC<BottomTradingLeftTabsProps> = ({ co
         )}
       </button>
 
-      <button
-        type="button"
-        className={`bottom-panel-toggle-pill statusbar-trading-tab ${isScannerActive ? 'active' : ''}`}
-        data-testid="bottom-panel-scanner-pill"
-        aria-label="Market Scanner"
-        title={
-          isScannerActive
-            ? 'Switch back to Chart Tab'
-            : isWebBrowserRuntime()
-              ? 'Open Market Scanner in New Browser Tab'
+      {isWebBrowser && !isScannerActive ? (
+        <a
+          href={scannerBrowserHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="bottom-panel-toggle-pill statusbar-trading-tab"
+          data-testid="bottom-panel-scanner-pill"
+          aria-label="Market Scanner"
+          title="Open Market Scanner in New Browser Tab"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '5px',
+            height: '100%',
+            padding: `0 ${padX}`,
+            background: 'transparent',
+            border: 'none',
+            borderTop: '2px solid transparent',
+            borderRadius: 0,
+            color: 'var(--text-primary)',
+            cursor: 'pointer',
+            fontFamily: 'var(--font-ui)',
+            fontWeight: 600,
+            fontSize,
+            textDecoration: 'none',
+            transition: 'background-color 0.14s ease, color 0.14s ease',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <Activity size={iconSize} color="var(--text-secondary)" />
+          <span>Scanner</span>
+          <ArrowUpRight size={11} color="var(--text-muted)" />
+        </a>
+      ) : (
+        <button
+          type="button"
+          className={`bottom-panel-toggle-pill statusbar-trading-tab ${isScannerActive ? 'active' : ''}`}
+          data-testid="bottom-panel-scanner-pill"
+          aria-label="Market Scanner"
+          title={
+            isScannerActive
+              ? 'Switch back to Chart Tab'
               : 'Open Market Scanner in Upper Tab'
-        }
-        onClick={() => {
-          if (isScannerActive) {
-            setActiveWorkspace('chart');
-          } else if (isWebBrowserRuntime()) {
-            if (!openWorkspaceInNewBrowserTab('scanner')) {
+          }
+          onClick={() => {
+            if (isScannerActive) {
+              setActiveWorkspace('chart');
+            } else {
               setActiveWorkspace('scanner');
             }
-          } else {
-            setActiveWorkspace('scanner');
-          }
-        }}
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: '5px',
-          height: '100%',
-          padding: `0 ${padX}`,
-          background: isScannerActive ? 'var(--bg-hover)' : 'transparent',
-          border: 'none',
-          borderTop: `2px solid ${isScannerActive ? '#38BDF8' : 'transparent'}`,
-          borderRadius: 0,
-          color: isScannerActive ? 'var(--text-bright)' : 'var(--text-primary)',
-          cursor: 'pointer',
-          fontFamily: 'var(--font-ui)',
-          fontWeight: 600,
-          fontSize,
-          transition: 'background-color 0.14s ease, color 0.14s ease',
-          whiteSpace: 'nowrap',
-        }}
-      >
-        <Activity
-          size={iconSize}
-          color={isScannerActive ? '#38BDF8' : 'var(--text-secondary)'}
-        />
-        <span>Scanner</span>
-        <ArrowUpRight
-          size={11}
-          color={isScannerActive ? '#38BDF8' : 'var(--text-muted)'}
-        />
-      </button>
+          }}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '5px',
+            height: '100%',
+            padding: `0 ${padX}`,
+            background: isScannerActive ? 'var(--bg-hover)' : 'transparent',
+            border: 'none',
+            borderTop: `2px solid ${isScannerActive ? '#38BDF8' : 'transparent'}`,
+            borderRadius: 0,
+            color: isScannerActive ? 'var(--text-bright)' : 'var(--text-primary)',
+            cursor: 'pointer',
+            fontFamily: 'var(--font-ui)',
+            fontWeight: 600,
+            fontSize,
+            transition: 'background-color 0.14s ease, color 0.14s ease',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <Activity
+            size={iconSize}
+            color={isScannerActive ? '#38BDF8' : 'var(--text-secondary)'}
+          />
+          <span>Scanner</span>
+          <ArrowUpRight
+            size={11}
+            color={isScannerActive ? '#38BDF8' : 'var(--text-muted)'}
+          />
+        </button>
+      )}
 
-      <button
-        type="button"
-        className={`bottom-panel-toggle-pill statusbar-trading-tab ${isOptionsActive ? 'active' : ''}`}
-        data-testid="bottom-panel-options-pill"
-        aria-label="Option Chain"
-        title={
-          isOptionsActive
-            ? 'Switch back to Chart Tab'
-            : isWebBrowserRuntime()
-              ? 'Open Option Chain & Strategy Terminal in New Browser Tab'
+      {isWebBrowser && !isOptionsActive ? (
+        <a
+          href={optionChainBrowserHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="bottom-panel-toggle-pill statusbar-trading-tab"
+          data-testid="bottom-panel-options-pill"
+          aria-label="Option Chain"
+          title="Open Option Chain & Strategy Terminal in New Browser Tab"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '5px',
+            height: '100%',
+            padding: `0 ${padX}`,
+            background: 'transparent',
+            border: 'none',
+            borderTop: '2px solid transparent',
+            borderRadius: 0,
+            color: 'var(--text-primary)',
+            cursor: 'pointer',
+            fontFamily: 'var(--font-ui)',
+            fontWeight: 600,
+            fontSize,
+            textDecoration: 'none',
+            transition: 'background-color 0.14s ease, color 0.14s ease',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <Table size={iconSize} color="var(--text-secondary)" />
+          <span>Option Chain</span>
+          <ArrowUpRight size={11} color="var(--text-muted)" />
+        </a>
+      ) : (
+        <button
+          type="button"
+          className={`bottom-panel-toggle-pill statusbar-trading-tab ${isOptionsActive ? 'active' : ''}`}
+          data-testid="bottom-panel-options-pill"
+          aria-label="Option Chain"
+          title={
+            isOptionsActive
+              ? 'Switch back to Chart Tab'
               : 'Open Option Chain & Strategy Terminal in Upper Tab'
-        }
-        onClick={() => {
-          if (isOptionsActive) {
-            setActiveWorkspace('chart');
-          } else if (isWebBrowserRuntime()) {
-            const st = useAppStore.getState();
-            const activeInst = st.instruments.find((i) => i.id === st.selectedInstrumentId);
-            const params = buildOptionChainBrowserTabParams(activeInst, st.selectedSymbol);
-            if (!openWorkspaceInNewBrowserTab('option-chain', params)) {
+          }
+          onClick={() => {
+            if (isOptionsActive) {
+              setActiveWorkspace('chart');
+            } else {
               setActiveWorkspace('options');
             }
-          } else {
-            setActiveWorkspace('options');
-          }
-        }}
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: '5px',
-          height: '100%',
-          padding: `0 ${padX}`,
-          background: isOptionsActive ? 'var(--bg-hover)' : 'transparent',
-          border: 'none',
-          borderTop: `2px solid ${isOptionsActive ? '#818CF8' : 'transparent'}`,
-          borderRadius: 0,
-          color: isOptionsActive ? 'var(--text-bright)' : 'var(--text-primary)',
-          cursor: 'pointer',
-          fontFamily: 'var(--font-ui)',
-          fontWeight: 600,
-          fontSize,
-          transition: 'background-color 0.14s ease, color 0.14s ease',
-          whiteSpace: 'nowrap',
-        }}
-      >
-        <Table
-          size={iconSize}
-          color={isOptionsActive ? '#818CF8' : 'var(--text-secondary)'}
-        />
-        <span>Option Chain</span>
-        <ArrowUpRight
-          size={11}
-          color={isOptionsActive ? '#818CF8' : 'var(--text-muted)'}
-        />
-      </button>
+          }}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '5px',
+            height: '100%',
+            padding: `0 ${padX}`,
+            background: isOptionsActive ? 'var(--bg-hover)' : 'transparent',
+            border: 'none',
+            borderTop: `2px solid ${isOptionsActive ? '#818CF8' : 'transparent'}`,
+            borderRadius: 0,
+            color: isOptionsActive ? 'var(--text-bright)' : 'var(--text-primary)',
+            cursor: 'pointer',
+            fontFamily: 'var(--font-ui)',
+            fontWeight: 600,
+            fontSize,
+            transition: 'background-color 0.14s ease, color 0.14s ease',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <Table
+            size={iconSize}
+            color={isOptionsActive ? '#818CF8' : 'var(--text-secondary)'}
+          />
+          <span>Option Chain</span>
+          <ArrowUpRight
+            size={11}
+            color={isOptionsActive ? '#818CF8' : 'var(--text-muted)'}
+          />
+        </button>
+      )}
 
-      <button
-        type="button"
-        className={`bottom-panel-toggle-pill statusbar-trading-tab ${activeWorkspace === 'journal' ? 'active' : ''}`}
-        data-testid="bottom-panel-journal-pill"
-        title={
-          activeWorkspace === 'journal'
-            ? 'Switch back to Chart Tab'
-            : isWebBrowserRuntime()
-              ? 'Open Trading Journal in New Browser Tab'
+      {isWebBrowser && activeWorkspace !== 'journal' ? (
+        <a
+          href={journalBrowserHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="bottom-panel-toggle-pill statusbar-trading-tab"
+          data-testid="bottom-panel-journal-pill"
+          title="Open Trading Journal in New Browser Tab"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '5px',
+            height: '100%',
+            padding: `0 ${padX}`,
+            background: 'transparent',
+            border: 'none',
+            borderTop: '2px solid transparent',
+            borderRadius: 0,
+            color: 'var(--text-primary)',
+            cursor: 'pointer',
+            fontFamily: 'var(--font-ui)',
+            fontWeight: 600,
+            fontSize,
+            textDecoration: 'none',
+            transition: 'background-color 0.14s ease, color 0.14s ease',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <NotebookPen size={iconSize} color="var(--text-secondary)" />
+          <span>Trading Journal</span>
+          {journalEntriesCount > 0 && (
+            <span
+              data-testid="bottom-journal-count-badge"
+              style={{
+                fontSize: '10px',
+                padding: '1px 5px',
+                borderRadius: '4px',
+                background: 'var(--bg-panel-elevated)',
+                color: 'var(--text-primary)',
+                fontFamily: 'var(--font-ui)',
+                fontVariantNumeric: 'tabular-nums',
+                fontWeight: 600,
+              }}
+            >
+              {journalEntriesCount}
+            </span>
+          )}
+          <ArrowUpRight size={11} color="var(--text-muted)" />
+        </a>
+      ) : (
+        <button
+          type="button"
+          className={`bottom-panel-toggle-pill statusbar-trading-tab ${activeWorkspace === 'journal' ? 'active' : ''}`}
+          data-testid="bottom-panel-journal-pill"
+          title={
+            activeWorkspace === 'journal'
+              ? 'Switch back to Chart Tab'
               : 'Open Trading Journal in New Upper Tab'
-        }
-        onClick={() => {
-          if (activeWorkspace === 'journal') {
-            setActiveWorkspace('chart');
-          } else if (isWebBrowserRuntime()) {
-            if (!openWorkspaceInNewBrowserTab('journal')) {
+          }
+          onClick={() => {
+            if (activeWorkspace === 'journal') {
+              setActiveWorkspace('chart');
+            } else {
               setActiveWorkspace('journal');
             }
-          } else {
-            setActiveWorkspace('journal');
-          }
-        }}
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: '5px',
-          height: '100%',
-          padding: `0 ${padX}`,
-          background: activeWorkspace === 'journal' ? 'var(--bg-hover)' : 'transparent',
-          border: 'none',
-          borderTop: `2px solid ${
-            activeWorkspace === 'journal' ? 'var(--accent-primary)' : 'transparent'
-          }`,
-          borderRadius: 0,
-          color: activeWorkspace === 'journal' ? 'var(--text-bright)' : 'var(--text-primary)',
-          cursor: 'pointer',
-          fontFamily: 'var(--font-ui)',
-          fontWeight: 600,
-          fontSize,
-          transition: 'background-color 0.14s ease, color 0.14s ease',
-          whiteSpace: 'nowrap',
-        }}
-      >
-        <NotebookPen
-          size={iconSize}
-          color={activeWorkspace === 'journal' ? '#38BDF8' : 'var(--text-secondary)'}
-        />
-        <span>Trading Journal</span>
-        {journalEntriesCount > 0 && (
-          <span
-            data-testid="bottom-journal-count-badge"
-            style={{
-              fontSize: '10px',
-              padding: '1px 5px',
-              borderRadius: '4px',
-              background: 'var(--bg-panel-elevated)',
-              color: 'var(--text-primary)',
-              fontFamily: 'var(--font-ui)',
-              fontVariantNumeric: 'tabular-nums',
-              fontWeight: 600,
-            }}
-          >
-            {journalEntriesCount}
-          </span>
-        )}
-        <ArrowUpRight
-          size={11}
-          color={activeWorkspace === 'journal' ? '#38BDF8' : 'var(--text-muted)'}
-        />
-      </button>
+          }}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '5px',
+            height: '100%',
+            padding: `0 ${padX}`,
+            background: activeWorkspace === 'journal' ? 'var(--bg-hover)' : 'transparent',
+            border: 'none',
+            borderTop: `2px solid ${
+              activeWorkspace === 'journal' ? 'var(--accent-primary)' : 'transparent'
+            }`,
+            borderRadius: 0,
+            color: activeWorkspace === 'journal' ? 'var(--text-bright)' : 'var(--text-primary)',
+            cursor: 'pointer',
+            fontFamily: 'var(--font-ui)',
+            fontWeight: 600,
+            fontSize,
+            transition: 'background-color 0.14s ease, color 0.14s ease',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <NotebookPen
+            size={iconSize}
+            color={activeWorkspace === 'journal' ? '#38BDF8' : 'var(--text-secondary)'}
+          />
+          <span>Trading Journal</span>
+          {journalEntriesCount > 0 && (
+            <span
+              data-testid="bottom-journal-count-badge"
+              style={{
+                fontSize: '10px',
+                padding: '1px 5px',
+                borderRadius: '4px',
+                background: 'var(--bg-panel-elevated)',
+                color: 'var(--text-primary)',
+                fontFamily: 'var(--font-ui)',
+                fontVariantNumeric: 'tabular-nums',
+                fontWeight: 600,
+              }}
+            >
+              {journalEntriesCount}
+            </span>
+          )}
+          <ArrowUpRight
+            size={11}
+            color={activeWorkspace === 'journal' ? '#38BDF8' : 'var(--text-muted)'}
+          />
+        </button>
+      )}
 
       {activeStrategyTester && (
         <button

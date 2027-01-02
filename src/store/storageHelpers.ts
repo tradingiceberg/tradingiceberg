@@ -1,4 +1,5 @@
 import { isSameInstrumentId, sharedCloudSyncClient } from '../services/cloudSyncClient';
+import { isWebRootChartTabContext } from '../utils/webWorkspaceTab';
 
 export function isWebGuestPersistenceBlocked(): boolean {
   return Boolean(
@@ -300,10 +301,37 @@ export function loadInitialChartTabs(): { chartTabs: ChartTabItem[]; activeTabId
             return migratedChartType !== t.chartType ? { ...t, chartType: migratedChartType } : t;
           });
         if (tabs.length > 0) {
-          const activeTabId =
+          let activeTabId =
             parsed.activeTabId && tabs.some((t) => t.id === parsed.activeTabId)
               ? parsed.activeTabId
               : tabs[0].id;
+          // On Web Browser root Chart URL (no ?view=...), dedicated tools live in their own
+          // native browser tabs — never hijack the root Chart tab with a persisted Option Chain/Scanner tab.
+          if (isWebRootChartTabContext()) {
+            const activeTabObj = tabs.find((t) => t.id === activeTabId);
+            const isSpecial =
+              activeTabObj?.tabType === 'option-chain' ||
+              activeTabObj?.tabType === 'scanner' ||
+              activeTabObj?.tabType === 'journal' ||
+              activeTabObj?.tabType === 'calendar' ||
+              activeTabObj?.tabType === 'cot';
+            if (isSpecial) {
+              const firstChartTab = tabs.find(
+                (t) =>
+                  t.tabType !== 'option-chain' &&
+                  t.tabType !== 'scanner' &&
+                  t.tabType !== 'journal' &&
+                  t.tabType !== 'calendar' &&
+                  t.tabType !== 'cot',
+              );
+              if (firstChartTab) {
+                activeTabId = firstChartTab.id;
+              } else {
+                const defaultTab = createDefaultChartTab();
+                return { chartTabs: [defaultTab], activeTabId: defaultTab.id };
+              }
+            }
+          }
           return { chartTabs: tabs, activeTabId };
         }
       }

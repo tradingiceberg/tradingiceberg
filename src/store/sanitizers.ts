@@ -130,6 +130,7 @@ import {
   isValidCanonicalTimeframe,
   sortTimeframesAscending,
 } from '../utils/timeframe';
+import { isWebRootChartTabContext } from '../utils/webWorkspaceTab';
 import type { AppState } from './types';
 import {
   WATCHLIST_MIN_WIDTH,
@@ -665,14 +666,39 @@ export function mergeHydratedScannerAndWorkspace(
     return patch;
   }
 
+  // On Web Browser root Chart URL (no ?view=...), dedicated tools (Option Chain, Scanner, Journal,
+  // Calendar, COT) always open in separate native browser tabs — never let Cloud Sync from Desktop
+  // hijack the browser's main Chart tab into Option Chain or Scanner!
+  const keepWebRootOnChart = isWebRootChartTabContext();
+  const isSpecialTabType = (t?: ChartTabItem | null) =>
+    t?.tabType === 'option-chain' ||
+    t?.tabType === 'scanner' ||
+    t?.tabType === 'journal' ||
+    t?.tabType === 'calendar' ||
+    t?.tabType === 'cot';
+
   if (Array.isArray(profile.chartTabs) && profile.chartTabs.length > 0) {
-    const resolvedActiveId =
+    let resolvedActiveId =
       profile.activeTabId && profile.chartTabs.some((t) => t.id === profile.activeTabId)
         ? profile.activeTabId
         : profile.chartTabs[0].id;
+    if (keepWebRootOnChart) {
+      const picked = profile.chartTabs.find((t) => t.id === resolvedActiveId);
+      if (isSpecialTabType(picked)) {
+        const firstChart = profile.chartTabs.find((t) => !isSpecialTabType(t));
+        if (firstChart) {
+          resolvedActiveId = firstChart.id;
+        }
+      }
+    }
     patch.chartTabs = profile.chartTabs;
     patch.activeTabId = resolvedActiveId;
     persistChartTabs(profile.chartTabs, resolvedActiveId);
+  }
+
+  if (keepWebRootOnChart) {
+    patch.activeWorkspace = 'chart';
+    return patch;
   }
 
   if (

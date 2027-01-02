@@ -481,4 +481,44 @@ describe('Allrounder-Style Separate Bottom Panel, Live Trading Desk & Trading Jo
     expect(screen.queryByTestId('broker-connect-panel')).not.toBeInTheDocument();
     expect(screen.getByTestId('bottom-panel-nav')).toBeInTheDocument();
   });
+
+  it('renders Option Chain, Scanner & Journal as native target="_blank" browser-tab links in Web Browser without replacing the current Chart tab', () => {
+    const prevBridge = (window as unknown as { insiderview?: unknown }).insiderview;
+    (window as unknown as { insiderview?: unknown }).insiderview = {
+      ...(typeof prevBridge === 'object' && prevBridge ? prevBridge : {}),
+      __isWebRuntime: true,
+    };
+    try {
+      useAppStore.setState({
+        activeWorkspace: 'chart',
+        selectedInstrumentId: 'FYERS:INDEX:NIFTY50',
+        selectedSymbol: 'NIFTY50',
+      });
+      render(<BottomTradingPanel />);
+
+      const optionsPill = screen.getByTestId('bottom-panel-options-pill');
+      expect(optionsPill.tagName).toBe('A');
+      expect(optionsPill.getAttribute('target')).toBe('_blank');
+      expect(optionsPill.getAttribute('rel')).toContain('noopener');
+      expect(optionsPill.getAttribute('href')).toContain('view=option-chain');
+      expect(optionsPill.getAttribute('href')).toContain('underlying=NIFTY');
+      expect(optionsPill.getAttribute('href')).toContain('provider=NSE');
+
+      // Clicking the link must NEVER hijack the current Chart tab into options workspace
+      fireEvent.click(optionsPill);
+      expect(useAppStore.getState().activeWorkspace).toBe('chart');
+
+      const scannerPill = screen.getByTestId('bottom-panel-scanner-pill');
+      expect(scannerPill.tagName).toBe('A');
+      expect(scannerPill.getAttribute('target')).toBe('_blank');
+      expect(scannerPill.getAttribute('href')).toContain('view=scanner');
+
+      const journalPill = screen.getByTestId('bottom-panel-journal-pill');
+      expect(journalPill.tagName).toBe('A');
+      expect(journalPill.getAttribute('target')).toBe('_blank');
+      expect(journalPill.getAttribute('href')).toContain('view=journal');
+    } finally {
+      (window as unknown as { insiderview?: unknown }).insiderview = prevBridge;
+    }
+  });
 });

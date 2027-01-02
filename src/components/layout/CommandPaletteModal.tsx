@@ -198,9 +198,7 @@ export const CommandPaletteModal: React.FC = () => {
             const st = useAppStore.getState();
             const activeInst = st.instruments.find((i) => i.id === st.selectedInstrumentId);
             const params = buildOptionChainBrowserTabParams(activeInst, st.selectedSymbol);
-            if (!openWorkspaceInNewBrowserTab('option-chain', params)) {
-              setActiveWorkspace('options');
-            }
+            openWorkspaceInNewBrowserTab('option-chain', params);
           } else {
             setActiveWorkspace('options');
           }
@@ -215,9 +213,7 @@ export const CommandPaletteModal: React.FC = () => {
         icon: <Activity size={14} />,
         run: () => {
           if (isWebBrowserRuntime()) {
-            if (!openWorkspaceInNewBrowserTab('scanner')) {
-              setActiveWorkspace('scanner');
-            }
+            openWorkspaceInNewBrowserTab('scanner');
           } else {
             setActiveWorkspace('scanner');
           }
@@ -232,9 +228,7 @@ export const CommandPaletteModal: React.FC = () => {
         icon: <NotebookPen size={14} />,
         run: () => {
           if (isWebBrowserRuntime()) {
-            if (!openWorkspaceInNewBrowserTab('journal')) {
-              openBottomTradingMode('journal');
-            }
+            openWorkspaceInNewBrowserTab('journal');
           } else {
             openBottomTradingMode('journal');
           }

@@ -16,16 +16,78 @@ export function isWebBrowserRuntime(): boolean {
   return typeof window !== 'undefined' && Boolean(window.insiderview?.__isWebRuntime);
 }
 
+const DEDICATED_WEB_VIEWS = new Set(['option-chain', 'scanner', 'journal', 'calendar', 'cot']);
+
+/**
+ * True when running in the Web Browser on the root Chart URL (NO `?view=...`,
+ * NO `?openOptionChain=1`, NO `?popout=1`). In this context dedicated workspaces
+ * (Option Chain, Scanner, Journal, Calendar, COT) always open in their own native
+ * browser tabs and must never hijack or replace the root Chart tab via localStorage
+ * or Cloud Sync hydration.
+ */
+export function isWebRootChartTabContext(): boolean {
+  if (!isWebBrowserRuntime()) return false;
+  try {
+    const sp = new URLSearchParams(window.location.search || '');
+    if (sp.get('popout') === '1' || sp.get('openOptionChain') === '1') return false;
+    const v = (sp.get('view') || '').trim().toLowerCase();
+    return !DEDICATED_WEB_VIEWS.has(v);
+  } catch {
+    return true;
+  }
+}
+
+export function buildWorkspaceBrowserTabUrl(
+  view: WebWorkspaceView,
+  extraParams?: Record<string, string | undefined>,
+): string {
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://app.tradingiceberg.com';
+  const pathname =
+    typeof window !== 'undefined' && window.location?.pathname
+      ? window.location.pathname
+      : '/';
+  const url = new URL(pathname, origin);
+  url.searchParams.set('view', view);
+  if (extraParams) {
+    for (const [k, v] of Object.entries(extraParams)) {
+      if (v && v.trim()) {
+        url.searchParams.set(k, v.trim());
+      }
+    }
+  }
+  return url.toString();
+}
+
+function triggerAnchorNewTab(targetUrl: string): boolean {
+  if (typeof document === 'undefined' || !document.body) return false;
+  try {
+    const a = document.createElement('a');
+    a.href = targetUrl;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function buildOptionChainBrowserTabParams(
   activeInst?: { id?: string; symbol?: string; baseCurrency?: string; dataProvider?: string; providerSymbol?: string } | null,
   fallbackSymbol?: string | null,
+  fallbackInstrumentId?: string | null,
 ): Record<string, string> {
   const instProv = (activeInst?.dataProvider || '').toUpperCase();
   const idAndSym = activeInst
     ? `${activeInst.id || ''} ${activeInst.symbol || ''} ${activeInst.providerSymbol || ''}`.toUpperCase()
-    : String(fallbackSymbol || '').toUpperCase();
+    : `${fallbackInstrumentId || ''} ${fallbackSymbol || ''}`.toUpperCase();
   const isBse = idAndSym.includes('BSE:') || idAndSym.includes('SENSEX') || idAndSym.includes('BANKEX');
-  const isNse = Boolean((instProv === 'FYERS' || instProv === 'NSE' || idAndSym.includes('NSE:')) && !isBse);
   const rawSym = String(activeInst?.baseCurrency || activeInst?.symbol || fallbackSymbol || '').trim();
   const clean = rawSym
     .toUpperCase()
@@ -39,9 +101,18 @@ export function buildOptionChainBrowserTabParams(
       ? 'NIFTY'
       : clean === 'NIFTYBANK'
         ? 'BANKNIFTY'
-        : clean || (isNse ? 'NIFTY' : 'BTC');
+        : clean;
+  const looksIndianIndex = /^(?:NIFTY|BANKNIFTY|FINNIFTY|MIDCPNIFTY|NIFTYNXT50)$/.test(underlying);
+  const isNse = Boolean(
+    !isBse &&
+      (instProv === 'FYERS' ||
+        instProv === 'NSE' ||
+        idAndSym.includes('NSE:') ||
+        idAndSym.includes('FYERS:') ||
+        looksIndianIndex),
+  );
   return {
-    underlying,
+    underlying: underlying || (isNse ? 'NIFTY' : 'BTC'),
     provider: isNse ? 'NSE' : 'COINDCX',
     ...(rawSym ? { symbol: rawSym } : {}),
   };
@@ -51,31 +122,27 @@ export function openWorkspaceInNewBrowserTab(
   view: WebWorkspaceView,
   extraParams?: Record<string, string | undefined>,
 ): boolean {
-  if (typeof window === 'undefined' || typeof window.open !== 'function') {
+  if (typeof window === 'undefined') {
     return false;
   }
   try {
-    const url = new URL(window.location.pathname || '/', window.location.origin);
-    url.searchParams.set('view', view);
-    if (extraParams) {
-      for (const [k, v] of Object.entries(extraParams)) {
-        if (v && v.trim()) {
-          url.searchParams.set(k, v.trim());
+    const targetUrl = buildWorkspaceBrowserTabUrl(view, extraParams);
+    if (typeof window.open === 'function') {
+      // Always use `_blank` (never a reusable named target) so a tab whose `window.name`
+      // was previously set to a workspace can never overwrite the current chart tab.
+      const opened = window.open(targetUrl, '_blank');
+      if (opened) {
+        try {
+          opened.focus();
+        } catch {
+          // ignore cross-context focus restrictions
         }
+        return true;
       }
     }
-    const targetName = `ti_workspace_${view}`;
-    const opened = window.open(url.toString(), targetName);
-    if (opened) {
-      try {
-        opened.focus();
-      } catch {
-        // ignore cross-context focus restrictions
-      }
-      return true;
-    }
+    return triggerAnchorNewTab(targetUrl);
   } catch {
-    // fall through to same-tab fallback
+    // fall through
   }
   return false;
 }
@@ -92,7 +159,7 @@ export function openChartInNewBrowserTab(params: {
   timeframe?: string;
   chartType?: string;
 }): boolean {
-  if (typeof window === 'undefined' || typeof window.open !== 'function') {
+  if (typeof window === 'undefined') {
     return false;
   }
   try {
@@ -102,15 +169,19 @@ export function openChartInNewBrowserTab(params: {
     if (params.exchange) url.searchParams.set('exchange', params.exchange);
     if (params.timeframe) url.searchParams.set('timeframe', params.timeframe);
     if (params.chartType) url.searchParams.set('chartType', params.chartType);
-    const opened = window.open(url.toString(), '_blank');
-    if (opened) {
-      try {
-        opened.focus();
-      } catch {
-        // ignore cross-context focus restrictions
+    const targetUrl = url.toString();
+    if (typeof window.open === 'function') {
+      const opened = window.open(targetUrl, '_blank');
+      if (opened) {
+        try {
+          opened.focus();
+        } catch {
+          // ignore cross-context focus restrictions
+        }
+        return true;
       }
-      return true;
     }
+    return triggerAnchorNewTab(targetUrl);
   } catch {
     // fall through to caller fallback
   }

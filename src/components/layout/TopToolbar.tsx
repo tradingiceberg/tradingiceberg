@@ -927,6 +927,26 @@ export const TopToolbar: React.FC = () => {
             onClick={() => {
               closeHeaderSearch();
               setOpenMenu(null);
+              if (typeof window !== 'undefined' && Boolean(window.insiderview?.__isWebRuntime)) {
+                try {
+                  const u = new URL(window.location.href);
+                  if (u.searchParams.has('view') || u.searchParams.has('openOptionChain')) {
+                    u.searchParams.delete('view');
+                    u.searchParams.delete('openOptionChain');
+                    u.searchParams.delete('underlying');
+                    u.searchParams.delete('provider');
+                    u.searchParams.delete('expiry');
+                    u.searchParams.delete('popout');
+                    const qs = u.searchParams.toString();
+                    window.history.replaceState(null, '', qs ? `${u.pathname}?${qs}` : u.pathname);
+                  }
+                  if (window.name && window.name.startsWith('ti_workspace_')) {
+                    window.name = '';
+                  }
+                } catch {
+                  // ignore history errors
+                }
+              }
               setActiveWorkspace('chart');
               const state = useAppStore.getState();
               const currentTab = state.chartTabs.find((t) => t.id === state.activeTabId);

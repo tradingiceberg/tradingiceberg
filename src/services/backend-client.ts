@@ -4147,6 +4147,21 @@ export class BackendCommunicationClient {
       ? '5m'
       : curTf;
 
+    // In Web Browser: open option strike chart in a native new browser tab instead of replacing the current chart
+    if (typeof window !== 'undefined' && Boolean(window.insiderview?.__isWebRuntime)) {
+      const { openChartInNewBrowserTab } = await import('../utils/webWorkspaceTab');
+      if (
+        openChartInNewBrowserTab({
+          instrumentId: finalInstrumentId,
+          symbol: finalSymbol,
+          timeframe: preferredOptionTf,
+          exchange: isIndian ? 'FYERS' : 'COINDCX',
+        })
+      ) {
+        return;
+      }
+    }
+
     const existingTab = useAppStore
       .getState()
       .chartTabs.find(
