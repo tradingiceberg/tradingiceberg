@@ -79,6 +79,11 @@ import {
   findNearestSyncedBarMatch,
   multiChartSyncBus,
 } from '../../utils/multiChartSyncBus';
+import { isIndianOptionUnderlying } from '../../services/trading/OptionPricingEngine';
+import {
+  InlineOptionStrikeSwitcher,
+  SpotOptionChainSyncPill,
+} from './InlineOptionStrikeSwitcher';
 import type { CanonicalCandle, ChartLineStyleId, ChartTabItem, ChartType, Timeframe } from '../../types/market';
 
 export interface SecondaryChartSlotProps {
@@ -91,7 +96,7 @@ export interface SecondaryChartSlotProps {
   onMaximizeTab?: (tabId: string) => void;
 }
 
-const QUICK_TIMEFRAMES: Timeframe[] = ['5m', '15m', '1h', '4h', '1D'];
+const QUICK_TIMEFRAMES: Timeframe[] = ['1m', '3m', '5m', '15m', '1h', '4h', '1D'];
 
 function normalizeLogicalMapSec(raw: number): number {
   return raw > 1e11 ? Math.floor(raw / 1000) : raw;
@@ -105,11 +110,23 @@ function resolveSecondarySlotCurrencyPrefix(instrumentId: string, symbol: string
   const upId = (instrumentId || '').trim().toUpperCase();
   const upSym = (symbol || '').trim().toUpperCase();
   if (
-    upId.startsWith('FYERS:') ||
-    upId.startsWith('NSE:') ||
-    upId.startsWith('BSE:') ||
-    upId.startsWith('MCX:') ||
-    upSym.endsWith('INR')
+    upId.includes('FYERS:') ||
+    upId.includes('NSE:') ||
+    upId.includes('BSE:') ||
+    upId.includes('MCX:') ||
+    upId.startsWith('DHAN:') ||
+    upId.startsWith('ZERODHA:') ||
+    upId.startsWith('UPSTOX:') ||
+    upId.startsWith('ANGELONE:') ||
+    upId.startsWith('GROWW:') ||
+    upId.startsWith('MOTILAL:') ||
+    upId.startsWith('SAMCO:') ||
+    upId.startsWith('FIVEPAISA:') ||
+    upId.startsWith('CHOICE:') ||
+    upSym.startsWith('NSE:') ||
+    upSym.startsWith('BSE:') ||
+    upSym.endsWith('INR') ||
+    isIndianOptionUnderlying(upSym)
   ) {
     return '₹';
   }
@@ -1957,7 +1974,7 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
           zIndex: 10,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, overflow: 'hidden' }}>
           <span
             data-testid={`slot-badge-${slotIndex}`}
             style={{
@@ -1972,14 +1989,28 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
               fontWeight: 600,
               fontSize: '10px',
               letterSpacing: '0.3px',
+              flexShrink: 0,
             }}
           >
             #{slotIndex + 1}{isActive ? ' ACTIVE' : ''}
           </span>
-          <span style={{ fontWeight: 600, color: isDark ? '#D1D4DC' : '#0f172a' }}>
+          <span style={{ fontWeight: 600, color: isDark ? '#D1D4DC' : '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
             {tab.symbol}
           </span>
-          <span style={{ color: isDark ? '#787B86' : '#475569', fontSize: '10px' }}>
+          <InlineOptionStrikeSwitcher
+            tabId={tab.id}
+            symbol={tab.symbol}
+            instrumentId={tab.instrumentId}
+            isDark={isDark}
+            compact
+          />
+          <SpotOptionChainSyncPill
+            spotSymbol={tab.symbol}
+            spotInstrumentId={tab.instrumentId}
+            isDark={isDark}
+            compact
+          />
+          <span style={{ color: isDark ? '#787B86' : '#475569', fontSize: '10px', flexShrink: 0 }}>
             {tab.timeframe}
           </span>
           {typeof lastPrice === 'number' && Number.isFinite(lastPrice) && (

@@ -2,6 +2,11 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { OptionChainModal } from '../components/options/OptionChainModal';
 import { CandlestickChartWorkspace } from '../components/chart/CandlestickChartWorkspace';
+import {
+  InlineOptionStrikeSwitcher,
+  SpotOptionChainSyncPill,
+  clearInlineOptionChainCache,
+} from '../components/chart/InlineOptionStrikeSwitcher';
 import { CandlestickChartController } from '../chart-engine';
 import {
   applyLiveTickToOhlcSeries,
@@ -581,5 +586,147 @@ describe('Option Chain Pro Analytics Upgrade', () => {
 
     expect(setOiSpy).toHaveBeenCalled();
     expect(setGexSpy).toHaveBeenCalled();
+  });
+
+  it('switches strike (+/-, dropdown, CE/PE flip) inline without leaving chart and syncs 3-Split CE/PE panes to ATM & new Spot underlying', async () => {
+    clearInlineOptionChainCache();
+    const sbinSnap: OptionChainSnapshot = {
+      ...makeNseSnapshot(),
+      underlying: 'SBIN',
+      spotPrice: 1070,
+      selectedExpiry: '25-Jan-2027',
+      availableExpiries: ['25-Jan-2027', '23-Feb-2027'],
+      availableExpiriesMeta: [
+        { code: '25-Jan-2027', formatted: '25 Jan 2027', dte: 23 },
+        { code: '23-Feb-2027', formatted: '23 Feb 2027', dte: 52 },
+      ],
+      strikes: [
+        {
+          ...makeNseSnapshot().strikes[0],
+          strike: 1060,
+          isAtm: false,
+          call: { ...makeNseSnapshot().strikes[0].call, symbol: 'NSE:SBIN27JAN1060CE', strike: 1060, ltp: 34.2 },
+          put: { ...makeNseSnapshot().strikes[0].put, symbol: 'NSE:SBIN27JAN1060PE', strike: 1060, ltp: 14.8 },
+        },
+        {
+          ...makeNseSnapshot().strikes[1],
+          strike: 1070,
+          isAtm: true,
+          call: { ...makeNseSnapshot().strikes[1].call, symbol: 'NSE:SBIN27JAN1070CE', strike: 1070, ltp: 25.8 },
+          put: { ...makeNseSnapshot().strikes[1].put, symbol: 'NSE:SBIN27JAN1070PE', strike: 1070, ltp: 20.25 },
+        },
+        {
+          ...makeNseSnapshot().strikes[2],
+          strike: 1080,
+          isAtm: false,
+          call: { ...makeNseSnapshot().strikes[2].call, symbol: 'NSE:SBIN27JAN1080CE', strike: 1080, ltp: 18.4 },
+          put: { ...makeNseSnapshot().strikes[2].put, symbol: 'NSE:SBIN27JAN1080PE', strike: 1080, ltp: 27.6 },
+        },
+      ],
+    };
+    const niftySnap = makeNseSnapshot();
+
+    vi.spyOn(backendClient, 'fetchOptionChain').mockImplementation(async (params) => {
+      return String(params.underlying || '').toUpperCase().includes('SBIN') ? sbinSnap : niftySnap;
+    });
+
+    const prevUrl = window.location.href;
+    try {
+      window.history.replaceState(
+        {},
+        '',
+        '/?layout=3l&timeframe=1m&exchange=FYERS&chart1=FYERS:STOCK:SBIN|SBIN&chart2=OPTION:NSE:SBIN27JAN1070CE|NSE:SBIN27JAN1070CE&chart3=OPTION:NSE:SBIN27JAN1070PE|NSE:SBIN27JAN1070PE',
+      );
+      act(() => {
+        useAppStore.setState({
+          multiChartLayout: '3l',
+          activeTabId: 'tab-spot',
+          selectedInstrumentId: 'FYERS:STOCK:SBIN',
+          selectedSymbol: 'SBIN',
+          chartTabs: [
+            { id: 'tab-spot', title: 'SBIN · 1m', instrumentId: 'FYERS:STOCK:SBIN', symbol: 'SBIN', exchange: 'FYERS', timeframe: '1m', chartType: 'candlestick', tabType: 'chart' },
+            { id: 'tab-ce', title: 'NSE:SBIN27JAN1070CE · 1m', instrumentId: 'OPTION:NSE:SBIN27JAN1070CE', symbol: 'NSE:SBIN27JAN1070CE', exchange: 'FYERS', timeframe: '1m', chartType: 'candlestick', tabType: 'chart' },
+            { id: 'tab-pe', title: 'NSE:SBIN27JAN1070PE · 1m', instrumentId: 'OPTION:NSE:SBIN27JAN1070PE', symbol: 'NSE:SBIN27JAN1070PE', exchange: 'FYERS', timeframe: '1m', chartType: 'candlestick', tabType: 'chart' },
+          ],
+        });
+      });
+
+      const { rerender } = render(
+        <div>
+          <SpotOptionChainSyncPill spotSymbol="SBIN" spotInstrumentId="FYERS:STOCK:SBIN" isDark />
+          <InlineOptionStrikeSwitcher
+            tabId="tab-ce"
+            symbol="NSE:SBIN27JAN1070CE"
+            instrumentId="OPTION:NSE:SBIN27JAN1070CE"
+            isDark
+            compact
+          />
+        </div>,
+      );
+
+      // 1. Step Up (+): 1070 CE -> 1080 CE and updates URL silently
+      fireEvent.click(screen.getByTestId('inline-opt-step-up'));
+      await waitFor(() => {
+        expect(useAppStore.getState().chartTabs[1].symbol).toBe('NSE:SBIN27JAN1080CE');
+      });
+      expect(window.location.search).toContain('SBIN27JAN1080CE');
+
+      // Re-render switcher with updated symbol, then flip CE -> PE
+      rerender(
+        <div>
+          <SpotOptionChainSyncPill spotSymbol="SBIN" spotInstrumentId="FYERS:STOCK:SBIN" isDark />
+          <InlineOptionStrikeSwitcher
+            tabId="tab-ce"
+            symbol="NSE:SBIN27JAN1080CE"
+            instrumentId="OPTION:NSE:SBIN27JAN1080CE"
+            isDark
+            compact
+          />
+        </div>,
+      );
+      fireEvent.click(screen.getByTestId('inline-opt-flip-side'));
+      await waitFor(() => {
+        expect(useAppStore.getState().chartTabs[1].symbol).toBe('NSE:SBIN27JAN1080PE');
+      });
+
+      // 2. Open strike dropdown popover & select 1060 strike directly
+      rerender(
+        <div>
+          <SpotOptionChainSyncPill spotSymbol="SBIN" spotInstrumentId="FYERS:STOCK:SBIN" isDark />
+          <InlineOptionStrikeSwitcher
+            tabId="tab-ce"
+            symbol="NSE:SBIN27JAN1080PE"
+            instrumentId="OPTION:NSE:SBIN27JAN1080PE"
+            isDark
+            compact
+          />
+        </div>,
+      );
+      fireEvent.click(screen.getByTestId('inline-opt-strike-btn'));
+      const row1060 = await screen.findByTestId('inline-opt-strike-row-1060');
+      fireEvent.click(row1060);
+      await waitFor(() => {
+        expect(useAppStore.getState().chartTabs[1].symbol).toBe('NSE:SBIN27JAN1060PE');
+      });
+
+      // 3. Auto-Link: switching Spot from SBIN -> NIFTY50 automatically updates sibling option panes to NIFTY ATM (25300)
+      rerender(
+        <div>
+          <SpotOptionChainSyncPill spotSymbol="NIFTY50" spotInstrumentId="FYERS:INDEX:NIFTY50" isDark />
+          <InlineOptionStrikeSwitcher
+            tabId="tab-ce"
+            symbol="NSE:SBIN27JAN1060CE"
+            instrumentId="OPTION:NSE:SBIN27JAN1060CE"
+            isDark
+            compact
+          />
+        </div>,
+      );
+      await waitFor(() => {
+        expect(useAppStore.getState().chartTabs[2].symbol).toBe('NSE:NIFTY2710525300PE');
+      });
+    } finally {
+      window.history.replaceState({}, '', prevUrl);
+    }
   });
 });

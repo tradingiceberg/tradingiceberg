@@ -22,6 +22,10 @@ import {
   resolveChartMarketTypeLabel,
 } from '../../utils/liveDataSource';
 import { isSameTimeframe } from '../../utils/timeframe';
+import {
+  InlineOptionStrikeSwitcher,
+  SpotOptionChainSyncPill,
+} from './InlineOptionStrikeSwitcher';
 import type {
   CanonicalCandle,
   ChartSettings,
@@ -118,6 +122,8 @@ export const OhlcHeader: React.FC<OhlcHeaderProps> = React.memo(({
   const storeStreamChannel = useAppStore((s) => s.streamChannel);
   const storeSettings = useAppStore((s) => s.chartSettings);
   const storeSelectedInstrumentId = useAppStore((s) => s.selectedInstrumentId);
+  const storeActiveTabId = useAppStore((s) => s.activeTabId);
+  const storeAppTheme = useAppStore((s) => s.appTheme);
   const multiChartLayout = useAppStore((s) => s.multiChartLayout);
   const storeInstruments = useAppStore((s) => s.instruments);
   const activeTickerSnapshot = useAppStore((s) =>
@@ -679,6 +685,20 @@ export const OhlcHeader: React.FC<OhlcHeaderProps> = React.memo(({
               {isCandleVisible ? <Eye size={13} /> : <EyeOff size={13} />}
             </button>
           </div>
+
+          <InlineOptionStrikeSwitcher
+            tabId={storeActiveTabId}
+            symbol={symbol}
+            instrumentId={storeSelectedInstrumentId}
+            isDark={storeAppTheme !== 'light'}
+            compact={isCompactMultiChartHeader}
+          />
+          <SpotOptionChainSyncPill
+            spotSymbol={symbol}
+            spotInstrumentId={storeSelectedInstrumentId}
+            isDark={storeAppTheme !== 'light'}
+            compact={isCompactMultiChartHeader}
+          />
         </div>
 
         {activeReadout ? (
