@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { OptionChainModal } from '../components/options/OptionChainModal';
+import { CandlestickChartWorkspace } from '../components/chart/CandlestickChartWorkspace';
+import { CandlestickChartController } from '../chart-engine';
 import {
   applyLiveTickToOhlcSeries,
   buildCombinedStraddleSeries,
@@ -494,5 +496,90 @@ describe('Option Chain Pro Analytics Upgrade', () => {
     } finally {
       (window as unknown as { insiderview?: unknown }).insiderview = prevInsiderview;
     }
+  });
+
+  it('plots NSE OI & Indian GEX levels on DHAN / newly-opened SBIN chart without false DEF-OI-02 mismatch and shows live HUD when off-screen on 1m zoom', async () => {
+    vi.spyOn(CandlestickChartController.prototype, 'priceToCoordinate').mockReturnValue(-400);
+    const setOiSpy = vi.spyOn(CandlestickChartController.prototype, 'setOiLevels');
+    const setGexSpy = vi.spyOn(CandlestickChartController.prototype, 'setGexLevels');
+
+    vi.spyOn(backendClient, 'fetchCandles').mockResolvedValue({
+      instrumentId: 'DHAN:STOCK:SBIN',
+      symbol: 'SBIN',
+      timeframe: '1m',
+      count: 12,
+      candles: makeCandles(1069, 0.1, 'SBIN'),
+      gaps: [],
+      hasMoreBefore: false,
+    });
+    vi.spyOn(backendClient, 'fetchOptionChain').mockResolvedValue({
+      ...makeNseSnapshot(),
+      underlying: 'SBIN',
+      provider: 'NSE',
+      exchange: 'NSE · DHAN',
+      spotPrice: 1070,
+      maxPainStrike: 1080,
+      gammaFlipStrike: 1075,
+      callGammaWallStrike: 1100, // OI wall
+      callGexWallStrike: 1090, // True +GEX wall
+      putGammaWallStrike: 1050, // OI wall
+      putGexWallStrike: 1060, // True -GEX wall
+      netGexUsd: 42_500_000,
+      strikes: [
+        {
+          ...makeNseSnapshot().strikes[0],
+          strike: 1050,
+          call: { ...makeNseSnapshot().strikes[0].call, strike: 1050, oi: 200_000 },
+          put: { ...makeNseSnapshot().strikes[0].put, strike: 1050, oi: 8_500_000 },
+        },
+        {
+          ...makeNseSnapshot().strikes[1],
+          strike: 1070,
+          isAtm: true,
+          call: { ...makeNseSnapshot().strikes[1].call, strike: 1070, oi: 1_500_000 },
+          put: { ...makeNseSnapshot().strikes[1].put, strike: 1070, oi: 1_600_000 },
+        },
+        {
+          ...makeNseSnapshot().strikes[2],
+          strike: 1100,
+          call: { ...makeNseSnapshot().strikes[2].call, strike: 1100, oi: 9_200_000 },
+          put: { ...makeNseSnapshot().strikes[2].put, strike: 1100, oi: 300_000 },
+        },
+      ],
+    });
+
+    act(() => {
+      useAppStore.setState({
+        selectedSymbol: 'SBIN',
+        selectedInstrumentId: 'DHAN:STOCK:SBIN',
+        instruments: [],
+        chartSettings: {
+          ...useAppStore.getState().chartSettings,
+          showOiLevels: true,
+          showGexLevels: true,
+        },
+      });
+    });
+
+    render(<CandlestickChartWorkspace />);
+
+    const oiHud = await screen.findByTestId('chart-oi-hud-summary');
+    const gexHud = await screen.findByTestId('chart-gex-hud-summary');
+
+    // Must NOT reject as INVALID
+    expect(screen.queryByTestId('options-chain-invalid-banner')).toBeNull();
+    // Shows exact Indian ₹ strikes + off-screen zoom hint
+    expect(oiHud.textContent).toContain('Call Wall ₹1,100');
+    expect(oiHud.textContent).toContain('Put Wall ₹1,050');
+    expect(oiHud.textContent).toContain('Zoom Y-axis');
+    // Uses TRUE GEX walls (1090 / 1060) & Indian Cr formatting
+    expect(gexHud.textContent).toContain('GEX (NSE)');
+    expect(gexHud.textContent).toContain('Flip ₹1,075');
+    expect(gexHud.textContent).toContain('+GEX ₹1,090');
+    expect(gexHud.textContent).toContain('-GEX ₹1,060');
+    expect(gexHud.textContent).toContain('₹4.3Cr');
+
+    expect(setOiSpy).toHaveBeenCalled();
+    expect(setGexSpy).toHaveBeenCalled();
   });
 });

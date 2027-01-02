@@ -3505,7 +3505,10 @@ export const RightMarketDock: React.FC = () => {
                               onClick={() => {
                                 const nextVal = !chartSettings.showOiLevels;
                                 updateChartSettings({ showOiLevels: nextVal });
-                                void backendClient.saveChartSettings();
+                                void backendClient.saveChartSettings({
+                                  ...useAppStore.getState().chartSettings,
+                                  showOiLevels: nextVal,
+                                });
                               }}
                             >
                               <div className="layer-row-label">
@@ -3534,7 +3537,10 @@ export const RightMarketDock: React.FC = () => {
                               onClick={() => {
                                 const nextVal = !chartSettings.showGexLevels;
                                 updateChartSettings({ showGexLevels: nextVal });
-                                void backendClient.saveChartSettings();
+                                void backendClient.saveChartSettings({
+                                  ...useAppStore.getState().chartSettings,
+                                  showGexLevels: nextVal,
+                                });
                               }}
                             >
                               <div className="layer-row-label">

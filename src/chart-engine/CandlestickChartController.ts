@@ -57,6 +57,11 @@ export interface ChartOiLevelsData {
   expectedMoveLower?: number | null;
   expectedMovePct?: number | null;
   atmIv?: number | null;
+  gammaFlipStrike?: number | null;
+  callGammaWallStrike?: number | null;
+  putGammaWallStrike?: number | null;
+  netGexUsd?: number;
+  gexStatus?: string;
   underlying?: string;
   updatedAt?: number;
 }
@@ -626,6 +631,14 @@ export class CandlestickChartController {
   private oiPriceLinesSeriesOwner: string | null = null;
   private oiPriceLinesTargetSeries: ISeriesApi<SeriesType, Time> | null = null;
   private currentOiLevels: ChartOiLevelsData | null = null;
+
+  // Native Gamma Exposure (GEX) Price Lines (Zero Gamma Flip, +GEX Call Wall, -GEX Put Wall)
+  private gexFlipPriceLine: IPriceLine | null = null;
+  private gexCallWallPriceLine: IPriceLine | null = null;
+  private gexPutWallPriceLine: IPriceLine | null = null;
+  private gexPriceLinesSeriesOwner: string | null = null;
+  private gexPriceLinesTargetSeries: ISeriesApi<SeriesType, Time> | null = null;
+  private currentGexLevels: ChartOiLevelsData | null = null;
 
   // Hot-path Coordinate Projection Cache (ISTS-4.2 / BOT-03)
   private _pointCoordCache: Map<string, { x: number; y: number } | null> = new Map();
@@ -1679,6 +1692,7 @@ export class CandlestickChartController {
 
     this.syncPreviousCloseLine();
     this.syncOiPriceLines();
+    this.syncGexPriceLines();
 
     const prevRenderedCount = this.renderedTimeSecs.length;
     const prevFirstTimeSec = prevRenderedCount > 0 ? this.renderedTimeSecs[0] : undefined;
@@ -2306,11 +2320,13 @@ export class CandlestickChartController {
   public syncOiPriceLines(): void {
     if (this.isDisposed || !this.chart) {
       this.clearOiPriceLines();
+    this.clearGexPriceLines();
       return;
     }
 
     if (!this.currentSettings.showOiLevels || !this.currentOiLevels) {
       this.clearOiPriceLines();
+    this.clearGexPriceLines();
       return;
     }
 
@@ -2321,6 +2337,7 @@ export class CandlestickChartController {
       levels.status === 'INVALID'
     ) {
       this.clearOiPriceLines();
+    this.clearGexPriceLines();
       return;
     }
 
@@ -2338,7 +2355,16 @@ export class CandlestickChartController {
     const delayTag = isDelayed ? ` (DELAYED ${levels.oiDelayHours || 8}H)` : '';
     const und = levels.underlying || 'BTC';
     const provUpper = (levels.provider || '').toUpperCase();
-    const curSym = provUpper === 'NSE' || provUpper === 'FYERS' ? '₹' : '$';
+    const isNse = provUpper === 'NSE' || provUpper === 'FYERS' || provUpper === 'DHAN' || provUpper === 'UPSTOX';
+    const curSym = isNse ? '₹' : '$';
+    const fmtOiQty = (v: number): string => {
+      if (!isNse) return `${v.toFixed(0)} ${und}`;
+      const abs = Math.abs(v);
+      if (abs >= 1e7) return `${(v / 1e7).toFixed(2)}Cr`;
+      if (abs >= 1e5) return `${(v / 1e5).toFixed(1)}L`;
+      if (abs >= 1e3) return `${(v / 1e3).toFixed(1)}K`;
+      return `${v.toFixed(0)}`;
+    };
 
     // 1. Call Wall (Resistance)
     if (
@@ -2347,7 +2373,7 @@ export class CandlestickChartController {
       levels.callWallStrike > 0
     ) {
       const oiVal = typeof levels.callWallOi === 'number' && Number.isFinite(levels.callWallOi) ? levels.callWallOi : 0;
-      const label = `OI RESISTANCE${delayTag}: ${curSym}${levels.callWallStrike.toLocaleString()} (${oiVal.toFixed(0)} ${und})`;
+      const label = `OI RESISTANCE${delayTag}: ${curSym}${levels.callWallStrike.toLocaleString()} (${fmtOiQty(oiVal)})`;
       const lineOpts = {
         price: levels.callWallStrike,
         color: '#F23645',
@@ -2375,7 +2401,7 @@ export class CandlestickChartController {
       levels.putWallStrike > 0
     ) {
       const oiVal = typeof levels.putWallOi === 'number' && Number.isFinite(levels.putWallOi) ? levels.putWallOi : 0;
-      const label = `OI SUPPORT${delayTag}: ${curSym}${levels.putWallStrike.toLocaleString()} (${oiVal.toFixed(0)} ${und})`;
+      const label = `OI SUPPORT${delayTag}: ${curSym}${levels.putWallStrike.toLocaleString()} (${fmtOiQty(oiVal)})`;
       const lineOpts = {
         price: levels.putWallStrike,
         color: '#089981',
@@ -2480,6 +2506,161 @@ export class CandlestickChartController {
 
     this.oiPriceLinesSeriesOwner = desiredOwner;
     this.oiPriceLinesTargetSeries = targetSeries;
+  }
+
+  public setGexLevels(levels: ChartOiLevelsData | null, show?: boolean): void {
+    if (show !== undefined && this.currentSettings.showGexLevels !== show) {
+      this.currentSettings = { ...this.currentSettings, showGexLevels: show };
+    }
+    this.currentGexLevels = levels;
+    this.syncGexPriceLines();
+  }
+
+  public getGexPriceLines(): {
+    gammaFlip: IPriceLine | null;
+    callGammaWall: IPriceLine | null;
+    putGammaWall: IPriceLine | null;
+  } {
+    return {
+      gammaFlip: this.gexFlipPriceLine,
+      callGammaWall: this.gexCallWallPriceLine,
+      putGammaWall: this.gexPutWallPriceLine,
+    };
+  }
+
+  public clearGexPriceLines(targetSeries?: ISeriesApi<SeriesType, Time> | null): void {
+    const series = targetSeries ?? this.gexPriceLinesTargetSeries ?? this.getActivePrimarySeries();
+    if (series && typeof series.removePriceLine === 'function') {
+      if (this.gexFlipPriceLine) {
+        try { series.removePriceLine(this.gexFlipPriceLine); } catch {}
+      }
+      if (this.gexCallWallPriceLine) {
+        try { series.removePriceLine(this.gexCallWallPriceLine); } catch {}
+      }
+      if (this.gexPutWallPriceLine) {
+        try { series.removePriceLine(this.gexPutWallPriceLine); } catch {}
+      }
+    }
+    this.gexFlipPriceLine = null;
+    this.gexCallWallPriceLine = null;
+    this.gexPutWallPriceLine = null;
+    this.gexPriceLinesSeriesOwner = null;
+    this.gexPriceLinesTargetSeries = null;
+  }
+
+  public syncGexPriceLines(): void {
+    if (this.isDisposed || !this.chart) {
+      this.clearGexPriceLines();
+      return;
+    }
+    if (!this.currentSettings.showGexLevels || !this.currentGexLevels) {
+      this.clearGexPriceLines();
+      return;
+    }
+    const levels = this.currentGexLevels;
+    if (
+      levels.status === 'UNAVAILABLE' ||
+      levels.status === 'STALE' ||
+      levels.status === 'INVALID'
+    ) {
+      this.clearGexPriceLines();
+      return;
+    }
+
+    const desiredOwner = this.activeChartType;
+    if (this.gexPriceLinesSeriesOwner && this.gexPriceLinesSeriesOwner !== desiredOwner) {
+      this.clearGexPriceLines(this.gexPriceLinesTargetSeries);
+    }
+
+    const targetSeries = this.getActivePrimarySeries();
+    if (!targetSeries || typeof targetSeries.createPriceLine !== 'function') {
+      return;
+    }
+
+    const provUpper = (levels.provider || '').toUpperCase();
+    const isNse = provUpper === 'NSE' || provUpper === 'FYERS' || provUpper === 'DHAN' || provUpper === 'UPSTOX';
+    const curSym = isNse ? '₹' : '$';
+
+    // 1. Zero Gamma Flip
+    if (
+      typeof levels.gammaFlipStrike === 'number' &&
+      Number.isFinite(levels.gammaFlipStrike) &&
+      levels.gammaFlipStrike > 0
+    ) {
+      const opts = {
+        price: levels.gammaFlipStrike,
+        color: '#00E5FF',
+        lineWidth: 2 as const,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: `GAMMA FLIP (0 GEX): ${curSym}${levels.gammaFlipStrike.toLocaleString()}`,
+        axisLabelColor: '#0A1D24',
+        axisLabelTextColor: '#00E5FF',
+      };
+      if (this.gexFlipPriceLine) {
+        this.gexFlipPriceLine.applyOptions(opts);
+      } else {
+        this.gexFlipPriceLine = targetSeries.createPriceLine(opts);
+      }
+    } else if (this.gexFlipPriceLine) {
+      try { targetSeries.removePriceLine(this.gexFlipPriceLine); } catch {}
+      this.gexFlipPriceLine = null;
+    }
+
+    // 2. +GEX Call Wall
+    if (
+      typeof levels.callGammaWallStrike === 'number' &&
+      Number.isFinite(levels.callGammaWallStrike) &&
+      levels.callGammaWallStrike > 0
+    ) {
+      const opts = {
+        price: levels.callGammaWallStrike,
+        color: '#A855F7',
+        lineWidth: 2 as const,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: `+GEX CALL WALL: ${curSym}${levels.callGammaWallStrike.toLocaleString()}`,
+        axisLabelColor: '#1E1229',
+        axisLabelTextColor: '#C084FC',
+      };
+      if (this.gexCallWallPriceLine) {
+        this.gexCallWallPriceLine.applyOptions(opts);
+      } else {
+        this.gexCallWallPriceLine = targetSeries.createPriceLine(opts);
+      }
+    } else if (this.gexCallWallPriceLine) {
+      try { targetSeries.removePriceLine(this.gexCallWallPriceLine); } catch {}
+      this.gexCallWallPriceLine = null;
+    }
+
+    // 3. -GEX Put Wall
+    if (
+      typeof levels.putGammaWallStrike === 'number' &&
+      Number.isFinite(levels.putGammaWallStrike) &&
+      levels.putGammaWallStrike > 0
+    ) {
+      const opts = {
+        price: levels.putGammaWallStrike,
+        color: '#EC4899',
+        lineWidth: 2 as const,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: `-GEX PUT WALL: ${curSym}${levels.putGammaWallStrike.toLocaleString()}`,
+        axisLabelColor: '#26101D',
+        axisLabelTextColor: '#F472B6',
+      };
+      if (this.gexPutWallPriceLine) {
+        this.gexPutWallPriceLine.applyOptions(opts);
+      } else {
+        this.gexPutWallPriceLine = targetSeries.createPriceLine(opts);
+      }
+    } else if (this.gexPutWallPriceLine) {
+      try { targetSeries.removePriceLine(this.gexPutWallPriceLine); } catch {}
+      this.gexPutWallPriceLine = null;
+    }
+
+    this.gexPriceLinesSeriesOwner = desiredOwner;
+    this.gexPriceLinesTargetSeries = targetSeries;
   }
 
   private syncVolumeSeries(
@@ -7732,6 +7913,13 @@ export class CandlestickChartController {
       this.notifyVisibleRangeListeners();
     }
 
+    if (prevSettings.showOiLevels !== this.currentSettings.showOiLevels) {
+      this.syncOiPriceLines();
+    }
+    if (prevSettings.showGexLevels !== this.currentSettings.showGexLevels) {
+      this.syncGexPriceLines();
+    }
+
     if (needsSeriesRecompute) {
       this.renderCurrentSeries();
     } else if (
@@ -8064,6 +8252,7 @@ export class CandlestickChartController {
       this.chart = null;
     }
     this.clearOiPriceLines();
+    this.clearGexPriceLines();
     this.candleSeries = null;
     this.lineSeries = null;
     this.anchorSeries = null;

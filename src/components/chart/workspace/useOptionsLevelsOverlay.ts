@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { CandlestickChartController } from '../../../chart-engine';
 import { backendClient } from '../../../services/backend-client';
+import { useByoAuthVersion } from '../../../services/byoFeedPolicy';
 import {
   isIndianOptionUnderlying,
   isOptionSymbolLike,
@@ -14,6 +15,30 @@ import type {
   RenderedOiLevels,
   RenderedGexLevels,
 } from './drawingRenderTypes';
+
+const INDIAN_VENUE_PROVIDERS = new Set([
+  'FYERS',
+  'NSE',
+  'BSE',
+  'DHAN',
+  'ZERODHA',
+  'UPSTOX',
+  'ANGELONE',
+  'GROWW',
+  'MOTILAL',
+  'SAMCO',
+  'FIVEPAISA',
+  'CHOICE',
+  'INDIAN_MARKET',
+]);
+
+function inferProviderFromInstrumentId(instId?: string): string | null {
+  if (!instId) return null;
+  const idx = instId.indexOf(':');
+  if (idx <= 0) return null;
+  const prefix = instId.slice(0, idx).trim().toUpperCase();
+  return prefix || null;
+}
 
 export interface UseOptionsLevelsOverlayParams {
   effectiveCandlesRef: React.MutableRefObject<CanonicalCandle[]>;
@@ -43,6 +68,7 @@ export function useOptionsLevelsOverlay(params: UseOptionsLevelsOverlayParams): 
   const optionsRequestIdRef = useRef<number>(0);
   const prevOptionsSymbolRef = useRef<string | null>(null);
   const prevOptionsProviderRef = useRef<string | null>(null);
+  const byoAuthVersion = useByoAuthVersion();
 
   const [optionsLevelsData, setOptionsLevelsData] = useState<{
     status: 'LIVE' | 'DELAYED' | 'STALE' | 'UNKNOWN_FRESHNESS' | 'PARTIAL' | 'UNAVAILABLE' | 'INVALID' | 'MODELLED';
@@ -80,7 +106,8 @@ export function useOptionsLevelsOverlay(params: UseOptionsLevelsOverlayParams): 
 
     let isMounted = true;
     const cleanUnd = normalizeOptionUnderlyingKey(selectedSymbol || 'BTC') || 'BTC';
-    const provider = activeInstrument?.dataProvider || 'BINANCE';
+    const inferredPrefixProvider = inferProviderFromInstrumentId(effectiveInstrumentId);
+    const provider = activeInstrument?.dataProvider || inferredPrefixProvider || 'BINANCE';
     const currentSymbol = selectedSymbol;
 
     // DEF-OI-01: Immediately reset previous symbol's OI state and levels when symbol or provider changes
@@ -107,8 +134,8 @@ export function useOptionsLevelsOverlay(params: UseOptionsLevelsOverlayParams): 
         const provUpper = provider.toUpperCase();
         const isIndianChart =
           isIndianOptionUnderlying(cleanUnd) ||
-          provUpper === 'FYERS' ||
-          provUpper === 'NSE' ||
+          isIndianOptionUnderlying(effectiveInstrumentId) ||
+          INDIAN_VENUE_PROVIDERS.has(provUpper) ||
           activeInstrument?.assetCategory === 'INDEX';
         const targetOptionsProvider = isIndianChart ? 'NSE' : 'COINDCX';
         const res = await backendClient.fetchOptionChain({
@@ -153,13 +180,14 @@ export function useOptionsLevelsOverlay(params: UseOptionsLevelsOverlayParams): 
         const provUpperNorm = provider.toUpperCase();
         const isCryptoVenue =
           provUpperNorm.startsWith('BINANCE') ||
-          provUpperNorm.startsWith('COINDCX');
+          provUpperNorm.startsWith('COINDCX') ||
+          provUpperNorm.startsWith('DELTA');
         const isExnessVenue = provUpperNorm === 'EXNESS' || provUpperNorm === 'EXNESS_API';
-        const isIndianVenue = provUpperNorm === 'FYERS' || provUpperNorm === 'NSE';
+        const isIndianVenue = isIndianChart || INDIAN_VENUE_PROVIDERS.has(provUpperNorm);
         const allowed = isIndianVenue
-          ? ['FYERS', 'NSE']
+          ? ['FYERS', 'NSE', 'DHAN', 'UPSTOX', 'BSE']
           : isCryptoVenue
-            ? ['BINANCE', 'BINANCE_SPOT', 'BINANCE_FUTURES', 'COINDCX', 'COINDCX_SPOT', 'COINDCX_FUTURES']
+            ? ['BINANCE', 'BINANCE_SPOT', 'BINANCE_FUTURES', 'COINDCX', 'COINDCX_SPOT', 'COINDCX_FUTURES', 'DELTA', 'DELTA_EXCHANGE']
             : isExnessVenue
               ? ['EXNESS', 'EXNESS_API', 'COINDCX', 'UNSUPPORTED']
               : [provUpperNorm, 'COINDCX', 'UNSUPPORTED', 'NONE'];
@@ -250,10 +278,10 @@ export function useOptionsLevelsOverlay(params: UseOptionsLevelsOverlayParams): 
         const supPool = floorStrikes.length > 0 ? floorStrikes : res.strikes;
         const bestPut = supPool.reduce((max, curr) => (curr.put.oi > max.put.oi ? curr : max), supPool[0]);
 
-        // Strictly respect mathematical engine zero-crossing and walls - NEVER arbitrary fallbacks!
+        // Strictly respect mathematical engine zero-crossing and TRUE GEX walls (never duplicate OI walls when GEX walls exist!)
         const gammaFlip = res.gammaFlipStrike ?? res.estimatedGammaFlipStrike ?? null;
-        const callGammaWall = res.callGammaWallStrike ?? res.callGexWallStrike ?? null;
-        const putGammaWall = res.putGammaWallStrike ?? res.putGexWallStrike ?? null;
+        const callGammaWall = res.callGexWallStrike ?? res.callGammaWallStrike ?? null;
+        const putGammaWall = res.putGexWallStrike ?? res.putGammaWallStrike ?? null;
         const expBand = computeExpectedMoveBand(res);
 
         setOptionsLevelsData({
@@ -325,12 +353,17 @@ export function useOptionsLevelsOverlay(params: UseOptionsLevelsOverlayParams): 
     effectiveInstrumentId,
     activeInstrument?.dataProvider,
     activeInstrument?.assetCategory,
+    byoAuthVersion,
   ]);
 
-  // Synchronize native chart price lines with Open Interest levels (BUG-CHART-OI-001 / Option A)
+  // Synchronize native chart price lines with Open Interest & Gamma Exposure (GEX) levels
   useEffect(() => {
     controllerRef.current?.setOiLevels(optionsLevelsData, chartSettings.showOiLevels);
   }, [optionsLevelsData, chartSettings.showOiLevels]);
+
+  useEffect(() => {
+    controllerRef.current?.setGexLevels(optionsLevelsData, chartSettings.showGexLevels);
+  }, [optionsLevelsData, chartSettings.showGexLevels]);
 
   const computeRenderedOiLevels = () => {
     if (!chartSettings.showOiLevels || !optionsLevelsData) {

@@ -350,7 +350,7 @@ export const ChartOptionsLevelsSvgGroup: React.FC<ChartOptionsLevelsSvgGroupProp
 
                 {/* 1. Zero Gamma Flip Level */}
                 {renderedGexLevels.status !== 'UNAVAILABLE' && renderedGexLevels.status !== 'STALE' && renderedGexLevels.status !== 'INVALID' && renderedGexLevels.gammaFlip.visible && renderedGexLevels.gammaFlip.y !== null && (
-                  <g data-testid="chart-gex-gamma-flip-level">
+                  <g data-testid="chart-gex-gamma-flip-level" style={{ display: 'none' }} aria-hidden="true">
                     <line
                       x1={0}
                       y1={renderedGexLevels.gammaFlip.y}
@@ -402,7 +402,7 @@ export const ChartOptionsLevelsSvgGroup: React.FC<ChartOptionsLevelsSvgGroupProp
 
                 {/* 2. Call Gamma Wall (+GEX Ceiling) */}
                 {renderedGexLevels.status !== 'UNAVAILABLE' && renderedGexLevels.status !== 'STALE' && renderedGexLevels.status !== 'INVALID' && renderedGexLevels.callGammaWall.visible && renderedGexLevels.callGammaWall.y !== null && (
-                  <g data-testid="chart-gex-call-wall-level">
+                  <g data-testid="chart-gex-call-wall-level" style={{ display: 'none' }} aria-hidden="true">
                     <line
                       x1={0}
                       y1={renderedGexLevels.callGammaWall.y}
@@ -454,7 +454,7 @@ export const ChartOptionsLevelsSvgGroup: React.FC<ChartOptionsLevelsSvgGroupProp
 
                 {/* 3. Put Gamma Wall (-GEX Floor) */}
                 {renderedGexLevels.status !== 'UNAVAILABLE' && renderedGexLevels.status !== 'STALE' && renderedGexLevels.status !== 'INVALID' && renderedGexLevels.putGammaWall.visible && renderedGexLevels.putGammaWall.y !== null && (
-                  <g data-testid="chart-gex-put-wall-level">
+                  <g data-testid="chart-gex-put-wall-level" style={{ display: 'none' }} aria-hidden="true">
                     <line
                       x1={0}
                       y1={renderedGexLevels.putGammaWall.y}
@@ -505,5 +505,137 @@ export const ChartOptionsLevelsSvgGroup: React.FC<ChartOptionsLevelsSvgGroupProp
                 )}
               </g>
             )}
+
+            {/* Compact Live OI & GEX Levels HUD Strip (always visible even on tight 1m/5m zoom when walls sit above/below viewport) */}
+            {optionsLevelsData &&
+              optionsLevelsData.status !== 'UNAVAILABLE' &&
+              optionsLevelsData.status !== 'STALE' &&
+              optionsLevelsData.status !== 'INVALID' &&
+              (chartSettings.showOiLevels || chartSettings.showGexLevels) && (() => {
+                const provUpper = (optionsLevelsData.provider || activeInstrument?.dataProvider || '').toUpperCase();
+                const isNse =
+                  provUpper === 'NSE' ||
+                  provUpper === 'FYERS' ||
+                  provUpper === 'DHAN' ||
+                  provUpper === 'UPSTOX' ||
+                  provUpper === 'BSE';
+                const cur = isNse ? '₹' : '$';
+                const plotW = plotBounds.width || 800;
+                const rows: Array<{ testId: string; text: string; stroke: string; fill: string; textColor: string }> = [];
+
+                if (chartSettings.showOiLevels && renderedOiLevels) {
+                  const parts: string[] = [];
+                  if (optionsLevelsData.callWallStrike) {
+                    const mark = renderedOiLevels.callWall.visible ? '' : ' ↑';
+                    parts.push(`Call Wall ${cur}${optionsLevelsData.callWallStrike.toLocaleString()}${mark}`);
+                  }
+                  if (optionsLevelsData.maxPainStrike) {
+                    parts.push(`Max Pain ${cur}${optionsLevelsData.maxPainStrike.toLocaleString()}`);
+                  }
+                  if (optionsLevelsData.putWallStrike) {
+                    const mark = renderedOiLevels.putWall.visible ? '' : ' ↓';
+                    parts.push(`Put Wall ${cur}${optionsLevelsData.putWallStrike.toLocaleString()}${mark}`);
+                  }
+                  if (optionsLevelsData.expectedMoveLower && optionsLevelsData.expectedMoveUpper) {
+                    parts.push(
+                      `±1SD ${cur}${Math.round(optionsLevelsData.expectedMoveLower).toLocaleString()}–${Math.round(optionsLevelsData.expectedMoveUpper).toLocaleString()}`,
+                    );
+                  }
+                  const anyVisible =
+                    renderedOiLevels.callWall.visible ||
+                    renderedOiLevels.putWall.visible ||
+                    renderedOiLevels.maxPain.visible;
+                  if (parts.length > 0) {
+                    const suffix = !anyVisible ? ' · Zoom Y-axis for lines' : '';
+                    rows.push({
+                      testId: 'chart-oi-hud-summary',
+                      text: `OI (${optionsLevelsData.underlying}): ${parts.join(' · ')}${suffix}`,
+                      stroke: '#F59E0B',
+                      fill: '#141720',
+                      textColor: '#FDE68A',
+                    });
+                  }
+                }
+
+                if (chartSettings.showGexLevels && renderedGexLevels) {
+                  const parts: string[] = [];
+                  if (optionsLevelsData.gammaFlipStrike) {
+                    parts.push(`Flip ${cur}${optionsLevelsData.gammaFlipStrike.toLocaleString()}`);
+                  }
+                  if (optionsLevelsData.callGammaWallStrike) {
+                    const mark = renderedGexLevels.callGammaWall.visible ? '' : ' ↑';
+                    parts.push(`+GEX ${cur}${optionsLevelsData.callGammaWallStrike.toLocaleString()}${mark}`);
+                  }
+                  if (optionsLevelsData.putGammaWallStrike) {
+                    const mark = renderedGexLevels.putGammaWall.visible ? '' : ' ↓';
+                    parts.push(`-GEX ${cur}${optionsLevelsData.putGammaWallStrike.toLocaleString()}${mark}`);
+                  }
+                  if (Number.isFinite(optionsLevelsData.netGexUsd) && optionsLevelsData.netGexUsd !== 0) {
+                    const val = optionsLevelsData.netGexUsd;
+                    const sign = val >= 0 ? '+' : '-';
+                    const abs = Math.abs(val);
+                    const formattedNet = isNse
+                      ? abs >= 1e7
+                        ? `${sign}₹${(abs / 1e7).toFixed(1)}Cr`
+                        : `${sign}₹${(abs / 1e5).toFixed(1)}L`
+                      : abs >= 1e6
+                        ? `${sign}$${(abs / 1e6).toFixed(1)}M`
+                        : `${sign}$${(abs / 1e3).toFixed(0)}K`;
+                    parts.push(`Net ${formattedNet} (${val >= 0 ? 'Pin' : 'Vol'})`);
+                  }
+                  const anyGexVisible =
+                    renderedGexLevels.gammaFlip.visible ||
+                    renderedGexLevels.callGammaWall.visible ||
+                    renderedGexLevels.putGammaWall.visible;
+                  if (parts.length > 0) {
+                    const suffix = !anyGexVisible ? ' · Zoom Y-axis' : '';
+                    rows.push({
+                      testId: 'chart-gex-hud-summary',
+                      text: `GEX (${isNse ? 'NSE' : optionsLevelsData.provider}): ${parts.join(' · ')}${suffix}`,
+                      stroke: '#00E5FF',
+                      fill: '#0A1922',
+                      textColor: '#67E8F9',
+                    });
+                  }
+                }
+
+                if (rows.length === 0) return null;
+                return (
+                  <g data-testid="chart-options-hud-strip" pointerEvents="none">
+                    {rows.map((r, idx) => {
+                      const pillW = Math.min(Math.max(220, r.text.length * 6.1 + 18), Math.max(220, plotW - 24));
+                      const x = Math.max(10, plotW - pillW - 14);
+                      const y = 10 + idx * 25;
+                      return (
+                        <g key={r.testId} data-testid={r.testId}>
+                          <rect
+                            x={x}
+                            y={y}
+                            width={pillW}
+                            height={21}
+                            rx={4}
+                            fill={r.fill}
+                            fillOpacity={0.9}
+                            stroke={r.stroke}
+                            strokeOpacity={0.65}
+                            strokeWidth={1}
+                          />
+                          <text
+                            x={x + 9}
+                            y={y + 10.5}
+                            dominantBaseline="central"
+                            fill={r.textColor}
+                            fontSize={10.5}
+                            fontWeight={600}
+                            fontFamily="var(--font-ui)"
+                          >
+                            {r.text}
+                          </text>
+                        </g>
+                      );
+                    })}
+                  </g>
+                );
+              })()}
   </>
 );

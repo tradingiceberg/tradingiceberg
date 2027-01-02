@@ -1221,6 +1221,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
     controller.setCustomPythonOverlays(activePythonOverlays, activePythonMarkers);
     controller.setCrosshairVisible(activeDrawingTool !== 'cursor');
     controller.setOiLevels(optionsLevelsData, chartSettings.showOiLevels);
+    controller.setGexLevels(optionsLevelsData, chartSettings.showGexLevels);
     (window as unknown as Record<string, unknown>).__INSIDERVIEW_CHART_CTRL__ = controller;
 
     const syncPlotBounds = () => {
