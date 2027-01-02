@@ -27,7 +27,11 @@ import {
   resolveOptionChartProvider,
 } from './trading/OptionPricingEngine';
 import type { InstrumentTickerSnapshot, OptionPositionMeta } from '../types/market';
-import { mergeCandlePreservingRange } from '../utils/candle-merge';
+import {
+  isExnessDirectCandleSource,
+  isQuoteOrLiveCandleSource,
+  mergeCandlePreservingRange,
+} from '../utils/candle-merge';
 import { DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_MODELS } from '../utils/geminiPolicy';
 import { sharedCloudSyncClient } from './cloudSyncClient';
 import {
@@ -134,6 +138,7 @@ export class BackendCommunicationClient {
       coverage?: CandleCoverageMetadata;
       requestedLimit?: number;
       cachedAtMs: number;
+      hasLiveRollover?: boolean;
     }
   >();
   private readonly maxCachedSeries = 12;
@@ -549,14 +554,20 @@ export class BackendCommunicationClient {
       const maxFreshLagMs = isSecondsTimeframe(params.timeframe)
         ? Math.max(4_000, tfMs * 3)
         : 2 * tfMs + 60_000;
+      const tailCandle =
+        entry.candles.length > 0 ? entry.candles[entry.candles.length - 1] : null;
+      const hasUnreconciledLiveTail =
+        Boolean(entry.hasLiveRollover) ||
+        Boolean(tailCandle && isQuoteOrLiveCandleSource(tailCandle.source));
       const isFresh =
+        !hasUnreconciledLiveTail &&
         latestCandleMs > 0 &&
         (latestCandleMs >= nowMs - maxFreshLagMs ||
           (isForex && isForexMarketClosedAt(nowMs, latestCandleMs, identityKey)));
       const isExnessDirectCached =
         entry.candles.length > 0 &&
-        (entry.candles[entry.candles.length - 1]?.source === 'exness_direct_api' ||
-          entry.candles[0]?.source === 'exness_direct_api');
+        (isExnessDirectCandleSource(entry.candles[entry.candles.length - 1]?.source) ||
+          isExnessDirectCandleSource(entry.candles[0]?.source));
       const isContinuous =
         isExnessDirectCached ||
         isCandleSeriesContinuous(
@@ -1008,8 +1019,8 @@ export class BackendCommunicationClient {
           ).catch(() => ({ candles: [] as CanonicalCandle[], meta: null }));
           const isValidExnessIdb =
             cachedIdb.length >= 20 &&
-            (cachedIdb[cachedIdb.length - 1]?.source === 'exness_direct_api' ||
-              cachedIdb[0]?.source === 'exness_direct_api');
+            (isExnessDirectCandleSource(cachedIdb[cachedIdb.length - 1]?.source) ||
+              isExnessDirectCandleSource(cachedIdb[0]?.source));
           const hasEnoughCachedBars =
             cachedIdb.length >= Math.min(requestedExnLimit, 150) ||
             Boolean(cachedMeta?.exhaustedBefore);
@@ -1885,11 +1896,13 @@ export class BackendCommunicationClient {
     if (updated.length > 2000) {
       updated.splice(0, updated.length - 2000);
     }
+    const isLiveCandleUpdate = isQuoteOrLiveCandleSource(candle.source);
     this.seriesCache.delete(key);
     this.seriesCache.set(key, {
       ...entry,
       candles: updated,
-      cachedAtMs: Date.now(),
+      cachedAtMs: isLiveCandleUpdate ? entry.cachedAtMs : Date.now(),
+      hasLiveRollover: isLiveCandleUpdate ? true : false,
     });
   }
 

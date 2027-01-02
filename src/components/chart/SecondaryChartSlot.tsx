@@ -958,6 +958,21 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
           if (data?.candles && data.candles.length >= minFullBars) {
             initialLoadSettledRef.current = true;
             applySlotCandles(data.candles);
+            if (data.needsTailReconcile && !data.error) {
+              void historicalDataManager
+                .reconcileRecentTail({
+                  instrumentId: tab.instrumentId,
+                  symbol: tab.symbol,
+                  timeframe: tab.timeframe,
+                  limit: 12,
+                })
+                .then((tailRec) => {
+                  if (isMounted && tailRec.updatedWindow && tailRec.candles && tailRec.candles.length > 0) {
+                    applySlotCandles(tailRec.candles);
+                  }
+                })
+                .catch(() => {});
+            }
             return;
           }
           // Retry once with bypassCache + staleWhileRevalidate:false if initial load returned < minFullBars

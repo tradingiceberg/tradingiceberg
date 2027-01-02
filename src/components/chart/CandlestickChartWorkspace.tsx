@@ -1913,7 +1913,11 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       effectiveInstrumentId || selectedSymbol,
       activeTimeframe,
     );
-    const hasExactWarmRam = Boolean(exactCachedWindow && exactCachedWindow.candles.length >= 20);
+    const hasExactWarmRam = Boolean(
+      exactCachedWindow &&
+        exactCachedWindow.candles.length >= 20 &&
+        !exactCachedWindow.hasUnfilledLiveGap,
+    );
     const cachedWindow = historicalDataManager.peekSwrSeriesWindow(
       effectiveInstrumentId || selectedSymbol,
       activeTimeframe,
@@ -2123,6 +2127,46 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
                 activeTimeframe,
                 latestLoaded,
               );
+            }
+            // Silent 1-hop tail reconcile when an instant 0ms RAM switch had live-rolled bars:
+            // snaps official broker OHLC & true Volume with zero loading spinner or canvas blink!
+            if (result.needsTailReconcile && !result.error) {
+              void historicalDataManager
+                .reconcileRecentTail({
+                  instrumentId: effectiveInstrumentId,
+                  symbol: selectedSymbol,
+                  timeframe: activeTimeframe,
+                  limit: 12,
+                  signal: switchAbort.signal,
+                  visibleRange: controllerRef.current?.getSourceCandleVisibleRange(),
+                })
+                .then((tailRec) => {
+                  if (
+                    !isCancelled &&
+                    !switchAbort.signal.aborted &&
+                    activeSeriesKeyRef.current === reqSeriesKey &&
+                    !useAppStore.getState().isReplayActive &&
+                    tailRec.updatedWindow &&
+                    tailRec.candles &&
+                    tailRec.candles.length > 0
+                  ) {
+                    setCandlesAndGaps(
+                      tailRec.candles,
+                      result.gaps,
+                      result.coverage ?? null,
+                      null,
+                    );
+                    const recTail = tailRec.candles[tailRec.candles.length - 1];
+                    if (isExnessInstrument && recTail && isValidCanonicalCandle(recTail)) {
+                      sharedExnessDirectChartStream.seedCurrentCandle(
+                        effectiveInstrumentId || selectedSymbol,
+                        activeTimeframe,
+                        recTail,
+                      );
+                    }
+                  }
+                })
+                .catch(() => {});
             }
             if (
               latestLoaded &&

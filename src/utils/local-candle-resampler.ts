@@ -8,6 +8,7 @@
  */
 
 import type { CanonicalCandle, Timeframe } from '../types/market';
+import { isExnessDirectCandleSource } from './candle-merge';
 import {
   getNominalTimeframeDurationSec,
   parseTimeframeInput,
@@ -224,8 +225,8 @@ export function resampleCanonicalCandlesLocally(
   // resampling UTC-aligned whenever source candles are UTC-aligned Exness bars so H4 bars are never split!
   const isUtcAlignedExnessIntraday =
     targetBucketMs < 86_400_000 &&
-    (firstBar?.source === 'exness_direct_api' ||
-      sourceCandles[sourceCandles.length - 1]?.source === 'exness_direct_api') &&
+    (isExnessDirectCandleSource(firstBar?.source) ||
+      isExnessDirectCandleSource(sourceCandles[sourceCandles.length - 1]?.source)) &&
     (srcBucketMs <= 0 || firstBar.openTimeMs % srcBucketMs === 0);
   const schedule = isUtcAlignedExnessIntraday
     ? 'UTC'

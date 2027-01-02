@@ -23,10 +23,29 @@ export function isQuoteOrLiveCandleSource(source?: string | null): boolean {
   ) {
     return true;
   }
-  if (upper.endsWith('_LIVE') || upper.includes('_LIVE_')) {
+  if (upper.endsWith('_LIVE') || upper.includes('_LIVE_') || upper.includes('_ROLLUP')) {
     return true;
   }
   return false;
+}
+
+/**
+ * Identifies any candle originating from Exness Direct Trader API (authoritative REST or live tick stream).
+ */
+export function isExnessDirectCandleSource(source?: string | null): boolean {
+  const lower = (source || '').trim().toLowerCase();
+  return lower === 'exness_direct_api' || lower.startsWith('exness_direct_api_');
+}
+
+/**
+ * Tags a quote-synthesized / live-rolled candle so `mergeCandlePreservingRange` always lets
+ * authoritative broker REST candles heal its Open, High, Low, Close, and real Volume cleanly.
+ */
+export function makeLiveRollupCandleSource(baseSource?: string | null): string {
+  const clean = (baseSource || '').trim();
+  if (!clean) return 'live_quote_rollup';
+  if (isQuoteOrLiveCandleSource(clean)) return clean;
+  return `${clean}_live_rollup`;
 }
 
 /**
@@ -45,18 +64,25 @@ export function mergeCandlePreservingRange(
     return incoming;
   }
 
-  // Never overwrite or downgrade a finalized candle with an incomplete update.
-  if (prev.isComplete && !incoming.isComplete) {
+  const prevIsLive = isQuoteOrLiveCandleSource(prev.source);
+  const incIsLive = isQuoteOrLiveCandleSource(incoming.source);
+
+  // Never overwrite or downgrade a finalized authoritative candle with an incomplete update,
+  // or a finalized live candle with another incomplete live update.
+  // Authoritative REST candles (`!incIsLive`) ALWAYS heal quote-synthesized/live-rolled bars (`prevIsLive`).
+  if (prev.isComplete && !incoming.isComplete && (!prevIsLive || incIsLive)) {
     return prev;
   }
 
   // Legacy protection: do not overwrite complete full-volume candle with degraded partial volume.
-  if (prev.isComplete && !prev.hasIncompleteVolume && incoming.hasIncompleteVolume) {
+  if (
+    prev.isComplete &&
+    !prev.hasIncompleteVolume &&
+    incoming.hasIncompleteVolume &&
+    (!prevIsLive || incIsLive)
+  ) {
     return prev;
   }
-
-  const prevIsLive = isQuoteOrLiveCandleSource(prev.source);
-  const incIsLive = isQuoteOrLiveCandleSource(incoming.source);
 
   // Preserve an incomplete historical/REST bar's authoritative open while a live
   // or still-incomplete update ticks inside the active window; closing bars
@@ -95,10 +121,16 @@ export function mergeCandlePreservingRange(
     const mergedVol =
       incoming.volume && incoming.volume > 0 ? incoming.volume : prev.volume;
     const mergedOpen = incoming.open;
-    const mergedClose = incoming.close;
     // Authoritative finalized exchange/historical candle cleanly overwrites temporary
-    // live-quote OHLC so a transient live bad-tick spike wick NEVER locks in permanently!
+    // live-quote OHLC so a transient live bad-tick spike or rolled-over gap NEVER locks in permanently!
     const authoritativeFinalReplace = Boolean(incoming.isComplete);
+    // When reconciling a still-forming authoritative bar over a live-ticked forming bar,
+    // preserve a strictly newer live close tick while restoring true broker Open, High, Low & Volume.
+    const keepNewerLiveClose =
+      !authoritativeFinalReplace &&
+      !prev.isComplete &&
+      Boolean(prev.ingestedAt && incoming.ingestedAt && prev.ingestedAt > incoming.ingestedAt);
+    const mergedClose = keepNewerLiveClose ? prev.close : incoming.close;
     return {
       ...prev,
       ...incoming,
@@ -111,7 +143,7 @@ export function mergeCandlePreservingRange(
         : Math.min(mergedOpen, prev.low, incoming.low, mergedClose),
       close: mergedClose,
       volume: mergedVol,
-      isComplete: Boolean(prev.isComplete || incoming.isComplete),
+      isComplete: authoritativeFinalReplace ? true : Boolean(incoming.isComplete),
       hasIncompleteVolume: incoming.hasIncompleteVolume ?? (incoming.isComplete ? false : prev.hasIncompleteVolume),
       source: incoming.source,
     };

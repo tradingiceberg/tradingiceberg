@@ -492,17 +492,217 @@ describe('4 Institutional Charting & Compliance Upgrades', () => {
         expect(tail.high).toBeGreaterThanOrEqual(125.75);
       }
 
-      // Tick rolls over into the next 15m bucket (12:16 UTC) -> appends new 15m bar while keeping 1h/4h updated
+      // Contiguous tick right before the 15m boundary (12:14:55 UTC) keeps `lastLiveSyncAtMs` contiguous
+      hdm.applyLiveQuoteTickToAllCachedTimeframes(
+        'EXNESS:FOREX:USTEC',
+        125.9,
+        baseHourMs + 14 * 60_000 + 55_000,
+      );
+
+      // Tick rolls over cleanly into the next 15m bucket (12:15:02 UTC) -> appends new 15m bar tagged for
+      // background broker OHLCV reconciliation while keeping 1h/4h updated!
       hdm.applyLiveQuoteTickToAllCachedTimeframes(
         'EXNESS:FOREX:USTEC',
         126.25,
-        baseHourMs + 16 * 60_000,
+        baseHourMs + 15 * 60_000 + 2_000,
       );
       const win15m = hdm.peekSeriesWindow('EXNESS:FOREX:USTEC', '15m')!;
       expect(win15m.candles.length).toBe(21);
       expect(win15m.candles[win15m.candles.length - 2].isComplete).toBe(true);
       expect(win15m.candles[win15m.candles.length - 1].open).toBe(126.25);
+      expect(win15m.candles[win15m.candles.length - 1].source).toBe('exness_direct_api_live_rollup');
+      expect(win15m.needsTailReconcile).toBe(true);
       expect(hdm.peekSeriesWindow('EXNESS:FOREX:USTEC', '1h')!.candles.at(-1)?.close).toBe(126.25);
+    });
+
+    it('refuses to fabricate a fake gap-down 15m candle across a multi-minute silence gap (07:25 -> 07:43) and reconciles cleanly', async () => {
+      const hdm = new HistoricalDataManager();
+      const bar0715Ms = Date.UTC(2026, 4, 1, 7, 15, 0);
+      const bar0730Ms = bar0715Ms + 15 * 60_000;
+      const initial15m = makeCandles(
+        'EXNESS:CRYPTO:BTCUSD',
+        'BTCUSD',
+        '15m',
+        bar0715Ms - 19 * 15 * 60_000,
+        15 * 60_000,
+        20,
+      );
+      initial15m[19] = {
+        ...initial15m[19],
+        openTimeMs: bar0715Ms,
+        open: 46_910,
+        high: 46_995,
+        low: 46_910,
+        close: 46_995,
+        volume: 850,
+        isComplete: false,
+      };
+
+      const authoritativeAfterGap: CanonicalCandle[] = [
+        ...initial15m.slice(0, 19),
+        {
+          ...initial15m[19],
+          openTimeMs: bar0715Ms,
+          open: 46_910,
+          high: 47_005,
+          low: 46_905,
+          close: 46_915,
+          volume: 1_420,
+          isComplete: true,
+          source: 'exness_direct_api',
+        },
+        {
+          ...initial15m[19],
+          openTimeMs: bar0730Ms,
+          open: 46_915,
+          high: 46_920,
+          low: 46_740,
+          close: 46_805,
+          volume: 1_680,
+          isComplete: false,
+          source: 'exness_direct_api',
+        },
+      ];
+
+      let fetchCalls = 0;
+      vi.spyOn(backendClient, 'fetchCandles').mockImplementation(async () => {
+        fetchCalls += 1;
+        const list = fetchCalls === 1 ? initial15m : authoritativeAfterGap;
+        return {
+          instrumentId: 'EXNESS:CRYPTO:BTCUSD',
+          symbol: 'BTCUSD',
+          timeframe: '15m',
+          count: list.length,
+          candles: list,
+          gaps: [],
+          hasMoreBefore: true,
+        };
+      });
+
+      await hdm.loadInitialWindow({
+        instrumentId: 'EXNESS:CRYPTO:BTCUSD',
+        symbol: 'BTCUSD',
+        timeframe: '15m',
+        limit: 20,
+      });
+
+      // Live tick at 07:25 updates forming 07:15 bar cleanly
+      hdm.applyLiveQuoteTickToAllCachedTimeframes(
+        'EXNESS:CRYPTO:BTCUSD',
+        46_995,
+        bar0715Ms + 10 * 60_000,
+      );
+
+      // 18-minute silence gap -> user returns at 07:43 when price is 46,800
+      hdm.applyLiveQuoteTickToAllCachedTimeframes(
+        'EXNESS:CRYPTO:BTCUSD',
+        46_800,
+        bar0730Ms + 13 * 60_000,
+      );
+
+      // MUST NOT lock incomplete 07:15 as complete or fabricate a fake 07:30 doji at 46,800!
+      const beforeSwitch = hdm.peekSeriesWindow('EXNESS:CRYPTO:BTCUSD', '15m')!;
+      expect(beforeSwitch.candles.length).toBe(20);
+      expect(beforeSwitch.candles[19].isComplete).toBe(false);
+      expect(beforeSwitch.hasUnfilledLiveGap).toBe(true);
+
+      // Switching back to 15m MUST fetch authoritative broker OHLCV instead of serving stale RAM
+      const healed = await hdm.loadInitialWindow({
+        instrumentId: 'EXNESS:CRYPTO:BTCUSD',
+        symbol: 'BTCUSD',
+        timeframe: '15m',
+        limit: 20,
+      });
+      expect(fetchCalls).toBe(2);
+      expect(healed.candles.length).toBe(21);
+      expect(healed.candles[19].close).toBe(46_915);
+      expect(healed.candles[20].open).toBe(46_915);
+      expect(healed.candles[20].low).toBe(46_740);
+      expect(healed.candles[20].volume).toBe(1_680);
+    });
+
+    it('reconciles Exness 15m live stream immediately on a 1-bar rollover after an 18-minute silence gap', async () => {
+      invalidateExnessDirectChartFeedCache();
+      vi.spyOn(sharedCloudSyncClient, 'getState').mockReturnValue({
+        token: 'jwt-test-token',
+        refreshToken: null,
+        serverUrl: 'https://api.tradingiceberg.com',
+        user: { id: 'u1', email: 'u1@test.com', displayName: 'Tester' },
+        deviceId: 'dev1',
+        autoSyncEnabled: true,
+        syncing: false,
+        lastSyncedAtMs: null,
+        lastSyncError: null,
+        lastPushCheckpoint: null,
+        tombstones: {},
+      });
+      const mgr = new ExnessDirectChartStreamManager();
+      const baseMs = Date.UTC(2026, 4, 1, 7, 15, 0);
+      const nextMs = baseMs + 15 * 60_000;
+      const seedBar = makeCandles('EXNESS:CRYPTO:BTCUSD', 'BTCUSD', '15m', baseMs, 15 * 60_000, 1)[0];
+      seedBar.ingestedAt = new Date(baseMs + 10 * 60_000).toISOString(); // 07:25 UTC
+
+      const reconciledEvents: Array<Record<string, unknown>> = [];
+      const unsub = mgr.onStreamEvent((ev) => {
+        if (ev.type === 'candles_reconciled') reconciledEvents.push(ev.payload);
+      });
+
+      const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/exness/status')) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              status: { connected: true, verified: true, accountId: 'acc_gap_15m', connectionPurpose: 'both' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/api/exness/candles')) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              brokerSymbol: 'BTCUSDm',
+              candles: [
+                { openTimeMs: baseMs, open: 46_910, high: 47_005, low: 46_905, close: 46_915, volume: 1_420, isComplete: true },
+                { openTimeMs: nextMs, open: 46_915, high: 46_920, low: 46_740, close: 46_805, volume: 1_680, isComplete: false },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify({ ok: false }), { status: 404 });
+      }) as unknown as typeof fetch;
+
+      await mgr.startStream({
+        instrumentId: 'EXNESS:CRYPTO:BTCUSD',
+        symbol: 'BTCUSD',
+        timeframe: '15m',
+        seedCandle: seedBar,
+        pollIntervalMs: 60_000,
+        fetchFn: mockFetch,
+      });
+
+      // Single tick arrives at 07:43 UTC (18 min silence, only 1.0 * tfMs bar jump!) -> MUST reconcile!
+      const forming = mgr.ingestLiveTick('EXNESS:CRYPTO:BTCUSD', '15m', {
+        price: 46_800,
+        bid: 46_800,
+        ask: 46_805,
+        timestampMs: nextMs + 13 * 60_000,
+      });
+      expect(forming?.source).toBe('exness_direct_api_live');
+
+      await new Promise((r) => setTimeout(r, 40));
+
+      expect(reconciledEvents.length).toBe(1);
+      expect(reconciledEvents[0].gapResync).toBe(true);
+      const recBars = reconciledEvents[0].candles as CanonicalCandle[];
+      expect(recBars[0].close).toBe(46_915);
+      expect(recBars[1].open).toBe(46_915);
+      expect(recBars[1].volume).toBe(1_680);
+
+      unsub();
+      mgr.stopAll();
     });
 
     it('debounces hover prefetch and cancels cleanly if pointer leaves before debounce expires', async () => {

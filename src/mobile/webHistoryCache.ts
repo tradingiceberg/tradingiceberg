@@ -11,6 +11,11 @@
  */
 
 import type { CanonicalCandle, Timeframe } from '../types/market';
+import {
+  isExnessDirectCandleSource,
+  isQuoteOrLiveCandleSource,
+  mergeCandlePreservingRange,
+} from '../utils/candle-merge';
 import { parseTimeframeInput } from '../utils/timeframe';
 import {
   isForexWeekendClosedUtcForAlign,
@@ -228,8 +233,8 @@ export function computeKnownCoverageRanges(
 ): CachedCoverageRange[] {
   if (!candles || candles.length === 0) return [];
   const isBrokerAuthoritativeExness =
-    candles[candles.length - 1]?.source === 'exness_direct_api' ||
-    candles[0]?.source === 'exness_direct_api';
+    isExnessDirectCandleSource(candles[candles.length - 1]?.source) ||
+    isExnessDirectCandleSource(candles[0]?.source);
   const gapCheck = isBrokerAuthoritativeExness ? hasExnessMultiDayHole : hasUnexpectedCandleTimeGap;
   const ranges: CachedCoverageRange[] = [];
   let segStart = candles[0].openTimeMs;
@@ -307,8 +312,8 @@ export function planPanLeftFetchFromCache(
   }
 
   const isBrokerAuthoritativeExness =
-    olderCached[olderCached.length - 1]?.source === 'exness_direct_api' ||
-    olderCached[0]?.source === 'exness_direct_api';
+    isExnessDirectCandleSource(olderCached[olderCached.length - 1]?.source) ||
+    isExnessDirectCandleSource(olderCached[0]?.source);
   const gapCheck = isBrokerAuthoritativeExness ? hasExnessMultiDayHole : hasUnexpectedCandleTimeGap;
 
   const contiguousWithBoundary = !gapCheck(
@@ -551,9 +556,14 @@ export function mergeAndDedupeCandles(
       bar.low > 0 &&
       bar.close > 0
     ) {
-      // Keep fresher bar if timestamps match (e.g. live forming bar vs historical backfill)
+      // Keep fresher bar if timestamps match, while ALWAYS letting authoritative broker REST
+      // bars heal quote-synthesized / live-rolled candles regardless of wall-clock ingestedAt!
       const prev = byTs.get(bar.openTimeMs);
-      if (!prev || bar.ingestedAt >= prev.ingestedAt) {
+      if (!prev) {
+        byTs.set(bar.openTimeMs, bar);
+      } else if (isQuoteOrLiveCandleSource(prev.source) || isQuoteOrLiveCandleSource(bar.source)) {
+        byTs.set(bar.openTimeMs, mergeCandlePreservingRange(prev, bar));
+      } else if (bar.ingestedAt >= prev.ingestedAt) {
         byTs.set(bar.openTimeMs, bar);
       }
     }
@@ -562,7 +572,8 @@ export function mergeAndDedupeCandles(
   let merged = Array.from(byTs.values()).sort((a, b) => a.openTimeMs - b.openTimeMs);
   const isBrokerAuthoritativeExness =
     merged.length > 0 &&
-    (merged[merged.length - 1]?.source === 'exness_direct_api' || merged[0]?.source === 'exness_direct_api');
+    (isExnessDirectCandleSource(merged[merged.length - 1]?.source) ||
+      isExnessDirectCandleSource(merged[0]?.source));
   if (continuity && merged.length >= 2) {
     if (!isBrokerAuthoritativeExness) {
       merged = trimToLatestContiguousSegment(merged, continuity.timeframe, continuity.instrumentId);
@@ -602,7 +613,8 @@ export function sanitizeCachedCandlesForSeries(
   const tfMs = webCacheTfToMs(timeframe);
   const isBrokerAuthoritativeExness =
     candles.length > 0 &&
-    (candles[candles.length - 1]?.source === 'exness_direct_api' || candles[0]?.source === 'exness_direct_api');
+    (isExnessDirectCandleSource(candles[candles.length - 1]?.source) ||
+      isExnessDirectCandleSource(candles[0]?.source));
   const stripClosedForexSubDaily =
     !isBrokerAuthoritativeExness && marketKind === 'FOREX' && tfMs > 0 && tfMs < 86_400_000;
 
