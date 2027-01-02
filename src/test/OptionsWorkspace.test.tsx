@@ -1,9 +1,10 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+﻿import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { TopToolbar } from '../components/layout/TopToolbar';
 import { BottomTradingLeftTabs } from '../components/layout/BottomTradingDockControls';
 import { OptionChainModal } from '../components/options/OptionChainModal';
 import { useAppStore } from '../store/useAppStore';
+import { loadInitialChartTabs } from '../store/storageHelpers';
 import { backendClient } from '../services/backend-client';
 import type { OptionChainSnapshot } from '../types/market';
 
@@ -221,5 +222,56 @@ describe('Dedicated Options Terminal Workspace', () => {
 
     const pill = await screen.findByTestId('option-chain-status-pill');
     expect(pill.textContent).toBe('STATUS: EXCHANGE CLOSING');
+  });
+
+  it('preserves dedicated ?view=option-chain&symbol=FINNIFTY browser tab across auth & cloud profile hydration', () => {
+    const origUrl = window.location.href;
+    window.history.replaceState(null, '', '/?view=option-chain&symbol=FINNIFTY');
+    try {
+      const initial = loadInitialChartTabs();
+      expect(initial.chartTabs).toHaveLength(1);
+      expect(initial.chartTabs[0].tabType).toBe('option-chain');
+      expect(initial.chartTabs[0].optionChainUnderlying).toBe('FINNIFTY');
+      expect(initial.chartTabs[0].optionChainProvider).toBe('NSE');
+
+      useAppStore.setState({
+        activeWorkspace: 'options',
+        chartTabs: initial.chartTabs,
+        activeTabId: initial.activeTabId,
+        optionChainUnderlying: 'FINNIFTY',
+        optionChainProvider: 'NSE',
+      });
+
+      useAppStore.getState().applyWorkspaceFromServer({
+        workspace_profile: {
+          value: {
+            activeWorkspace: 'chart',
+            selectedSymbol: 'BTCUSDT',
+            selectedInstrumentId: 'BINANCE:SPOT:BTCUSDT',
+            optionChainUnderlying: 'BTC',
+            optionChainProvider: 'COINDCX',
+            chartTabs: [
+              {
+                id: 'main-chart-1',
+                title: 'FINNIFTY · 15m',
+                instrumentId: 'FYERS:INDEX:FINNIFTY',
+                symbol: 'FINNIFTY',
+                timeframe: '15m',
+                chartType: 'candlestick',
+              },
+            ],
+            activeTabId: 'main-chart-1',
+          },
+        },
+      } as never);
+
+      const after = useAppStore.getState();
+      expect(after.activeWorkspace).toBe('options');
+      expect(after.chartTabs[0]?.tabType).toBe('option-chain');
+      expect(after.optionChainUnderlying).toBe('FINNIFTY');
+      expect(after.optionChainProvider).toBe('NSE');
+    } finally {
+      window.history.replaceState(null, '', origUrl);
+    }
   });
 });

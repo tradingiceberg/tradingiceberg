@@ -16,6 +16,37 @@ export function isWebBrowserRuntime(): boolean {
   return typeof window !== 'undefined' && Boolean(window.insiderview?.__isWebRuntime);
 }
 
+export function buildOptionChainBrowserTabParams(
+  activeInst?: { id?: string; symbol?: string; baseCurrency?: string; dataProvider?: string; providerSymbol?: string } | null,
+  fallbackSymbol?: string | null,
+): Record<string, string> {
+  const instProv = (activeInst?.dataProvider || '').toUpperCase();
+  const idAndSym = activeInst
+    ? `${activeInst.id || ''} ${activeInst.symbol || ''} ${activeInst.providerSymbol || ''}`.toUpperCase()
+    : String(fallbackSymbol || '').toUpperCase();
+  const isBse = idAndSym.includes('BSE:') || idAndSym.includes('SENSEX') || idAndSym.includes('BANKEX');
+  const isNse = Boolean((instProv === 'FYERS' || instProv === 'NSE' || idAndSym.includes('NSE:')) && !isBse);
+  const rawSym = String(activeInst?.baseCurrency || activeInst?.symbol || fallbackSymbol || '').trim();
+  const clean = rawSym
+    .toUpperCase()
+    .replace(/^.*:/, '')
+    .replace(/^(?:B-|NSE_|BSE_)/, '')
+    .replace(/[-_]?EQ$/i, '')
+    .replace(/(?:USDT|USD)$/i, '')
+    .replace(/\s+/g, '');
+  const underlying =
+    clean === 'NIFTY50'
+      ? 'NIFTY'
+      : clean === 'NIFTYBANK'
+        ? 'BANKNIFTY'
+        : clean || (isNse ? 'NIFTY' : 'BTC');
+  return {
+    underlying,
+    provider: isNse ? 'NSE' : 'COINDCX',
+    ...(rawSym ? { symbol: rawSym } : {}),
+  };
+}
+
 export function openWorkspaceInNewBrowserTab(
   view: WebWorkspaceView,
   extraParams?: Record<string, string | undefined>,

@@ -659,7 +659,13 @@ export function mergeHydratedScannerAndWorkspace(
 
   const patch: Partial<AppState> = { scannerPreferences };
 
-  if (Array.isArray(profile.chartTabs) && profile.chartTabs.length > 0 && !isPopoutWindowContext()) {
+  // Dedicated browser-tab views (?view=option-chain|scanner|journal|calendar|cot) and popout windows
+  // own their own workspace view and tab state; server/cloud profile hydration must NEVER kick them back to Chart.
+  if (isPopoutWindowContext()) {
+    return patch;
+  }
+
+  if (Array.isArray(profile.chartTabs) && profile.chartTabs.length > 0) {
     const resolvedActiveId =
       profile.activeTabId && profile.chartTabs.some((t) => t.id === profile.activeTabId)
         ? profile.activeTabId

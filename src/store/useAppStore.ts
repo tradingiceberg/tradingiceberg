@@ -375,9 +375,15 @@ export const useAppStore = create<AppState>((set, get) => {
   isCommandPaletteOpen: false,
   isIndicatorsModalOpen: false,
   isOptionChainOpen: false,
-  optionChainUnderlying: initialUiSnapshot?.optionChainUnderlying || 'BTC',
+  optionChainUnderlying:
+    (initialActiveTab?.tabType === 'option-chain' ? initialActiveTab.optionChainUnderlying : null) ||
+    initialUiSnapshot?.optionChainUnderlying ||
+    'BTC',
   optionChainExpiry: initialUiSnapshot?.optionChainExpiry || '',
-  optionChainProvider: normalizeStoredOptionProvider(initialUiSnapshot?.optionChainProvider),
+  optionChainProvider: normalizeStoredOptionProvider(
+    (initialActiveTab?.tabType === 'option-chain' ? initialActiveTab.optionChainProvider : null) ||
+      initialUiSnapshot?.optionChainProvider,
+  ),
   isExnessSettingsModalOpen: false,
   isFyersSettingsModalOpen: false,
   isLicenseModalOpen: false,

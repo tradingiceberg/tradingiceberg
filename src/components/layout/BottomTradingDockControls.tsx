@@ -22,7 +22,11 @@ import {
 } from '../../services/simulationFeedEngine';
 import { normalizePaperAccountId } from '../../services/trading/DualPaperAccounts';
 import { convertAmountToAccountCurrency } from '../../services/trading/ExchangeSpecEngine';
-import { isWebBrowserRuntime, openWorkspaceInNewBrowserTab } from '../../utils/webWorkspaceTab';
+import {
+  buildOptionChainBrowserTabParams,
+  isWebBrowserRuntime,
+  openWorkspaceInNewBrowserTab,
+} from '../../utils/webWorkspaceTab';
 import type { TradingBrokerAccountSummary } from '../../types/market';
 
 function formatDockCurrency(val: number, currencyCode = 'USD', decimals = 2): string {
@@ -386,8 +390,10 @@ export const BottomTradingLeftTabs: React.FC<BottomTradingLeftTabsProps> = ({ co
           if (isOptionsActive) {
             setActiveWorkspace('chart');
           } else if (isWebBrowserRuntime()) {
-            const sym = useAppStore.getState().selectedSymbol;
-            if (!openWorkspaceInNewBrowserTab('option-chain', sym ? { symbol: sym } : undefined)) {
+            const st = useAppStore.getState();
+            const activeInst = st.instruments.find((i) => i.id === st.selectedInstrumentId);
+            const params = buildOptionChainBrowserTabParams(activeInst, st.selectedSymbol);
+            if (!openWorkspaceInNewBrowserTab('option-chain', params)) {
               setActiveWorkspace('options');
             }
           } else {

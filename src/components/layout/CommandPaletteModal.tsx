@@ -18,7 +18,11 @@ import {
   X,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
-import { isWebBrowserRuntime, openWorkspaceInNewBrowserTab } from '../../utils/webWorkspaceTab';
+import {
+  buildOptionChainBrowserTabParams,
+  isWebBrowserRuntime,
+  openWorkspaceInNewBrowserTab,
+} from '../../utils/webWorkspaceTab';
 import type { Timeframe } from '../../types/market';
 import { resolveChartDataSourceLabel } from '../../utils/liveDataSource';
 
@@ -191,8 +195,10 @@ export const CommandPaletteModal: React.FC = () => {
         icon: <Table size={14} />,
         run: () => {
           if (isWebBrowserRuntime()) {
-            const sym = useAppStore.getState().selectedSymbol;
-            if (!openWorkspaceInNewBrowserTab('option-chain', sym ? { symbol: sym } : undefined)) {
+            const st = useAppStore.getState();
+            const activeInst = st.instruments.find((i) => i.id === st.selectedInstrumentId);
+            const params = buildOptionChainBrowserTabParams(activeInst, st.selectedSymbol);
+            if (!openWorkspaceInNewBrowserTab('option-chain', params)) {
               setActiveWorkspace('options');
             }
           } else {

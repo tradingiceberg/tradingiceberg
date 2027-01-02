@@ -82,6 +82,7 @@ import {
   alertEvalBaselineMap,
   doesAlertMatchInstrument,
   createDefaultChartTab,
+  isPopoutWindowContext,
   persistChartTabs,
   capLogicalRangesRecord,
   CUSTOM_SCRIPTS_STORAGE_KEY,
@@ -3885,9 +3886,24 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
         bottomTradingMode: profile.bottomTradingMode ?? 'paper',
         paperBottomPanelHeight: profile.paperBottomPanelHeight ?? 250,
         paperDefaultQty: profile.paperDefaultQty ?? 0.1,
-        optionChainUnderlying: profile.optionChainUnderlying || 'BTC',
-        optionChainExpiry: profile.optionChainExpiry || '',
-        optionChainProvider: normalizeStoredOptionProvider(profile.optionChainProvider),
+        optionChainUnderlying:
+          isPopoutWindowContext() &&
+          (prev.activeWorkspace === 'options' ||
+            prev.chartTabs.some((t) => t.id === prev.activeTabId && t.tabType === 'option-chain'))
+            ? prev.optionChainUnderlying
+            : profile.optionChainUnderlying || 'BTC',
+        optionChainExpiry:
+          isPopoutWindowContext() &&
+          (prev.activeWorkspace === 'options' ||
+            prev.chartTabs.some((t) => t.id === prev.activeTabId && t.tabType === 'option-chain'))
+            ? prev.optionChainExpiry
+            : profile.optionChainExpiry || '',
+        optionChainProvider:
+          isPopoutWindowContext() &&
+          (prev.activeWorkspace === 'options' ||
+            prev.chartTabs.some((t) => t.id === prev.activeTabId && t.tabType === 'option-chain'))
+            ? prev.optionChainProvider
+            : normalizeStoredOptionProvider(profile.optionChainProvider),
         oneClickRequireConfirmation: Boolean(profile.oneClickRequireConfirmation),
         ...(profile.v2TimezoneSelection
           ? { v2TimezoneSelection: profile.v2TimezoneSelection as TimezoneDisplaySelection }
@@ -4100,9 +4116,24 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
         bottomTradingMode: profile.bottomTradingMode ?? 'paper',
         paperBottomPanelHeight: profile.paperBottomPanelHeight ?? 250,
         paperDefaultQty: profile.paperDefaultQty ?? 0.1,
-        optionChainUnderlying: profile.optionChainUnderlying || 'BTC',
-        optionChainExpiry: profile.optionChainExpiry || '',
-        optionChainProvider: normalizeStoredOptionProvider(profile.optionChainProvider),
+        optionChainUnderlying:
+          isPopoutWindowContext() &&
+          (prev.activeWorkspace === 'options' ||
+            prev.chartTabs.some((t) => t.id === prev.activeTabId && t.tabType === 'option-chain'))
+            ? prev.optionChainUnderlying
+            : profile.optionChainUnderlying || 'BTC',
+        optionChainExpiry:
+          isPopoutWindowContext() &&
+          (prev.activeWorkspace === 'options' ||
+            prev.chartTabs.some((t) => t.id === prev.activeTabId && t.tabType === 'option-chain'))
+            ? prev.optionChainExpiry
+            : profile.optionChainExpiry || '',
+        optionChainProvider:
+          isPopoutWindowContext() &&
+          (prev.activeWorkspace === 'options' ||
+            prev.chartTabs.some((t) => t.id === prev.activeTabId && t.tabType === 'option-chain'))
+            ? prev.optionChainProvider
+            : normalizeStoredOptionProvider(profile.optionChainProvider),
         oneClickRequireConfirmation: Boolean(profile.oneClickRequireConfirmation),
         ...(profile.v2TimezoneSelection
           ? { v2TimezoneSelection: profile.v2TimezoneSelection as TimezoneDisplaySelection }

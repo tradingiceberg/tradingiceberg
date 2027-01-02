@@ -102,17 +102,99 @@ export function createDefaultChartTab(): ChartTabItem {
   };
 }
 
+const DEDICATED_URL_VIEWS = new Set(['option-chain', 'scanner', 'journal', 'calendar', 'cot']);
+const CRYPTO_OPTION_UNDERLYINGS = new Set([
+  'BTC', 'ETH', 'SOL', 'XRP', 'BNB', 'DOGE', 'AVAX', 'ADA', 'DOT', 'LTC',
+  'LINK', 'MATIC', 'POL', 'SUI', 'TON', 'ARB', 'OP', 'NEAR', 'ATOM', 'UNI',
+]);
+
+export function resolveOptionChainParamsFromSearch(
+  searchParams: URLSearchParams,
+): { underlying: string; provider: 'NSE' | 'COINDCX' } {
+  const rawUnd = (searchParams.get('underlying') || searchParams.get('symbol') || '').trim();
+  const rawProv = (searchParams.get('provider') || '').trim();
+  const rawInst = (searchParams.get('instrumentId') || '').trim();
+  const rawUpper = rawUnd.toUpperCase();
+  const instUpper = rawInst.toUpperCase();
+
+  let stripped = rawUpper;
+  if (stripped.includes(':')) {
+    stripped = stripped.split(':').pop() || stripped;
+  }
+  stripped = stripped
+    .replace(/^(?:B-|NSE_|BSE_)/, '')
+    .replace(/[-_]?EQ$/i, '')
+    .replace(/(?:USDT|USD)$/i, '')
+    .replace(/[^A-Z0-9]/g, '');
+
+  const normalizedUnd =
+    stripped === 'NIFTY50'
+      ? 'NIFTY'
+      : stripped === 'NIFTYBANK'
+        ? 'BANKNIFTY'
+        : stripped || 'NIFTY';
+
+  if (rawProv) {
+    return {
+      underlying: normalizedUnd,
+      provider: normalizeStoredOptionProvider(rawProv) === 'NSE' ? 'NSE' : 'COINDCX',
+    };
+  }
+
+  const looksIndian =
+    rawUpper.includes('FYERS:') ||
+    rawUpper.includes('NSE:') ||
+    instUpper.includes('FYERS:') ||
+    instUpper.includes('NSE:') ||
+    normalizedUnd === 'NIFTY' ||
+    normalizedUnd === 'BANKNIFTY' ||
+    normalizedUnd === 'FINNIFTY' ||
+    normalizedUnd === 'MIDCPNIFTY' ||
+    normalizedUnd === 'NIFTYNXT50' ||
+    normalizedUnd === 'SENSEX' ||
+    normalizedUnd === 'BANKEX' ||
+    (Boolean(stripped) && !CRYPTO_OPTION_UNDERLYINGS.has(normalizedUnd));
+
+  return {
+    underlying: normalizedUnd,
+    provider: looksIndian ? 'NSE' : 'COINDCX',
+  };
+}
+
+export function getDedicatedUrlViewFromLocation():
+  | 'option-chain'
+  | 'scanner'
+  | 'journal'
+  | 'calendar'
+  | 'cot'
+  | null {
+  try {
+    if (typeof window === 'undefined' || !window.location?.search) return null;
+    const sp = new URLSearchParams(window.location.search);
+    if (sp.get('openOptionChain') === '1') return 'option-chain';
+    const v = (sp.get('view') || '').trim().toLowerCase();
+    if (DEDICATED_URL_VIEWS.has(v)) {
+      return v as 'option-chain' | 'scanner' | 'journal' | 'calendar' | 'cot';
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function loadInitialChartTabs(): { chartTabs: ChartTabItem[]; activeTabId: string } {
   try {
     if (typeof window !== 'undefined' && window.location?.search) {
       const searchParams = new URLSearchParams(window.location.search);
-      if (searchParams.get('popout') === '1') {
-        const viewParam = searchParams.get('view');
+      const dedicatedView = getDedicatedUrlViewFromLocation();
+      if (searchParams.get('popout') === '1' || dedicatedView !== null) {
+        const viewParam = dedicatedView || searchParams.get('view');
         const isOpt = viewParam === 'option-chain';
         const isScanner = viewParam === 'scanner';
         const isJournal = viewParam === 'journal';
         const isCalendar = viewParam === 'calendar';
         const isCot = viewParam === 'cot';
+        const optResolved = isOpt ? resolveOptionChainParamsFromSearch(searchParams) : null;
         const instId = searchParams.get('instrumentId') || '';
         const sym = isJournal
           ? 'JOURNAL'
@@ -122,9 +204,11 @@ export function loadInitialChartTabs(): { chartTabs: ChartTabItem[]; activeTabId
               ? 'COT'
               : isScanner
                 ? 'SCANNER'
-                : searchParams.get('symbol') ||
-                  (instId.includes(':') ? instId.split(':').pop()! : instId) ||
-                  'BTCUSDT';
+                : isOpt && optResolved
+                  ? optResolved.underlying
+                  : searchParams.get('symbol') ||
+                    (instId.includes(':') ? instId.split(':').pop()! : instId) ||
+                    'BTCUSDT';
         const finalInstId = isJournal
           ? 'JOURNAL'
           : isCalendar
@@ -133,7 +217,9 @@ export function loadInitialChartTabs(): { chartTabs: ChartTabItem[]; activeTabId
               ? 'COT'
               : isScanner
                 ? 'SCANNER'
-                : instId || sym;
+                : isOpt && optResolved
+                  ? `OPTION:${optResolved.underlying}`
+                  : instId || sym;
         const exchangeParam =
           searchParams.get('exchange') ||
           deriveExchangeFromInstrumentId(finalInstId, sym);
@@ -169,8 +255,8 @@ export function loadInitialChartTabs(): { chartTabs: ChartTabItem[]; activeTabId
                   : isOpt
                     ? 'option-chain'
                     : 'chart',
-          optionChainUnderlying: searchParams.get('underlying') || sym,
-          optionChainProvider: normalizeStoredOptionProvider(searchParams.get('provider')),
+          optionChainUnderlying: optResolved?.underlying ?? (searchParams.get('underlying') || sym),
+          optionChainProvider: optResolved?.provider ?? normalizeStoredOptionProvider(searchParams.get('provider')),
         };
         return { chartTabs: [popoutTab], activeTabId: popoutTab.id };
       }
@@ -232,7 +318,7 @@ export function persistChartTabs(tabs: ChartTabItem[], activeTabId: string) {
   if (isWebGuestPersistenceBlocked()) return;
   try {
     if (typeof window !== 'undefined') {
-      if (window.location?.search && new URLSearchParams(window.location.search).get('popout') === '1') {
+      if (isPopoutWindowContext()) {
         return;
       }
       window.localStorage?.setItem(
@@ -248,11 +334,10 @@ export const UI_SESSION_SNAPSHOT_STORAGE_KEY = 'insiderview_ui_session_snapshot_
 
 export function isPopoutWindowContext(): boolean {
   try {
-    return (
-      typeof window !== 'undefined' &&
-      Boolean(window.location?.search) &&
-      new URLSearchParams(window.location.search).get('popout') === '1'
-    );
+    if (typeof window === 'undefined' || !window.location?.search) return false;
+    const sp = new URLSearchParams(window.location.search);
+    if (sp.get('popout') === '1') return true;
+    return getDedicatedUrlViewFromLocation() !== null;
   } catch {
     return false;
   }

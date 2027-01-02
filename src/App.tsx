@@ -34,6 +34,7 @@ import {
 import { historicalDataManager } from './services/historical-data-manager';
 import { rendererFrameCapController } from './utils/frameRateLimiter';
 import { persistUiSessionSnapshot, useAppStore } from './store/useAppStore';
+import { resolveOptionChainParamsFromSearch } from './store/storageHelpers';
 import { alertAudioManager } from './utils/alert-audio';
 import type { UnifiedAlertEvent } from './types/scanner';
 import type { ChartType } from './types/market';
@@ -956,9 +957,18 @@ const AppContent: React.FC = () => {
       ) {
         setActiveChartType(chartTypeParam);
       }
+      const viewParam = (params.get('view') || '').trim().toLowerCase();
+      const isOptionChainView =
+        params.get('openOptionChain') === '1' || viewParam === 'option-chain';
+      const isDedicatedToolView =
+        isOptionChainView ||
+        viewParam === 'scanner' ||
+        viewParam === 'journal' ||
+        viewParam === 'calendar' ||
+        viewParam === 'cot';
       const instrumentIdParam = params.get('instrumentId');
       const symbolParam = params.get('symbol');
-      if (instrumentIdParam || symbolParam) {
+      if (!isDedicatedToolView && (instrumentIdParam || symbolParam)) {
         useAppStore
           .getState()
           .applyRemoteLinkedSymbol(
@@ -985,21 +995,17 @@ const AppContent: React.FC = () => {
       if (params.get('openSettings') === '1') {
         setSettingsModalOpen(true);
       }
-      if (params.get('openOptionChain') === '1' || params.get('view') === 'option-chain') {
-        const und = params.get('underlying');
-        const prov = params.get('provider');
-        if (und || prov) {
-          useAppStore.getState().openOptionChainTab(und || 'BTC', prov || 'BINANCE');
-        } else {
-          useAppStore.getState().setActiveWorkspace('options');
-        }
-      } else if (params.get('view') === 'scanner') {
+      if (isOptionChainView) {
+        const resolved = resolveOptionChainParamsFromSearch(params);
+        useAppStore.getState().openOptionChainTab(resolved.underlying, resolved.provider);
+        useAppStore.setState({ activeWorkspace: 'options' });
+      } else if (viewParam === 'scanner') {
         useAppStore.getState().setActiveWorkspace('scanner');
-      } else if (params.get('view') === 'journal') {
+      } else if (viewParam === 'journal') {
         useAppStore.getState().setActiveWorkspace('journal');
-      } else if (params.get('view') === 'calendar') {
+      } else if (viewParam === 'calendar') {
         useAppStore.getState().setActiveWorkspace('calendar');
-      } else if (params.get('view') === 'cot') {
+      } else if (viewParam === 'cot') {
         useAppStore.getState().setActiveWorkspace('cot');
       }
     } catch {
