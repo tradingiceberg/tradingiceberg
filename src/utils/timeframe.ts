@@ -618,12 +618,103 @@ export function isForexMarketClosedAt(nowMs: number, latestCandleMs: number, ide
   return isFridayDailyOrClose && nowMs - latestCandleMs <= 76 * 3_600_000;
 }
 
+const BARE_INDIAN_MARKET_SYMBOL_REGEX =
+  /^(?:NIFTY\d*|BANKNIFTY|NIFTYBANK|FINNIFTY|MIDCPNIFTY|NIFTYNXT50|SENSEX|BANKEX|INDIAVIX|RELIANCE|TCS|INFY|HDFCBANK|ICICIBANK|SBIN|ITC|LT|BHARTIARTL|BAJFINANCE|BAJAJFINSV|MARUTI|TATAMOTORS|TATASTEEL|TATACONSUM|SUNPHARMA|AXISBANK|KOTAKBANK|HINDUNILVR|ASIANPAINT|TITAN|ULTRACEMCO|WIPRO|HCLTECH|TECHM|ONGC|NTPC|POWERGRID|COALINDIA|ADANIENT|ADANIPORTS|JSWSTEEL|M&M|NESTLEIND|DRREDDY|CIPLA|DIVISLAB|APOLLOHOSP|GRASIM|EICHERMOT|HEROMOTOCO|INDUSINDBK|SBILIFE|HDFCLIFE|BRITANNIA|BPCL|BEL|TRENT|SHRIRAMFIN|BAJAJ-AUTO|CRUDEOIL|NATURALGAS|GOLDM|SILVERM)$/;
+
+const BARE_FOREX_INDEX_SYMBOL_REGEX =
+  /^(?:XAU|XAG|XPT|XPD)(?:USD|EUR|GBP|AUD)|^(?:USOIL|UKOIL|WTI|BRENT|US30|NAS100|SPX500|US500|USTEC|GER40|DE40|DE30|UK100|JP225|AUS200|FR40|HK50|STOXX50|DXY)$|^(?:EUR|GBP|AUD|NZD|USD|CAD|CHF)(?:USD|EUR|GBP|JPY|CHF|CAD|AUD|NZD)[MCZRP]?$/;
+
+export function isIndianMarketIdentity(
+  identityKey?: string | null,
+  sample?: { instrumentId?: string; provider?: string; source?: string } | null,
+): boolean {
+  const upperId = String(identityKey || '').trim().toUpperCase();
+  const sampleId = String(sample?.instrumentId || '').trim().toUpperCase();
+  const prov = String(sample?.provider || '').trim().toUpperCase();
+  const src = String(sample?.source || '').trim().toLowerCase();
+
+  for (const tag of [upperId, sampleId]) {
+    if (!tag) continue;
+    if (
+      tag.startsWith('FYERS:') ||
+      tag.startsWith('NSE:') ||
+      tag.startsWith('NSE_OPT:') ||
+      tag.startsWith('BSE:') ||
+      tag.startsWith('BSE_OPT:') ||
+      tag.startsWith('MCX:') ||
+      tag.startsWith('NFO:') ||
+      tag.startsWith('BFO:') ||
+      tag.startsWith('DHAN:') ||
+      tag.startsWith('ZERODHA:') ||
+      tag.startsWith('UPSTOX:') ||
+      tag.startsWith('ANGEL:') ||
+      tag.includes(':NSE:') ||
+      tag.includes(':NFO:') ||
+      tag.includes(':BSE:') ||
+      tag.includes(':MCX:')
+    ) {
+      return true;
+    }
+  }
+  if (
+    prov === 'FYERS' ||
+    prov === 'NSE' ||
+    prov === 'BSE' ||
+    prov === 'MCX' ||
+    prov === 'DHAN' ||
+    prov === 'ZERODHA' ||
+    prov === 'UPSTOX' ||
+    prov === 'ANGEL' ||
+    src.startsWith('cloud_broker_') ||
+    src.startsWith('personal_broker:') ||
+    src.startsWith('fyers') ||
+    src.startsWith('dhan') ||
+    src.startsWith('upstox') ||
+    src.startsWith('nse_option')
+  ) {
+    return true;
+  }
+  const bare = upperId.replace(/^(?:[A-Z0-9_-]+:)+/, '').replace(/\.(?:NS|BO)$/, '');
+  if (!bare) return false;
+  if (upperId.endsWith('.NS') || upperId.endsWith('.BO')) return true;
+  if (BARE_INDIAN_MARKET_SYMBOL_REGEX.test(bare)) return true;
+  if (/^[A-Z&-]{2,15}\d{2}[A-Z0-9]{1,5}\d+(?:\.\d+)?(?:CE|PE)$/.test(bare)) return true;
+  return false;
+}
+
+export function isTraditionalForexOrIndexIdentity(
+  identityKey?: string | null,
+  sample?: { instrumentId?: string; provider?: string; source?: string } | null,
+): boolean {
+  const upperId = String(identityKey || '').trim().toUpperCase();
+  const bare = extractBareSymbol(upperId);
+  if (CRYPTO_247_SYMBOLS.has(bare)) return false;
+  const prov = String(sample?.provider || '').trim().toUpperCase();
+  const src = String(sample?.source || '').trim().toLowerCase();
+  if (
+    upperId.startsWith('EXNESS') ||
+    upperId.startsWith('MT5:') ||
+    upperId.startsWith('CTRADER:') ||
+    upperId.includes('FOREX') ||
+    prov === 'EXNESS_API' ||
+    prov === 'EXNESS' ||
+    prov === 'MT5' ||
+    prov === 'CTRADER' ||
+    src.startsWith('exness_') ||
+    src.startsWith('mt5_') ||
+    src.startsWith('ctrader_')
+  ) {
+    return true;
+  }
+  return BARE_FOREX_INDEX_SYMBOL_REGEX.test(bare);
+}
+
 /**
  * Checks candle series continuity while accounting for expected Forex/CFD weekend
  * closures and daily rollover breaks, instead of skipping gap detection entirely.
  */
 export function isCandleSeriesContinuous(
-  candles: readonly { openTimeMs: number }[],
+  candles: readonly { openTimeMs: number; instrumentId?: string; provider?: string; source?: string }[],
   timeframe: string,
   identityKey: string,
   knownGaps?: readonly { gapStartMs: number; gapEndMs: number }[],
@@ -635,14 +726,10 @@ export function isCandleSeriesContinuous(
   const parsedTf = parseTimeframeInput(timeframe);
   if (parsedTf?.unit === 'T') return true;
 
+  const sampleCandle = candles[candles.length - 1] ?? candles[0];
   const upperId = String(identityKey || '').trim().toUpperCase();
-  const isExnessOrForex = upperId.startsWith('EXNESS') || upperId.includes('FOREX');
-  const isIndianMarket =
-    !isExnessOrForex &&
-    (upperId.startsWith('FYERS:') ||
-      upperId.startsWith('NSE:') ||
-      upperId.startsWith('BSE:') ||
-      upperId.startsWith('MCX:'));
+  const isExnessOrForex = isTraditionalForexOrIndexIdentity(upperId, sampleCandle);
+  const isIndianMarket = !isExnessOrForex && isIndianMarketIdentity(upperId, sampleCandle);
   const bareSym = extractBareSymbol(upperId);
   const is247 = (!isExnessOrForex && !isIndianMarket) || CRYPTO_247_SYMBOLS.has(bareSym);
   const hasDailyBreak = FOREX_DAILY_BREAK_SYMBOLS.has(bareSym);

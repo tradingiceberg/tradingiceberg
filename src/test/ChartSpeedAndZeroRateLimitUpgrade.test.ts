@@ -13,6 +13,8 @@ import {
   fetchPersonalBinanceCandlesDetailed,
 } from '../../cloudflare/worker/src/binanceByo';
 import { sharedExnessDirectChartStream } from '../services/exness/exnessDirectChartStream';
+import { mergeAndDedupeCandles } from '../mobile/webHistoryCache';
+import { isCandleSeriesContinuous } from '../utils/timeframe';
 import type { CanonicalCandle } from '../types/market';
 import type { WorkerEnv } from '../../cloudflare/worker/src/types';
 
@@ -330,5 +332,59 @@ describe('All-3-Markets Chart Speed & Zero-Rate-Limit Upgrade', () => {
     );
     expect(c3.ok).toBe(false);
     if (!c3.ok) expect(c3.reason).toBe('NOT_CONNECTED');
+  });
+
+  it('preserves full multi-day NSE & Forex history across overnight/weekend closes even for bare URL symbols like ?symbol=NIFTY or ?symbol=US500', () => {
+    // Construct 5 consecutive NSE trading days of 1h candles (7 bars/day = 35 bars) with 18h overnight gaps
+    const nseBars: CanonicalCandle[] = [];
+    const tradingDaysUtc = [
+      Date.UTC(2026, 11, 28), // Mon Dec 28
+      Date.UTC(2026, 11, 29), // Tue Dec 29
+      Date.UTC(2026, 11, 30), // Wed Dec 30
+      Date.UTC(2026, 11, 31), // Thu Dec 31
+      Date.UTC(2027, 0, 1),   // Fri Jan 1
+    ];
+    for (const dayBase of tradingDaysUtc) {
+      for (let h = 0; h < 7; h += 1) {
+        const ts = dayBase + (3 * 60 + 45 + h * 60) * 60_000; // 09:15..15:15 IST in UTC
+        nseBars.push({
+          instrumentId: 'NIFTY',
+          symbol: 'NIFTY',
+          provider: 'FYERS',
+          productType: 'SPOT',
+          timeframe: '1h',
+          openTimeMs: ts,
+          open: 25200 + h * 5,
+          high: 25220 + h * 5,
+          low: 25190 + h * 5,
+          close: 25210 + h * 5,
+          volume: 1000,
+          isComplete: true,
+          source: 'cloud_broker_fyers',
+          ingestedAt: new Date(ts).toISOString(),
+        });
+      }
+    }
+
+    // Continuity check on bare 'NIFTY' must treat NSE overnight gaps as continuous (NEVER 24/7 crypto!)
+    expect(isCandleSeriesContinuous(nseBars, '1h', 'NIFTY')).toBe(true);
+
+    // Merging cached + incoming bars for bare 'NIFTY' must keep ALL 35 bars (never truncate to 7 bars!)
+    const { merged } = mergeAndDedupeCandles(nseBars.slice(0, 28), nseBars.slice(21), 5_000, {
+      timeframe: '1h',
+      instrumentId: 'NIFTY',
+    });
+    expect(merged).toHaveLength(35);
+
+    // Bare 'US500' across Fri -> Sun weekend close must also remain continuous
+    const us500Fri = Date.UTC(2026, 11, 25, 21, 0, 0);
+    const us500Sun = Date.UTC(2026, 11, 27, 23, 0, 0);
+    expect(
+      isCandleSeriesContinuous(
+        [{ openTimeMs: us500Fri }, { openTimeMs: us500Sun }],
+        '1h',
+        'US500',
+      ),
+    ).toBe(true);
   });
 });

@@ -1123,10 +1123,12 @@ export class BackendCommunicationClient {
         });
         const combinedIndCandles =
           indHistory && (indHistory.candles.length > 0 || panLeftIndPrefix.length > 0)
-            ? mergeAndDedupeCandles(indHistory.candles, panLeftIndPrefix, 5_000, {
-                timeframe: params.timeframe,
-                instrumentId: identityKey,
-              }).merged
+            ? panLeftIndPrefix.length > 0
+              ? mergeAndDedupeCandles(indHistory.candles, panLeftIndPrefix, 5_000, {
+                  timeframe: params.timeframe,
+                  instrumentId: indHistory.candles[0]?.instrumentId || identityKey,
+                }).merged
+              : indHistory.candles
             : [];
         if (indHistory && combinedIndCandles.length > 0) {
           const indResp = {

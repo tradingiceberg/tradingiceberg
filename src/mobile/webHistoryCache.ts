@@ -16,7 +16,11 @@ import {
   isQuoteOrLiveCandleSource,
   mergeCandlePreservingRange,
 } from '../utils/candle-merge';
-import { parseTimeframeInput } from '../utils/timeframe';
+import {
+  isIndianMarketIdentity,
+  isTraditionalForexOrIndexIdentity,
+  parseTimeframeInput,
+} from '../utils/timeframe';
 import {
   isForexWeekendClosedUtcForAlign,
   timeframeToMobileMs,
@@ -233,16 +237,19 @@ export function computeKnownCoverageRanges(
   instrumentId: string,
 ): CachedCoverageRange[] {
   if (!candles || candles.length === 0) return [];
+  const sample = candles[candles.length - 1] ?? candles[0];
   const isBrokerAuthoritativeExness =
     isExnessDirectCandleSource(candles[candles.length - 1]?.source) ||
     isExnessDirectCandleSource(candles[0]?.source);
-  const gapCheck = isBrokerAuthoritativeExness ? hasExnessMultiDayHole : hasUnexpectedCandleTimeGap;
   const ranges: CachedCoverageRange[] = [];
   let segStart = candles[0].openTimeMs;
   let prev = candles[0].openTimeMs;
   for (let i = 1; i < candles.length; i += 1) {
     const cur = candles[i].openTimeMs;
-    if (gapCheck(prev, cur, timeframe, instrumentId)) {
+    const isHole = isBrokerAuthoritativeExness
+      ? hasExnessMultiDayHole(prev, cur, timeframe, instrumentId)
+      : hasUnexpectedCandleTimeGap(prev, cur, timeframe, instrumentId, sample);
+    if (isHole) {
       ranges.push({ fromMs: segStart, toMs: prev });
       segStart = cur;
     }
@@ -312,15 +319,18 @@ export function planPanLeftFetchFromCache(
     return { action: 'fetch', fetchEndMs: endTimeMs, fetchLimit: safeLimit, cachedPrefix: [] };
   }
 
+  const sampleOlder = olderCached[olderCached.length - 1] ?? olderCached[0];
   const isBrokerAuthoritativeExness =
     isExnessDirectCandleSource(olderCached[olderCached.length - 1]?.source) ||
     isExnessDirectCandleSource(olderCached[0]?.source);
-  const gapCheck = isBrokerAuthoritativeExness ? hasExnessMultiDayHole : hasUnexpectedCandleTimeGap;
+  const checkHole = (a: number, b: number, id: string) =>
+    isBrokerAuthoritativeExness
+      ? hasExnessMultiDayHole(a, b, timeframe, id)
+      : hasUnexpectedCandleTimeGap(a, b, timeframe, id, sampleOlder);
 
-  const contiguousWithBoundary = !gapCheck(
+  const contiguousWithBoundary = !checkHole(
     olderCached[olderCached.length - 1].openTimeMs,
     endTimeMs,
-    timeframe,
     meta?.instrumentId || olderCached[0].instrumentId || '',
   );
 
@@ -332,10 +342,9 @@ export function planPanLeftFetchFromCache(
   let contiguousStartIdx = olderCached.length - 1;
   for (let i = olderCached.length - 1; i >= 1; i -= 1) {
     if (
-      gapCheck(
+      checkHole(
         olderCached[i - 1].openTimeMs,
         olderCached[i].openTimeMs,
-        timeframe,
         meta?.instrumentId || olderCached[i].instrumentId || '',
       )
     ) {
@@ -391,31 +400,14 @@ function webCacheTfToMs(tf: Timeframe | string): number {
   return timeframeToMobileMs(tf);
 }
 
-function classifyCacheMarketKind(instrumentId: string): 'CRYPTO' | 'FOREX' | 'NSE' {
-  const upper = String(instrumentId || '').trim().toUpperCase();
-  if (
-    upper.startsWith('FYERS:') ||
-    upper.startsWith('NSE:') ||
-    upper.startsWith('NSE_OPT:') ||
-    upper.startsWith('BSE:') ||
-    upper.startsWith('BSE_OPT:')
-  ) {
+function classifyCacheMarketKind(
+  instrumentId: string,
+  sampleCandle?: Pick<CanonicalCandle, 'instrumentId' | 'provider' | 'source'> | null,
+): 'CRYPTO' | 'FOREX' | 'NSE' {
+  if (isIndianMarketIdentity(instrumentId, sampleCandle)) {
     return 'NSE';
   }
-  if (upper.startsWith('EXNESS:') || upper.startsWith('EXNESS_API:') || upper.includes(':FOREX:')) {
-    const bare = (upper.split(':').pop() || '').replace(/[^A-Z0-9]/g, '');
-    if (
-      bare === 'BTCUSD' ||
-      bare === 'ETHUSD' ||
-      bare === 'SOLUSD' ||
-      bare === 'XRPUSD' ||
-      bare === 'BNBUSD' ||
-      bare === 'LTCUSD' ||
-      bare === 'DOGEUSD' ||
-      bare === 'ADAUSD'
-    ) {
-      return 'CRYPTO';
-    }
+  if (isTraditionalForexOrIndexIdentity(instrumentId, sampleCandle)) {
     return 'FOREX';
   }
   return 'CRYPTO';
@@ -431,6 +423,7 @@ export function hasUnexpectedCandleTimeGap(
   nextOpenMs: number,
   timeframe: Timeframe | string,
   instrumentId: string,
+  sampleCandle?: Pick<CanonicalCandle, 'instrumentId' | 'provider' | 'source'> | null,
 ): boolean {
   if (!Number.isFinite(prevOpenMs) || !Number.isFinite(nextOpenMs) || nextOpenMs <= prevOpenMs) {
     return false;
@@ -454,7 +447,7 @@ export function hasUnexpectedCandleTimeGap(
     return diffMs > (parsed.count * 7 + 11) * 86_400_000;
   }
 
-  const kind = classifyCacheMarketKind(instrumentId);
+  const kind = classifyCacheMarketKind(instrumentId, sampleCandle);
   if (kind === 'CRYPTO') {
     // Allow brief thin-pair inactivity on CoinDCX INR 1m bars while catching multi-bar cache holes
     const isThinInr = String(instrumentId || '').toUpperCase().endsWith('INR');
@@ -502,8 +495,9 @@ export function trimToLatestContiguousSegment(
   instrumentId: string,
 ): CanonicalCandle[] {
   if (candles.length < 2) return [...candles];
+  const sample = candles[candles.length - 1] ?? candles[0];
   for (let i = candles.length - 1; i >= 1; i -= 1) {
-    if (hasUnexpectedCandleTimeGap(candles[i - 1].openTimeMs, candles[i].openTimeMs, timeframe, instrumentId)) {
+    if (hasUnexpectedCandleTimeGap(candles[i - 1].openTimeMs, candles[i].openTimeMs, timeframe, instrumentId, sample)) {
       return candles.slice(i);
     }
   }
@@ -584,7 +578,10 @@ export function mergeAndDedupeCandles(
     merged.length > 0 &&
     (isExnessDirectCandleSource(merged[merged.length - 1]?.source) ||
       isExnessDirectCandleSource(merged[0]?.source));
-  if (continuity && merged.length >= 2) {
+  // Only run stitch-boundary gap trimming when actually combining two non-empty datasets (e.g. cache + fresh),
+  // NEVER chop a single authoritative broker REST response!
+  const isStitchingTwoSets = incomingOlderOrFresh.length > 0 && existing.length > 0;
+  if (continuity && isStitchingTwoSets && merged.length >= 2) {
     if (!isBrokerAuthoritativeExness) {
       merged = trimToLatestContiguousSegment(merged, continuity.timeframe, continuity.instrumentId);
     } else {
