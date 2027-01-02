@@ -665,7 +665,7 @@ export class CommercialLicenseManager {
 
   public checkBrokerLimit(currentConnectedCount: number): { allowed: boolean; maxAllowed: number } {
     if (this.getEffectiveEnforcementMode() === 'permissive') {
-      return { allowed: true, maxAllowed: 15 };
+      return { allowed: true, maxAllowed: 16 };
     }
     const maxAllowed = this.snapshot.seatLimitExceeded
       ? getLicenseLimitsForTier('FREE').maxBrokers

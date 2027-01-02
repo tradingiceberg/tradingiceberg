@@ -482,7 +482,7 @@ export const MobileBrokerHubModal: React.FC<MobileBrokerHubModalProps> = memo(({
     triggerMobileHaptic('light', hapticsEnabled);
     const badge = getBrokerStatusBadge(broker, 'mobile', { allowCoinDcxRealTrading });
 
-    // C5: Enforce maxBrokers limit (Free: 1, Lite: 5, Pro: 15) for NEW connections while always allowing reconnects!
+    // C5: Enforce maxBrokers cap (all 16 supported brokers unlocked across Free, Lite & Pro) while always allowing reconnects!
     const alreadyConnected = isBrokerConnected(broker);
     const isConnectable =
       broker.id === 'binance' ||

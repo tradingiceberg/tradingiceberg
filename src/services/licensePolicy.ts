@@ -124,20 +124,10 @@ export function getLicenseHintBannerMeta(
     };
   }
   if (hint === 'brokerLimit') {
-    if (LICENSE_TIER_RANK[currentTier] >= LICENSE_TIER_RANK.PRO) {
-      return {
-        title: `Connected Broker Limit Reached (${curLimits.maxBrokers} on ${currentTier})`,
-        description: `Your ${currentTier} plan supports up to ${curLimits.maxBrokers} connected brokers simultaneously.`,
-        requiredTier: 'PRO',
-      };
-    }
     return {
       title: `Connected Broker Limit Reached (${curLimits.maxBrokers} on ${currentTier})`,
-      description:
-        currentTier === 'FREE'
-          ? 'Free allows 1 connected broker (with free real-time data). Upgrade to Lite (5 brokers) or Pro (all 16 brokers).'
-          : 'Lite allows 5 connected brokers. Upgrade to Pro to connect all 16 brokers simultaneously.',
-      requiredTier: nextTier,
+      description: `Your ${currentTier} plan supports up to ${curLimits.maxBrokers} connected brokers simultaneously across all supported Indian, Crypto, and Forex feeds.`,
+      requiredTier: 'PRO',
     };
   }
   if (hint === 'alertLimit') {
@@ -409,7 +399,7 @@ export function getLicenseLimitsForTier(tier: LicenseTier, maxDevicesOverride?: 
       maxMultiChartPanes: 1,
       maxActiveIndicators: 2,
       maxActiveAlerts: 3,
-      maxBrokers: 1,
+      maxBrokers: 16,
       maxHistoricBars: 3_000,
       maxWatchlistSymbols: 10,
       monthlyAiScans: 10,
@@ -419,7 +409,7 @@ export function getLicenseLimitsForTier(tier: LicenseTier, maxDevicesOverride?: 
       maxMultiChartPanes: 3,
       maxActiveIndicators: 5,
       maxActiveAlerts: 20,
-      maxBrokers: 5,
+      maxBrokers: 16,
       maxHistoricBars: 10_000,
       maxWatchlistSymbols: 25,
       monthlyAiScans: 100,
@@ -490,7 +480,7 @@ export const LICENSE_TIER_CATALOG: readonly LicenseTierMeta[] = [
     badgeBg: 'rgba(148, 163, 184, 0.16)',
     limits: getLicenseLimitsForTier('FREE'),
     highlights: [
-      'Real-Time Data via Connect Broker (FREE)',
+      'Real-Time Data via Connect Broker (All 16 Brokers FREE)',
       '1 chart/tab · Unlimited drawings · All 3 platforms (Desktop + Web + Mobile)',
       '2 indicators/chart (EMA/SMA, Supertrend, MACD, BB)',
       '3k historic bars · 10 watchlist · 3 alerts · 10 AI scans',
@@ -585,7 +575,7 @@ export const TRADINGVIEW_PLAN_COMPARISON_GROUPS: readonly PlanComparisonGroup[] 
         lite: 'FREE',
         pro: 'FREE',
       },
-      { id: 'connected-brokers', label: 'Connected Brokers Simultaneously', free: '1 broker', lite: '5 brokers', pro: '16 brokers' },
+      { id: 'connected-brokers', label: 'Connected Brokers Simultaneously', free: 'All 16 brokers', lite: 'All 16 brokers', pro: 'All 16 brokers' },
       { id: 'charts-per-tab', label: 'Charts per Tab', free: '1 chart', lite: '3 charts', pro: '6 charts' },
       { id: 'drawings', label: 'Chart Drawings & Templates', free: 'Unlimited', lite: 'Unlimited', pro: 'Unlimited' },
       {

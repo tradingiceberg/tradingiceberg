@@ -1240,9 +1240,11 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
     }));
     useAppStore.getState().setCandlesAndGaps(fakeCandles, []);
     expect(useAppStore.getState().candles).toHaveLength(3_000);
-    // C5: Broker limit (FREE=1, LITE=5, PRO=15)
+    // C5: All 16 supported brokers unlocked simultaneously on FREE, LITE, and PRO
     expect(sharedLicenseManager.checkBrokerLimit(0).allowed).toBe(true);
-    expect(sharedLicenseManager.checkBrokerLimit(1).allowed).toBe(false);
+    expect(sharedLicenseManager.checkBrokerLimit(1).allowed).toBe(true);
+    expect(sharedLicenseManager.checkBrokerLimit(15).allowed).toBe(true);
+    expect(sharedLicenseManager.checkBrokerLimit(16).allowed).toBe(false);
     // C6: bidAskDom blocks rightDockTab === 'orderbook' on FREE & LITE
     useAppStore.getState().closeLicenseModal();
     useAppStore.getState().setRightDockTab('orderbook');
@@ -1394,7 +1396,7 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
       JWT_ISSUER: 'insiderview-test',
     };
 
-    // C3: FREE user with 1 connected broker ('fyers') can RECONNECT 'fyers', but is blocked from adding a 2nd broker ('binance_readonly')
+    // C3: FREE user can connect all 16 supported brokers simultaneously (reconnect + adding additional brokers both allowed)
     const freeReconnect = await checkBrokerSlotAvailable(env, {
       userId: 'u-free-g',
       isAdmin: false,
@@ -1408,18 +1410,17 @@ describe('Phase 3 — Bookmap-Style Commercial Hybrid Licensing System', () => {
       isAdmin: false,
       targetVaultBrokerId: 'binance_readonly',
     });
-    expect(freeSecond.allowed).toBe(false);
-    expect(freeSecond.maxBrokers).toBe(1);
-    expect(freeSecond.requiredTier).toBe('LITE');
+    expect(freeSecond.allowed).toBe(true);
+    expect(freeSecond.maxBrokers).toBe(16);
 
-    // LITE user with 2 connected brokers can add up to 5
+    // LITE user also has all 16 broker slots unlocked
     const liteThird = await checkBrokerSlotAvailable(env, {
       userId: 'u-lite-g',
       isAdmin: false,
       targetVaultBrokerId: 'ctrader_live',
     });
     expect(liteThird.allowed).toBe(true);
-    expect(liteThird.maxBrokers).toBe(5);
+    expect(liteThird.maxBrokers).toBe(16);
 
     // H1: /api/ai/strategy blocks anonymous (401) and LITE users (403 LICENSE_REQUIRED)
     const anonStrat = await handleWorkerRequest(
