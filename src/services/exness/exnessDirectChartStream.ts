@@ -136,6 +136,10 @@ interface ActiveExnessDirectStreamEntry {
 let cachedResolution: { fetchedAtMs: number; key: string; feed: ActiveExnessDirectFeedConfig | null } | null = null;
 let activeExnessHistoryLoads = 0;
 
+export function isExnessHistoryLoadActive(): boolean {
+  return activeExnessHistoryLoads > 0;
+}
+
 export function invalidateExnessDirectChartFeedCache(): void {
   cachedResolution = null;
 }
@@ -532,6 +536,48 @@ export class ExnessDirectChartStreamManager {
   private lastWsTickAtMs = 0;
   private liveWsSubscribedSymbols = new Set<string>();
   private liveWsAccountId: string | null = null;
+  private readonly watchlistWsInstruments = new Map<string, string>();
+  private readonly watchlistLastPushAtMs = new Map<string, number>();
+
+  /**
+   * Registers visible Exness Watchlist symbols onto the shared Exness WebSocket tick stream
+   * (`/api/exness/ws/ticks`) so live Bid/Ask quotes update in real time while consuming
+   * ZERO `/candles` REST rate-limit quota.
+   */
+  public setWatchlistWsSymbols(items: ReadonlyArray<{ instrumentId: string; symbol: string }>): void {
+    const next = new Map<string, string>();
+    for (const item of items) {
+      if (next.size >= 16) break;
+      const sym = String(item.symbol || '').trim().toUpperCase();
+      const id = String(item.instrumentId || '').trim();
+      if (sym && id) {
+        next.set(sym, id);
+      }
+    }
+    let changed = next.size !== this.watchlistWsInstruments.size;
+    if (!changed) {
+      for (const [k, v] of next.entries()) {
+        if (this.watchlistWsInstruments.get(k) !== v) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) return;
+    this.watchlistWsInstruments.clear();
+    for (const [k, v] of next.entries()) {
+      this.watchlistWsInstruments.set(k, v);
+    }
+    if (this.watchlistWsInstruments.size > 0 && this.canUseLiveWebSocket()) {
+      if (this.liveWs && this.liveWsReady && this.liveWs.readyState === WebSocket.OPEN) {
+        this.syncWsSubscriptions();
+      } else if (!this.liveWsConnecting) {
+        void this.ensureSharedWebSocket();
+      }
+    } else {
+      this.syncWsSubscriptions();
+    }
+  }
 
   /**
    * Silent-Stall Watchdog: detects zombie WebSockets (dead TCP heartbeat >45s, OR active market
@@ -758,6 +804,9 @@ export class ExnessDirectChartStreamManager {
         syms.add(entry.symbol.toUpperCase());
       }
     }
+    for (const sym of this.watchlistWsInstruments.keys()) {
+      syms.add(sym);
+    }
     return Array.from(syms);
   }
 
@@ -961,8 +1010,10 @@ export class ExnessDirectChartStreamManager {
           const timeMs = Number(msg.timeMs) || Date.now();
           if (!tickSym || !Number.isFinite(bid) || bid <= 0) return;
           const safeAsk = Number.isFinite(ask) && ask > 0 ? ask : bid;
+          let matchedActiveStream = false;
           for (const entry of this.activeStreams.values()) {
             if (entry.stopped || entry.symbol.toUpperCase() !== tickSym) continue;
+            matchedActiveStream = true;
             const wasDegraded =
               entry.lastEmittedState === 'RECONNECTING' || entry.lastEmittedState === 'STALLED';
             const prevOpenMs = entry.currentCandle?.openTimeMs ?? 0;
@@ -980,6 +1031,42 @@ export class ExnessDirectChartStreamManager {
             });
             if (wasDegraded && prevOpenMs > 0) {
               this.triggerGapReconciliation(entry, prevOpenMs, timeMs);
+            }
+          }
+          // Forward real-time Exness WS quotes for visible Watchlist rows (throttled to 1.2s per non-chart row)
+          const wlInstId = this.watchlistWsInstruments.get(tickSym);
+          if (wlInstId && !matchedActiveStream) {
+            const lastPush = this.watchlistLastPushAtMs.get(tickSym) ?? 0;
+            if (tickNow - lastPush >= 1_200) {
+              this.watchlistLastPushAtMs.set(tickSym, tickNow);
+              const existingQuote = liveMarketBus.getLatestQuote(wlInstId);
+              const mid = (bid + safeAsk) / 2;
+              const spread = Math.max(0, safeAsk - bid);
+              const quoteSnap: InstrumentTickerSnapshot = {
+                instrumentId: wlInstId,
+                lastPrice: mid,
+                bidPrice: bid,
+                askPrice: safeAsk,
+                changeAbs: existingQuote?.changeAbs ?? 0,
+                changePercent: existingQuote?.changePercent ?? 0,
+                volume: existingQuote?.volume ?? 0,
+                isPartial: false,
+                updatedAtMs: timeMs,
+              };
+              liveMarketBus.publishQuote(quoteSnap);
+              this.emitStreamEvent('live_quote_update', {
+                instrumentId: wlInstId,
+                symbol: tickSym,
+                provider: 'EXNESS_API',
+                price: mid,
+                lastPrice: mid,
+                bid,
+                ask: safeAsk,
+                spread,
+                changeAbs: quoteSnap.changeAbs,
+                changePercent: quoteSnap.changePercent,
+                updatedAtMs: timeMs,
+              });
             }
           }
           return;
@@ -1266,6 +1353,8 @@ export class ExnessDirectChartStreamManager {
 
   public stopAll(): void {
     this.pendingStartGenerations.clear();
+    this.watchlistWsInstruments.clear();
+    this.watchlistLastPushAtMs.clear();
     for (const entry of this.activeStreams.values()) {
       this.teardownEntry(entry);
     }

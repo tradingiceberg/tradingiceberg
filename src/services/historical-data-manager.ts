@@ -66,7 +66,7 @@ export const DEFAULT_HISTORICAL_DATA_CONFIG: Readonly<HistoricalDataManagerConfi
   pageSize: 350,
   prefetchThresholdBars: 120,
   maxActiveCandles: 50000,
-  maxCachedSeries: 16,
+  maxCachedSeries: 32,
   footprintInitialLimit: 750,
   footprintPageSize: 500,
   maxActiveFootprintCandles: 50000,
@@ -211,10 +211,10 @@ function detectRateLimitCooldownMs(message: string | null | undefined): number |
   if (secMatch) {
     const sec = Number(secMatch[1]);
     if (Number.isFinite(sec) && sec > 0) {
-      return Math.max(5_000, Math.min(180_000, sec * 1_000));
+      return Math.max(2_000, Math.min(15_000, sec * 1_000));
     }
   }
-  return 45_000;
+  return 6_000;
 }
 
 export class HistoricalDataManager {
@@ -337,6 +337,7 @@ export class HistoricalDataManager {
   public peekSwrSeriesWindow(
     instrumentIdOrSymbol: string,
     timeframe: string,
+    options?: { minDerivedCandles?: number },
   ): HistoricalSeriesWindow | null {
     const isWindowFreshAndContinuous = (
       candidate: HistoricalSeriesWindow | undefined,
@@ -382,6 +383,9 @@ export class HistoricalDataManager {
     }
 
     // 2. Zero-IPC Renderer RAM Base Resample fallback (`< 3ms` instant TF switch preview)
+    // Callers like CandlestickChartWorkspace can pass `minDerivedCandles` (e.g. 80) so switching
+    // `1h -> 4h` or `1D -> 1W` never flashes a half-empty 12-candle right-side preview followed by a jump.
+    const minDerivedCandles = Math.max(5, Math.floor(options?.minDerivedCandles ?? 5));
     const finerCandidates = getCandidateFinerSourceTimeframes(timeframe);
     if (finerCandidates.length === 0) return null;
 
@@ -395,7 +399,7 @@ export class HistoricalDataManager {
         timeframe as Timeframe,
         instrumentIdOrSymbol,
       );
-      if (derived.length >= 5 && (!bestDerived || derived.length > bestDerived.length)) {
+      if (derived.length >= minDerivedCandles && (!bestDerived || derived.length > bestDerived.length)) {
         bestDerived = derived;
         bestSourceEntry = srcEntry;
       }

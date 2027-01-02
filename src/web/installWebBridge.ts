@@ -48,12 +48,13 @@ import {
   subscribeMobileLiveCandle,
   timeframeToMs,
   type MobileSymbolEntry,
+  type WatchlistQuoteItem,
 } from '../mobile/mobileMarketFeed';
 import {
-  loadCachedWebCandles,
   loadCachedWebSeriesWithMeta,
   markWebSeriesExhaustedBefore,
   mergeAndDedupeCandles,
+  mergeAndSaveCachedWebCandles,
   planPanLeftFetchFromCache,
   purgeAllCachedWebCandles,
   purgeCachedWebCandlesByBroker,
@@ -66,8 +67,9 @@ import {
 } from '../services/brokerRequestQueue';
 import { sharedExnessDirectChartStream } from '../services/exness/exnessDirectChartStream';
 import { historicalDataManager } from '../services/historical-data-manager';
+import { liveMarketBus } from '../services/live-market-bus';
 import { sanitizeAndAlignMobileCandles } from '../mobile/mobileTimeframeAlign';
-import { isSecondsTimeframe } from '../utils/timeframe';
+import { getNominalTimeframeDurationSec, isSecondsTimeframe } from '../utils/timeframe';
 import type {
   AiChatResponse,
   AiConfigStatus,
@@ -1815,26 +1817,75 @@ export function createWebBridge(): InsiderviewBridge {
             }
           }
 
-          // Initial or refresh candle load: combine IndexedDB cache + fresh network fetch.
-          // Skip IndexedDB read/write for sub-minute Seconds timeframes (1s..45s) where bars turn stale
-          // within seconds, avoiding 50-150ms serialization overhead and stale IDB pollution.
+          // Initial or refresh candle load: IndexedDB `<5ms` warm-cache + tiny delta top-up for ALL Web brokers
+          // (Binance, CoinDCX, Delta, etc.) so timeframe switches stay near-instant without full 500-bar re-fetches.
           const isSecondsSeries = isSecondsTimeframe(tf);
-          const rawCached = isSecondsSeries
-            ? ([] as CanonicalCandle[])
-            : await loadCachedWebCandles(inst.id, tf).catch(() => [] as CanonicalCandle[]);
+          const idbLoaded = isSecondsSeries
+            ? { candles: [] as CanonicalCandle[], meta: null }
+            : await loadCachedWebSeriesWithMeta(inst.id, tf).catch(() => ({
+                candles: [] as CanonicalCandle[],
+                meta: null,
+              }));
+          const rawCached = idbLoaded.candles;
+          const cachedMeta = idbLoaded.meta;
           const cached = rawCached.length > 0 ? sanitizeAndAlignMobileCandles(rawCached, entry, tf) : [];
+          const nowCheckMs = Date.now();
+          const tfMs = Math.max(1_000, (getNominalTimeframeDurationSec(tf) ?? 60) * 1000);
+          const hasEnoughWarmBars =
+            cached.length >= Math.min(limit, 150) || Boolean(cachedMeta?.exhaustedBefore);
+          let effectiveFetchLimit = limit;
+
+          if (!isSecondsSeries && hasEnoughWarmBars && cached.length >= 20) {
+            const lastCachedMs = cached[cached.length - 1].openTimeMs;
+            const gapMs = Math.max(0, nowCheckMs - lastCachedMs);
+            const cacheAgeMs =
+              cachedMeta?.updatedAtMs && cachedMeta.updatedAtMs > 0
+                ? Math.max(0, nowCheckMs - cachedMeta.updatedAtMs)
+                : Number.POSITIVE_INFINITY;
+            const maxWarmAgeMs = Math.min(30_000, Math.max(5_000, Math.floor(tfMs * 0.45)));
+            if (cacheAgeMs <= maxWarmAgeMs) {
+              setCachedCandleSeries(cacheKey, cached);
+              const warmSliced = cached.slice(-Math.max(limit, 500));
+              return {
+                instrumentId: inst.id,
+                symbol: inst.symbol,
+                timeframe: tf,
+                count: warmSliced.length,
+                candles: warmSliced,
+                gaps: [],
+                hasMoreBefore: !cachedMeta?.exhaustedBefore,
+                coverage: {
+                  instrumentId: inst.id,
+                  symbol: inst.symbol,
+                  provider: inst.dataProvider,
+                  productType: inst.productType || 'SPOT',
+                  timeframe: tf,
+                  isAggregated: false,
+                  sourceTimeframe: tf,
+                  earliestCandleMs: warmSliced[0]?.openTimeMs ?? null,
+                  latestCandleMs: warmSliced[warmSliced.length - 1]?.openTimeMs ?? null,
+                  retrievedCount: warmSliced.length,
+                  gapsDetected: 0,
+                },
+              };
+            }
+            if (gapMs <= tfMs * 120) {
+              effectiveFetchLimit = Math.max(15, Math.min(180, Math.ceil(gapMs / tfMs) + 6));
+            }
+          }
+
           try {
             const brokerKey = resolveBrokerQueueKey(entry.provider || inst.id);
             const fresh =
               entry.provider === 'EXNESS_API'
-                ? await fetchMobileOhlcCandles(entry, tf, getWorkerUrl(), limit)
+                ? await fetchMobileOhlcCandles(entry, tf, getWorkerUrl(), effectiveFetchLimit)
                 : await sharedBrokerRequestQueue.enqueue({
                     broker: brokerKey,
-                    dedupeKey: `${brokerKey}::${inst.id}::${tf}::latest::${limit}`,
+                    dedupeKey: `${brokerKey}::${inst.id}::${tf}::latest::${effectiveFetchLimit}`,
                     priority: params.priority === 'low' ? 'low' : 'high',
                     laneKey: params.ownerId,
                     execute: (queuedSignal) =>
-                      fetchMobileOhlcCandles(entry, tf, getWorkerUrl(), limit, undefined, undefined, queuedSignal),
+                      fetchMobileOhlcCandles(entry, tf, getWorkerUrl(), effectiveFetchLimit, undefined, undefined, queuedSignal),
                   });
             const normalizedFresh = fresh.candles.map((c) => ({
               ...c,
@@ -1860,7 +1911,7 @@ export function createWebBridge(): InsiderviewBridge {
             const merged = sanitizeAndAlignMobileCandles(rawMerged, entry, tf);
             setCachedCandleSeries(cacheKey, merged);
             if (!isSecondsSeries) {
-              void saveCachedWebCandles(inst.id, tf, merged);
+              void mergeAndSaveCachedWebCandles(inst.id, tf, merged);
             }
             const sliced = merged.slice(-Math.max(limit, 500));
             return {
@@ -2294,8 +2345,23 @@ export function createWebBridge(): InsiderviewBridge {
           return cachedBatch.result;
         }
         const mobileEntries = subset.map(toMobileSymbolEntry);
+        const busNowMs = Date.now();
+        const existingQuotes: Record<string, WatchlistQuoteItem> = {};
+        for (const inst of subset) {
+          const busQuote = liveMarketBus.getLatestQuote(inst.id);
+          if (busQuote && busQuote.lastPrice > 0 && busNowMs - busQuote.updatedAtMs < 90_000) {
+            existingQuotes[inst.id] = {
+              price: busQuote.lastPrice,
+              bid: busQuote.bidPrice ?? null,
+              ask: busQuote.askPrice ?? null,
+              changePct: Number.isFinite(busQuote.changePercent) ? busQuote.changePercent : null,
+              volume: busQuote.volume,
+            };
+          }
+        }
         const rawQuotes = await fetchWatchlistLiveQuotes(mobileEntries, getWorkerUrl(), undefined, {
           visibleEntryIds: mobileEntries.slice(0, 12).map((e) => e.id),
+          existingQuotes,
         });
         const nowMs = Date.now();
         const quotes: Record<
@@ -2316,7 +2382,7 @@ export function createWebBridge(): InsiderviewBridge {
         > = {};
 
         for (const inst of subset) {
-          const hit = rawQuotes[inst.id];
+          const hit = rawQuotes[inst.id] ?? existingQuotes[inst.id];
           if (!hit) continue;
           const pct = hit.changePct ?? 0;
           const changeAbs = pct !== 0 ? (hit.price * pct) / (100 + pct) : 0;
@@ -2350,7 +2416,7 @@ export function createWebBridge(): InsiderviewBridge {
           const oldestKey = quotesBatchCache.keys().next().value;
           if (oldestKey !== undefined) quotesBatchCache.delete(oldestKey);
         }
-        quotesBatchCache.set(batchKey, { expiresAtMs: nowMs + 2_500, result });
+        quotesBatchCache.set(batchKey, { expiresAtMs: nowMs + 12_000, result });
         return result;
       },
     },

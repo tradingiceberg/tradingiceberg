@@ -49,7 +49,10 @@ import {
   isFamilyAuthorizedForData,
   isInstrumentAuthorizedForData,
 } from '../services/byoFeedPolicy';
-import { tryFetchExnessDirectCandlesForChart } from '../services/exness/exnessDirectChartStream';
+import {
+  isExnessHistoryLoadActive,
+  tryFetchExnessDirectCandlesForChart,
+} from '../services/exness/exnessDirectChartStream';
 import { INDIAN_FULL_CATALOG } from '../services/indian/indianSymbolCatalog';
 
 function resolveDirectFyersOptionContractSymbol(entry: MobileSymbolEntry): string | undefined {
@@ -1028,17 +1031,24 @@ export async function fetchWatchlistLiveQuotes(
     }
   }
 
-  // 1c. Authenticated personal Exness Direct API bulk watchlist quotes (hydrates all visible rows with live price + daily % change)
+  // 1c. Authenticated personal Exness Direct API bulk watchlist quotes
+  // Yield completely while an active chart candle load is in-flight so TF switching gets 100% of
+  // Exness AP rate-limit headroom, and skip symbols already refreshed within the last 60s (e.g. via WS ticks).
   const visibleSet = options?.visibleEntryIds ? new Set(options.visibleEntryIds) : null;
   const existingQuotes = options?.existingQuotes ?? null;
   const nowMs = Date.now();
-  const exnessEntries = entries.filter(
-    (e) =>
-      e.provider === 'EXNESS_API' &&
-      (!visibleSet || visibleSet.has(e.id)) &&
-      isInstrumentAuthorizedForData(e.id, e.symbol, e.provider) &&
-      (unsupportedQuoteFailUntilMs.get(e.id) ?? 0) <= nowMs,
-  );
+  const exnessBusyWithChart = isExnessHistoryLoadActive();
+  const exnessEntries = exnessBusyWithChart
+    ? []
+    : entries.filter(
+        (e) =>
+          e.provider === 'EXNESS_API' &&
+          (!visibleSet || visibleSet.has(e.id)) &&
+          isInstrumentAuthorizedForData(e.id, e.symbol, e.provider) &&
+          (unsupportedQuoteFailUntilMs.get(e.id) ?? 0) <= nowMs &&
+          (!existingQuotes?.[e.id]?.price ||
+            nowMs - (recentQuoteFetchedAtMs.get(e.id) ?? 0) >= 60_000),
+      );
   if ((!allowedScopes || allowedScopes.has('FOREX')) && exnessEntries.length > 0) {
     // Prioritize unquoted visible symbols FIRST so GBPUSD, USDJPY, GBPJPY, etc. never starve behind the top 4!
     const prioritizedExness = [...exnessEntries].sort((a, b) => {
@@ -1047,7 +1057,7 @@ export async function fetchWatchlistLiveQuotes(
       if (aHas !== bHas) return aHas ? 1 : -1;
       return (recentQuoteFetchedAtMs.get(a.id) ?? 0) - (recentQuoteFetchedAtMs.get(b.id) ?? 0);
     });
-    const batchEntries = prioritizedExness.slice(0, 12);
+    const batchEntries = prioritizedExness.slice(0, 6);
     try {
       const reqSyms = Array.from(new Set(batchEntries.map((e) => e.symbol.toUpperCase())));
       const res = await fetchAuthedWithRetry(
@@ -1103,6 +1113,9 @@ export async function fetchWatchlistLiveQuotes(
     ? entries
         .filter((e) => {
           if (!visibleSet.has(e.id) || out[e.id]) return false;
+          if (e.provider === 'EXNESS_API' && (exnessBusyWithChart || Boolean(existingQuotes?.[e.id]?.price))) {
+            return false;
+          }
           if (!isInstrumentAuthorizedForData(e.id, e.symbol, e.provider)) return false;
           const blockedUntil = unsupportedQuoteFailUntilMs.get(e.id) ?? 0;
           return blockedUntil <= nowMs;

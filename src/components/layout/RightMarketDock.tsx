@@ -54,6 +54,10 @@ import {
   resolveEffectiveHtfTimeframes,
 } from '../../chart-engine';
 import { backendClient } from '../../services/backend-client';
+import {
+  isExnessHistoryLoadActive,
+  sharedExnessDirectChartStream,
+} from '../../services/exness/exnessDirectChartStream';
 import { historicalDataManager } from '../../services/historical-data-manager';
 import { matchesInstrumentDrawing } from '../../services/cloudSyncClient';
 import {
@@ -1464,10 +1468,37 @@ export const RightMarketDock: React.FC = () => {
       if (isSimulationModeActive()) return;
       handleWlQuoteEvent(event);
     });
+    const exnessWsUnsub = sharedExnessDirectChartStream.onStreamEvent((event) => {
+      if (isSimulationModeActive()) return;
+      handleWlQuoteEvent(event);
+    });
     const simStreamUnsub = sharedSimulationFeedEngine.onStreamEvent((event) => {
       if (!isSimulationModeActive()) return;
       handleWlQuoteEvent(event);
     });
+
+    // Subscribe visible Exness Watchlist rows to the shared Exness WebSocket tick stream
+    // (real-time Bid/Ask updates with ZERO `/candles` REST rate-limit burn!).
+    const syncExnessWatchlistWs = () => {
+      if (isCancelled || isSimulationModeActive() || useAppStore.getState().isReplayActive) {
+        sharedExnessDirectChartStream.setWatchlistWsSymbols([]);
+        return;
+      }
+      const { start, end } = visibleRangeRef.current;
+      const currentList = watchlistInstrumentsRef.current;
+      const visibleSlice = currentList.slice(start, end);
+      const sourcePool = visibleSlice.length > 0 ? visibleSlice : currentList.slice(0, 16);
+      const exnessTargets = sourcePool
+        .filter(
+          (inst) =>
+            inst.dataProvider === 'EXNESS_API' &&
+            isChartDataAvailableForInstrument(inst.id, inst.symbol, inst.dataProvider),
+        )
+        .slice(0, 16)
+        .map((inst) => ({ instrumentId: inst.id, symbol: inst.symbol }));
+      sharedExnessDirectChartStream.setWatchlistWsSymbols(exnessTargets);
+    };
+    syncExnessWatchlistWs();
 
     const isWebRuntime = Boolean(typeof window !== 'undefined' && window.insiderview?.__isWebRuntime);
 
@@ -1554,6 +1585,9 @@ export const RightMarketDock: React.FC = () => {
     const pollVisibleLive = async () => {
       if (isCancelled || isPollInFlight) return;
       if (useAppStore.getState().isReplayActive) return;
+      syncExnessWatchlistWs();
+      // Yield background Watchlist REST polling while an active chart history load is running
+      if (isExnessHistoryLoadActive()) return;
       isPollInFlight = true;
       try {
         const { start, end } = visibleRangeRef.current;
@@ -1617,7 +1651,7 @@ export const RightMarketDock: React.FC = () => {
     const pollTimer = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       void pollVisibleLive();
-    }, 6_000);
+    }, isWebRuntime ? 15_000 : 8_000);
 
     return () => {
       isCancelled = true;
@@ -1625,7 +1659,9 @@ export const RightMarketDock: React.FC = () => {
       if (typeof window !== 'undefined') {
         window.removeEventListener('online', handleWatchlistOnline);
       }
+      sharedExnessDirectChartStream.setWatchlistWsSymbols([]);
       streamUnsub?.();
+      exnessWsUnsub();
       simStreamUnsub();
     };
   }, [collapsed, rightDockTab, rawWatchlistInstruments, setTickerSnapshot, wlFeedRevision]);

@@ -30,6 +30,7 @@ import {
   sharedCloudBrokerSyncManager,
 } from '../trading/cloudBrokerSyncManager';
 import { brokerPurposeAllowsData, getSavedBrokerPurpose } from '../trading/brokerConnectionPurpose';
+import { sharedBrokerRequestQueue } from '../brokerRequestQueue';
 
 const INDIAN_CLOUD_NATIVE_TFS = new Set<string>([
   '1m', '2m', '3m', '5m', '10m', '15m', '30m', '45m',
@@ -234,6 +235,8 @@ export async function tryFetchPersonalIndianCandlesForChart(params: {
   timeframe: Timeframe;
   limit?: number;
   endTimeMs?: number;
+  priority?: 'high' | 'normal' | 'low';
+  laneKey?: string;
   signal?: AbortSignal;
   fetchFn?: typeof fetch;
 }): Promise<{ candles: CanonicalCandle[]; brokerId: string; source: string; hasMoreBefore?: boolean; error?: string } | null> {
@@ -265,30 +268,58 @@ export async function tryFetchPersonalIndianCandlesForChart(params: {
   }
 
   const reqStartedIso = new Date().toISOString();
-  const runRequest = (bearer: string) =>
+  const runRequest = (bearer: string, signalOverride?: AbortSignal) =>
     doFetch(`${active.workerUrl}/api/market/candles?${qs.toString()}`, {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${bearer}`,
         Accept: 'application/json',
       },
-      ...(params.signal ? { signal: params.signal } : {}),
+      ...(signalOverride ?? params.signal ? { signal: signalOverride ?? params.signal } : {}),
     });
 
-  try {
-    let res = await runRequest(active.token);
+  const executeIndianFetch = async (signalOverride?: AbortSignal) => {
+    let res = await runRequest(active.token, signalOverride);
     let errJsonOn401: { code?: string; error?: string } | null = null;
-    if (res.status === 401 && !params.fetchFn && !params.signal?.aborted) {
+    if (res.status === 401 && !params.fetchFn && !(signalOverride ?? params.signal)?.aborted) {
       errJsonOn401 = (await res.clone().json().catch(() => null)) as { code?: string; error?: string } | null;
       // Only refresh TradingIceberg session JWT if the 401 is NOT a broker daily token expiry (`AUTH_EXPIRED`)
       if (errJsonOn401?.code !== 'AUTH_EXPIRED' && sharedCloudSyncClient.getState().refreshToken) {
         const freshTok = await sharedCloudSyncClient.refreshSession().catch(() => null);
         if (freshTok && freshTok !== active.token) {
-          res = await runRequest(freshTok);
+          res = await runRequest(freshTok, signalOverride);
           errJsonOn401 = null;
         }
       }
     }
+    return { res, errJsonOn401 };
+  };
+
+  try {
+    const dedupeKey = `INDIAN::${active.brokerId}::${params.symbol.trim().toUpperCase()}::${tfPlan.baseTf}::${params.endTimeMs ? Math.floor(params.endTimeMs) : 'latest'}::${fetchLimit}`;
+    const { res, errJsonOn401 } = params.fetchFn
+      ? await executeIndianFetch(params.signal)
+      : await sharedBrokerRequestQueue.enqueue<{
+          res: Response;
+          errJsonOn401: { code?: string; error?: string } | null;
+        }>({
+          broker: 'INDIAN',
+          dedupeKey,
+          priority: params.priority ?? 'high',
+          laneKey: params.laneKey,
+          signal: params.signal,
+          inspectResult: (r) => {
+            if (r.res.status === 429) {
+              const ra = Number(r.res.headers.get('Retry-After') || 0);
+              return {
+                isRateLimited: true,
+                retryAfterSec: Number.isFinite(ra) && ra > 0 ? ra : 3,
+                reason: 'Indian broker API rate limit active',
+              };
+            }
+          },
+          execute: (queuedSignal) => executeIndianFetch(queuedSignal),
+        });
     const defaultSource = `cloud_broker_${active.brokerId}`;
     if (!res.ok) {
       const errJson =

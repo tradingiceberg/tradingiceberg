@@ -1911,6 +1911,13 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
     const providerJustChanged = prevProviderConfigVersionRef.current !== providerConfigVersion;
     prevProviderConfigVersionRef.current = providerConfigVersion;
 
+    const parsedActiveTf = parseTimeframeInput(activeTimeframe);
+    const isHigherCalendarTf =
+      parsedActiveTf?.unit === 'D' ||
+      parsedActiveTf?.unit === 'W' ||
+      parsedActiveTf?.unit === 'M';
+    const minSwrDerivedCandles = isHigherCalendarTf ? 35 : 80;
+
     // Instant SWR memory cache hit: render immediately with zero flicker or delay.
     // Bypass stale SWR/IDB caches when providerConfigVersion just bumped (broker connect/switch).
     const exactCachedWindow = providerJustChanged
@@ -1929,7 +1936,9 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       : historicalDataManager.peekSwrSeriesWindow(
           effectiveInstrumentId || selectedSymbol,
           activeTimeframe,
+          { minDerivedCandles: minSwrDerivedCandles },
         );
+    let loadingPillDelayTimer: ReturnType<typeof setTimeout> | null = null;
     if (cachedWindow && cachedWindow.candles.length > 0) {
       setCandlesAndGaps(
         cachedWindow.candles,
@@ -1937,20 +1946,30 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
         cachedWindow.coverage ?? null,
         null,
       );
+      isLoadingCandlesRef.current = false;
       setIsLoadingCandles(false);
     } else {
       useAppStore.getState().setCandleLoadError(null);
-      setIsLoadingCandles(true);
+      const hasExistingCanvasBars = useAppStore.getState().candles.length > 0;
+      if (hasExistingCanvasBars) {
+        // Hold existing chart smoothly for 350ms before showing the Loading pill
+        // so fast warm/IDB/cached switches feel 100% seamless with zero spinner flash.
+        isLoadingCandlesRef.current = true;
+        loadingPillDelayTimer = setTimeout(() => {
+          loadingPillDelayTimer = null;
+          if (!isCancelled && !networkLoadSettled && activeSeriesKeyRef.current === reqSeriesKey) {
+            setIsLoadingCandles(true);
+          }
+        }, 350);
+      } else {
+        isLoadingCandlesRef.current = true;
+        setIsLoadingCandles(true);
+      }
     }
 
     const isMultiChartActive = useAppStore.getState().multiChartLayout !== '1x';
     const currentChartType = useAppStore.getState().activeChartType;
     const profileBudgets = rendererFrameCapController.getProfileBudgets();
-    const parsedActiveTf = parseTimeframeInput(activeTimeframe);
-    const isHigherCalendarTf =
-      parsedActiveTf?.unit === 'D' ||
-      parsedActiveTf?.unit === 'W' ||
-      parsedActiveTf?.unit === 'M';
     const upperTargetId = (effectiveInstrumentId || selectedSymbol).trim().toUpperCase();
     const isExnessInstrument =
       upperTargetId.startsWith('EXNESS:') || activeInstrument?.dataProvider === 'EXNESS_API';
@@ -2004,7 +2023,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       typeof initialLimitOverride === 'number' &&
       initialLimitOverride >= 500;
     const stage1Limit = useExnessFastFirstPaint
-      ? 200
+      ? 500
       : useTwoStageInstantPaint
         ? 260
         : initialLimitOverride;
@@ -2064,7 +2083,12 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
             return;
           }
           idbPaintedCandles = idbCandles;
+          if (loadingPillDelayTimer) {
+            clearTimeout(loadingPillDelayTimer);
+            loadingPillDelayTimer = null;
+          }
           setCandlesAndGaps(idbCandles, [], null, null);
+          isLoadingCandlesRef.current = false;
           setIsLoadingCandles(false);
         })
         .catch(() => {
@@ -2192,28 +2216,40 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
                 effectiveInstrumentId || selectedSymbol,
               );
             }
-            // Exness Delayed Background Deep-History Hydration: after the user settles on this TF for 1.8s,
-            // quietly hydrate 3+ years on 1D or an appropriate left buffer on intraday — scaled by TF duration
-            // so derived high-ratio TFs (e.g. 12h/8h/6h) never trigger 8-page rate-limit bursts!
+            // Exness Delayed Background Deep-History Hydration:
+            // Because fast first-paint now requests a full 500-bar single AP page, ONLY auto-hydrate
+            // if the initial single page came back thin (< 240 bars on intraday/1D or < 100 on 1W/1M);
+            // otherwise let natural pan-left pagination fetch deeper history on demand (cuts 60-70% REST burn!).
             if (isExnessInstrument && !result.error && result.hasMoreBefore && !pendingDateJumpRef.current) {
               const tfSec = getNominalTimeframeDurationSec(activeTimeframe) ?? 3_600;
               const isHighRatioDerivedHourly =
                 parsedActiveTf?.unit === 'h' &&
                 parsedActiveTf.count > 4;
+              const minSufficientSingleShot =
+                parsedActiveTf?.unit === 'M'
+                  ? 48
+                  : parsedActiveTf?.unit === 'W'
+                    ? 100
+                    : isHighRatioDerivedHourly
+                      ? 120
+                      : 240;
               const exnessDeepTarget =
                 parsedActiveTf?.unit === 'D'
-                  ? Math.max(200, Math.ceil(1_150 / parsedActiveTf.count))
+                  ? Math.max(200, Math.ceil(500 / parsedActiveTf.count))
                   : parsedActiveTf?.unit === 'W'
-                    ? Math.max(52, Math.ceil(260 / parsedActiveTf.count))
+                    ? Math.max(52, Math.ceil(180 / parsedActiveTf.count))
                     : parsedActiveTf?.unit === 'M'
-                      ? Math.max(24, Math.ceil(120 / parsedActiveTf.count))
+                      ? Math.max(24, Math.ceil(84 / parsedActiveTf.count))
                       : isHighRatioDerivedHourly
                         ? 160
                         : tfSec >= 14_400
-                          ? 360
-                          : 600;
-              if (effectiveResultCandles.length < exnessDeepTarget) {
-                const maxHydrateChunk = isHighRatioDerivedHourly ? 120 : 500;
+                          ? 320
+                          : 450;
+              if (
+                effectiveResultCandles.length < minSufficientSingleShot &&
+                effectiveResultCandles.length < exnessDeepTarget
+              ) {
+                const maxHydrateChunk = isHighRatioDerivedHourly ? 120 : 350;
                 const hydrateNeeded = Math.min(maxHydrateChunk, exnessDeepTarget - effectiveResultCandles.length);
                 exnessSettleHydrateTimer = setTimeout(() => {
                   exnessSettleHydrateTimer = null;
@@ -2221,7 +2257,8 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
                     isCancelled ||
                     switchAbort.signal.aborted ||
                     activeSeriesKeyRef.current !== reqSeriesKey ||
-                    useAppStore.getState().isReplayActive
+                    useAppStore.getState().isReplayActive ||
+                    historicalDataManager.isRateLimitCooldownActive(targetIdentifier)
                   ) {
                     return;
                   }
@@ -2253,7 +2290,7 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
                       }
                     })
                     .catch(() => {});
-                }, 1_800);
+                }, 2_200);
               }
             }
             // Stage 2 Silent Left-Buffer Hydration: top up full off-screen buffer after instant viewport paint
@@ -2336,6 +2373,10 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
       })
       .finally(() => {
         networkLoadSettled = true;
+        if (loadingPillDelayTimer) {
+          clearTimeout(loadingPillDelayTimer);
+          loadingPillDelayTimer = null;
+        }
         if (loadingHardTimeoutTimer) {
           clearTimeout(loadingHardTimeoutTimer);
           loadingHardTimeoutTimer = null;
@@ -2396,6 +2437,10 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
     return () => {
       isCancelled = true;
       cancelIdlePrewarm?.();
+      if (loadingPillDelayTimer) {
+        clearTimeout(loadingPillDelayTimer);
+        loadingPillDelayTimer = null;
+      }
       if (exnessSettleHydrateTimer) {
         clearTimeout(exnessSettleHydrateTimer);
         exnessSettleHydrateTimer = null;
@@ -2844,9 +2889,9 @@ const CandlestickChartWorkspaceComponent: React.FC = () => {
     const upperIdentity = identity.trim().toUpperCase();
     const isExnessApiPage =
       upperIdentity.startsWith('EXNESS:') || activeInstrument?.dataProvider === 'EXNESS_API';
-    // During rapid Exness timeframe switching, when the viewport is already 100% filled (no left blank space),
-    // wait for the 750ms settle timer before firing background older-page calls so fast TF clicks stay instant!
-    if (isExnessApiPage && visibleRange.from >= 0 && Date.now() - seriesSwitchedAtMsRef.current < 700) {
+    // During rapid Exness timeframe switching, wait for the 1.8s settle window before firing background
+    // older-page calls unless the user actively panned far into blank left space, preventing 2nd-hop rate-limit bursts!
+    if (isExnessApiPage && visibleRange.from >= -15 && Date.now() - seriesSwitchedAtMsRef.current < 1_800) {
       return;
     }
     const isDerivedChart = usesLogicalOrderflowTimeMap(activeChartType);

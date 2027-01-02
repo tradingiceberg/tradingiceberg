@@ -1767,9 +1767,19 @@ const indianOptionChainMicroCache = new Map<
   string,
   { snapshot: EdgeOptionChainSnapshot; expiresAtMs: number }
 >();
-const INDIAN_CANDLE_CACHE_MAX = 64;
-const INDIAN_QUOTE_CACHE_MAX = 128;
+const INDIAN_CANDLE_CACHE_MAX = 192;
+const INDIAN_QUOTE_CACHE_MAX = 192;
 const INDIAN_OPTION_CACHE_MAX = 48;
+
+function resolveIndianCandleCacheTtlMs(tfSec: number, hasEndTime: boolean, closedNow: boolean): number {
+  if (hasEndTime) return 180_000;
+  if (closedNow) return 300_000;
+  if (tfSec <= 60) return 15_000;
+  if (tfSec <= 300) return 25_000;
+  if (tfSec <= 900) return 45_000;
+  if (tfSec <= 3_600) return 90_000;
+  return 180_000;
+}
 
 function setBoundedMapEntry<K, V>(map: Map<K, V>, key: K, val: V, max: number): void {
   if (map.has(key)) map.delete(key);
@@ -2321,7 +2331,7 @@ async function fetchDhanBrokerCandles(
       parsedBars.sort((a, b) => a.openTimeMs - b.openTimeMs);
       rawBars = parsedBars;
       if (rawBars.length > 0) {
-        const ttlMs = hasEndTime ? 90_000 : isNseClosedNowIst(nowMs) ? 120_000 : 12_000;
+        const ttlMs = resolveIndianCandleCacheTtlMs(cfg.sec, hasEndTime, isNseClosedNowIst(nowMs));
         setBoundedMapEntry(
           indianRawCandleCache,
           rawCacheKey,
@@ -2831,7 +2841,7 @@ async function fetchFyersBrokerCandles(
         .sort((a, b) => a.openTimeMs - b.openTimeMs);
 
       if (rawBars.length > 0) {
-        const ttlMs = hasEndTime ? 90_000 : isNseClosedNowIst(nowMs) ? 120_000 : 12_000;
+        const ttlMs = resolveIndianCandleCacheTtlMs(cfg.sec, hasEndTime, isNseClosedNowIst(nowMs));
         setBoundedMapEntry(
           indianRawCandleCache,
           rawCacheKey,

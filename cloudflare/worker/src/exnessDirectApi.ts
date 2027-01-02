@@ -60,14 +60,42 @@ const CONDITIONS_CACHE_TTL_MS = 5 * 60_000;
 const CONDITIONS_CACHE_MAX = 128;
 const CANDLE_LIMIT_CACHE_TTL_MS = 15 * 60_000;
 const CANDLE_LIMIT_CACHE_MAX = 64;
-const CANDLE_LATEST_CACHE_TTL_MS = 15_000;
-const CANDLE_HISTORY_CACHE_TTL_MS = 90_000;
-const CANDLE_CACHE_MAX = 64;
-const QUOTE_CACHE_TTL_MS = 3_500;
-const QUOTE_STALE_FALLBACK_MAX_MS = 30_000;
-const QUOTE_CACHE_MAX = 128;
+const CANDLE_LATEST_CACHE_TTL_MS = 20_000;
+const CANDLE_HISTORY_CACHE_TTL_MS = 180_000;
+const CANDLE_CACHE_MAX = 192;
+const QUOTE_CACHE_TTL_MS = 6_000;
+const QUOTE_STALE_FALLBACK_MAX_MS = 45_000;
+const QUOTE_CACHE_MAX = 192;
 const AP_REDISCOVERY_COOLDOWN_MS = 60_000;
-const DEFAULT_429_COOLDOWN_MS = 3_000;
+const DEFAULT_429_COOLDOWN_MS = 2_000;
+
+function resolveExnessCandleCacheTtlMs(exnTf: string, hasExplicitEnd: boolean): number {
+  if (hasExplicitEnd) return CANDLE_HISTORY_CACHE_TTL_MS;
+  switch (exnTf) {
+    case 'S1':
+    case 'S5':
+    case 'S15':
+      return 5_000;
+    case 'M1':
+    case 'M3':
+    case 'M5':
+      return CANDLE_LATEST_CACHE_TTL_MS;
+    case 'M10':
+    case 'M15':
+    case 'M30':
+      return 45_000;
+    case 'H1':
+    case 'H2':
+    case 'H4':
+      return 90_000;
+    case 'D1':
+    case 'W1':
+    case 'MN1':
+      return 180_000;
+    default:
+      return CANDLE_LATEST_CACHE_TTL_MS;
+  }
+}
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -256,7 +284,7 @@ const rateLimitCooldownMap = new Map<string, number>();
 const apRediscoveryCooldownMap = new Map<string, number>();
 const accountPreferRangeModeCache = new Map<string, number>();
 
-const CREDS_CACHE_TTL_MS = 15_000;
+const CREDS_CACHE_TTL_MS = 60_000;
 const CREDS_CACHE_MAX = 64;
 const RESOLVED_SYMBOL_CACHE_TTL_MS = 10 * 60_000;
 const RESOLVED_SYMBOL_CACHE_MAX = 512;
@@ -1886,7 +1914,7 @@ export async function fetchExnessDirectCandles(
     limitsInfo = hasWarmLimits
       ? cachedLimits!
       : {
-          maxCandles: 200,
+          maxCandles: 500,
           minPageDelayMs: fetchFn ? 0 : 220,
           historyRangeDays: null,
           historyAgeDays: null,
@@ -1931,10 +1959,23 @@ export async function fetchExnessDirectCandles(
   if (cachedCandles && cachedCandles.expiresAtMs > nowCheckMs) {
     return cachedCandles.result;
   }
-  // If fast first-page is requested and we already have a warm larger cached slice for the same latest window, return it in 0ms!
-  if (isFastFirstPage && !hasExplicitEnd) {
+  // If we already have a warm larger cached slice for the same latest window, slice & return in 0ms!
+  if (!hasExplicitEnd) {
     for (const [k, v] of candleResponseCache.entries()) {
-      if (k.startsWith(`${baseCachePrefix}::`) && v.expiresAtMs > nowCheckMs && v.result.body.candles.length >= Math.min(targetLimit, 150)) {
+      if (
+        k.startsWith(`${baseCachePrefix}::`) &&
+        v.expiresAtMs > nowCheckMs &&
+        v.result.body.candles.length >= Math.min(targetLimit, isFastFirstPage ? 150 : targetLimit)
+      ) {
+        if (v.result.body.candles.length > targetLimit) {
+          return {
+            status: v.result.status,
+            body: {
+              ...v.result.body,
+              candles: v.result.body.candles.slice(-targetLimit),
+            },
+          };
+        }
         return v.result;
       }
     }
@@ -2298,7 +2339,7 @@ export async function fetchExnessDirectCandles(
       },
     };
     if (candles.length > 0 && !hitRateLimit) {
-      const ttl = hasExplicitEnd ? CANDLE_HISTORY_CACHE_TTL_MS : CANDLE_LATEST_CACHE_TTL_MS;
+      const ttl = resolveExnessCandleCacheTtlMs(exnTf, hasExplicitEnd);
       boundedSet(candleResponseCache, candleCacheKey, { result: out, expiresAtMs: Date.now() + ttl }, CANDLE_CACHE_MAX);
     }
     return out;

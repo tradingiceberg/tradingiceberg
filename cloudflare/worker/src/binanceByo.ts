@@ -24,6 +24,60 @@ import {
 
 export const BINANCE_BYO_BROKER_ID = 'binance_readonly';
 const BINANCE_TIMEOUT_MS = 8_000;
+const BINANCE_CREDS_CACHE_TTL_MS = 60_000;
+const BINANCE_CREDS_CACHE_MAX = 64;
+const BINANCE_CANDLE_CACHE_MAX = 192;
+const BINANCE_BULK_TICKER_CACHE_TTL_MS = 10_000;
+const BINANCE_BULK_TICKER_CACHE_MAX = 64;
+
+const binanceCredsCache = new Map<
+  string,
+  { creds: { apiKey: string; verified: boolean; maskedKey: string }; expiresAtMs: number }
+>();
+const binanceCandleCache = new Map<
+  string,
+  {
+    result: Extract<PersonalBinanceCandlesResult, { ok: true }>;
+    expiresAtMs: number;
+  }
+>();
+const binanceBulkTickerCache = new Map<
+  string,
+  { source: string; tickers: Record<string, BinanceBulkTickerEntry>; expiresAtMs: number }
+>();
+
+function boundedBinanceSet<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number): void {
+  if (map.size >= maxSize && !map.has(key)) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
+
+function resolveBinanceCandleCacheTtlMs(durationMs: number, hasEndTime: boolean): number {
+  if (hasEndTime) return 180_000;
+  if (durationMs <= 1_000) return 5_000;
+  if (durationMs <= 300_000) return 15_000;
+  if (durationMs <= 1_800_000) return 45_000;
+  if (durationMs <= 14_400_000) return 90_000;
+  return 180_000;
+}
+
+export function clearBinanceByoCaches(userId?: string): void {
+  if (!userId) {
+    binanceCredsCache.clear();
+    binanceCandleCache.clear();
+    binanceBulkTickerCache.clear();
+    return;
+  }
+  binanceCredsCache.delete(userId);
+  const prefix = `${userId}::`;
+  for (const map of [binanceCandleCache, binanceBulkTickerCache] as const) {
+    for (const k of Array.from(map.keys())) {
+      if (k.startsWith(prefix)) map.delete(k);
+    }
+  }
+}
 
 const BINANCE_SPOT_HOSTS = [
   'https://api.binance.com',
@@ -263,6 +317,10 @@ async function loadDecryptedBinanceCredentials(
   userId: string,
 ): Promise<{ apiKey: string; verified: boolean; maskedKey: string } | null> {
   if (!env.DB || !userId) return null;
+  const cachedCreds = binanceCredsCache.get(userId);
+  if (cachedCreds && cachedCreds.expiresAtMs > Date.now()) {
+    return cachedCreds.creds;
+  }
   try {
     await ensureUserBrokersSchema(env.DB);
     const row = await env.DB.prepare(
@@ -315,11 +373,18 @@ async function loadDecryptedBinanceCredentials(
       }
     }
 
-    return {
+    const resolved = {
       apiKey,
       verified: Boolean(row.verified),
       maskedKey: creds.maskedKey || row.client_label || maskBrokerLabel(apiKey),
     };
+    boundedBinanceSet(
+      binanceCredsCache,
+      userId,
+      { creds: resolved, expiresAtMs: Date.now() + BINANCE_CREDS_CACHE_TTL_MS },
+      BINANCE_CREDS_CACHE_MAX,
+    );
+    return resolved;
   } catch {
     return null;
   }
@@ -475,6 +540,8 @@ export async function connectBinanceByoApiKey(
     )
     .run();
 
+  clearBinanceByoCaches(userId);
+
   return {
     status: 200,
     body: {
@@ -521,6 +588,8 @@ export async function disconnectBinanceByoApiKey(
   )
     .bind(userId, BINANCE_BYO_BROKER_ID)
     .run();
+
+  clearBinanceByoCaches(userId);
 
   return {
     status: 200,
@@ -602,6 +671,26 @@ export async function fetchPersonalBinanceCandlesDetailed(
   const hosts = isFutures && !useSpotRouteFor1s ? [BINANCE_FUTURES_HOST] : [...BINANCE_SPOT_HOSTS];
   const path = isFutures && !useSpotRouteFor1s ? '/fapi/v1/klines' : '/api/v3/klines';
   const nowMs = Date.now();
+  const hasExplicitEnd = Boolean(params.endTimeMs && Number.isFinite(params.endTimeMs) && params.endTimeMs > 0);
+  const provKey = isFutures ? 'BINANCE_FUTURES' : 'BINANCE_SPOT';
+  const baseCachePrefix = `${userId}::${provKey}::${symbol}::${effectiveInterval}::${
+    hasExplicitEnd ? Math.floor(params.endTimeMs! / durationMs) : 'latest'
+  }`;
+  const exactCacheKey = `${baseCachePrefix}::${safeLimit}`;
+  const exactHit = binanceCandleCache.get(exactCacheKey);
+  if (exactHit && exactHit.expiresAtMs > nowMs) {
+    return exactHit.result;
+  }
+  if (!hasExplicitEnd) {
+    for (const [k, v] of binanceCandleCache.entries()) {
+      if (k.startsWith(`${baseCachePrefix}::`) && v.expiresAtMs > nowMs && v.result.candles.length >= safeLimit) {
+        return {
+          ...v.result,
+          candles: v.result.candles.slice(-safeLimit),
+        };
+      }
+    }
+  }
   let sawGeo451 = false;
   let lastErr = '';
 
@@ -631,6 +720,7 @@ export async function fetchPersonalBinanceCandlesDetailed(
         };
       }
       if (resp.status === 401 || resp.status === 403) {
+        clearBinanceByoCaches(userId);
         return {
           ok: false,
           reason: 'KEY_REJECTED',
@@ -681,13 +771,21 @@ export async function fetchPersonalBinanceCandlesDetailed(
       }
 
       if (candles.length > 0) {
-        return {
+        const result: Extract<PersonalBinanceCandlesResult, { ok: true }> = {
           ok: true,
           provider: isFutures ? 'BINANCE_FUTURES' : 'BINANCE_SPOT',
           symbol,
           source: isFutures ? 'binance_byo_futures' : 'binance_byo_spot',
           candles,
         };
+        const ttlMs = resolveBinanceCandleCacheTtlMs(durationMs, hasExplicitEnd);
+        boundedBinanceSet(
+          binanceCandleCache,
+          exactCacheKey,
+          { result, expiresAtMs: Date.now() + ttlMs },
+          BINANCE_CANDLE_CACHE_MAX,
+        );
+        return result;
       }
     } catch (err) {
       lastErr = err instanceof Error ? err.message : 'Binance network error';
@@ -796,6 +894,7 @@ export async function fetchPersonalBinanceQuoteDetailed(
         };
       }
       if (resp.status === 401 || resp.status === 403) {
+        clearBinanceByoCaches(userId);
         return {
           ok: false,
           reason: 'KEY_REJECTED',
@@ -927,6 +1026,12 @@ export async function fetchPersonalBinanceBulkTickers(
     return { ok: true, source: 'binance_byo_spot', tickers: {} };
   }
 
+  const bulkCacheKey = `${userId}::${[...symbols].sort().join(',')}`;
+  const cachedBulk = binanceBulkTickerCache.get(bulkCacheKey);
+  if (cachedBulk && cachedBulk.expiresAtMs > Date.now()) {
+    return { ok: true, source: cachedBulk.source, tickers: cachedBulk.tickers };
+  }
+
   const symbolsParam = encodeURIComponent(JSON.stringify(symbols));
   let sawGeo451 = false;
   let lastErr = '';
@@ -989,6 +1094,12 @@ export async function fetchPersonalBinanceBulkTickers(
           ...(Number.isFinite(vol) && vol >= 0 ? { volume: vol } : {}),
         };
       }
+      boundedBinanceSet(
+        binanceBulkTickerCache,
+        bulkCacheKey,
+        { source: 'binance_byo_spot', tickers, expiresAtMs: Date.now() + BINANCE_BULK_TICKER_CACHE_TTL_MS },
+        BINANCE_BULK_TICKER_CACHE_MAX,
+      );
       return { ok: true, source: 'binance_byo_spot', tickers };
     } catch (err) {
       lastErr = err instanceof Error ? err.message : 'Network error';

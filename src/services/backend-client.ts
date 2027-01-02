@@ -71,6 +71,7 @@ import { sharedBrokerRequestQueue } from './brokerRequestQueue';
 import {
   isIndianCloudEligibleInstrument,
   isIndianMarketClosedAt,
+  resolveActiveIndianCloudFeed,
   sharedIndianCloudChartStream,
   tryFetchPersonalIndianCandlesForChart,
 } from './indian/indianCloudChartStream';
@@ -973,41 +974,195 @@ export class BackendCommunicationClient {
     }
 
     // Personal Cloud-Synced Indian Broker Historical Candles (Zerodha/Dhan/Upstox/Angel/FYERS/etc. synced from any device)
+    // Client-first speed: IndexedDB `<5ms` warm-cache + after-hours zero-network + tiny live delta top-up + gap-aware pan-left
     if (isIndianCloudEligibleInstrument(identityKey, params.symbol)) {
       try {
+        const requestedIndLimit = params.limit ?? 350;
+        const isSecondsSeries = isSecondsTimeframe(params.timeframe);
+        const canUseBrowserIdb = typeof indexedDB !== 'undefined' && !isSecondsSeries;
+        const cacheUserAtStart = getWebHistoryCacheUserId();
+
+        const activeIndFeed = canUseBrowserIdb
+          ? await resolveActiveIndianCloudFeed().catch(() => null)
+          : null;
+
+        // 1. Instant IndexedDB warm-cache hit + tiny delta top-up for instant NSE/MCX timeframe switching
+        if (!isRangeQuery && !params.bypassCache && canUseBrowserIdb && activeIndFeed) {
+          const { candles: cachedIdb, meta: cachedMeta } = await loadCachedWebSeriesWithMeta(
+            identityKey,
+            params.timeframe,
+          ).catch(() => ({ candles: [] as CanonicalCandle[], meta: null }));
+          const hasEnoughCachedBars =
+            cachedIdb.length >= Math.min(requestedIndLimit, 150) ||
+            Boolean(cachedMeta?.exhaustedBefore);
+          if (cachedIdb.length >= 20 && hasEnoughCachedBars) {
+            const nowMs = Date.now();
+            const tfMs = Math.max(1_000, (getNominalTimeframeDurationSec(params.timeframe) ?? 60) * 1000);
+            const lastCachedMs = cachedIdb[cachedIdb.length - 1].openTimeMs;
+            const gapMs = Math.max(0, nowMs - lastCachedMs);
+            const cacheAgeMs =
+              cachedMeta?.updatedAtMs && cachedMeta.updatedAtMs > 0
+                ? Math.max(0, nowMs - cachedMeta.updatedAtMs)
+                : Number.POSITIVE_INFINITY;
+            const marketClosedNow = isIndianMarketClosedAt(nowMs, identityKey);
+            const maxWarmAgeMs = Math.min(25_000, Math.max(4_000, Math.floor(tfMs * 0.45)));
+            if (cacheAgeMs <= maxWarmAgeMs || (marketClosedNow && cacheAgeMs <= 12 * 3_600_000)) {
+              const idbResp = {
+                instrumentId: identityKey,
+                symbol: params.symbol.toUpperCase(),
+                timeframe: params.timeframe,
+                count: cachedIdb.length,
+                candles: cachedIdb,
+                gaps: [] as DataGap[],
+                hasMoreBefore: !cachedMeta?.exhaustedBefore,
+              };
+              this.seriesCache.set(key, {
+                candles: idbResp.candles,
+                gaps: idbResp.gaps,
+                hasMoreBefore: idbResp.hasMoreBefore,
+                requestedLimit: Math.max(requestedIndLimit, cachedIdb.length),
+                cachedAtMs: nowMs,
+              });
+              return idbResp;
+            }
+            // Live NSE/MCX recent gap (<= 120 bars): fetch ONLY the tiny delta and merge with full IndexedDB history!
+            if (gapMs <= tfMs * 120) {
+              const deltaLimit = Math.max(20, Math.min(180, Math.ceil(gapMs / tfMs) + 6));
+              const deltaHistory = await tryFetchPersonalIndianCandlesForChart({
+                instrumentId: identityKey,
+                symbol: params.symbol,
+                timeframe: params.timeframe,
+                limit: deltaLimit,
+                priority: params.priority,
+                laneKey: params.ownerId,
+                signal: params.signal,
+              });
+              if (deltaHistory && deltaHistory.candles.length > 0) {
+                const { merged } = mergeAndDedupeCandles(cachedIdb, deltaHistory.candles, 5_000, {
+                  timeframe: params.timeframe,
+                  instrumentId: identityKey,
+                });
+                void mergeAndSaveCachedWebCandles(identityKey, params.timeframe, merged, {
+                  expectedUserId: cacheUserAtStart,
+                }).catch(() => {});
+                const mergedResp = {
+                  instrumentId: identityKey,
+                  symbol: params.symbol.toUpperCase(),
+                  timeframe: params.timeframe,
+                  count: merged.length,
+                  candles: merged,
+                  gaps: [] as DataGap[],
+                  hasMoreBefore: !cachedMeta?.exhaustedBefore,
+                };
+                this.seriesCache.set(key, {
+                  candles: mergedResp.candles,
+                  gaps: mergedResp.gaps,
+                  hasMoreBefore: mergedResp.hasMoreBefore,
+                  requestedLimit: Math.max(requestedIndLimit, merged.length),
+                  cachedAtMs: Date.now(),
+                });
+                return mergedResp;
+              }
+            }
+          }
+        }
+
+        let effectiveIndEndMs = params.endTimeMs;
+        let effectiveIndLimit = requestedIndLimit;
+        let panLeftIndPrefix: CanonicalCandle[] = [];
+
+        // 2. Gap-Aware Pan-Left Check for Indian brokers before hitting FYERS/Dhan REST
+        if (isRangeQuery && typeof params.endTimeMs === 'number' && params.endTimeMs > 0 && canUseBrowserIdb && activeIndFeed) {
+          const { candles: cachedIdb, meta: cachedMeta } = await loadCachedWebSeriesWithMeta(
+            identityKey,
+            params.timeframe,
+          ).catch(() => ({ candles: [] as CanonicalCandle[], meta: null }));
+          const plan = planPanLeftFetchFromCache(
+            cachedIdb,
+            cachedMeta,
+            Math.floor(params.endTimeMs),
+            params.timeframe,
+            requestedIndLimit,
+          );
+          if (plan.action === 'exhausted') {
+            return {
+              instrumentId: identityKey,
+              symbol: params.symbol.toUpperCase(),
+              timeframe: params.timeframe,
+              count: 0,
+              candles: [],
+              gaps: [] as DataGap[],
+              hasMoreBefore: false,
+            };
+          }
+          if (plan.action === 'cache_hit') {
+            return {
+              instrumentId: identityKey,
+              symbol: params.symbol.toUpperCase(),
+              timeframe: params.timeframe,
+              count: plan.page.length,
+              candles: plan.page,
+              gaps: [] as DataGap[],
+              hasMoreBefore: plan.hasMoreBefore,
+            };
+          }
+          effectiveIndEndMs = plan.fetchEndMs;
+          effectiveIndLimit = plan.fetchLimit;
+          panLeftIndPrefix = plan.cachedPrefix;
+        }
+
         const indHistory = await tryFetchPersonalIndianCandlesForChart({
           instrumentId: identityKey,
           symbol: params.symbol,
           timeframe: params.timeframe,
-          limit: params.limit ?? 350,
-          endTimeMs: params.endTimeMs,
+          limit: effectiveIndLimit,
+          endTimeMs: effectiveIndEndMs,
+          priority: params.priority,
+          laneKey: params.ownerId,
           signal: params.signal,
         });
-        if (indHistory && indHistory.candles.length > 0) {
+        const combinedIndCandles =
+          indHistory && (indHistory.candles.length > 0 || panLeftIndPrefix.length > 0)
+            ? mergeAndDedupeCandles(indHistory.candles, panLeftIndPrefix, 5_000, {
+                timeframe: params.timeframe,
+                instrumentId: identityKey,
+              }).merged
+            : [];
+        if (indHistory && combinedIndCandles.length > 0) {
           const indResp = {
             instrumentId: identityKey,
             symbol: params.symbol.toUpperCase(),
             timeframe: params.timeframe,
-            count: indHistory.candles.length,
-            candles: indHistory.candles,
+            count: combinedIndCandles.length,
+            candles: combinedIndCandles,
             gaps: [] as DataGap[],
             hasMoreBefore:
               typeof indHistory.hasMoreBefore === 'boolean'
                 ? indHistory.hasMoreBefore
-                : indHistory.candles.length >= Math.min(20, params.limit ?? 350),
+                : combinedIndCandles.length >= Math.min(20, requestedIndLimit),
           };
           if (!isRangeQuery && !params.bypassCache) {
             this.seriesCache.set(key, {
               candles: indResp.candles,
               gaps: indResp.gaps,
               hasMoreBefore: indResp.hasMoreBefore,
-              requestedLimit: params.limit ?? 350,
+              requestedLimit: requestedIndLimit,
               cachedAtMs: Date.now(),
             });
+          }
+          if (canUseBrowserIdb) {
+            const exhaustedFlag = indHistory.hasMoreBefore === false && !indHistory.error;
+            void mergeAndSaveCachedWebCandles(identityKey, params.timeframe, indResp.candles, {
+              ...(exhaustedFlag ? { exhaustedBefore: true } : {}),
+              expectedUserId: cacheUserAtStart,
+            }).catch(() => {});
           }
           return indResp;
         }
         if (indHistory && indHistory.hasMoreBefore === false && !indHistory.error) {
+          if (canUseBrowserIdb) {
+            void markWebSeriesExhaustedBefore(identityKey, params.timeframe, params.endTimeMs);
+          }
           return {
             instrumentId: identityKey,
             symbol: params.symbol.toUpperCase(),
@@ -1026,7 +1181,7 @@ export class BackendCommunicationClient {
             count: 0,
             candles: [],
             gaps: [] as DataGap[],
-            hasMoreBefore: false,
+            hasMoreBefore: true,
             error: indHistory.error,
           };
         }
