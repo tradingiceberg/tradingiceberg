@@ -956,7 +956,7 @@ describe('Option Chain Pro Analytics Upgrade', () => {
     fireEvent.click(screen.getByTestId('opt-toi-mode-window'));
     expect(screen.getByTestId('opt-window-oi-panel')).toBeDefined();
 
-    // 4. 100% Real-Data Hero-Chart Option Replay Simulator
+    // 4. 100% Real-Data 3x (Spot + CE + PE) Option Replay Simulator (no timeline scrubber row)
     fireEvent.click(screen.getByTestId('opt-tab-simulator'));
     await waitFor(() => {
       expect(screen.getByTestId('option-replay-simulator-view')).toBeDefined();
@@ -964,6 +964,22 @@ describe('Option Chain Pro Analytics Upgrade', () => {
       expect(screen.getByTestId('opt-sim-real-data-badge').textContent).toContain('100% REAL DATA');
       expect((screen.getByTestId('opt-sim-preset-short_straddle') as HTMLButtonElement).disabled).toBe(false);
     });
+    // Timeline scrubber removed (Play / Cut Bar handles playback cleanly)
+    expect(screen.queryByTestId('opt-sim-scrubber')).toBeNull();
+    // Default 3x layout renders Spot + CE + PE panes simultaneously
+    expect(screen.getByTestId('opt-sim-pane-spot')).toBeDefined();
+    expect(screen.getByTestId('opt-sim-pane-ce')).toBeDefined();
+    expect(screen.getByTestId('opt-sim-pane-pe')).toBeDefined();
+    // 2x & 1x layout switching works cleanly
+    fireEvent.click(screen.getByTestId('opt-sim-layout-2x'));
+    expect(screen.getByTestId('opt-sim-pane-spot')).toBeDefined();
+    expect(screen.getByTestId('opt-sim-pane-ce')).toBeDefined();
+    expect(screen.queryByTestId('opt-sim-pane-pe')).toBeNull();
+    fireEvent.click(screen.getByTestId('opt-sim-layout-1x'));
+    expect(screen.getByTestId('opt-sim-focus-spot')).toBeDefined();
+    fireEvent.click(screen.getByTestId('opt-sim-layout-3x'));
+    expect(screen.getByTestId('opt-sim-pane-pe')).toBeDefined();
+
     // Full-Chart toggle collapses & restores right Chain drawer
     expect(screen.getByTestId('opt-sim-real-chain-panel')).toBeDefined();
     fireEvent.click(screen.getByTestId('opt-sim-toggle-chain'));

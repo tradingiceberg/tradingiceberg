@@ -32,7 +32,6 @@ import {
 } from '../../chart-engine/CandlestickChartController';
 import { backendClient } from '../../services/backend-client';
 import { resolveOptionLotMeta } from '../../services/trading/ExchangeSpecEngine';
-import { useAppStore } from '../../store/useAppStore';
 import type {
   CanonicalCandle,
   OptionChainSnapshot,
@@ -106,6 +105,8 @@ export interface RealReplayStrikeQuote {
   callIv: number;
   putIv: number;
 }
+
+type SimChartLayoutMode = '1x' | '2x' | '3x';
 
 /**
  * Binary-search lookup for the most recent REAL broker candle at or before `targetTsMs`.
@@ -233,6 +234,441 @@ function computeSessionVwapSeries(
   return out;
 }
 
+interface RealReplayChartPaneProps {
+  paneTestId: string;
+  seriesKey: string;
+  title: string;
+  accentColor: string;
+  bars: readonly CanonicalCandle[];
+  emptyHint: string;
+  loading?: boolean;
+  isDark: boolean;
+  isNseMode: boolean;
+  currencySymbol: string;
+  showVwap: boolean;
+  onToggleVwap?: () => void;
+  isCutMode: boolean;
+  onCutAtTimeMs: (ms: number) => void;
+  entryLines?: ReadonlyArray<{ price: number; action: 'BUY' | 'SELL'; lots: number }>;
+  headerLeftExtra?: React.ReactNode;
+  headerRightExtra?: React.ReactNode;
+  resizeNonce: number;
+  palette: {
+    bg: string;
+    panel: string;
+    chartBg: string;
+    border: string;
+    text: string;
+    sub: string;
+    grid: string;
+  };
+}
+
+/**
+ * Reusable native TradingView-style interactive candlestick pane (`tv-engine`).
+ * Powers Spot, CE, and PE replay panes in 1x / 2x / 3x layouts with synchronized
+ * Bar Replay playback, VWAP overlay, entry price lines, and click-to-cut support.
+ */
+const RealReplayChartPane: React.FC<RealReplayChartPaneProps> = React.memo(
+  ({
+    paneTestId,
+    seriesKey,
+    title,
+    accentColor,
+    bars,
+    emptyHint,
+    loading,
+    isDark,
+    isNseMode,
+    currencySymbol,
+    showVwap,
+    onToggleVwap,
+    isCutMode,
+    onCutAtTimeMs,
+    entryLines,
+    headerLeftExtra,
+    headerRightExtra,
+    resizeNonce,
+    palette,
+  }) => {
+    const containerRef = useRef<HTMLDivElement | null>(null);
+    const chartRef = useRef<IChartApi | null>(null);
+    const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
+    const vwapSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
+    const priceLinesRef = useRef<IPriceLine[]>([]);
+    const [engineReady, setEngineReady] = useState(false);
+    const [hoverOhlc, setHoverOhlc] = useState<{
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+    } | null>(null);
+
+    const isCutModeRef = useRef(isCutMode);
+    isCutModeRef.current = isCutMode;
+    const onCutRef = useRef(onCutAtTimeMs);
+    onCutRef.current = onCutAtTimeMs;
+
+    useEffect(() => {
+      const el = containerRef.current;
+      if (!el) return;
+
+      let chart: IChartApi | null = null;
+      try {
+        const tzIana = isNseMode ? 'Asia/Kolkata' : 'UTC';
+        chart = createChart(el, {
+          width: Math.max(200, el.clientWidth || 480),
+          height: Math.max(140, el.clientHeight || 260),
+          layout: {
+            background: { color: palette.chartBg },
+            textColor: isDark ? '#989CA6' : '#131722',
+            fontSize: 11,
+          },
+          grid: {
+            vertLines: { color: palette.grid, visible: true },
+            horzLines: { color: palette.grid, visible: true },
+          },
+          localization: {
+            timeFormatter: (time: Time): string =>
+              formatCrosshairAxisTime(time, undefined, tzIana, false, tzIana),
+          },
+          timeScale: {
+            borderColor: palette.border,
+            rightOffset: 6,
+            timeVisible: true,
+            secondsVisible: false,
+            tickMarkFormatter: (time: Time, tickMarkType: TickMarkType) =>
+              formatBottomAxisTick(time, tickMarkType, undefined, {
+                timezone: tzIana,
+                exchangeTimezone: tzIana,
+                showDateLabels: true,
+                showTimeLabels: true,
+              }),
+          },
+          rightPriceScale: {
+            borderColor: palette.border,
+            scaleMargins: { top: 0.08, bottom: 0.08 },
+          },
+          crosshair: { mode: 1 },
+        });
+
+        const cSeries = chart.addSeries(CandlestickSeries, {
+          upColor: '#089981',
+          downColor: '#F23645',
+          borderUpColor: '#089981',
+          borderDownColor: '#F23645',
+          wickUpColor: '#089981',
+          wickDownColor: '#F23645',
+        });
+        const vSeries = chart.addSeries(LineSeries, {
+          color: '#F59E0B',
+          lineWidth: 2,
+          priceLineVisible: false,
+          lastValueVisible: false,
+        });
+
+        chartRef.current = chart;
+        candleSeriesRef.current = cSeries;
+        vwapSeriesRef.current = vSeries;
+        setEngineReady(true);
+
+        chart.subscribeClick((param) => {
+          if (!isCutModeRef.current || !param.time) return;
+          const clickedSec = Number(param.time);
+          if (!Number.isFinite(clickedSec)) return;
+          onCutRef.current(clickedSec * 1000);
+        });
+
+        chart.subscribeCrosshairMove((param) => {
+          if (!param.time) {
+            setHoverOhlc(null);
+            return;
+          }
+          const bar = param.seriesData?.get(cSeries) as
+            | { open: number; high: number; low: number; close: number }
+            | undefined;
+          if (bar && Number.isFinite(bar.close)) {
+            setHoverOhlc({ open: bar.open, high: bar.high, low: bar.low, close: bar.close });
+          }
+        });
+      } catch {
+        chartRef.current = null;
+        candleSeriesRef.current = null;
+        vwapSeriesRef.current = null;
+        setEngineReady(false);
+      }
+
+      const resizeChart = () => {
+        if (!chartRef.current || !el) return;
+        const rect = el.getBoundingClientRect();
+        if (rect.width >= 100 && rect.height >= 90) {
+          chartRef.current.applyOptions({
+            width: Math.round(rect.width),
+            height: Math.round(rect.height),
+          });
+        }
+      };
+      resizeChart();
+      const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resizeChart) : null;
+      ro?.observe(el);
+
+      return () => {
+        ro?.disconnect();
+        if (chart) {
+          try {
+            chart.remove();
+          } catch {
+            // ignore teardown error
+          }
+        }
+        chartRef.current = null;
+        candleSeriesRef.current = null;
+        vwapSeriesRef.current = null;
+        priceLinesRef.current = [];
+        setEngineReady(false);
+      };
+    }, [isDark, isNseMode, palette.chartBg, palette.grid, palette.border]);
+
+    // Trigger resize when layout/chain/positions drawer changes
+    useEffect(() => {
+      const el = containerRef.current;
+      const chart = chartRef.current;
+      if (!el || !chart) return;
+      const raf = window.requestAnimationFrame(() => {
+        const rect = el.getBoundingClientRect();
+        if (rect.width >= 100 && rect.height >= 90) {
+          chart.applyOptions({ width: Math.round(rect.width), height: Math.round(rect.height) });
+        }
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }, [resizeNonce]);
+
+    const prevSeriesKeyRef = useRef<string>('');
+    useEffect(() => {
+      const cSeries = candleSeriesRef.current;
+      const vSeries = vwapSeriesRef.current;
+      const chart = chartRef.current;
+      if (!engineReady || !cSeries || !vSeries || !chart) return;
+
+      const deduped: Array<{ time: Time; open: number; high: number; low: number; close: number }> =
+        [];
+      let prevSec = -1;
+      for (const b of bars) {
+        const sec = Math.floor(b.openTimeMs / 1000);
+        if (sec <= prevSec) continue;
+        prevSec = sec;
+        deduped.push({
+          time: sec as Time,
+          open: b.open,
+          high: b.high,
+          low: b.low,
+          close: b.close,
+        });
+      }
+      cSeries.setData(deduped);
+
+      if (showVwap && deduped.length > 0) {
+        vSeries.applyOptions({ visible: true });
+        vSeries.setData(computeSessionVwapSeries(bars, isNseMode));
+      } else {
+        vSeries.applyOptions({ visible: false });
+        vSeries.setData([]);
+      }
+
+      for (const pl of priceLinesRef.current) {
+        try {
+          cSeries.removePriceLine(pl);
+        } catch {
+          // ignore
+        }
+      }
+      priceLinesRef.current = [];
+      if (entryLines && entryLines.length > 0) {
+        for (const eline of entryLines) {
+          const line = cSeries.createPriceLine({
+            price: eline.price,
+            color: eline.action === 'BUY' ? '#10B981' : '#F43F5E',
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: `${eline.action} ${eline.lots}L @ ${currencySymbol}${eline.price.toFixed(2)}`,
+          });
+          priceLinesRef.current.push(line);
+        }
+      }
+
+      if (prevSeriesKeyRef.current !== seriesKey && deduped.length > 0) {
+        prevSeriesKeyRef.current = seriesKey;
+        chart.timeScale().fitContent();
+      }
+    }, [engineReady, bars, showVwap, isNseMode, entryLines, currencySymbol, seriesKey]);
+
+    const latestBar = bars[bars.length - 1] ?? null;
+    const displayOhlc = hoverOhlc ?? latestBar;
+
+    return (
+      <div
+        data-testid={paneTestId}
+        style={{
+          flex: 1,
+          minWidth: 0,
+          minHeight: 0,
+          display: 'flex',
+          flexDirection: 'column',
+          backgroundColor: palette.panel,
+          borderRadius: 7,
+          border: `1px solid ${isCutMode ? '#2962FF' : palette.border}`,
+          overflow: 'hidden',
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 5,
+            padding: '3px 7px',
+            borderBottom: `1px solid ${palette.border}`,
+            fontSize: 10.5,
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', minWidth: 0 }}>
+            <span
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: '50%',
+                backgroundColor: accentColor,
+                flexShrink: 0,
+              }}
+            />
+            <strong style={{ fontSize: 11, color: palette.text, whiteSpace: 'nowrap' }}>
+              {title}
+            </strong>
+            {headerLeftExtra}
+            {displayOhlc && (
+              <span
+                style={{
+                  fontSize: 10,
+                  color: palette.sub,
+                  fontVariantNumeric: 'tabular-nums',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                O <strong style={{ color: palette.text }}>{displayOhlc.open.toFixed(2)}</strong>{' '}
+                H <strong style={{ color: '#10B981' }}>{displayOhlc.high.toFixed(2)}</strong>{' '}
+                L <strong style={{ color: '#F43F5E' }}>{displayOhlc.low.toFixed(2)}</strong>{' '}
+                C{' '}
+                <strong
+                  style={{
+                    color: displayOhlc.close >= displayOhlc.open ? '#10B981' : '#F43F5E',
+                  }}
+                >
+                  {displayOhlc.close.toFixed(2)}
+                </strong>
+              </span>
+            )}
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+            {headerRightExtra}
+            {onToggleVwap && (
+              <button
+                type="button"
+                onClick={onToggleVwap}
+                style={{
+                  padding: '1px 5px',
+                  borderRadius: 4,
+                  border: `1px solid ${showVwap ? 'rgba(245, 158, 11, 0.5)' : palette.border}`,
+                  backgroundColor: showVwap ? 'rgba(245, 158, 11, 0.14)' : 'transparent',
+                  color: showVwap ? '#F59E0B' : palette.sub,
+                  fontSize: 9.5,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                VWAP
+              </button>
+            )}
+            <button
+              type="button"
+              title="Reset Chart Zoom"
+              onClick={() => chartRef.current?.timeScale().fitContent()}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 2,
+                padding: '1px 5px',
+                borderRadius: 4,
+                border: `1px solid ${palette.border}`,
+                backgroundColor: palette.bg,
+                color: palette.sub,
+                fontSize: 9.5,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              <Maximize2 size={9} /> Fit
+            </button>
+          </div>
+        </div>
+
+        <div style={{ position: 'relative', flex: 1, minHeight: 110, width: '100%' }}>
+          <div
+            ref={containerRef}
+            style={{
+              width: '100%',
+              height: '100%',
+              cursor: isCutMode ? 'crosshair' : 'default',
+            }}
+          />
+
+          {loading && (
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: 'rgba(11, 14, 20, 0.65)',
+                color: palette.sub,
+                fontSize: 11.5,
+                zIndex: 4,
+              }}
+            >
+              <Loader2 size={14} style={{ marginRight: 6, animation: 'spin 1s linear infinite' }} />
+              Loading real candles...
+            </div>
+          )}
+
+          {!loading && bars.length === 0 && (
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: palette.sub,
+                fontSize: 11.5,
+                padding: 12,
+                textAlign: 'center',
+                pointerEvents: 'none',
+              }}
+            >
+              {emptyHint}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  },
+);
+RealReplayChartPane.displayName = 'RealReplayChartPane';
+
 export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps> = React.memo(
   ({
     data,
@@ -259,15 +695,16 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
     const [isCutMode, setIsCutMode] = useState<boolean>(false);
     const [speed, setSpeed] = useState<1 | 2 | 5 | 10>(2);
 
-    // Hero Chart Focus & UI State
-    const [chartFocus, setChartFocus] = useState<'SPOT' | 'CE' | 'PE'>('SPOT');
+    // Default to 3x Split (Spot + CE + PE live together!), with 1x and 2x (Spot + Premium) quick switch
+    const [layoutMode, setLayoutMode] = useState<SimChartLayoutMode>('3x');
+    const [singleFocus, setSingleFocus] = useState<'SPOT' | 'CE' | 'PE'>('SPOT');
+    const [split2PremiumSide, setSplit2PremiumSide] = useState<'CE' | 'PE'>('CE');
     const [selectedCeStrike, setSelectedCeStrike] = useState<number | null>(null);
     const [selectedPeStrike, setSelectedPeStrike] = useState<number | null>(null);
     const [showVwap, setShowVwap] = useState<boolean>(true);
     const [showChain, setShowChain] = useState<boolean>(true);
     const [positionsDrawerOpen, setPositionsDrawerOpen] = useState<boolean>(false);
     const [bottomTab, setBottomTab] = useState<'positions' | 'log'>('positions');
-    const [hoverOhlc, setHoverOhlc] = useState<CanonicalCandle | null>(null);
     const [noticeText, setNoticeText] = useState<string | null>(null);
 
     // Virtual Real-Data Paper Positions
@@ -278,15 +715,6 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
     const [peakPnl, setPeakPnl] = useState<number>(0);
     const [maxDrawdown, setMaxDrawdown] = useState<number>(0);
 
-    // Native tv-engine chart refs
-    const chartContainerRef = useRef<HTMLDivElement | null>(null);
-    const chartApiRef = useRef<IChartApi | null>(null);
-    const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
-    const vwapSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
-    const priceLinesRef = useRef<IPriceLine[]>([]);
-    const [chartEngineReady, setChartEngineReady] = useState<boolean>(false);
-    const isCutModeRef = useRef<boolean>(false);
-    isCutModeRef.current = isCutMode;
     const timelineBarsRef = useRef<CanonicalCandle[]>([]);
 
     const lotSize = useMemo(
@@ -369,13 +797,15 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
       return list;
     }, [realStrikeWindow, buildContractInstrumentId, isNseMode]);
 
-    // Stable signature so live tick price refreshes in OptionChainModal NEVER re-fetch historical candles
+    // Stable signature so live tick refreshes in OptionChainModal NEVER re-fetch historical candles
     const contractsFetchSignature = useMemo(
       () => realContractTargets.map((t) => `${t.key}=${t.instrumentId}`).join('|'),
       [realContractTargets],
     );
     const realContractTargetsRef = useRef<RealContractTarget[]>(realContractTargets);
     realContractTargetsRef.current = realContractTargets;
+    const realStrikeWindowRef = useRef<OptionStrikeRow[]>(realStrikeWindow);
+    realStrikeWindowRef.current = realStrikeWindow;
 
     // Default selected CE & PE strikes to ATM when window initializes/switches
     useEffect(() => {
@@ -392,7 +822,7 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
       );
     }, [realStrikeWindow]);
 
-    // Fetch 100% REAL historical broker candles for Spot + Active Expiry CE/PE strikes
+    // Fetch 100% REAL historical broker candles for Spot + Active Expiry CE/PE strikes (ATM-first, rate-limit safe)
     useEffect(() => {
       let cancelled = false;
       setLoadingSpot(true);
@@ -433,11 +863,12 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
             setCursorIdx(0);
             return;
           }
-          setCursorIdx(Math.min(cleanSpot.length - 1, Math.max(10, Math.floor(cleanSpot.length * 0.3))));
+          setCursorIdx(
+            Math.min(cleanSpot.length - 1, Math.max(10, Math.floor(cleanSpot.length * 0.3))),
+          );
 
-          // Sort ATM-first so ATM CE & PE load immediately, then pace requests gently to respect FYERS rate limits
           const atmRefStrike =
-            realStrikeWindow.find((r) => r.isAtm)?.strike ??
+            realStrikeWindowRef.current.find((r) => r.isAtm)?.strike ??
             cleanSpot[cleanSpot.length - 1]?.close ??
             0;
           const targets = realContractTargetsRef.current
@@ -476,7 +907,7 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
                 return true;
               }
             } catch {
-              // Handled via single rate-limit retry pass below; never synthesize fake bars
+              // Retried once below; never synthesize fake bars
             }
             return false;
           };
@@ -507,7 +938,6 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
             setOptionCandlesByKey(new Map(nextMap));
           }
 
-          // Gentle single retry pass for any contracts that hit transient broker rate limits (HTTP 429)
           if (failedTargets.length > 0 && !cancelled) {
             await sleepMs(650);
             for (let i = 0; i < failedTargets.length; i += BATCH_SIZE) {
@@ -555,16 +985,12 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
     const candles = clampedTimeline.bars;
     timelineBarsRef.current = candles;
 
-    // Keep cursor within valid clamped bounds when option range updates
     useEffect(() => {
       if (candles.length === 0) {
         setCursorIdx(0);
         return;
       }
-      setCursorIdx((prev) => {
-        if (prev >= candles.length) return Math.max(0, candles.length - 1);
-        return prev;
-      });
+      setCursorIdx((prev) => (prev >= candles.length ? Math.max(0, candles.length - 1) : prev));
     }, [candles.length]);
 
     // Playback timer
@@ -585,11 +1011,10 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
 
     const currentBar = candles[cursorIdx] ?? null;
 
-    // Build 100% REAL Option Chain table at currentBar.openTimeMs (zero Black-Scholes synthesis!)
+    // 100% REAL Option Chain table at currentBar.openTimeMs (zero Black-Scholes synthesis!)
     const realChainRows = useMemo<RealReplayStrikeQuote[]>(() => {
       if (!currentBar || realStrikeWindow.length === 0) return [];
       const curTs = currentBar.openTimeMs;
-      // Determine dynamic ATM relative to historical Spot at curTs
       let atmStrike = realStrikeWindow[0].strike;
       let minDist = Number.POSITIVE_INFINITY;
       for (const r of realStrikeWindow) {
@@ -743,7 +1168,6 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
           );
           return;
         }
-        // Build minimal snapshot containing ONLY strikes with 100% real historical quotes
         const byStrike = new Map(realStrikeWindow.map((sr) => [sr.strike, sr]));
         const realOnlySnapshot: OptionChainSnapshot = {
           ...(data || {
@@ -915,49 +1339,59 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
       [candles.length],
     );
 
-    // Determine active Hero Chart series (100% real candles: Spot, Selected CE, or Selected PE)
-    const activeHeroSeries = useMemo(() => {
-      const curTs = currentBar?.openTimeMs ?? Number.POSITIVE_INFINITY;
-      if (chartFocus === 'CE' && selectedCeStrike !== null) {
-        const full = optionCandlesByKey.get(makeContractKey(selectedCeStrike, 'CALL')) ?? [];
-        const visible = isCutMode ? full : full.filter((b) => b.openTimeMs <= curTs);
-        return {
-          title: `${data?.underlying || underlying} ${selectedCeStrike} CE`,
-          bars: visible,
-          fullBars: full,
-          emptyHint: `No real broker historical candles loaded for ${selectedCeStrike} CE.`,
-        };
+    const handleCutAtTimeMs = useCallback((clickedMs: number) => {
+      const allSpot = timelineBarsRef.current;
+      if (allSpot.length === 0) return;
+      let bestIdx = 0;
+      let bestDist = Number.POSITIVE_INFINITY;
+      for (let i = 0; i < allSpot.length; i += 1) {
+        const d = Math.abs(allSpot[i].openTimeMs - clickedMs);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = i;
+        }
       }
-      if (chartFocus === 'PE' && selectedPeStrike !== null) {
-        const full = optionCandlesByKey.get(makeContractKey(selectedPeStrike, 'PUT')) ?? [];
-        const visible = isCutMode ? full : full.filter((b) => b.openTimeMs <= curTs);
-        return {
-          title: `${data?.underlying || underlying} ${selectedPeStrike} PE`,
-          bars: visible,
-          fullBars: full,
-          emptyHint: `No real broker historical candles loaded for ${selectedPeStrike} PE.`,
-        };
-      }
-      const visible = isCutMode ? candles : candles.slice(0, cursorIdx + 1);
-      return {
-        title: `${spotTarget.symbol} Spot`,
-        bars: visible,
-        fullBars: candles,
-        emptyHint: `No real broker historical candles available for ${spotTarget.symbol}.`,
-      };
-    }, [
-      chartFocus,
-      selectedCeStrike,
-      selectedPeStrike,
-      optionCandlesByKey,
-      isCutMode,
-      currentBar?.openTimeMs,
-      candles,
-      cursorIdx,
-      data?.underlying,
-      underlying,
-      spotTarget.symbol,
-    ]);
+      setIsPlaying(false);
+      setCursorIdx(bestIdx);
+      setIsCutMode(false);
+    }, []);
+
+    // Leak-free real candle slices for Spot, Selected CE, and Selected PE
+    const curTs = currentBar?.openTimeMs ?? Number.POSITIVE_INFINITY;
+    const spotVisibleBars = useMemo(
+      () => (isCutMode ? candles : candles.slice(0, cursorIdx + 1)),
+      [isCutMode, candles, cursorIdx],
+    );
+    const ceVisibleBars = useMemo(() => {
+      if (selectedCeStrike === null) return [];
+      const full = optionCandlesByKey.get(makeContractKey(selectedCeStrike, 'CALL')) ?? [];
+      return isCutMode ? full : full.filter((b) => b.openTimeMs <= curTs);
+    }, [selectedCeStrike, optionCandlesByKey, isCutMode, curTs]);
+
+    const peVisibleBars = useMemo(() => {
+      if (selectedPeStrike === null) return [];
+      const full = optionCandlesByKey.get(makeContractKey(selectedPeStrike, 'PUT')) ?? [];
+      return isCutMode ? full : full.filter((b) => b.openTimeMs <= curTs);
+    }, [selectedPeStrike, optionCandlesByKey, isCutMode, curTs]);
+
+    const ceEntryLines = useMemo(
+      () =>
+        selectedCeStrike === null
+          ? []
+          : positions
+              .filter((p) => p.side === 'CALL' && p.strike === selectedCeStrike)
+              .map((p) => ({ price: p.entryPrice, action: p.action, lots: p.lots })),
+      [positions, selectedCeStrike],
+    );
+    const peEntryLines = useMemo(
+      () =>
+        selectedPeStrike === null
+          ? []
+          : positions
+              .filter((p) => p.side === 'PUT' && p.strike === selectedPeStrike)
+              .map((p) => ({ price: p.entryPrice, action: p.action, lots: p.lots })),
+      [positions, selectedPeStrike],
+    );
 
     const activeCeQuote = useMemo(
       () => realChainRows.find((r) => r.strike === selectedCeStrike) ?? null,
@@ -981,263 +1415,10 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
       [isDark],
     );
 
-    // Mount native TradingView-style Hero Candlestick Chart (tv-engine) with full zoom, pan, crosshair & click-to-cut
-    useEffect(() => {
-      const container = chartContainerRef.current;
-      if (!container) return;
-
-      let chart: IChartApi | null = null;
-      try {
-        const tzIana = isNseMode ? 'Asia/Kolkata' : 'UTC';
-        chart = createChart(container, {
-          width: Math.max(240, container.clientWidth || 640),
-          height: Math.max(220, container.clientHeight || 360),
-          layout: {
-            background: { color: palette.chartBg },
-            textColor: isDark ? '#989CA6' : '#131722',
-            fontSize: 11,
-          },
-          grid: {
-            vertLines: { color: palette.grid, visible: true },
-            horzLines: { color: palette.grid, visible: true },
-          },
-          localization: {
-            timeFormatter: (time: Time): string => {
-              const st = useAppStore.getState();
-              return formatCrosshairAxisTime(
-                time,
-                undefined,
-                st.chartSettings.timezone,
-                false,
-                tzIana,
-              );
-            },
-          },
-          timeScale: {
-            borderColor: palette.border,
-            rightOffset: 8,
-            timeVisible: true,
-            secondsVisible: false,
-            tickMarkFormatter: (time: Time, tickMarkType: TickMarkType) => {
-              const st = useAppStore.getState();
-              return formatBottomAxisTick(time, tickMarkType, undefined, {
-                timezone: st.chartSettings.timezone,
-                exchangeTimezone: tzIana,
-                showDateLabels: true,
-                showTimeLabels: true,
-              });
-            },
-          },
-          rightPriceScale: {
-            borderColor: palette.border,
-            scaleMargins: { top: 0.08, bottom: 0.08 },
-          },
-          crosshair: { mode: 1 },
-        });
-
-        const cSeries = chart.addSeries(CandlestickSeries, {
-          upColor: '#089981',
-          downColor: '#F23645',
-          borderUpColor: '#089981',
-          borderDownColor: '#F23645',
-          wickUpColor: '#089981',
-          wickDownColor: '#F23645',
-        });
-        const vSeries = chart.addSeries(LineSeries, {
-          color: '#F59E0B',
-          lineWidth: 2,
-          priceLineVisible: false,
-          lastValueVisible: false,
-        });
-
-        chartApiRef.current = chart;
-        candleSeriesRef.current = cSeries;
-        vwapSeriesRef.current = vSeries;
-        setChartEngineReady(true);
-
-        // Scissors Click-to-Cut directly on chart candles
-        chart.subscribeClick((param) => {
-          if (!isCutModeRef.current || !param.time) return;
-          const clickedSec = Number(param.time);
-          if (!Number.isFinite(clickedSec)) return;
-          const clickedMs = clickedSec * 1000;
-          const allSpot = timelineBarsRef.current;
-          if (allSpot.length === 0) return;
-          let bestIdx = 0;
-          let bestDist = Number.POSITIVE_INFINITY;
-          for (let i = 0; i < allSpot.length; i += 1) {
-            const d = Math.abs(allSpot[i].openTimeMs - clickedMs);
-            if (d < bestDist) {
-              bestDist = d;
-              bestIdx = i;
-            }
-          }
-          setIsPlaying(false);
-          setCursorIdx(bestIdx);
-          setIsCutMode(false);
-        });
-
-        chart.subscribeCrosshairMove((param) => {
-          if (!param.time) {
-            setHoverOhlc(null);
-            return;
-          }
-          const tSec = Number(param.time);
-          if (!Number.isFinite(tSec)) return;
-          const bar = param.seriesData?.get(cSeries) as
-            | { open: number; high: number; low: number; close: number }
-            | undefined;
-          if (bar && Number.isFinite(bar.close)) {
-            setHoverOhlc({
-              instrumentId: '',
-              symbol: '',
-              provider: '',
-              productType: 'INDEX',
-              timeframe: timeframe as Timeframe,
-              openTimeMs: tSec * 1000,
-              open: bar.open,
-              high: bar.high,
-              low: bar.low,
-              close: bar.close,
-              volume: 0,
-              isComplete: true,
-              source: 'replay',
-              ingestedAt: '',
-            });
-          }
-        });
-      } catch {
-        // Headless/JSDOM environments without Canvas2D context fall back cleanly
-        chartApiRef.current = null;
-        candleSeriesRef.current = null;
-        vwapSeriesRef.current = null;
-        setChartEngineReady(false);
-      }
-
-      const resizeChart = () => {
-        if (!chartApiRef.current || !container) return;
-        const rect = container.getBoundingClientRect();
-        if (rect.width >= 120 && rect.height >= 120) {
-          chartApiRef.current.applyOptions({
-            width: Math.round(rect.width),
-            height: Math.round(rect.height),
-          });
-        }
-      };
-      resizeChart();
-      const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resizeChart) : null;
-      ro?.observe(container);
-
-      return () => {
-        ro?.disconnect();
-        if (chart) {
-          try {
-            chart.remove();
-          } catch {
-            // ignore teardown error
-          }
-        }
-        chartApiRef.current = null;
-        candleSeriesRef.current = null;
-        vwapSeriesRef.current = null;
-        priceLinesRef.current = [];
-        setChartEngineReady(false);
-      };
-    }, [isDark, isNseMode, palette.chartBg, palette.grid, palette.border, timeframe]);
-
-    // Trigger resize cleanly when toggling Right Chain or Bottom Positions drawer
-    useEffect(() => {
-      const container = chartContainerRef.current;
-      const chart = chartApiRef.current;
-      if (!container || !chart) return;
-      const raf = window.requestAnimationFrame(() => {
-        const rect = container.getBoundingClientRect();
-        if (rect.width >= 120 && rect.height >= 120) {
-          chart.applyOptions({ width: Math.round(rect.width), height: Math.round(rect.height) });
-        }
-      });
-      return () => window.cancelAnimationFrame(raf);
-    }, [showChain, positionsDrawerOpen]);
-
-    // Push real historical candles + intraday VWAP + active entry price lines into Hero Chart
-    const prevSeriesIdRef = useRef<string>('');
-    useEffect(() => {
-      const cSeries = candleSeriesRef.current;
-      const vSeries = vwapSeriesRef.current;
-      const chart = chartApiRef.current;
-      if (!chartEngineReady || !cSeries || !vSeries || !chart) return;
-
-      const deduped: Array<{ time: Time; open: number; high: number; low: number; close: number }> =
-        [];
-      let prevSec = -1;
-      for (const b of activeHeroSeries.bars) {
-        const sec = Math.floor(b.openTimeMs / 1000);
-        if (sec <= prevSec) continue;
-        prevSec = sec;
-        deduped.push({
-          time: sec as Time,
-          open: b.open,
-          high: b.high,
-          low: b.low,
-          close: b.close,
-        });
-      }
-      cSeries.setData(deduped);
-
-      if (showVwap && deduped.length > 0) {
-        vSeries.applyOptions({ visible: true });
-        vSeries.setData(computeSessionVwapSeries(activeHeroSeries.bars, isNseMode));
-      } else {
-        vSeries.applyOptions({ visible: false });
-        vSeries.setData([]);
-      }
-
-      // Draw Entry Price Lines for open positions on the currently viewed CE/PE contract
-      for (const pl of priceLinesRef.current) {
-        try {
-          cSeries.removePriceLine(pl);
-        } catch {
-          // ignore
-        }
-      }
-      priceLinesRef.current = [];
-      if (chartFocus === 'CE' || chartFocus === 'PE') {
-        const targetSide = chartFocus === 'CE' ? 'CALL' : 'PUT';
-        const targetStrike = chartFocus === 'CE' ? selectedCeStrike : selectedPeStrike;
-        const matchingPos = positions.filter(
-          (p) => p.side === targetSide && targetStrike !== null && p.strike === targetStrike,
-        );
-        for (const p of matchingPos) {
-          const line = cSeries.createPriceLine({
-            price: p.entryPrice,
-            color: p.action === 'BUY' ? '#10B981' : '#F43F5E',
-            lineWidth: 1,
-            lineStyle: LineStyle.Dashed,
-            axisLabelVisible: true,
-            title: `${p.action} ${p.lots}L @ ${currencySymbol}${p.entryPrice.toFixed(2)}`,
-          });
-          priceLinesRef.current.push(line);
-        }
-      }
-
-      const seriesId = `${chartFocus}:${selectedCeStrike}:${selectedPeStrike}:${timeframe}:${isCutMode ? 'cut' : 'play'}`;
-      if (prevSeriesIdRef.current !== seriesId && deduped.length > 0) {
-        prevSeriesIdRef.current = seriesId;
-        chart.timeScale().fitContent();
-      }
-    }, [
-      chartEngineReady,
-      activeHeroSeries.bars,
-      showVwap,
-      isNseMode,
-      chartFocus,
-      selectedCeStrike,
-      selectedPeStrike,
-      timeframe,
-      isCutMode,
-      positions,
-      currencySymbol,
-    ]);
+    const resizeNonce =
+      (showChain ? 1 : 0) +
+      (positionsDrawerOpen ? 2 : 0) +
+      (layoutMode === '1x' ? 4 : layoutMode === '2x' ? 8 : 16);
 
     const handleOpen3SplitReplay = useCallback(() => {
       if (!onOpen3SplitBarReplay) return;
@@ -1290,10 +1471,89 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
     ]);
 
     const stepMin = timeframe === '1m' ? 1 : timeframe === '5m' ? 5 : 15;
-    const displayBar =
-      hoverOhlc ?? activeHeroSeries.bars[activeHeroSeries.bars.length - 1] ?? null;
     const hasRealOptionData = clampedTimeline.loadedContracts > 0;
     const totalContractsTarget = realContractTargets.length;
+    const toggleVwap = useCallback(() => setShowVwap((v) => !v), []);
+
+    const ceQuickTradeButtons =
+      selectedCeStrike !== null && activeCeQuote?.callLtp != null ? (
+        <span style={{ display: 'inline-flex', gap: 2 }}>
+          <button
+            type="button"
+            title={`Buy ${selectedCeStrike} CE @ ${currencySymbol}${activeCeQuote.callLtp.toFixed(2)}`}
+            onClick={() => enterVirtualLeg('BUY', 'CALL', selectedCeStrike, 1)}
+            style={{
+              padding: '1px 5px',
+              borderRadius: 3,
+              border: 'none',
+              backgroundColor: '#059669',
+              color: '#fff',
+              fontSize: 9.5,
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            B
+          </button>
+          <button
+            type="button"
+            title={`Sell ${selectedCeStrike} CE @ ${currencySymbol}${activeCeQuote.callLtp.toFixed(2)}`}
+            onClick={() => enterVirtualLeg('SELL', 'CALL', selectedCeStrike, 1)}
+            style={{
+              padding: '1px 5px',
+              borderRadius: 3,
+              border: 'none',
+              backgroundColor: '#E11D48',
+              color: '#fff',
+              fontSize: 9.5,
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            S
+          </button>
+        </span>
+      ) : null;
+
+    const peQuickTradeButtons =
+      selectedPeStrike !== null && activePeQuote?.putLtp != null ? (
+        <span style={{ display: 'inline-flex', gap: 2 }}>
+          <button
+            type="button"
+            title={`Buy ${selectedPeStrike} PE @ ${currencySymbol}${activePeQuote.putLtp.toFixed(2)}`}
+            onClick={() => enterVirtualLeg('BUY', 'PUT', selectedPeStrike, 1)}
+            style={{
+              padding: '1px 5px',
+              borderRadius: 3,
+              border: 'none',
+              backgroundColor: '#059669',
+              color: '#fff',
+              fontSize: 9.5,
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            B
+          </button>
+          <button
+            type="button"
+            title={`Sell ${selectedPeStrike} PE @ ${currencySymbol}${activePeQuote.putLtp.toFixed(2)}`}
+            onClick={() => enterVirtualLeg('SELL', 'PUT', selectedPeStrike, 1)}
+            style={{
+              padding: '1px 5px',
+              borderRadius: 3,
+              border: 'none',
+              backgroundColor: '#E11D48',
+              color: '#fff',
+              fontSize: 9.5,
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            S
+          </button>
+        </span>
+      ) : null;
 
     return (
       <div
@@ -1313,7 +1573,7 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
           overflow: 'hidden',
         }}
       >
-        {/* Row 1: Compact Single Top Bar (Real Data Range + Playback + 3-Split Bar Replay + Chain Toggle) */}
+        {/* Single Compact Control Bar (No Scrubber Bar — Maximum Chart Height!) */}
         <div
           style={{
             display: 'flex',
@@ -1356,10 +1616,10 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
                 }}
               />
               {hasRealOptionData
-                ? `100% REAL DATA · ${clampedTimeline.loadedContracts}/${totalContractsTarget} Contracts`
+                ? `100% REAL DATA · ${clampedTimeline.loadedContracts}/${totalContractsTarget}`
                 : loadingOptionsProgress
-                  ? `Loading Real Contracts ${loadingOptionsProgress.done}/${loadingOptionsProgress.total}...`
-                  : 'REAL DATA ONLY (Spot Only)'}
+                  ? `Loading ${loadingOptionsProgress.done}/${loadingOptionsProgress.total}...`
+                  : 'REAL DATA ONLY'}
             </span>
 
             {currentBar && (
@@ -1408,6 +1668,43 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
               ))}
             </div>
 
+            {/* 1x / 2x (Spot+Prem) / 3x (Spot+CE+PE) Chart Layout Toggle */}
+            <div
+              style={{
+                display: 'inline-flex',
+                borderRadius: 5,
+                border: `1px solid ${palette.border}`,
+                overflow: 'hidden',
+              }}
+              title="Switch Simulator chart layout: 1x Single, 2x Spot + Premium, 3x Spot + CE + PE"
+            >
+              {(
+                [
+                  ['1x', '1x'],
+                  ['2x', '2x Spot+Prem'],
+                  ['3x', '3x Spot+CE+PE'],
+                ] as const
+              ).map(([mode, lbl]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  data-testid={`opt-sim-layout-${mode}`}
+                  onClick={() => setLayoutMode(mode)}
+                  style={{
+                    padding: '2px 7px',
+                    border: 'none',
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    backgroundColor: layoutMode === mode ? '#0F766E' : 'transparent',
+                    color: layoutMode === mode ? '#FFFFFF' : palette.sub,
+                  }}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+
             <button
               type="button"
               data-testid="opt-sim-cut-mode"
@@ -1416,7 +1713,7 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
                 setIsPlaying(false);
                 setIsCutMode((v) => !v);
               }}
-              title="Scissors Cut Mode: click any candle on the chart to start Bar Replay from that bar"
+              title="Scissors Cut Mode: click any candle on Spot, CE or PE chart to start Bar Replay from that bar"
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -1567,14 +1864,11 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
-                gap: 3,
                 padding: '4px 7px',
                 borderRadius: 5,
                 border: `1px solid ${palette.border}`,
                 backgroundColor: palette.bg,
                 color: palette.sub,
-                fontSize: 10.5,
-                fontWeight: 600,
                 cursor: 'pointer',
               }}
             >
@@ -1587,12 +1881,12 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
                 data-testid="opt-sim-open-3split-replay"
                 onClick={handleOpen3SplitReplay}
                 disabled={realStrikeWindow.length === 0}
-                title="Open Spot + Selected CE + Selected PE in full 3-Split Main Chart with exact Bar Replay (Indicators, Drawings & Live Paper Trading)"
+                title="Open Spot + Selected CE + Selected PE in full 3-Split Main Chart with Indicators & Drawing Tools"
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: 4,
-                  padding: '4px 9px',
+                  padding: '4px 8px',
                   borderRadius: 5,
                   border: '1px solid rgba(16, 185, 129, 0.45)',
                   backgroundColor: 'rgba(16, 185, 129, 0.14)',
@@ -1603,7 +1897,7 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
                 }}
               >
                 <Scissors size={11} />
-                3-Split Bar Replay
+                Main 3-Split
               </button>
             )}
 
@@ -1611,7 +1905,7 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
               type="button"
               data-testid="opt-sim-toggle-chain"
               onClick={() => setShowChain((v) => !v)}
-              title={showChain ? 'Hide Chain for 100% Full-Screen Chart' : 'Show Real Option Chain'}
+              title={showChain ? 'Hide Chain for 100% Full-Screen Charts' : 'Show Real Option Chain'}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -1632,123 +1926,28 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
           </div>
         </div>
 
-        {/* Row 2: Slim Combined Timeline Scrubber + Inline KPI Strip (saves +65px for Hero Chart!) */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 10,
-            padding: '4px 8px',
-            borderRadius: 6,
-            backgroundColor: palette.panel,
-            border: `1px solid ${palette.border}`,
-            fontSize: 10.5,
-            flexShrink: 0,
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: '1 1 320px', minWidth: 220, color: palette.sub }}>
-            {candles.length > 1 ? (
-              <>
-                <span style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
-                  {fmtSimTimestamp(candles[0].openTimeMs, isNseMode)}
-                </span>
-                <input
-                  type="range"
-                  data-testid="opt-sim-scrubber"
-                  min={0}
-                  max={candles.length - 1}
-                  value={cursorIdx}
-                  onChange={(e) => {
-                    setIsPlaying(false);
-                    setIsCutMode(false);
-                    setCursorIdx(Number(e.target.value));
-                  }}
-                  style={{ flex: 1 }}
-                />
-                <span style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
-                  {fmtSimTimestamp(candles[candles.length - 1].openTimeMs, isNseMode)}
-                </span>
-                <span style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums', color: palette.text, fontWeight: 600 }}>
-                  {cursorIdx + 1}/{candles.length}
-                </span>
-              </>
-            ) : (
-              <span>{loadingSpot ? 'Loading real historical candles...' : 'No real timeline candles'}</span>
-            )}
-          </div>
-
+        {(loadError || noticeText || isCutMode) && (
           <div
             style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 12,
-              flexWrap: 'wrap',
-              fontVariantNumeric: 'tabular-nums',
-            }}
-          >
-            <span>
-              <span style={{ color: palette.sub, marginRight: 4 }}>P&L:</span>
-              <strong
-                data-testid="opt-sim-total-pnl"
-                style={{ color: totalNetPnl >= 0 ? '#10B981' : '#F43F5E' }}
-              >
-                {fmtPnl(totalNetPnl, currencySymbol)}
-              </strong>
-            </span>
-            <span>
-              <span style={{ color: palette.sub, marginRight: 4 }}>MTM:</span>
-              <strong
-                data-testid="opt-sim-unrealized"
-                style={{ color: positionStats.unrealized >= 0 ? '#10B981' : '#F43F5E' }}
-              >
-                {fmtPnl(positionStats.unrealized, currencySymbol)}
-              </strong>
-            </span>
-            <span>
-              <span style={{ color: palette.sub, marginRight: 4 }}>Realized:</span>
-              <strong
-                data-testid="opt-sim-realized"
-                style={{ color: realizedPnl >= 0 ? '#10B981' : '#F43F5E' }}
-              >
-                {fmtPnl(realizedPnl, currencySymbol)}
-              </strong>
-            </span>
-            <span>
-              <span style={{ color: palette.sub, marginRight: 4 }}>Margin:</span>
-              <strong data-testid="opt-sim-margin" style={{ color: '#A78BFA' }}>
-                {currencySymbol}
-                {Math.round(marginEst.estimatedMargin).toLocaleString()}
-              </strong>
-            </span>
-            <span>
-              <span style={{ color: palette.sub, marginRight: 4 }}>Charges:</span>
-              <strong style={{ color: palette.sub }}>
-                {currencySymbol}
-                {chargesPaid.toFixed(0)}
-              </strong>
-            </span>
-          </div>
-        </div>
-
-        {(loadError || noticeText) && (
-          <div
-            style={{
-              padding: '5px 10px',
+              padding: '4px 10px',
               borderRadius: 6,
-              backgroundColor: 'rgba(245, 158, 11, 0.12)',
-              border: '1px solid rgba(245, 158, 11, 0.35)',
-              color: '#F59E0B',
+              backgroundColor: isCutMode
+                ? 'rgba(41, 98, 255, 0.18)'
+                : 'rgba(245, 158, 11, 0.12)',
+              border: `1px solid ${isCutMode ? 'rgba(41, 98, 255, 0.45)' : 'rgba(245, 158, 11, 0.35)'}`,
+              color: isCutMode ? '#93C5FD' : '#F59E0B',
               fontSize: 11,
+              fontWeight: isCutMode ? 700 : 500,
               flexShrink: 0,
             }}
           >
-            {loadError || noticeText}
+            {isCutMode
+              ? '✂ Cut Mode Active — Click any candle on Spot, CE, or PE chart to start Bar Replay from that bar'
+              : loadError || noticeText}
           </div>
         )}
 
-        {/* Row 3: HERO CHART (~70% Width × Full Height) + Compact Collapsible Right Real Chain (~340px) */}
+        {/* Main Workspace: Synchronized Hero Charts (1x / 2x / 3x) + Collapsible Right Real Chain */}
         <div
           style={{
             display: 'flex',
@@ -1758,240 +1957,296 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
             overflow: 'hidden',
           }}
         >
-          {/* Left: BIG HERO INTERACTIVE CANDLESTICK CHART */}
+          {/* Left Hero Chart Deck */}
           <div
             data-testid="opt-sim-hero-chart"
             style={{
               flex: 1,
               minWidth: 0,
-              minHeight: 260,
+              minHeight: 0,
               display: 'flex',
-              flexDirection: 'column',
-              backgroundColor: palette.panel,
-              borderRadius: 8,
-              border: `1px solid ${isCutMode ? '#2962FF' : palette.border}`,
+              gap: 6,
               overflow: 'hidden',
             }}
           >
-            {/* Hero Chart Sub-Header: [Spot] [CE] [PE] Switcher + Live OHLC HUD + VWAP + Fit */}
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                flexWrap: 'wrap',
-                gap: 6,
-                padding: '4px 8px',
-                borderBottom: `1px solid ${palette.border}`,
-                fontSize: 11,
-                flexShrink: 0,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  data-testid="opt-sim-focus-spot"
-                  onClick={() => setChartFocus('SPOT')}
+            {layoutMode === '3x' ? (
+              <>
+                {/* 3x Left (~52%): Full-Height Spot Chart */}
+                <div style={{ flex: '1.12 1 0%', minWidth: 0, minHeight: 0, display: 'flex' }}>
+                  <RealReplayChartPane
+                    paneTestId="opt-sim-pane-spot"
+                    seriesKey={`spot:${spotTarget.symbol}:${timeframe}:${isCutMode ? 'cut' : 'play'}`}
+                    title={`${spotTarget.symbol} Spot (${timeframe})`}
+                    accentColor="#38BDF8"
+                    bars={spotVisibleBars}
+                    emptyHint={`No real broker historical candles available for ${spotTarget.symbol}.`}
+                    loading={loadingSpot}
+                    isDark={isDark}
+                    isNseMode={isNseMode}
+                    currencySymbol={currencySymbol}
+                    showVwap={showVwap}
+                    onToggleVwap={toggleVwap}
+                    isCutMode={isCutMode}
+                    onCutAtTimeMs={handleCutAtTimeMs}
+                    resizeNonce={resizeNonce}
+                    palette={palette}
+                  />
+                </div>
+                {/* 3x Right (~48%): CE Top + PE Bottom Stacked */}
+                <div
                   style={{
-                    padding: '2px 8px',
-                    borderRadius: 4,
-                    border: `1px solid ${chartFocus === 'SPOT' ? '#2563EB' : palette.border}`,
-                    backgroundColor: chartFocus === 'SPOT' ? 'rgba(37, 99, 235, 0.2)' : palette.bg,
-                    color: chartFocus === 'SPOT' ? '#60A5FA' : palette.sub,
-                    fontSize: 10.5,
-                    fontWeight: 700,
-                    cursor: 'pointer',
+                    flex: '1 1 0%',
+                    minWidth: 0,
+                    minHeight: 0,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
                   }}
                 >
-                  Spot ({spotTarget.symbol})
-                </button>
-                {selectedCeStrike !== null && (
-                  <button
-                    type="button"
-                    data-testid="opt-sim-focus-ce"
-                    onClick={() => setChartFocus('CE')}
-                    style={{
-                      padding: '2px 8px',
-                      borderRadius: 4,
-                      border: `1px solid ${chartFocus === 'CE' ? '#10B981' : palette.border}`,
-                      backgroundColor: chartFocus === 'CE' ? 'rgba(16, 185, 129, 0.18)' : palette.bg,
-                      color: chartFocus === 'CE' ? '#10B981' : palette.sub,
-                      fontSize: 10.5,
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                      fontVariantNumeric: 'tabular-nums',
-                    }}
-                  >
-                    {selectedCeStrike} CE
-                    {activeCeQuote?.callLtp != null ? ` ${currencySymbol}${activeCeQuote.callLtp.toFixed(2)}` : ''}
-                  </button>
-                )}
-                {selectedPeStrike !== null && (
-                  <button
-                    type="button"
-                    data-testid="opt-sim-focus-pe"
-                    onClick={() => setChartFocus('PE')}
-                    style={{
-                      padding: '2px 8px',
-                      borderRadius: 4,
-                      border: `1px solid ${chartFocus === 'PE' ? '#F43F5E' : palette.border}`,
-                      backgroundColor: chartFocus === 'PE' ? 'rgba(244, 63, 94, 0.18)' : palette.bg,
-                      color: chartFocus === 'PE' ? '#FB7185' : palette.sub,
-                      fontSize: 10.5,
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                      fontVariantNumeric: 'tabular-nums',
-                    }}
-                  >
-                    {selectedPeStrike} PE
-                    {activePeQuote?.putLtp != null ? ` ${currencySymbol}${activePeQuote.putLtp.toFixed(2)}` : ''}
-                  </button>
-                )}
-
-                {displayBar && (
-                  <span
-                    style={{
-                      marginLeft: 6,
-                      fontSize: 10.5,
-                      color: palette.sub,
-                      fontVariantNumeric: 'tabular-nums',
-                    }}
-                  >
-                    O <strong style={{ color: palette.text }}>{displayBar.open.toFixed(2)}</strong>{' '}
-                    H <strong style={{ color: '#10B981' }}>{displayBar.high.toFixed(2)}</strong>{' '}
-                    L <strong style={{ color: '#F43F5E' }}>{displayBar.low.toFixed(2)}</strong>{' '}
-                    C{' '}
-                    <strong
-                      style={{
-                        color: displayBar.close >= displayBar.open ? '#10B981' : '#F43F5E',
-                      }}
-                    >
-                      {displayBar.close.toFixed(2)}
-                    </strong>
+                  <RealReplayChartPane
+                    paneTestId="opt-sim-pane-ce"
+                    seriesKey={`ce:${selectedCeStrike}:${timeframe}:${isCutMode ? 'cut' : 'play'}`}
+                    title={
+                      selectedCeStrike !== null
+                        ? `${selectedCeStrike} CE${activeCeQuote?.callLtp != null ? ` · ${currencySymbol}${activeCeQuote.callLtp.toFixed(2)}` : ''}`
+                        : 'Select CE Strike'
+                    }
+                    accentColor="#10B981"
+                    bars={ceVisibleBars}
+                    emptyHint={
+                      selectedCeStrike !== null
+                        ? `Loading / no real broker candles for ${selectedCeStrike} CE.`
+                        : 'Click any Call LTP in Real Chain.'
+                    }
+                    isDark={isDark}
+                    isNseMode={isNseMode}
+                    currencySymbol={currencySymbol}
+                    showVwap={showVwap}
+                    isCutMode={isCutMode}
+                    onCutAtTimeMs={handleCutAtTimeMs}
+                    entryLines={ceEntryLines}
+                    headerRightExtra={ceQuickTradeButtons}
+                    resizeNonce={resizeNonce}
+                    palette={palette}
+                  />
+                  <RealReplayChartPane
+                    paneTestId="opt-sim-pane-pe"
+                    seriesKey={`pe:${selectedPeStrike}:${timeframe}:${isCutMode ? 'cut' : 'play'}`}
+                    title={
+                      selectedPeStrike !== null
+                        ? `${selectedPeStrike} PE${activePeQuote?.putLtp != null ? ` · ${currencySymbol}${activePeQuote.putLtp.toFixed(2)}` : ''}`
+                        : 'Select PE Strike'
+                    }
+                    accentColor="#F43F5E"
+                    bars={peVisibleBars}
+                    emptyHint={
+                      selectedPeStrike !== null
+                        ? `Loading / no real broker candles for ${selectedPeStrike} PE.`
+                        : 'Click any Put LTP in Real Chain.'
+                    }
+                    isDark={isDark}
+                    isNseMode={isNseMode}
+                    currencySymbol={currencySymbol}
+                    showVwap={showVwap}
+                    isCutMode={isCutMode}
+                    onCutAtTimeMs={handleCutAtTimeMs}
+                    entryLines={peEntryLines}
+                    headerRightExtra={peQuickTradeButtons}
+                    resizeNonce={resizeNonce}
+                    palette={palette}
+                  />
+                </div>
+              </>
+            ) : layoutMode === '2x' ? (
+              <>
+                {/* 2x Left: Full-Height Spot Chart */}
+                <div style={{ flex: '1.08 1 0%', minWidth: 0, minHeight: 0, display: 'flex' }}>
+                  <RealReplayChartPane
+                    paneTestId="opt-sim-pane-spot"
+                    seriesKey={`spot:${spotTarget.symbol}:${timeframe}:${isCutMode ? 'cut' : 'play'}`}
+                    title={`${spotTarget.symbol} Spot (${timeframe})`}
+                    accentColor="#38BDF8"
+                    bars={spotVisibleBars}
+                    emptyHint={`No real broker historical candles available for ${spotTarget.symbol}.`}
+                    loading={loadingSpot}
+                    isDark={isDark}
+                    isNseMode={isNseMode}
+                    currencySymbol={currencySymbol}
+                    showVwap={showVwap}
+                    onToggleVwap={toggleVwap}
+                    isCutMode={isCutMode}
+                    onCutAtTimeMs={handleCutAtTimeMs}
+                    resizeNonce={resizeNonce}
+                    palette={palette}
+                  />
+                </div>
+                {/* 2x Right: Full-Height Premium Chart (CE / PE Switchable) */}
+                <div style={{ flex: '1 1 0%', minWidth: 0, minHeight: 0, display: 'flex' }}>
+                  <RealReplayChartPane
+                    paneTestId={split2PremiumSide === 'CE' ? 'opt-sim-pane-ce' : 'opt-sim-pane-pe'}
+                    seriesKey={`2x:${split2PremiumSide}:${split2PremiumSide === 'CE' ? selectedCeStrike : selectedPeStrike}:${timeframe}:${isCutMode ? 'cut' : 'play'}`}
+                    title={
+                      split2PremiumSide === 'CE'
+                        ? `${selectedCeStrike ?? ''} CE${activeCeQuote?.callLtp != null ? ` · ${currencySymbol}${activeCeQuote.callLtp.toFixed(2)}` : ''}`
+                        : `${selectedPeStrike ?? ''} PE${activePeQuote?.putLtp != null ? ` · ${currencySymbol}${activePeQuote.putLtp.toFixed(2)}` : ''}`
+                    }
+                    accentColor={split2PremiumSide === 'CE' ? '#10B981' : '#F43F5E'}
+                    bars={split2PremiumSide === 'CE' ? ceVisibleBars : peVisibleBars}
+                    emptyHint={`No real broker candles loaded for selected ${split2PremiumSide} strike.`}
+                    isDark={isDark}
+                    isNseMode={isNseMode}
+                    currencySymbol={currencySymbol}
+                    showVwap={showVwap}
+                    isCutMode={isCutMode}
+                    onCutAtTimeMs={handleCutAtTimeMs}
+                    entryLines={split2PremiumSide === 'CE' ? ceEntryLines : peEntryLines}
+                    headerLeftExtra={
+                      <span
+                        style={{
+                          display: 'inline-flex',
+                          borderRadius: 4,
+                          border: `1px solid ${palette.border}`,
+                          overflow: 'hidden',
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setSplit2PremiumSide('CE')}
+                          style={{
+                            padding: '1px 6px',
+                            border: 'none',
+                            fontSize: 9.5,
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                            backgroundColor:
+                              split2PremiumSide === 'CE' ? 'rgba(16,185,129,0.22)' : 'transparent',
+                            color: split2PremiumSide === 'CE' ? '#10B981' : palette.sub,
+                          }}
+                        >
+                          CE
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSplit2PremiumSide('PE')}
+                          style={{
+                            padding: '1px 6px',
+                            border: 'none',
+                            fontSize: 9.5,
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                            backgroundColor:
+                              split2PremiumSide === 'PE' ? 'rgba(244,63,94,0.22)' : 'transparent',
+                            color: split2PremiumSide === 'PE' ? '#FB7185' : palette.sub,
+                          }}
+                        >
+                          PE
+                        </button>
+                      </span>
+                    }
+                    headerRightExtra={
+                      split2PremiumSide === 'CE' ? ceQuickTradeButtons : peQuickTradeButtons
+                    }
+                    resizeNonce={resizeNonce}
+                    palette={palette}
+                  />
+                </div>
+              </>
+            ) : (
+              /* 1x Single Huge Chart with Spot / CE / PE Switcher */
+              <RealReplayChartPane
+                paneTestId={
+                  singleFocus === 'SPOT'
+                    ? 'opt-sim-pane-spot'
+                    : singleFocus === 'CE'
+                      ? 'opt-sim-pane-ce'
+                      : 'opt-sim-pane-pe'
+                }
+                seriesKey={`1x:${singleFocus}:${selectedCeStrike}:${selectedPeStrike}:${timeframe}:${isCutMode ? 'cut' : 'play'}`}
+                title={
+                  singleFocus === 'SPOT'
+                    ? `${spotTarget.symbol} Spot`
+                    : singleFocus === 'CE'
+                      ? `${selectedCeStrike ?? ''} CE`
+                      : `${selectedPeStrike ?? ''} PE`
+                }
+                accentColor={
+                  singleFocus === 'SPOT'
+                    ? '#38BDF8'
+                    : singleFocus === 'CE'
+                      ? '#10B981'
+                      : '#F43F5E'
+                }
+                bars={
+                  singleFocus === 'SPOT'
+                    ? spotVisibleBars
+                    : singleFocus === 'CE'
+                      ? ceVisibleBars
+                      : peVisibleBars
+                }
+                emptyHint="No real broker historical candles loaded for this contract."
+                loading={singleFocus === 'SPOT' && loadingSpot}
+                isDark={isDark}
+                isNseMode={isNseMode}
+                currencySymbol={currencySymbol}
+                showVwap={showVwap}
+                onToggleVwap={toggleVwap}
+                isCutMode={isCutMode}
+                onCutAtTimeMs={handleCutAtTimeMs}
+                entryLines={
+                  singleFocus === 'CE'
+                    ? ceEntryLines
+                    : singleFocus === 'PE'
+                      ? peEntryLines
+                      : undefined
+                }
+                headerLeftExtra={
+                  <span style={{ display: 'inline-flex', gap: 3 }}>
+                    {(['SPOT', 'CE', 'PE'] as const).map((tab) => (
+                      <button
+                        key={tab}
+                        type="button"
+                        data-testid={`opt-sim-focus-${tab.toLowerCase()}`}
+                        onClick={() => setSingleFocus(tab)}
+                        style={{
+                          padding: '1px 6px',
+                          borderRadius: 4,
+                          border: `1px solid ${singleFocus === tab ? '#2563EB' : palette.border}`,
+                          backgroundColor:
+                            singleFocus === tab ? 'rgba(37,99,235,0.2)' : palette.bg,
+                          color: singleFocus === tab ? '#60A5FA' : palette.sub,
+                          fontSize: 9.5,
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {tab === 'SPOT'
+                          ? 'Spot'
+                          : tab === 'CE'
+                            ? `${selectedCeStrike ?? ''} CE`
+                            : `${selectedPeStrike ?? ''} PE`}
+                      </button>
+                    ))}
                   </span>
-                )}
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                <button
-                  type="button"
-                  onClick={() => setShowVwap((v) => !v)}
-                  style={{
-                    padding: '2px 6px',
-                    borderRadius: 4,
-                    border: `1px solid ${showVwap ? 'rgba(245, 158, 11, 0.5)' : palette.border}`,
-                    backgroundColor: showVwap ? 'rgba(245, 158, 11, 0.14)' : 'transparent',
-                    color: showVwap ? '#F59E0B' : palette.sub,
-                    fontSize: 10,
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                  }}
-                >
-                  VWAP
-                </button>
-                <button
-                  type="button"
-                  title="Reset Chart Zoom"
-                  onClick={() => chartApiRef.current?.timeScale().fitContent()}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 3,
-                    padding: '2px 6px',
-                    borderRadius: 4,
-                    border: `1px solid ${palette.border}`,
-                    backgroundColor: palette.bg,
-                    color: palette.sub,
-                    fontSize: 10,
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                  }}
-                >
-                  <Maximize2 size={10} /> Fit
-                </button>
-              </div>
-            </div>
-
-            {/* Interactive Canvas Area (Full Height!) */}
-            <div style={{ position: 'relative', flex: 1, minHeight: 220, width: '100%' }}>
-              <div
-                ref={chartContainerRef}
-                data-testid="opt-sim-chart-canvas-host"
-                style={{
-                  width: '100%',
-                  height: '100%',
-                  cursor: isCutMode ? 'crosshair' : 'default',
-                }}
+                }
+                headerRightExtra={
+                  singleFocus === 'CE'
+                    ? ceQuickTradeButtons
+                    : singleFocus === 'PE'
+                      ? peQuickTradeButtons
+                      : null
+                }
+                resizeNonce={resizeNonce}
+                palette={palette}
               />
-
-              {isCutMode && (
-                <div
-                  style={{
-                    position: 'absolute',
-                    top: 8,
-                    left: '50%',
-                    transform: 'translateX(-50%)',
-                    padding: '4px 12px',
-                    borderRadius: 6,
-                    backgroundColor: 'rgba(41, 98, 255, 0.92)',
-                    color: '#FFFFFF',
-                    fontSize: 11,
-                    fontWeight: 700,
-                    pointerEvents: 'none',
-                    zIndex: 5,
-                    boxShadow: '0 4px 14px rgba(0,0,0,0.35)',
-                  }}
-                >
-                  ✂ Click any candle on the chart to cut & start Bar Replay from there
-                </div>
-              )}
-
-              {loadingSpot && (
-                <div
-                  style={{
-                    position: 'absolute',
-                    inset: 0,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    backgroundColor: 'rgba(11, 14, 20, 0.65)',
-                    color: palette.sub,
-                    fontSize: 12,
-                    zIndex: 4,
-                  }}
-                >
-                  <Loader2 size={15} style={{ marginRight: 6, animation: 'spin 1s linear infinite' }} />
-                  Loading real broker candles...
-                </div>
-              )}
-
-              {!loadingSpot && activeHeroSeries.bars.length === 0 && (
-                <div
-                  style={{
-                    position: 'absolute',
-                    inset: 0,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    color: palette.sub,
-                    fontSize: 12,
-                    padding: 16,
-                    textAlign: 'center',
-                    pointerEvents: 'none',
-                  }}
-                >
-                  {activeHeroSeries.emptyHint}
-                </div>
-              )}
-            </div>
+            )}
           </div>
 
-          {/* Right: Compact Collapsible Real Option Chain (~340px) */}
+          {/* Right: Compact Collapsible Real Option Chain (~330px) */}
           {showChain && (
             <div
               data-testid="opt-sim-real-chain-panel"
               style={{
-                width: 345,
+                width: 332,
                 flexShrink: 0,
                 display: 'flex',
                 flexDirection: 'column',
@@ -2004,7 +2259,14 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
                 overflow: 'hidden',
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 4,
+                }}
+              >
                 <strong style={{ fontSize: 11 }}>
                   Real Chain ({data?.underlying || underlying} · Lot {lotSize})
                 </strong>
@@ -2017,12 +2279,14 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
 
               {/* Compact Strategy Presets */}
               <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                {([
-                  ['SHORT_STRADDLE', 'Straddle'],
-                  ['SHORT_STRANGLE', 'Strangle'],
-                  ['IRON_CONDOR', 'Condor'],
-                  ['LONG_STRADDLE', 'Long Str'],
-                ] as const).map(([tpl, lbl]) => (
+                {(
+                  [
+                    ['SHORT_STRADDLE', 'Straddle'],
+                    ['SHORT_STRANGLE', 'Strangle'],
+                    ['IRON_CONDOR', 'Condor'],
+                    ['LONG_STRADDLE', 'Long Str'],
+                  ] as const
+                ).map(([tpl, lbl]) => (
                   <button
                     key={tpl}
                     type="button"
@@ -2054,7 +2318,14 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
               {/* Tight 5-Column Real-Data Chain Table */}
               <div style={{ overflowY: 'auto', flex: 1, minHeight: 0 }}>
                 {realChainRows.length === 0 ? (
-                  <div style={{ padding: 16, fontSize: 11, color: palette.sub, textAlign: 'center' }}>
+                  <div
+                    style={{
+                      padding: 16,
+                      fontSize: 11,
+                      color: palette.sub,
+                      textAlign: 'center',
+                    }}
+                  >
                     {loadingSpot
                       ? 'Loading real chain...'
                       : 'Open an active expiry Option Chain with connected broker to load real strikes.'}
@@ -2088,6 +2359,8 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
                       {realChainRows.map((row) => {
                         const hasCe = row.callLtp !== null;
                         const hasPe = row.putLtp !== null;
+                        const isCeSelected = selectedCeStrike === row.strike;
+                        const isPeSelected = selectedPeStrike === row.strike;
                         return (
                           <tr
                             key={row.strike}
@@ -2106,12 +2379,13 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
                                 disabled={!hasCe}
                                 title={
                                   hasCe
-                                    ? `Click to view ${row.strike} CE real historical candlestick chart`
+                                    ? `Click to load ${row.strike} CE in Premium Chart`
                                     : 'No real broker historical data at this timestamp'
                                 }
                                 onClick={() => {
                                   setSelectedCeStrike(row.strike);
-                                  setChartFocus('CE');
+                                  setSplit2PremiumSide('CE');
+                                  if (layoutMode === '1x') setSingleFocus('CE');
                                 }}
                                 style={{
                                   background: 'none',
@@ -2121,10 +2395,7 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
                                   fontSize: 11,
                                   color: hasCe ? '#10B981' : palette.sub,
                                   cursor: hasCe ? 'pointer' : 'default',
-                                  textDecoration:
-                                    chartFocus === 'CE' && selectedCeStrike === row.strike
-                                      ? 'underline'
-                                      : 'none',
+                                  textDecoration: isCeSelected ? 'underline' : 'none',
                                 }}
                               >
                                 {hasCe ? `${currencySymbol}${row.callLtp!.toFixed(2)}` : '—'}
@@ -2230,12 +2501,13 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
                                 disabled={!hasPe}
                                 title={
                                   hasPe
-                                    ? `Click to view ${row.strike} PE real historical candlestick chart`
+                                    ? `Click to load ${row.strike} PE in Premium Chart`
                                     : 'No real broker historical data at this timestamp'
                                 }
                                 onClick={() => {
                                   setSelectedPeStrike(row.strike);
-                                  setChartFocus('PE');
+                                  setSplit2PremiumSide('PE');
+                                  if (layoutMode === '1x') setSingleFocus('PE');
                                 }}
                                 style={{
                                   background: 'none',
@@ -2245,10 +2517,7 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
                                   fontSize: 11,
                                   color: hasPe ? '#F43F5E' : palette.sub,
                                   cursor: hasPe ? 'pointer' : 'default',
-                                  textDecoration:
-                                    chartFocus === 'PE' && selectedPeStrike === row.strike
-                                      ? 'underline'
-                                      : 'none',
+                                  textDecoration: isPeSelected ? 'underline' : 'none',
                                 }}
                               >
                                 {hasPe ? `${currencySymbol}${row.putLtp!.toFixed(2)}` : '—'}
@@ -2262,14 +2531,22 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
                 )}
               </div>
 
-              <div style={{ fontSize: 9.5, color: palette.sub, textAlign: 'center', borderTop: `1px solid ${palette.border}`, paddingTop: 4 }}>
-                Click any Call / Put LTP to open its full-size real candlestick chart
+              <div
+                style={{
+                  fontSize: 9.5,
+                  color: palette.sub,
+                  textAlign: 'center',
+                  borderTop: `1px solid ${palette.border}`,
+                  paddingTop: 4,
+                }}
+              >
+                Click any Call / Put LTP to switch CE / PE chart strike
               </div>
             </div>
           )}
         </div>
 
-        {/* Row 4: Collapsible Bottom Positions & Trade Log Bar (32px when empty → auto-expands on trade!) */}
+        {/* Slim Collapsible Bottom Positions + Inline KPI Strip (No Extra Scrubber Row!) */}
         <div
           style={{
             backgroundColor: palette.panel,
@@ -2284,14 +2561,16 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 8,
               padding: '5px 10px',
               minHeight: 30,
-              fontSize: 11,
+              fontSize: 10.5,
               cursor: 'pointer',
             }}
             onClick={() => setPositionsDrawerOpen((v) => !v)}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <button
                 type="button"
                 data-testid="opt-sim-positions-toggle"
@@ -2340,19 +2619,74 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
                 Trade Log ({tradeLog.length})
               </button>
               <span
-                data-testid="opt-sim-dd"
-                style={{ fontSize: 10, color: palette.sub, fontVariantNumeric: 'tabular-nums' }}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 10,
+                  flexWrap: 'wrap',
+                  fontVariantNumeric: 'tabular-nums',
+                }}
               >
-                Peak / DD: <strong style={{ color: '#FBBF24' }}>{fmtPnl(peakPnl, currencySymbol)}</strong> / -
-                {currencySymbol}
-                {Math.round(maxDrawdown).toLocaleString()}
+                <span>
+                  <span style={{ color: palette.sub, marginRight: 3 }}>P&L:</span>
+                  <strong
+                    data-testid="opt-sim-total-pnl"
+                    style={{ color: totalNetPnl >= 0 ? '#10B981' : '#F43F5E' }}
+                  >
+                    {fmtPnl(totalNetPnl, currencySymbol)}
+                  </strong>
+                </span>
+                <span>
+                  <span style={{ color: palette.sub, marginRight: 3 }}>MTM:</span>
+                  <strong
+                    data-testid="opt-sim-unrealized"
+                    style={{ color: positionStats.unrealized >= 0 ? '#10B981' : '#F43F5E' }}
+                  >
+                    {fmtPnl(positionStats.unrealized, currencySymbol)}
+                  </strong>
+                </span>
+                <span>
+                  <span style={{ color: palette.sub, marginRight: 3 }}>Realized:</span>
+                  <strong
+                    data-testid="opt-sim-realized"
+                    style={{ color: realizedPnl >= 0 ? '#10B981' : '#F43F5E' }}
+                  >
+                    {fmtPnl(realizedPnl, currencySymbol)}
+                  </strong>
+                </span>
+                <span>
+                  <span style={{ color: palette.sub, marginRight: 3 }}>Margin:</span>
+                  <strong data-testid="opt-sim-margin" style={{ color: '#A78BFA' }}>
+                    {currencySymbol}
+                    {Math.round(marginEst.estimatedMargin).toLocaleString()}
+                  </strong>
+                </span>
+                <span>
+                  <span style={{ color: palette.sub, marginRight: 3 }}>Charges:</span>
+                  <strong style={{ color: palette.sub }}>
+                    {currencySymbol}
+                    {chargesPaid.toFixed(0)}
+                  </strong>
+                </span>
+                <span data-testid="opt-sim-dd" style={{ fontSize: 10, color: palette.sub }}>
+                  Peak/DD: <strong style={{ color: '#FBBF24' }}>{fmtPnl(peakPnl, currencySymbol)}</strong> / -
+                  {currencySymbol}
+                  {Math.round(maxDrawdown).toLocaleString()}
+                </span>
               </span>
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              {positions.length === 0 && !positionsDrawerOpen && (
-                <span style={{ fontSize: 10, color: palette.sub }}>
-                  Click B / S on any real strike to trade
+              {candles.length > 0 && (
+                <span
+                  data-testid="opt-sim-bar-counter"
+                  style={{
+                    fontSize: 10,
+                    color: palette.sub,
+                    fontVariantNumeric: 'tabular-nums',
+                  }}
+                >
+                  Bar {cursorIdx + 1}/{candles.length}
                 </span>
               )}
               {positions.length > 0 && (
@@ -2395,7 +2729,8 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
               {bottomTab === 'positions' ? (
                 positionStats.enriched.length === 0 ? (
                   <div style={{ color: palette.sub, fontSize: 11, padding: '8px 0' }}>
-                    No open replay positions. Click <strong>B / S</strong> on any real strike or choose a preset strategy.
+                    No open replay positions. Click <strong>B / S</strong> on any real strike or
+                    choose a preset strategy.
                   </div>
                 ) : (
                   <table
