@@ -1595,11 +1595,11 @@ export function analyzeOptionBuyerDecayAndBreakeven(params: {
           : outside1Sd
             ? `Breakeven (${Math.abs(expiryMovePts).toFixed(0)} pts) lies outside ±1 SD expected move.`
             : `Heavy ${overnightDecayPct.toFixed(0)}%/day time decay eats premium rapidly if Spot pauses.`;
-    } else if (absDelta < 0.42 || overnightDecayPct >= 14 || dteDays <= 1.2) {
+    } else if (absDelta < 0.42 || overnightDecayPct >= 18 || dteDays <= 1.5) {
       verdict = 'QUICK_SCALP';
       verdictLabel = 'QUICK SCALP ONLY';
       verdictColor = '#F59E0B';
-      verdictReason = `Moderate decay (${overnightDecayPct.toFixed(0)}%/day) — best for momentum scalps, avoid long sideways hold.`;
+      verdictReason = `Elevated decay (${overnightDecayPct.toFixed(0)}%/day) — best for momentum scalps, avoid long sideways hold.`;
     }
   } else {
     if (absDelta >= 0.45 && overnightDecayPct >= 12) {
