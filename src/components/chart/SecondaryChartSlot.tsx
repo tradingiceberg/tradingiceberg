@@ -81,10 +81,16 @@ import {
 } from '../../utils/multiChartSyncBus';
 import { isIndianOptionUnderlying } from '../../services/trading/OptionPricingEngine';
 import {
+  publishReplaySymbolCandle,
+  removeReplaySymbolCandle,
+} from '../../utils/replaySymbolPriceBus';
+import {
   InlineOptionStrikeSwitcher,
   SpotOptionChainSyncPill,
 } from './InlineOptionStrikeSwitcher';
-import type { CanonicalCandle, ChartLineStyleId, ChartTabItem, ChartType, Timeframe } from '../../types/market';
+import type { CanonicalCandle, ChartLineStyleId, ChartTabItem, ChartType, PaperPosition, Timeframe } from '../../types/market';
+
+const EMPTY_REPLAY_POSITIONS: PaperPosition[] = [];
 
 export interface SecondaryChartSlotProps {
   tab: ChartTabItem;
@@ -464,6 +470,60 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
   const replayFullCandlesRef = useRef<CanonicalCandle[]>([]);
   const wasReplayActiveRef = useRef(false);
   const lastReplayBackfillCutoffRef = useRef<number | null>(null);
+  const lastReplayEvaluatedKeyRef = useRef<string>('');
+  const rawReplayPositions = useAppStore((s) =>
+    s.isReplayActive ? s.paperPositions : EMPTY_REPLAY_POSITIONS,
+  );
+  const slotReplayPositions = useMemo(() => {
+    if (!isReplayActive || rawReplayPositions.length === 0) return EMPTY_REPLAY_POSITIONS;
+    return rawReplayPositions.filter(
+      (p) =>
+        p.isReplay &&
+        (isSameInstrumentId(p.instrumentId, tab.instrumentId) ||
+          p.symbol.toUpperCase() === tab.symbol.toUpperCase()),
+    );
+  }, [isReplayActive, rawReplayPositions, tab.instrumentId, tab.symbol]);
+  const slotReplayNetPnl = useMemo(
+    () => slotReplayPositions.reduce((acc, p) => acc + (Number.isFinite(p.unrealizedPnl) ? p.unrealizedPnl : 0), 0),
+    [slotReplayPositions],
+  );
+  const handleReplaySlotQuickOrder = useCallback(
+    (e: React.MouseEvent, side: 'BUY' | 'SELL') => {
+      e.stopPropagation();
+      const bar = latestCandle;
+      if (!isReplayActive || isReplaySelecting || !bar || !Number.isFinite(bar.close) || bar.close <= 0) {
+        return;
+      }
+      const st = useAppStore.getState();
+      st.placePaperOrder({
+        instrumentId: tab.instrumentId,
+        symbol: tab.symbol,
+        exchange: tab.exchange,
+        side,
+        type: 'MARKET',
+        qty: 1,
+        price: bar.close,
+        nowMs: bar.openTimeMs,
+      });
+      if (!st.isPaperBottomPanelOpen) {
+        st.setPaperBottomPanelOpen(true);
+      }
+    },
+    [isReplayActive, isReplaySelecting, latestCandle, tab.instrumentId, tab.symbol, tab.exchange],
+  );
+  const handleReplaySlotCloseAll = useCallback(
+    (e: React.MouseEvent) => {
+      e.stopPropagation();
+      if (!isReplayActive || slotReplayPositions.length === 0) return;
+      const bar = latestCandle;
+      const st = useAppStore.getState();
+      for (const p of slotReplayPositions) {
+        const exitPx = bar && Number.isFinite(bar.close) && bar.close > 0 ? bar.close : p.currentPrice;
+        st.closePaperPosition(p.id, exitPx, 'MANUAL', bar?.openTimeMs);
+      }
+    },
+    [isReplayActive, slotReplayPositions, latestCandle],
+  );
   const instruments = useAppStore((s) => s.instruments);
   const syncDrawingsAcrossLayout = useAppStore((s) => s.multiChartSync.drawings !== false);
   const slotInstrument = useMemo(
@@ -1790,6 +1850,8 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
       if (wasReplayActiveRef.current) {
         wasReplayActiveRef.current = false;
         lastReplayBackfillCutoffRef.current = null;
+        lastReplayEvaluatedKeyRef.current = '';
+        removeReplaySymbolCandle(tab.instrumentId, tab.symbol);
         const targetId = tab.instrumentId || tab.symbol;
         const warm = historicalDataManager.peekSeriesWindow(targetId, tab.timeframe)?.candles ?? [];
         const baseFull = replayFullCandlesRef.current;
@@ -1860,7 +1922,22 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
         cutIdx <= curRange.to - 1;
       const shouldFitViewport = prevCount === 0 || (sliced.length < prevCount && !isCutAlreadyVisible);
       renderSlotData(sliced, shouldFitViewport);
+
+      // Publish 100% real historical CE/PE/secondary candle into the Replay Price Registry
+      // and evaluate replay paper positions/orders directly against real OHLC (zero synthetic BS!)
+      const latestSliced = sliced[sliced.length - 1];
+      if (latestSliced && Number.isFinite(latestSliced.close) && latestSliced.close > 0) {
+        publishReplaySymbolCandle(tab.instrumentId, tab.symbol, latestSliced, replayCutoffMs);
+        const evalKey = `${tab.instrumentId}:${latestSliced.openTimeMs}:${latestSliced.close}:${latestSliced.high}:${latestSliced.low}`;
+        if (lastReplayEvaluatedKeyRef.current !== evalKey) {
+          lastReplayEvaluatedKeyRef.current = evalKey;
+          useAppStore
+            .getState()
+            .evaluatePaperOrdersAndPositions(latestSliced, latestSliced.openTimeMs, tab.instrumentId || tab.symbol);
+        }
+      }
     } else {
+      removeReplaySymbolCandle(tab.instrumentId, tab.symbol);
       candlesCacheRef.current = [];
       renderedTimeSecsRef.current = [];
       renderedCountRef.current = 0;
@@ -1900,6 +1977,17 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
           const reSliced = buildLeakFreeReplaySlice(mergedFull, replayCutoffMs);
           if (reSliced.length > 0) {
             renderSlotData(reSliced, true);
+            const latestBackfilled = reSliced[reSliced.length - 1];
+            if (latestBackfilled && Number.isFinite(latestBackfilled.close) && latestBackfilled.close > 0) {
+              publishReplaySymbolCandle(tab.instrumentId, tab.symbol, latestBackfilled, replayCutoffMs);
+              useAppStore
+                .getState()
+                .evaluatePaperOrdersAndPositions(
+                  latestBackfilled,
+                  latestBackfilled.openTimeMs,
+                  tab.instrumentId || tab.symbol,
+                );
+            }
           }
         })
         .catch(() => {});
@@ -2130,6 +2218,84 @@ export const SecondaryChartSlot: React.FC<SecondaryChartSlotProps> = React.memo(
               </span>
             );
           })()}
+          {isReplayActive && !isReplaySelecting && latestCandle && latestCandle.close > 0 && (
+            <span
+              data-testid={`slot-replay-trade-controls-${slotIndex}`}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '3px',
+                marginLeft: '4px',
+                flexShrink: 0,
+              }}
+            >
+              <button
+                type="button"
+                data-testid={`slot-replay-buy-${slotIndex}`}
+                title={`Replay Paper BUY 1 lot ${tab.symbol} @ ${pricePrefix}${latestCandle.close.toFixed(slotPrecision)} (Real historical candle)`}
+                onClick={(e) => handleReplaySlotQuickOrder(e, 'BUY')}
+                style={{
+                  padding: '1px 6px',
+                  borderRadius: '3px',
+                  border: 'none',
+                  backgroundColor: '#059669',
+                  color: '#FFFFFF',
+                  fontSize: '9.5px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  lineHeight: 1.4,
+                }}
+              >
+                B
+              </button>
+              <button
+                type="button"
+                data-testid={`slot-replay-sell-${slotIndex}`}
+                title={`Replay Paper SELL 1 lot ${tab.symbol} @ ${pricePrefix}${latestCandle.close.toFixed(slotPrecision)} (Real historical candle)`}
+                onClick={(e) => handleReplaySlotQuickOrder(e, 'SELL')}
+                style={{
+                  padding: '1px 6px',
+                  borderRadius: '3px',
+                  border: 'none',
+                  backgroundColor: '#E11D48',
+                  color: '#FFFFFF',
+                  fontSize: '9.5px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  lineHeight: 1.4,
+                }}
+              >
+                S
+              </button>
+              {slotReplayPositions.length > 0 && (
+                <button
+                  type="button"
+                  data-testid={`slot-replay-close-${slotIndex}`}
+                  title={`Click to Square Off ${slotReplayPositions.length} open replay position(s) on ${tab.symbol} @ ${pricePrefix}${latestCandle.close.toFixed(slotPrecision)}`}
+                  onClick={handleReplaySlotCloseAll}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '3px',
+                    padding: '1px 5px',
+                    borderRadius: '3px',
+                    border: `1px solid ${slotReplayNetPnl >= 0 ? 'rgba(16,185,129,0.45)' : 'rgba(244,63,94,0.45)'}`,
+                    backgroundColor: slotReplayNetPnl >= 0 ? 'rgba(16,185,129,0.14)' : 'rgba(244,63,94,0.14)',
+                    color: slotReplayNetPnl >= 0 ? '#10B981' : '#FB7185',
+                    fontSize: '9.5px',
+                    fontWeight: 700,
+                    fontVariantNumeric: 'tabular-nums',
+                    cursor: 'pointer',
+                    lineHeight: 1.4,
+                  }}
+                >
+                  {slotReplayNetPnl >= 0 ? '+' : '-'}
+                  {pricePrefix}
+                  {Math.abs(slotReplayNetPnl).toFixed(Math.abs(slotReplayNetPnl) >= 100 ? 0 : 1)} ×
+                </button>
+              )}
+            </span>
+          )}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>

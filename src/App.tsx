@@ -977,6 +977,8 @@ const AppContent: React.FC = () => {
         viewParam === 'journal' ||
         viewParam === 'calendar' ||
         viewParam === 'cot';
+      const replayParamRaw = (params.get('replay') || '').trim().toLowerCase();
+      const wantsAutoReplay = !isDedicatedToolView && (replayParamRaw === '1' || replayParamRaw === 'true');
       const explicitMulti = !isDedicatedToolView ? parseExplicitMultiChartUrlParams() : null;
       if (explicitMulti && explicitMulti.tabs.length >= 2) {
         markUserSelectedDesktopInstrument();
@@ -1101,6 +1103,31 @@ const AppContent: React.FC = () => {
         useAppStore.getState().setActiveWorkspace('calendar');
       } else if (viewParam === 'cot') {
         useAppStore.getState().setActiveWorkspace('cot');
+      }
+      if (wantsAutoReplay) {
+        const triggerAutoReplayIfReady = () => {
+          const st = useAppStore.getState();
+          if (st.candles.length > 0 && !st.isReplayActive && st.activeWorkspace === 'chart') {
+            st.startReplaySelect();
+            try {
+              const cleaned = new URL(window.location.href);
+              cleaned.searchParams.delete('replay');
+              window.history.replaceState({}, '', cleaned.pathname + cleaned.search);
+            } catch {
+              // ignore history cleanup failure
+            }
+            return true;
+          }
+          return false;
+        };
+        if (!triggerAutoReplayIfReady()) {
+          const unsubAutoReplay = useAppStore.subscribe(() => {
+            if (triggerAutoReplayIfReady()) {
+              unsubAutoReplay();
+            }
+          });
+          window.setTimeout(() => unsubAutoReplay(), 25_000);
+        }
       }
     } catch {
       // Ignore query param parsing errors

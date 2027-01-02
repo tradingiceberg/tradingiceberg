@@ -9,7 +9,11 @@ import { enforceLicenseEntitlementsWithStore } from '../../services/licenseWorks
 import { getConnectedBrokersSummary } from '../../services/byoFeedPolicy';
 import { resolveExchangeIanaTimezone, toChartTimezoneId, toV2TimezoneSelection } from '../../utils/timezones';
 import { isCandleMatchingChart, resolveActiveInstrument } from '../../utils/live-price';
-import { evaluateAnchoredOptionPrice, isOptionSymbolLike } from '../../services/trading/OptionPricingEngine';
+import {
+  evaluateAnchoredOptionPrice,
+  isOptionSymbolLike,
+  normalizeOptionUnderlyingKey,
+} from '../../services/trading/OptionPricingEngine';
 import { getPaperAccountCurrency } from '../../services/trading/DualPaperAccounts';
 import type { TimezoneDisplaySelection } from '../../types/market';
 import {
@@ -60,6 +64,10 @@ import {
   type ReplayMicroTick,
   type ReplaySubBarSource,
 } from '../../utils/tickReplayEngine';
+import {
+  clearReplaySymbolPrices,
+  getReplaySymbolCandle,
+} from '../../utils/replaySymbolPriceBus';
 import {
   getVisibleMultiChartTabIds,
   multiChartSyncBus,
@@ -376,16 +384,23 @@ function markToMarketReplayPositions(
   let changed = false;
   const targetInst = prev.selectedInstrumentId;
   const targetSym = prev.selectedSymbol.toUpperCase();
+  const targetUndNorm = normalizeOptionUnderlyingKey(targetSym || targetInst);
   const evalNow = typeof nowMs === 'number' && Number.isFinite(nowMs) && nowMs > 0 ? nowMs : Date.now();
   const updatedPositions = prev.paperPositions.map((pos) => {
     if (!pos.isReplay) return pos;
+    const isDirectChartMatch =
+      Boolean(targetInst && isSameInstrumentId(pos.instrumentId, targetInst)) ||
+      pos.symbol.toUpperCase() === targetSym;
+    const realSecondaryCandle = !isDirectChartMatch
+      ? getReplaySymbolCandle(pos.instrumentId, pos.symbol, pos.optionDetails?.contractSymbol)
+      : null;
+    const posUndNorm = pos.optionDetails?.underlyingSymbol
+      ? normalizeOptionUnderlyingKey(pos.optionDetails.underlyingSymbol)
+      : '';
     const matches =
-      (targetInst && isSameInstrumentId(pos.instrumentId, targetInst)) ||
-      pos.symbol.toUpperCase() === targetSym ||
-      Boolean(
-        pos.optionDetails?.underlyingSymbol &&
-          pos.optionDetails.underlyingSymbol.toUpperCase() === targetSym,
-      );
+      isDirectChartMatch ||
+      Boolean(realSecondaryCandle && realSecondaryCandle.close > 0) ||
+      Boolean(posUndNorm && targetUndNorm && posUndNorm === targetUndNorm);
     if (!matches) return pos;
     changed = true;
     const inst = prev.instruments.find(
@@ -399,20 +414,18 @@ function markToMarketReplayPositions(
       brokerProfile: pos.optionDetails ? 'AUTO' : prev.paperBrokerProfile,
       isOption: Boolean(pos.optionDetails),
     });
-    const isDirectOptionChart =
-      Boolean(pos.optionDetails) &&
-      ((targetInst && isSameInstrumentId(pos.instrumentId, targetInst)) ||
-        pos.symbol.toUpperCase() === targetSym);
     const markPrice =
-      pos.optionDetails && !isDirectOptionChart
-        ? evaluateAnchoredOptionPrice(
-            pos.optionDetails,
-            price,
-            evalNow,
-            pos.optionDetails.lastExchangeQuote,
-            pos.entryTimeMs,
-          ).currentMarkPrice
-        : price;
+      !isDirectChartMatch && realSecondaryCandle && realSecondaryCandle.close > 0
+        ? realSecondaryCandle.close
+        : pos.optionDetails && !isDirectChartMatch
+          ? evaluateAnchoredOptionPrice(
+              pos.optionDetails,
+              price,
+              evalNow,
+              pos.optionDetails.lastExchangeQuote,
+              pos.entryTimeMs,
+            ).currentMarkPrice
+          : price;
     const metrics = computePositionPnLMetrics(
       effectiveSpec,
       pos.symbol,
@@ -1319,6 +1332,7 @@ export const createChartSessionAuthSlice = (set: StoreSet, get: StoreGet): Chart
   exitReplay: () =>
     set((prev) => {
       replayEvalSeq += 1;
+      clearReplaySymbolPrices();
       const restored = prev.replayFullCandles.length > 0 ? prev.replayFullCandles : prev.candles;
       return {
         isReplayActive: false,

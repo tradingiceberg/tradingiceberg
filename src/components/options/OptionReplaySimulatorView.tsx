@@ -1,29 +1,53 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ChevronDown,
+  ChevronUp,
   FastForward,
   Loader2,
+  Maximize2,
+  PanelRightClose,
+  PanelRightOpen,
   Pause,
   Play,
   RotateCcw,
+  Scissors,
+  SkipBack,
   SkipForward,
   Square,
-  TrendingUp,
 } from 'lucide-react';
+import {
+  CandlestickSeries,
+  LineSeries,
+  LineStyle,
+  TickMarkType,
+  createChart,
+  type IChartApi,
+  type IPriceLine,
+  type ISeriesApi,
+  type Time,
+} from '../../tv-engine';
+import {
+  formatBottomAxisTick,
+  formatCrosshairAxisTime,
+} from '../../chart-engine/CandlestickChartController';
 import { backendClient } from '../../services/backend-client';
 import { resolveOptionLotMeta } from '../../services/trading/ExchangeSpecEngine';
-import type { CanonicalCandle, OptionChainSnapshot, Timeframe } from '../../types/market';
+import { useAppStore } from '../../store/useAppStore';
+import type {
+  CanonicalCandle,
+  OptionChainSnapshot,
+  OptionStrikeRow,
+  Timeframe,
+} from '../../types/market';
 import {
-  analyzeStrategyPayoff,
   buildStrategyTemplateLegs,
   estimateOptionCharges,
   estimateStrategyMargin,
   type StrategyLeg,
   type StrategyTemplateId,
 } from '../scanner/payoff-engine';
-import {
-  synthesizeReplayOptionChainSnapshot,
-  trimNsePostCloseAuctionBars,
-} from './optionAnalyticsEngine';
+import { trimNsePostCloseAuctionBars } from './optionAnalyticsEngine';
+import type { ScalperChartLaunchTarget } from './OptionScalperSplitView';
 
 export interface OptionReplaySimulatorViewProps {
   data: OptionChainSnapshot | null;
@@ -31,6 +55,10 @@ export interface OptionReplaySimulatorViewProps {
   currencySymbol: string;
   isNseMode: boolean;
   isDark: boolean;
+  buildContractInstrumentId?: (contractSymbol: string) => string;
+  onOpen3SplitBarReplay?: (
+    targets: [ScalperChartLaunchTarget, ScalperChartLaunchTarget, ScalperChartLaunchTarget],
+  ) => void;
 }
 
 interface SimVirtualPosition {
@@ -38,6 +66,7 @@ interface SimVirtualPosition {
   action: 'BUY' | 'SELL';
   side: 'CALL' | 'PUT';
   strike: number;
+  contractSymbol: string;
   lots: number;
   entryPrice: number;
   entryTimeMs: number;
@@ -56,28 +85,113 @@ interface SimTradeLogEntry {
   pnl: number | null;
 }
 
-function getDefaultStrikeStep(spot: number, underlying: string, isNse: boolean): number {
-  const und = underlying.toUpperCase();
-  if (isNse) {
-    if (und === 'NIFTY' || und === 'FINNIFTY') return 50;
-    if (und === 'BANKNIFTY' || und === 'NIFTYNXT50') return 100;
-    if (und === 'MIDCPNIFTY') return 25;
-    if (spot >= 5000) return 50;
-    if (spot >= 2000) return 20;
-    if (spot >= 1000) return 10;
-    if (spot >= 500) return 5;
-    return 2.5;
+interface RealContractTarget {
+  key: string;
+  strike: number;
+  side: 'CALL' | 'PUT';
+  symbol: string;
+  instrumentId: string;
+  liveIv: number;
+}
+
+export interface RealReplayStrikeQuote {
+  strike: number;
+  isAtm: boolean;
+  callSymbol: string;
+  putSymbol: string;
+  callLtp: number | null;
+  putLtp: number | null;
+  callBar: CanonicalCandle | null;
+  putBar: CanonicalCandle | null;
+  callIv: number;
+  putIv: number;
+}
+
+/**
+ * Binary-search lookup for the most recent REAL broker candle at or before `targetTsMs`.
+ * Returns null if no real candle exists yet at `targetTsMs` — NEVER synthesizes fake prices.
+ */
+export function lookupRealCandleAtOrBefore(
+  bars: readonly CanonicalCandle[] | undefined,
+  targetTsMs: number,
+): CanonicalCandle | null {
+  if (!bars || bars.length === 0 || !Number.isFinite(targetTsMs)) return null;
+  if (bars[0].openTimeMs > targetTsMs) return null;
+  let lo = 0;
+  let hi = bars.length - 1;
+  let best = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (bars[mid].openTimeMs <= targetTsMs) {
+      best = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
   }
-  if (und === 'BTC') return 500;
-  if (und === 'ETH') return 25;
-  if (spot >= 1000) return 25;
-  if (spot >= 100) return 5;
-  return 1;
+  return best >= 0 ? bars[best] : null;
+}
+
+/**
+ * Clamps Spot candles strictly to the overlapping real option candle window when
+ * real historical CE/PE candles are available so users never replay bars with empty
+ * pre-listing option history.
+ */
+export function clampSpotBarsToRealOptionWindow(
+  spotBars: readonly CanonicalCandle[],
+  optionCandlesByKey: ReadonlyMap<string, CanonicalCandle[]>,
+): {
+  bars: CanonicalCandle[];
+  loadedContracts: number;
+  overlapStartMs: number | null;
+  overlapEndMs: number | null;
+} {
+  if (spotBars.length === 0) {
+    return { bars: [], loadedContracts: 0, overlapStartMs: null, overlapEndMs: null };
+  }
+  let loadedContracts = 0;
+  let earliestOptStart = Number.POSITIVE_INFINITY;
+  let latestOptEnd = Number.NEGATIVE_INFINITY;
+
+  optionCandlesByKey.forEach((arr) => {
+    if (arr.length > 0) {
+      loadedContracts += 1;
+      if (arr[0].openTimeMs < earliestOptStart) earliestOptStart = arr[0].openTimeMs;
+      const lastMs = arr[arr.length - 1].openTimeMs;
+      if (lastMs > latestOptEnd) latestOptEnd = lastMs;
+    }
+  });
+
+  if (loadedContracts === 0 || !Number.isFinite(earliestOptStart)) {
+    return {
+      bars: spotBars.slice(),
+      loadedContracts: 0,
+      overlapStartMs: spotBars[0].openTimeMs,
+      overlapEndMs: spotBars[spotBars.length - 1].openTimeMs,
+    };
+  }
+
+  const clamped = spotBars.filter(
+    (b) => b.openTimeMs >= earliestOptStart && b.openTimeMs <= latestOptEnd + 60_000,
+  );
+  const finalBars = clamped.length >= 2 ? clamped : spotBars.slice();
+  return {
+    bars: finalBars,
+    loadedContracts,
+    overlapStartMs: finalBars[0].openTimeMs,
+    overlapEndMs: finalBars[finalBars.length - 1].openTimeMs,
+  };
+}
+
+function makeContractKey(strike: number, side: 'CALL' | 'PUT'): string {
+  return `${strike}:${side}`;
 }
 
 function fmtSimTimestamp(tsMs: number, isNse: boolean): string {
   const d = new Date(isNse ? tsMs + 19_800_000 : tsMs);
-  const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()];
+  const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][
+    d.getUTCMonth()
+  ];
   return `${String(d.getUTCDate()).padStart(2, '0')} ${mon} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
 }
 
@@ -89,22 +203,74 @@ function fmtPnl(val: number, cur: string): string {
   })}`;
 }
 
+function computeSessionVwapSeries(
+  bars: readonly CanonicalCandle[],
+  isNse: boolean,
+): Array<{ time: Time; value: number }> {
+  const out: Array<{ time: Time; value: number }> = [];
+  let prevDayKey = '';
+  let cumPv = 0;
+  let cumVol = 0;
+  let prevSec = -1;
+  for (const b of bars) {
+    const sec = Math.floor(b.openTimeMs / 1000);
+    if (sec <= prevSec) continue;
+    prevSec = sec;
+    const localMs = isNse ? b.openTimeMs + 19_800_000 : b.openTimeMs;
+    const d = new Date(localMs);
+    const dayKey = `${d.getUTCFullYear()}-${d.getUTCMonth()}-${d.getUTCDate()}`;
+    if (dayKey !== prevDayKey) {
+      prevDayKey = dayKey;
+      cumPv = 0;
+      cumVol = 0;
+    }
+    const tp = (b.high + b.low + b.close) / 3;
+    const vol = Number.isFinite(b.volume) && b.volume > 0 ? b.volume : 1;
+    cumPv += tp * vol;
+    cumVol += vol;
+    out.push({ time: sec as Time, value: Number((cumPv / cumVol).toFixed(2)) });
+  }
+  return out;
+}
+
 export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps> = React.memo(
-  ({ data, underlying, currencySymbol, isNseMode, isDark }) => {
-    const [timeframe, setTimeframe] = useState<'5m' | '15m'>('5m');
-    const [initialDte, setInitialDte] = useState<number>(3);
-    const [baseAtmIv, setBaseAtmIv] = useState<number>(() => {
-      const atmRow = data?.strikes?.find((r) => r.isAtm);
-      const liveIv = atmRow ? ((atmRow.call.iv || 0) + (atmRow.put.iv || 0)) * 0.5 : 0;
-      return liveIv > 2 ? Number(liveIv.toFixed(1)) : isNseMode ? 15 : 50;
-    });
-    const [candles, setCandles] = useState<CanonicalCandle[]>([]);
-    const [loading, setLoading] = useState<boolean>(false);
+  ({
+    data,
+    underlying,
+    currencySymbol,
+    isNseMode,
+    isDark,
+    buildContractInstrumentId,
+    onOpen3SplitBarReplay,
+  }) => {
+    const [timeframe, setTimeframe] = useState<'1m' | '5m' | '15m'>('5m');
+    const [spotCandlesRaw, setSpotCandlesRaw] = useState<CanonicalCandle[]>([]);
+    const [optionCandlesByKey, setOptionCandlesByKey] = useState<Map<string, CanonicalCandle[]>>(
+      () => new Map(),
+    );
+    const [loadingSpot, setLoadingSpot] = useState<boolean>(false);
+    const [loadingOptionsProgress, setLoadingOptionsProgress] = useState<{
+      done: number;
+      total: number;
+    } | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
-    const [cursorIdx, setCursorIdx] = useState<number>(30);
+    const [cursorIdx, setCursorIdx] = useState<number>(20);
     const [isPlaying, setIsPlaying] = useState<boolean>(false);
+    const [isCutMode, setIsCutMode] = useState<boolean>(false);
     const [speed, setSpeed] = useState<1 | 2 | 5 | 10>(2);
 
+    // Hero Chart Focus & UI State
+    const [chartFocus, setChartFocus] = useState<'SPOT' | 'CE' | 'PE'>('SPOT');
+    const [selectedCeStrike, setSelectedCeStrike] = useState<number | null>(null);
+    const [selectedPeStrike, setSelectedPeStrike] = useState<number | null>(null);
+    const [showVwap, setShowVwap] = useState<boolean>(true);
+    const [showChain, setShowChain] = useState<boolean>(true);
+    const [positionsDrawerOpen, setPositionsDrawerOpen] = useState<boolean>(false);
+    const [bottomTab, setBottomTab] = useState<'positions' | 'log'>('positions');
+    const [hoverOhlc, setHoverOhlc] = useState<CanonicalCandle | null>(null);
+    const [noticeText, setNoticeText] = useState<string | null>(null);
+
+    // Virtual Real-Data Paper Positions
     const [positions, setPositions] = useState<SimVirtualPosition[]>([]);
     const [tradeLog, setTradeLog] = useState<SimTradeLogEntry[]>([]);
     const [realizedPnl, setRealizedPnl] = useState<number>(0);
@@ -112,26 +278,16 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
     const [peakPnl, setPeakPnl] = useState<number>(0);
     const [maxDrawdown, setMaxDrawdown] = useState<number>(0);
 
-    const chartBoxRef = useRef<HTMLDivElement | null>(null);
-    const [chartSize, setChartSize] = useState<{ w: number; h: number }>({ w: 460, h: 170 });
-
-    useEffect(() => {
-      const el = chartBoxRef.current;
-      if (!el) return;
-      const sync = () => {
-        const rect = el.getBoundingClientRect();
-        if (rect.width >= 120 && rect.height >= 90) {
-          setChartSize({ w: Math.round(rect.width), h: Math.round(rect.height) });
-        }
-      };
-      sync();
-      if (typeof ResizeObserver !== 'undefined') {
-        const ro = new ResizeObserver(sync);
-        ro.observe(el);
-        return () => ro.disconnect();
-      }
-      return undefined;
-    }, []);
+    // Native tv-engine chart refs
+    const chartContainerRef = useRef<HTMLDivElement | null>(null);
+    const chartApiRef = useRef<IChartApi | null>(null);
+    const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
+    const vwapSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
+    const priceLinesRef = useRef<IPriceLine[]>([]);
+    const [chartEngineReady, setChartEngineReady] = useState<boolean>(false);
+    const isCutModeRef = useRef<boolean>(false);
+    isCutModeRef.current = isCutMode;
+    const timelineBarsRef = useRef<CanonicalCandle[]>([]);
 
     const lotSize = useMemo(
       () =>
@@ -148,66 +304,229 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
 
     const spotTarget = useMemo(() => {
       const clean = (data?.underlying || underlying || 'NIFTY').toUpperCase();
-      const fyersSym = clean === 'NIFTY' ? 'NIFTY50' : clean === 'BANKNIFTY' ? 'NIFTYBANK' : clean;
-      const isIdx = /^(?:NIFTY50|NIFTYBANK|FINNIFTY|MIDCPNIFTY|NIFTYNXT50)$/.test(fyersSym);
+      const fyersSym =
+        clean === 'NIFTY' ? 'NIFTY50' : clean === 'BANKNIFTY' ? 'NIFTYBANK' : clean;
+      const isIdx = /^(?:NIFTY50|NIFTYBANK|FINNIFTY|MIDCPNIFTY|NIFTYNXT50|SENSEX|BANKEX)$/.test(
+        fyersSym,
+      );
       return isNseMode
         ? { instrumentId: `FYERS:${isIdx ? 'INDEX' : 'STOCK'}:${fyersSym}`, symbol: fyersSym }
         : { instrumentId: `COINDCX_FUTURES:B-${clean}_USDT`, symbol: `${clean}USDT` };
     }, [data?.underlying, underlying, isNseMode]);
 
-    // Fetch real broker historical spot candles for 24/7 bar-by-bar option simulation
+    // Pick real active-expiry ATM ±4 strikes (9 strikes max = 18 real contracts) from live chain
+    const realStrikeWindow = useMemo<OptionStrikeRow[]>(() => {
+      const all = data?.strikes ?? [];
+      if (all.length === 0) return [];
+      let atmIdx = all.findIndex((r) => r.isAtm);
+      if (atmIdx < 0) {
+        const refSpot = data?.spotPrice || 0;
+        let bestDist = Number.POSITIVE_INFINITY;
+        all.forEach((r, idx) => {
+          const d = Math.abs(r.strike - refSpot);
+          if (d < bestDist) {
+            bestDist = d;
+            atmIdx = idx;
+          }
+        });
+      }
+      if (atmIdx < 0) atmIdx = Math.floor(all.length / 2);
+      const start = Math.max(0, atmIdx - 4);
+      const end = Math.min(all.length, atmIdx + 5);
+      return all.slice(start, end);
+    }, [data?.strikes, data?.spotPrice]);
+
+    const realContractTargets = useMemo<RealContractTarget[]>(() => {
+      const resolveId = (sym: string) =>
+        buildContractInstrumentId
+          ? buildContractInstrumentId(sym)
+          : isNseMode
+            ? `FYERS:OPTIONS:${sym}`
+            : `OPTION:${sym}`;
+      const list: RealContractTarget[] = [];
+      for (const row of realStrikeWindow) {
+        if (row.call?.symbol) {
+          list.push({
+            key: makeContractKey(row.strike, 'CALL'),
+            strike: row.strike,
+            side: 'CALL',
+            symbol: row.call.symbol,
+            instrumentId: resolveId(row.call.symbol),
+            liveIv: row.call.iv || (isNseMode ? 15 : 50),
+          });
+        }
+        if (row.put?.symbol) {
+          list.push({
+            key: makeContractKey(row.strike, 'PUT'),
+            strike: row.strike,
+            side: 'PUT',
+            symbol: row.put.symbol,
+            instrumentId: resolveId(row.put.symbol),
+            liveIv: row.put.iv || (isNseMode ? 15 : 50),
+          });
+        }
+      }
+      return list;
+    }, [realStrikeWindow, buildContractInstrumentId, isNseMode]);
+
+    // Stable signature so live tick price refreshes in OptionChainModal NEVER re-fetch historical candles
+    const contractsFetchSignature = useMemo(
+      () => realContractTargets.map((t) => `${t.key}=${t.instrumentId}`).join('|'),
+      [realContractTargets],
+    );
+    const realContractTargetsRef = useRef<RealContractTarget[]>(realContractTargets);
+    realContractTargetsRef.current = realContractTargets;
+
+    // Default selected CE & PE strikes to ATM when window initializes/switches
+    useEffect(() => {
+      if (realStrikeWindow.length === 0) return;
+      const atm =
+        realStrikeWindow.find((r) => r.isAtm) ??
+        realStrikeWindow[Math.floor(realStrikeWindow.length / 2)];
+      if (!atm) return;
+      setSelectedCeStrike((prev) =>
+        prev !== null && realStrikeWindow.some((r) => r.strike === prev) ? prev : atm.strike,
+      );
+      setSelectedPeStrike((prev) =>
+        prev !== null && realStrikeWindow.some((r) => r.strike === prev) ? prev : atm.strike,
+      );
+    }, [realStrikeWindow]);
+
+    // Fetch 100% REAL historical broker candles for Spot + Active Expiry CE/PE strikes
     useEffect(() => {
       let cancelled = false;
-      setLoading(true);
+      setLoadingSpot(true);
       setLoadError(null);
+      setNoticeText(null);
       setIsPlaying(false);
+      setIsCutMode(false);
       setPositions([]);
       setTradeLog([]);
       setRealizedPnl(0);
       setChargesPaid(0);
       setPeakPnl(0);
       setMaxDrawdown(0);
+      setOptionCandlesByKey(new Map());
 
-      backendClient
-        .fetchCandles({
-          instrumentId: spotTarget.instrumentId,
-          symbol: spotTarget.symbol,
-          timeframe: timeframe as Timeframe,
-          limit: 320,
-        })
-        .then((res) => {
+      const fetchAllRealData = async () => {
+        try {
+          const spotRes = await backendClient.fetchCandles({
+            instrumentId: spotTarget.instrumentId,
+            symbol: spotTarget.symbol,
+            timeframe: timeframe as Timeframe,
+            limit: 320,
+          });
           if (cancelled) return;
-          const raw = Array.isArray(res?.candles) ? res.candles : [];
-          const cleanBars = trimNsePostCloseAuctionBars(
-            raw
+          const rawSpot = Array.isArray(spotRes?.candles) ? spotRes.candles : [];
+          const cleanSpot = trimNsePostCloseAuctionBars(
+            rawSpot
               .filter((c) => Number.isFinite(c.openTimeMs) && Number.isFinite(c.close) && c.close > 0)
               .sort((a, b) => a.openTimeMs - b.openTimeMs),
             isNseMode,
           );
-          setCandles(cleanBars);
-          if (cleanBars.length === 0) {
-            setLoadError(`No historical ${timeframe} candles available for ${spotTarget.symbol}. Connect broker or switch timeframe.`);
+          setSpotCandlesRaw(cleanSpot);
+          setLoadingSpot(false);
+          if (cleanSpot.length === 0) {
+            setLoadError(
+              `No real historical ${timeframe} candles returned by broker for ${spotTarget.symbol}. Connect broker or switch timeframe.`,
+            );
             setCursorIdx(0);
-          } else {
-            setCursorIdx(Math.min(cleanBars.length - 1, Math.max(15, Math.floor(cleanBars.length * 0.25))));
+            return;
           }
-        })
-        .catch(() => {
-          if (!cancelled) {
-            setCandles([]);
-            setLoadError('Failed to fetch historical spot candles.');
-          }
-        })
-        .finally(() => {
-          if (!cancelled) setLoading(false);
-        });
+          setCursorIdx(Math.min(cleanSpot.length - 1, Math.max(10, Math.floor(cleanSpot.length * 0.3))));
 
+          // Fetch real historical candles for active expiry CE & PE contracts (concurrency 4)
+          const targets = realContractTargetsRef.current.slice();
+          if (targets.length === 0) {
+            setLoadingOptionsProgress(null);
+            return;
+          }
+          setLoadingOptionsProgress({ done: 0, total: targets.length });
+          const nextMap = new Map<string, CanonicalCandle[]>();
+          let completed = 0;
+          const BATCH_SIZE = 4;
+
+          for (let i = 0; i < targets.length; i += BATCH_SIZE) {
+            if (cancelled) return;
+            const chunk = targets.slice(i, i + BATCH_SIZE);
+            await Promise.all(
+              chunk.map(async (t) => {
+                try {
+                  const res = await backendClient.fetchCandles({
+                    instrumentId: t.instrumentId,
+                    symbol: t.symbol,
+                    timeframe: timeframe as Timeframe,
+                    limit: 320,
+                  });
+                  const rawBars = Array.isArray(res?.candles) ? res.candles : [];
+                  const cleaned = trimNsePostCloseAuctionBars(
+                    rawBars
+                      .filter(
+                        (c) => Number.isFinite(c.openTimeMs) && Number.isFinite(c.close) && c.close > 0,
+                      )
+                      .sort((a, b) => a.openTimeMs - b.openTimeMs),
+                    isNseMode,
+                  );
+                  if (cleaned.length > 0) {
+                    nextMap.set(t.key, cleaned);
+                  }
+                } catch {
+                  // Contract has no historical bars — leave absent (zero synthetic fallback!)
+                } finally {
+                  completed += 1;
+                }
+              }),
+            );
+            if (cancelled) return;
+            setLoadingOptionsProgress({ done: completed, total: targets.length });
+            setOptionCandlesByKey(new Map(nextMap));
+          }
+          if (!cancelled) {
+            setLoadingOptionsProgress(null);
+          }
+        } catch {
+          if (!cancelled) {
+            setSpotCandlesRaw([]);
+            setLoadingSpot(false);
+            setLoadingOptionsProgress(null);
+            setLoadError('Failed to fetch real broker historical candles.');
+          }
+        }
+      };
+
+      void fetchAllRealData();
       return () => {
         cancelled = true;
       };
-    }, [spotTarget.instrumentId, spotTarget.symbol, timeframe, isNseMode]);
+    }, [
+      spotTarget.instrumentId,
+      spotTarget.symbol,
+      timeframe,
+      isNseMode,
+      contractsFetchSignature,
+    ]);
 
-    // Playback interval timer
+    // Strictly clamp timeline to the overlapping real broker option data window
+    const clampedTimeline = useMemo(
+      () => clampSpotBarsToRealOptionWindow(spotCandlesRaw, optionCandlesByKey),
+      [spotCandlesRaw, optionCandlesByKey],
+    );
+    const candles = clampedTimeline.bars;
+    timelineBarsRef.current = candles;
+
+    // Keep cursor within valid clamped bounds when option range updates
+    useEffect(() => {
+      if (candles.length === 0) {
+        setCursorIdx(0);
+        return;
+      }
+      setCursorIdx((prev) => {
+        if (prev >= candles.length) return Math.max(0, candles.length - 1);
+        return prev;
+      });
+    }, [candles.length]);
+
+    // Playback timer
     useEffect(() => {
       if (!isPlaying || candles.length === 0) return;
       const ms = Math.max(90, Math.round(900 / speed));
@@ -224,84 +543,61 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
     }, [isPlaying, speed, candles.length]);
 
     const currentBar = candles[cursorIdx] ?? null;
-    const firstBar = candles[0] ?? null;
 
-    // Effective remaining DTE decays smoothly as simulated bars advance
-    const currentDteDays = useMemo(() => {
-      if (!currentBar || !firstBar) return initialDte;
-      const elapsedDays = Math.max(0, (currentBar.openTimeMs - firstBar.openTimeMs) / 86_400_000);
-      return Math.max(0.05, Number((initialDte - elapsedDays).toFixed(3)));
-    }, [currentBar, firstBar, initialDte]);
-
-    const strikeStep = useMemo(() => {
-      const sp = currentBar?.close || data?.spotPrice || 1000;
-      return getDefaultStrikeStep(sp, data?.underlying || underlying, isNseMode);
-    }, [currentBar?.close, data?.spotPrice, data?.underlying, underlying, isNseMode]);
-
-    // Simulated Option Chain recalculated cleanly at current replay bar timestamp & Spot
-    const simChain = useMemo<OptionChainSnapshot | null>(() => {
-      if (!currentBar) return null;
-      return synthesizeReplayOptionChainSnapshot({
-        underlying: (data?.underlying || underlying || 'NIFTY').toUpperCase(),
-        spotPrice: currentBar.close,
-        barTimeMs: currentBar.openTimeMs,
-        dteDays: currentDteDays,
-        baseAtmIvPct: baseAtmIv,
-        strikeStep,
-        lotSize,
-        isNse: isNseMode,
-        expiryCode: `T+${currentDteDays.toFixed(1)}d`,
-        halfStrikeCount: 7,
-      });
-    }, [currentBar, currentDteDays, baseAtmIv, strikeStep, lotSize, isNseMode, data?.underlying, underlying]);
-
-    // Lookup current simulated LTP for any open position (falls back cleanly via Black-Scholes if spot moved far)
-    const getPosCurrentQuote = (pos: SimVirtualPosition): { ltp: number; bid: number; ask: number; iv: number } => {
-      const row = simChain?.strikes.find((r) => Math.abs(r.strike - pos.strike) < 1e-6);
-      if (row) {
-        const leg = pos.side === 'CALL' ? row.call : row.put;
-        return { ltp: leg.ltp, bid: leg.bid, ask: leg.ask, iv: leg.iv };
+    // Build 100% REAL Option Chain table at currentBar.openTimeMs (zero Black-Scholes synthesis!)
+    const realChainRows = useMemo<RealReplayStrikeQuote[]>(() => {
+      if (!currentBar || realStrikeWindow.length === 0) return [];
+      const curTs = currentBar.openTimeMs;
+      // Determine dynamic ATM relative to historical Spot at curTs
+      let atmStrike = realStrikeWindow[0].strike;
+      let minDist = Number.POSITIVE_INFINITY;
+      for (const r of realStrikeWindow) {
+        const d = Math.abs(r.strike - currentBar.close);
+        if (d < minDist) {
+          minDist = d;
+          atmStrike = r.strike;
+        }
       }
-      // Out-of-window strike fallback using exact current bar spot
-      const fallbackSnap = currentBar
-        ? synthesizeReplayOptionChainSnapshot({
-            underlying: (data?.underlying || underlying || 'NIFTY').toUpperCase(),
-            spotPrice: currentBar.close,
-            barTimeMs: currentBar.openTimeMs,
-            dteDays: currentDteDays,
-            baseAtmIvPct: pos.entryIv || baseAtmIv,
-            strikeStep: Math.max(1, Math.abs(pos.strike - currentBar.close) || strikeStep),
-            lotSize,
-            isNse: isNseMode,
-            halfStrikeCount: 1,
-          })
-        : null;
-      const intrinsic =
-        currentBar
-          ? pos.side === 'CALL'
-            ? Math.max(0.05, currentBar.close - pos.strike)
-            : Math.max(0.05, pos.strike - currentBar.close)
-          : pos.entryPrice;
-      const approx = fallbackSnap ? intrinsic : pos.entryPrice;
-      return { ltp: Number(approx.toFixed(2)), bid: Number(approx.toFixed(2)), ask: Number(approx.toFixed(2)), iv: pos.entryIv };
-    };
+      return realStrikeWindow.map((r) => {
+        const ceBars = optionCandlesByKey.get(makeContractKey(r.strike, 'CALL'));
+        const peBars = optionCandlesByKey.get(makeContractKey(r.strike, 'PUT'));
+        const ceBar = lookupRealCandleAtOrBefore(ceBars, curTs);
+        const peBar = lookupRealCandleAtOrBefore(peBars, curTs);
+        return {
+          strike: r.strike,
+          isAtm: r.strike === atmStrike,
+          callSymbol: r.call?.symbol || '',
+          putSymbol: r.put?.symbol || '',
+          callLtp: ceBar ? ceBar.close : null,
+          putLtp: peBar ? peBar.close : null,
+          callBar: ceBar,
+          putBar: peBar,
+          callIv: r.call?.iv || (isNseMode ? 15 : 50),
+          putIv: r.put?.iv || (isNseMode ? 15 : 50),
+        };
+      });
+    }, [currentBar, realStrikeWindow, optionCandlesByKey, isNseMode]);
 
+    // Real-data MTM calculation for open positions
     const positionStats = useMemo(() => {
       let unrealized = 0;
+      const curTs = currentBar?.openTimeMs ?? 0;
       const enriched = positions.map((pos) => {
-        const q = getPosCurrentQuote(pos);
-        const unitPnl = pos.action === 'BUY' ? q.ltp - pos.entryPrice : pos.entryPrice - q.ltp;
+        const contractBars = optionCandlesByKey.get(makeContractKey(pos.strike, pos.side));
+        const realBar = curTs > 0 ? lookupRealCandleAtOrBefore(contractBars, curTs) : null;
+        const currLtp = realBar ? realBar.close : pos.entryPrice;
+        const hasRealMark = Boolean(realBar);
+        const unitPnl =
+          pos.action === 'BUY' ? currLtp - pos.entryPrice : pos.entryPrice - currLtp;
         const mtm = unitPnl * pos.lots * lotSize;
         unrealized += mtm;
-        return { ...pos, currLtp: q.ltp, currBid: q.bid, currAsk: q.ask, currIv: q.iv, mtm };
+        return { ...pos, currLtp, hasRealMark, mtm };
       });
       return { enriched, unrealized };
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [positions, simChain, currentBar, lotSize]);
+    }, [positions, optionCandlesByKey, currentBar?.openTimeMs, lotSize]);
 
     const totalNetPnl = realizedPnl + positionStats.unrealized - chargesPaid;
 
-    // Track peak profit & max drawdown across replay steps
     useEffect(() => {
       if (positions.length === 0 && tradeLog.length === 0) return;
       setPeakPnl((prevPeak) => {
@@ -311,7 +607,7 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
       });
     }, [totalNetPnl, positions.length, tradeLog.length]);
 
-    const strategyLegsForMetrics = useMemo<StrategyLeg[]>(
+    const strategyLegsForMargin = useMemo<StrategyLeg[]>(
       () =>
         positions.map((p) => ({
           id: p.id,
@@ -326,257 +622,741 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
       [positions],
     );
 
-    const payoffSummary = useMemo(
+    const marginEst = useMemo(
       () =>
-        analyzeStrategyPayoff(
-          strategyLegsForMetrics,
+        estimateStrategyMargin(
+          strategyLegsForMargin,
           currentBar?.close || 0,
           lotSize,
-          currentDteDays,
-          0,
-          baseAtmIv,
-          isNseMode ? 0.065 : 0.04,
+          isNseMode,
         ),
-      [strategyLegsForMetrics, currentBar?.close, lotSize, currentDteDays, baseAtmIv, isNseMode],
+      [strategyLegsForMargin, currentBar?.close, lotSize, isNseMode],
     );
 
-    const marginEst = useMemo(
-      () => estimateStrategyMargin(strategyLegsForMetrics, currentBar?.close || 0, lotSize, isNseMode),
-      [strategyLegsForMetrics, currentBar?.close, lotSize, isNseMode],
+    const enterVirtualLeg = useCallback(
+      (action: 'BUY' | 'SELL', side: 'CALL' | 'PUT', strike: number, lots = 1) => {
+        if (!currentBar) return;
+        const row = realChainRows.find((r) => Math.abs(r.strike - strike) < 1e-6);
+        if (!row) return;
+        const realLtp = side === 'CALL' ? row.callLtp : row.putLtp;
+        const contractSymbol = side === 'CALL' ? row.callSymbol : row.putSymbol;
+        const iv = side === 'CALL' ? row.callIv : row.putIv;
+        if (realLtp === null || !Number.isFinite(realLtp) || realLtp <= 0) {
+          setNoticeText(
+            `Real broker candle unavailable for ${strike} ${side === 'CALL' ? 'CE' : 'PE'} at ${fmtSimTimestamp(currentBar.openTimeMs, isNseMode)}.`,
+          );
+          return;
+        }
+        setNoticeText(null);
+        const fee = estimateOptionCharges(
+          [{ id: 'tmp', action, side, strike, lots, premium: realLtp, iv, enabled: true }],
+          lotSize,
+          isNseMode,
+          currentBar.close,
+        ).totalCharges;
+        const id = `sim-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        setPositions((prev) => [
+          ...prev,
+          {
+            id,
+            action,
+            side,
+            strike,
+            contractSymbol,
+            lots,
+            entryPrice: realLtp,
+            entryTimeMs: currentBar.openTimeMs,
+            entryIv: iv,
+          },
+        ]);
+        setChargesPaid((prev) => prev + fee);
+        setPositionsDrawerOpen(true);
+        setBottomTab('positions');
+        setTradeLog((prev) => [
+          {
+            id: `log-${id}`,
+            timeMs: currentBar.openTimeMs,
+            kind: 'OPEN',
+            action,
+            side,
+            strike,
+            lots,
+            price: realLtp,
+            pnl: null,
+          },
+          ...prev.slice(0, 49),
+        ]);
+      },
+      [currentBar, realChainRows, lotSize, isNseMode],
     );
 
-    const enterVirtualLeg = (action: 'BUY' | 'SELL', side: 'CALL' | 'PUT', strike: number, lots = 1) => {
-      if (!simChain || !currentBar) return;
-      const row = simChain.strikes.find((r) => Math.abs(r.strike - strike) < 1e-6);
-      if (!row) return;
-      const q = side === 'CALL' ? row.call : row.put;
-      const fillPrice = action === 'BUY' ? (q.ask > 0 ? q.ask : q.ltp) : (q.bid > 0 ? q.bid : q.ltp);
-      const fee = estimateOptionCharges(
-        [{ id: 'tmp', action, side, strike, lots, premium: fillPrice, iv: q.iv, enabled: true }],
-        lotSize,
-        isNseMode,
-        currentBar.close,
-      ).totalCharges;
+    const enterPresetStrategy = useCallback(
+      (tpl: StrategyTemplateId) => {
+        if (!currentBar || realChainRows.length === 0) return;
+        const availableRows = realChainRows.filter(
+          (r) => r.callLtp !== null && r.putLtp !== null,
+        );
+        if (availableRows.length === 0) {
+          setNoticeText(
+            'Real broker option candles are still loading or unavailable at this bar.',
+          );
+          return;
+        }
+        // Build minimal snapshot containing ONLY strikes with 100% real historical quotes
+        const byStrike = new Map(realStrikeWindow.map((sr) => [sr.strike, sr]));
+        const realOnlySnapshot: OptionChainSnapshot = {
+          ...(data || {
+            provider: isNseMode ? 'NSE' : 'COINDCX',
+            spotChange24hPct: 0,
+            availableExpiries: [],
+            selectedExpiry: '',
+            dte: 1,
+            totalCallOi: 0,
+            totalPutOi: 0,
+            pcrRatio: 1,
+            source: 'real_replay',
+            dataProvenance: 'EXCHANGE_REAL' as const,
+          }),
+          underlying: (data?.underlying || underlying || 'NIFTY').toUpperCase(),
+          spotPrice: currentBar.close,
+          updatedAtMs: currentBar.openTimeMs,
+          strikes: availableRows
+            .map((r) => {
+              const src = byStrike.get(r.strike);
+              if (!src) return null;
+              return {
+                ...src,
+                isAtm: r.isAtm,
+                distanceFromSpotPct:
+                  currentBar.close > 0 ? ((r.strike - currentBar.close) / currentBar.close) * 100 : 0,
+                call: {
+                  ...src.call,
+                  ltp: r.callLtp!,
+                  bid: r.callLtp!,
+                  ask: r.callLtp!,
+                  volume: r.callBar?.volume || 0,
+                },
+                put: {
+                  ...src.put,
+                  ltp: r.putLtp!,
+                  bid: r.putLtp!,
+                  ask: r.putLtp!,
+                  volume: r.putBar?.volume || 0,
+                },
+              };
+            })
+            .filter((row): row is OptionStrikeRow => row !== null),
+        };
+        const legs = buildStrategyTemplateLegs(tpl, realOnlySnapshot);
+        legs.forEach((leg) => enterVirtualLeg(leg.action, leg.side, leg.strike, leg.lots));
+      },
+      [currentBar, realChainRows, realStrikeWindow, data, underlying, isNseMode, enterVirtualLeg],
+    );
 
-      const nextPos: SimVirtualPosition = {
-        id: `sim-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        action,
-        side,
-        strike,
-        lots,
-        entryPrice: Number(fillPrice.toFixed(2)),
-        entryTimeMs: currentBar.openTimeMs,
-        entryIv: q.iv,
-      };
-      setPositions((prev) => [...prev, nextPos]);
-      setChargesPaid((c) => Number((c + fee).toFixed(2)));
-      setTradeLog((prev) => [
-        {
-          id: `log-open-${nextPos.id}`,
-          timeMs: currentBar.openTimeMs,
-          kind: 'OPEN',
-          action,
-          side,
-          strike,
-          lots,
-          price: nextPos.entryPrice,
-          pnl: null,
-        },
-        ...prev.slice(0, 49),
-      ]);
-    };
+    const exitVirtualPosition = useCallback(
+      (posId: string) => {
+        if (!currentBar) return;
+        const target = positionStats.enriched.find((p) => p.id === posId);
+        if (!target) return;
+        const exitPrice = target.currLtp;
+        const unitPnl =
+          target.action === 'BUY'
+            ? exitPrice - target.entryPrice
+            : target.entryPrice - exitPrice;
+        const legPnl = unitPnl * target.lots * lotSize;
+        const closeFee = estimateOptionCharges(
+          [
+            {
+              id: 'tmp',
+              action: target.action === 'BUY' ? 'SELL' : 'BUY',
+              side: target.side,
+              strike: target.strike,
+              lots: target.lots,
+              premium: exitPrice,
+              iv: target.entryIv,
+              enabled: true,
+            },
+          ],
+          lotSize,
+          isNseMode,
+          currentBar.close,
+        ).totalCharges;
+        setPositions((prev) => prev.filter((p) => p.id !== posId));
+        setRealizedPnl((prev) => prev + legPnl);
+        setChargesPaid((prev) => prev + closeFee);
+        setTradeLog((prev) => [
+          {
+            id: `log-close-${posId}-${Date.now()}`,
+            timeMs: currentBar.openTimeMs,
+            kind: 'CLOSE',
+            action: target.action === 'BUY' ? 'SELL' : 'BUY',
+            side: target.side,
+            strike: target.strike,
+            lots: target.lots,
+            price: exitPrice,
+            pnl: legPnl - closeFee,
+          },
+          ...prev.slice(0, 49),
+        ]);
+      },
+      [currentBar, positionStats.enriched, lotSize, isNseMode],
+    );
 
-    const enterPresetStrategy = (tpl: StrategyTemplateId) => {
-      if (!simChain || !currentBar) return;
-      const built = buildStrategyTemplateLegs(tpl, simChain);
-      // Buy hedges first
-      const ordered = [
-        ...built.filter((l) => l.action === 'BUY'),
-        ...built.filter((l) => l.action === 'SELL'),
-      ];
-      for (const leg of ordered) {
-        enterVirtualLeg(leg.action, leg.side, leg.strike, leg.lots);
-      }
-    };
-
-    const exitVirtualPosition = (posId: string) => {
-      if (!currentBar) return;
-      const target = positionStats.enriched.find((p) => p.id === posId);
-      if (!target) return;
-      const exitPrice =
-        target.action === 'BUY'
-          ? target.currBid > 0
-            ? target.currBid
-            : target.currLtp
-          : target.currAsk > 0
-            ? target.currAsk
-            : target.currLtp;
-      const closeAction: 'BUY' | 'SELL' = target.action === 'BUY' ? 'SELL' : 'BUY';
-      const pnl =
-        (target.action === 'BUY' ? exitPrice - target.entryPrice : target.entryPrice - exitPrice) *
-        target.lots *
-        lotSize;
-      const fee = estimateOptionCharges(
-        [{ id: 'exit', action: closeAction, side: target.side, strike: target.strike, lots: target.lots, premium: exitPrice, iv: target.currIv, enabled: true }],
-        lotSize,
-        isNseMode,
-        currentBar.close,
-      ).totalCharges;
-
-      setPositions((prev) => prev.filter((p) => p.id !== posId));
-      setRealizedPnl((r) => Number((r + pnl).toFixed(2)));
-      setChargesPaid((c) => Number((c + fee).toFixed(2)));
-      setTradeLog((prev) => [
-        {
-          id: `log-close-${posId}-${Date.now()}`,
+    const squareOffAll = useCallback(() => {
+      if (!currentBar || positionStats.enriched.length === 0) return;
+      let totalClosePnl = 0;
+      let totalCloseFee = 0;
+      const newLogs: SimTradeLogEntry[] = [];
+      for (const target of positionStats.enriched) {
+        const exitPrice = target.currLtp;
+        const unitPnl =
+          target.action === 'BUY'
+            ? exitPrice - target.entryPrice
+            : target.entryPrice - exitPrice;
+        const legPnl = unitPnl * target.lots * lotSize;
+        const closeFee = estimateOptionCharges(
+          [
+            {
+              id: 'tmp',
+              action: target.action === 'BUY' ? 'SELL' : 'BUY',
+              side: target.side,
+              strike: target.strike,
+              lots: target.lots,
+              premium: exitPrice,
+              iv: target.entryIv,
+              enabled: true,
+            },
+          ],
+          lotSize,
+          isNseMode,
+          currentBar.close,
+        ).totalCharges;
+        totalClosePnl += legPnl;
+        totalCloseFee += closeFee;
+        newLogs.push({
+          id: `log-sq-${target.id}-${Date.now()}`,
           timeMs: currentBar.openTimeMs,
           kind: 'CLOSE',
-          action: closeAction,
+          action: target.action === 'BUY' ? 'SELL' : 'BUY',
           side: target.side,
           strike: target.strike,
           lots: target.lots,
-          price: Number(exitPrice.toFixed(2)),
-          pnl: Number(pnl.toFixed(2)),
-        },
-        ...prev.slice(0, 49),
-      ]);
-    };
-
-    const squareOffAll = () => {
-      for (const p of positionStats.enriched) {
-        exitVirtualPosition(p.id);
+          price: exitPrice,
+          pnl: legPnl - closeFee,
+        });
       }
-    };
+      setPositions([]);
+      setRealizedPnl((prev) => prev + totalClosePnl);
+      setChargesPaid((prev) => prev + totalCloseFee);
+      setTradeLog((prev) => [...newLogs, ...prev].slice(0, 50));
+    }, [currentBar, positionStats.enriched, lotSize, isNseMode]);
 
-    const stepBars = (barsDelta: number) => {
+    const resetSession = useCallback(() => {
       setIsPlaying(false);
-      setCursorIdx((prev) => Math.max(0, Math.min(candles.length - 1, prev + barsDelta)));
-    };
-
-    const resetSession = () => {
-      setIsPlaying(false);
+      setIsCutMode(false);
       setPositions([]);
       setTradeLog([]);
       setRealizedPnl(0);
       setChargesPaid(0);
       setPeakPnl(0);
       setMaxDrawdown(0);
-      if (candles.length > 0) {
-        setCursorIdx(Math.min(candles.length - 1, Math.max(15, Math.floor(candles.length * 0.25))));
-      }
-    };
+      setNoticeText(null);
+      setCursorIdx(
+        Math.min(Math.max(0, candles.length - 1), Math.max(10, Math.floor(candles.length * 0.25))),
+      );
+    }, [candles.length]);
 
-    const palette = {
-      bg: isDark ? '#0B0E14' : '#F8FAFC',
-      panel: isDark ? '#131722' : '#FFFFFF',
-      border: isDark ? 'rgba(255,255,255,0.09)' : '#E2E8F0',
-      text: isDark ? '#E2E8F0' : '#0F172A',
-      sub: isDark ? '#94A3B8' : '#64748B',
-      grid: isDark ? 'rgba(148,163,184,0.12)' : 'rgba(15,23,42,0.08)',
-    };
-
-    // Visible historical Spot candles up to cursorIdx
-    const visibleSpotBars = useMemo(
-      () => candles.slice(Math.max(0, cursorIdx - 64), cursorIdx + 1),
-      [candles, cursorIdx],
+    const stepBars = useCallback(
+      (delta: number) => {
+        setIsPlaying(false);
+        setCursorIdx((prev) => Math.max(0, Math.min(Math.max(0, candles.length - 1), prev + delta)));
+      },
+      [candles.length],
     );
 
-    const spotSvgGeom = useMemo(() => {
-      if (visibleSpotBars.length < 2) return null;
-      const padL = 52;
-      const padR = 12;
-      const padT = 10;
-      const padB = 20;
-      const innerW = Math.max(40, chartSize.w - padL - padR);
-      const innerH = Math.max(40, chartSize.h - padT - padB);
-      let lo = Infinity;
-      let hi = -Infinity;
-      for (const b of visibleSpotBars) {
-        lo = Math.min(lo, b.low);
-        hi = Math.max(hi, b.high);
+    // Determine active Hero Chart series (100% real candles: Spot, Selected CE, or Selected PE)
+    const activeHeroSeries = useMemo(() => {
+      const curTs = currentBar?.openTimeMs ?? Number.POSITIVE_INFINITY;
+      if (chartFocus === 'CE' && selectedCeStrike !== null) {
+        const full = optionCandlesByKey.get(makeContractKey(selectedCeStrike, 'CALL')) ?? [];
+        const visible = isCutMode ? full : full.filter((b) => b.openTimeMs <= curTs);
+        return {
+          title: `${data?.underlying || underlying} ${selectedCeStrike} CE`,
+          bars: visible,
+          fullBars: full,
+          emptyHint: `No real broker historical candles loaded for ${selectedCeStrike} CE.`,
+        };
       }
-      const sp = Math.max(0.5, hi - lo);
-      lo -= sp * 0.08;
-      hi += sp * 0.08;
-      const adj = Math.max(0.5, hi - lo);
-      const slotW = innerW / visibleSpotBars.length;
-      const xFor = (i: number) => padL + (i + 0.5) * slotW;
-      const yFor = (v: number) => padT + ((hi - v) / adj) * innerH;
-      return { padL, padR, padT, padB, innerW, innerH, lo, hi, slotW, xFor, yFor };
-    }, [visibleSpotBars, chartSize]);
+      if (chartFocus === 'PE' && selectedPeStrike !== null) {
+        const full = optionCandlesByKey.get(makeContractKey(selectedPeStrike, 'PUT')) ?? [];
+        const visible = isCutMode ? full : full.filter((b) => b.openTimeMs <= curTs);
+        return {
+          title: `${data?.underlying || underlying} ${selectedPeStrike} PE`,
+          bars: visible,
+          fullBars: full,
+          emptyHint: `No real broker historical candles loaded for ${selectedPeStrike} PE.`,
+        };
+      }
+      const visible = isCutMode ? candles : candles.slice(0, cursorIdx + 1);
+      return {
+        title: `${spotTarget.symbol} Spot`,
+        bars: visible,
+        fullBars: candles,
+        emptyHint: `No real broker historical candles available for ${spotTarget.symbol}.`,
+      };
+    }, [
+      chartFocus,
+      selectedCeStrike,
+      selectedPeStrike,
+      optionCandlesByKey,
+      isCutMode,
+      currentBar?.openTimeMs,
+      candles,
+      cursorIdx,
+      data?.underlying,
+      underlying,
+      spotTarget.symbol,
+    ]);
 
-    const stepMin = timeframe === '15m' ? 15 : 5;
+    const activeCeQuote = useMemo(
+      () => realChainRows.find((r) => r.strike === selectedCeStrike) ?? null,
+      [realChainRows, selectedCeStrike],
+    );
+    const activePeQuote = useMemo(
+      () => realChainRows.find((r) => r.strike === selectedPeStrike) ?? null,
+      [realChainRows, selectedPeStrike],
+    );
+
+    const palette = useMemo(
+      () => ({
+        bg: isDark ? '#0B0F19' : '#F8FAFC',
+        panel: isDark ? '#111827' : '#FFFFFF',
+        chartBg: isDark ? '#0B0E14' : '#FFFFFF',
+        border: isDark ? '#1F2937' : '#E2E8F0',
+        text: isDark ? '#E5E7EB' : '#0F172A',
+        sub: isDark ? '#94A3B8' : '#64748B',
+        grid: isDark ? 'rgba(148, 163, 184, 0.12)' : 'rgba(15, 23, 42, 0.08)',
+      }),
+      [isDark],
+    );
+
+    // Mount native TradingView-style Hero Candlestick Chart (tv-engine) with full zoom, pan, crosshair & click-to-cut
+    useEffect(() => {
+      const container = chartContainerRef.current;
+      if (!container) return;
+
+      let chart: IChartApi | null = null;
+      try {
+        const tzIana = isNseMode ? 'Asia/Kolkata' : 'UTC';
+        chart = createChart(container, {
+          width: Math.max(240, container.clientWidth || 640),
+          height: Math.max(220, container.clientHeight || 360),
+          layout: {
+            background: { color: palette.chartBg },
+            textColor: isDark ? '#989CA6' : '#131722',
+            fontSize: 11,
+          },
+          grid: {
+            vertLines: { color: palette.grid, visible: true },
+            horzLines: { color: palette.grid, visible: true },
+          },
+          localization: {
+            timeFormatter: (time: Time): string => {
+              const st = useAppStore.getState();
+              return formatCrosshairAxisTime(
+                time,
+                undefined,
+                st.chartSettings.timezone,
+                false,
+                tzIana,
+              );
+            },
+          },
+          timeScale: {
+            borderColor: palette.border,
+            rightOffset: 8,
+            timeVisible: true,
+            secondsVisible: false,
+            tickMarkFormatter: (time: Time, tickMarkType: TickMarkType) => {
+              const st = useAppStore.getState();
+              return formatBottomAxisTick(time, tickMarkType, undefined, {
+                timezone: st.chartSettings.timezone,
+                exchangeTimezone: tzIana,
+                showDateLabels: true,
+                showTimeLabels: true,
+              });
+            },
+          },
+          rightPriceScale: {
+            borderColor: palette.border,
+            scaleMargins: { top: 0.08, bottom: 0.08 },
+          },
+          crosshair: { mode: 1 },
+        });
+
+        const cSeries = chart.addSeries(CandlestickSeries, {
+          upColor: '#089981',
+          downColor: '#F23645',
+          borderUpColor: '#089981',
+          borderDownColor: '#F23645',
+          wickUpColor: '#089981',
+          wickDownColor: '#F23645',
+        });
+        const vSeries = chart.addSeries(LineSeries, {
+          color: '#F59E0B',
+          lineWidth: 2,
+          priceLineVisible: false,
+          lastValueVisible: false,
+        });
+
+        chartApiRef.current = chart;
+        candleSeriesRef.current = cSeries;
+        vwapSeriesRef.current = vSeries;
+        setChartEngineReady(true);
+
+        // Scissors Click-to-Cut directly on chart candles
+        chart.subscribeClick((param) => {
+          if (!isCutModeRef.current || !param.time) return;
+          const clickedSec = Number(param.time);
+          if (!Number.isFinite(clickedSec)) return;
+          const clickedMs = clickedSec * 1000;
+          const allSpot = timelineBarsRef.current;
+          if (allSpot.length === 0) return;
+          let bestIdx = 0;
+          let bestDist = Number.POSITIVE_INFINITY;
+          for (let i = 0; i < allSpot.length; i += 1) {
+            const d = Math.abs(allSpot[i].openTimeMs - clickedMs);
+            if (d < bestDist) {
+              bestDist = d;
+              bestIdx = i;
+            }
+          }
+          setIsPlaying(false);
+          setCursorIdx(bestIdx);
+          setIsCutMode(false);
+        });
+
+        chart.subscribeCrosshairMove((param) => {
+          if (!param.time) {
+            setHoverOhlc(null);
+            return;
+          }
+          const tSec = Number(param.time);
+          if (!Number.isFinite(tSec)) return;
+          const bar = param.seriesData?.get(cSeries) as
+            | { open: number; high: number; low: number; close: number }
+            | undefined;
+          if (bar && Number.isFinite(bar.close)) {
+            setHoverOhlc({
+              instrumentId: '',
+              symbol: '',
+              provider: '',
+              productType: 'INDEX',
+              timeframe: timeframe as Timeframe,
+              openTimeMs: tSec * 1000,
+              open: bar.open,
+              high: bar.high,
+              low: bar.low,
+              close: bar.close,
+              volume: 0,
+              isComplete: true,
+              source: 'replay',
+              ingestedAt: '',
+            });
+          }
+        });
+      } catch {
+        // Headless/JSDOM environments without Canvas2D context fall back cleanly
+        chartApiRef.current = null;
+        candleSeriesRef.current = null;
+        vwapSeriesRef.current = null;
+        setChartEngineReady(false);
+      }
+
+      const resizeChart = () => {
+        if (!chartApiRef.current || !container) return;
+        const rect = container.getBoundingClientRect();
+        if (rect.width >= 120 && rect.height >= 120) {
+          chartApiRef.current.applyOptions({
+            width: Math.round(rect.width),
+            height: Math.round(rect.height),
+          });
+        }
+      };
+      resizeChart();
+      const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resizeChart) : null;
+      ro?.observe(container);
+
+      return () => {
+        ro?.disconnect();
+        if (chart) {
+          try {
+            chart.remove();
+          } catch {
+            // ignore teardown error
+          }
+        }
+        chartApiRef.current = null;
+        candleSeriesRef.current = null;
+        vwapSeriesRef.current = null;
+        priceLinesRef.current = [];
+        setChartEngineReady(false);
+      };
+    }, [isDark, isNseMode, palette.chartBg, palette.grid, palette.border, timeframe]);
+
+    // Trigger resize cleanly when toggling Right Chain or Bottom Positions drawer
+    useEffect(() => {
+      const container = chartContainerRef.current;
+      const chart = chartApiRef.current;
+      if (!container || !chart) return;
+      const raf = window.requestAnimationFrame(() => {
+        const rect = container.getBoundingClientRect();
+        if (rect.width >= 120 && rect.height >= 120) {
+          chart.applyOptions({ width: Math.round(rect.width), height: Math.round(rect.height) });
+        }
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }, [showChain, positionsDrawerOpen]);
+
+    // Push real historical candles + intraday VWAP + active entry price lines into Hero Chart
+    const prevSeriesIdRef = useRef<string>('');
+    useEffect(() => {
+      const cSeries = candleSeriesRef.current;
+      const vSeries = vwapSeriesRef.current;
+      const chart = chartApiRef.current;
+      if (!chartEngineReady || !cSeries || !vSeries || !chart) return;
+
+      const deduped: Array<{ time: Time; open: number; high: number; low: number; close: number }> =
+        [];
+      let prevSec = -1;
+      for (const b of activeHeroSeries.bars) {
+        const sec = Math.floor(b.openTimeMs / 1000);
+        if (sec <= prevSec) continue;
+        prevSec = sec;
+        deduped.push({
+          time: sec as Time,
+          open: b.open,
+          high: b.high,
+          low: b.low,
+          close: b.close,
+        });
+      }
+      cSeries.setData(deduped);
+
+      if (showVwap && deduped.length > 0) {
+        vSeries.applyOptions({ visible: true });
+        vSeries.setData(computeSessionVwapSeries(activeHeroSeries.bars, isNseMode));
+      } else {
+        vSeries.applyOptions({ visible: false });
+        vSeries.setData([]);
+      }
+
+      // Draw Entry Price Lines for open positions on the currently viewed CE/PE contract
+      for (const pl of priceLinesRef.current) {
+        try {
+          cSeries.removePriceLine(pl);
+        } catch {
+          // ignore
+        }
+      }
+      priceLinesRef.current = [];
+      if (chartFocus === 'CE' || chartFocus === 'PE') {
+        const targetSide = chartFocus === 'CE' ? 'CALL' : 'PUT';
+        const targetStrike = chartFocus === 'CE' ? selectedCeStrike : selectedPeStrike;
+        const matchingPos = positions.filter(
+          (p) => p.side === targetSide && targetStrike !== null && p.strike === targetStrike,
+        );
+        for (const p of matchingPos) {
+          const line = cSeries.createPriceLine({
+            price: p.entryPrice,
+            color: p.action === 'BUY' ? '#10B981' : '#F43F5E',
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: `${p.action} ${p.lots}L @ ${currencySymbol}${p.entryPrice.toFixed(2)}`,
+          });
+          priceLinesRef.current.push(line);
+        }
+      }
+
+      const seriesId = `${chartFocus}:${selectedCeStrike}:${selectedPeStrike}:${timeframe}:${isCutMode ? 'cut' : 'play'}`;
+      if (prevSeriesIdRef.current !== seriesId && deduped.length > 0) {
+        prevSeriesIdRef.current = seriesId;
+        chart.timeScale().fitContent();
+      }
+    }, [
+      chartEngineReady,
+      activeHeroSeries.bars,
+      showVwap,
+      isNseMode,
+      chartFocus,
+      selectedCeStrike,
+      selectedPeStrike,
+      timeframe,
+      isCutMode,
+      positions,
+      currencySymbol,
+    ]);
+
+    const handleOpen3SplitReplay = useCallback(() => {
+      if (!onOpen3SplitBarReplay) return;
+      const atm =
+        realStrikeWindow.find((r) => r.isAtm) ??
+        realStrikeWindow[Math.floor(realStrikeWindow.length / 2)];
+      const ceRow =
+        realStrikeWindow.find((r) => r.strike === selectedCeStrike) ?? atm ?? null;
+      const peRow =
+        realStrikeWindow.find((r) => r.strike === selectedPeStrike) ?? atm ?? null;
+      if (!ceRow?.call?.symbol || !peRow?.put?.symbol) return;
+      const resolveId = (sym: string) =>
+        buildContractInstrumentId
+          ? buildContractInstrumentId(sym)
+          : isNseMode
+            ? `FYERS:OPTIONS:${sym}`
+            : `OPTION:${sym}`;
+      onOpen3SplitBarReplay([
+        {
+          instrumentId: spotTarget.instrumentId,
+          symbol: spotTarget.symbol,
+          label: `${data?.underlying || underlying} Spot`,
+          timeframe: timeframe as Timeframe,
+        },
+        {
+          instrumentId: resolveId(ceRow.call.symbol),
+          symbol: ceRow.call.symbol,
+          label: `${ceRow.strike} CE`,
+          timeframe: timeframe as Timeframe,
+        },
+        {
+          instrumentId: resolveId(peRow.put.symbol),
+          symbol: peRow.put.symbol,
+          label: `${peRow.strike} PE`,
+          timeframe: timeframe as Timeframe,
+        },
+      ]);
+    }, [
+      onOpen3SplitBarReplay,
+      realStrikeWindow,
+      selectedCeStrike,
+      selectedPeStrike,
+      buildContractInstrumentId,
+      isNseMode,
+      spotTarget.instrumentId,
+      spotTarget.symbol,
+      data?.underlying,
+      underlying,
+      timeframe,
+    ]);
+
+    const stepMin = timeframe === '1m' ? 1 : timeframe === '5m' ? 5 : 15;
+    const displayBar =
+      hoverOhlc ?? activeHeroSeries.bars[activeHeroSeries.bars.length - 1] ?? null;
+    const hasRealOptionData = clampedTimeline.loadedContracts > 0;
+    const totalContractsTarget = realContractTargets.length;
 
     return (
       <div
         data-testid="option-replay-simulator-view"
         style={{
-          flex: 1,
-          minHeight: 0,
           display: 'flex',
           flexDirection: 'column',
-          gap: 8,
-          padding: 10,
+          gap: 6,
+          padding: '6px 8px',
+          height: '100%',
+          minHeight: 0,
           backgroundColor: palette.bg,
           color: palette.text,
-          overflowY: 'auto',
+          overflow: 'hidden',
         }}
       >
-        {/* Top Replay Transport & Config Bar */}
+        {/* Row 1: Compact Single Top Bar (Real Data Range + Playback + 3-Split Bar Replay + Chain Toggle) */}
         <div
           style={{
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
             flexWrap: 'wrap',
-            gap: 8,
-            padding: '7px 10px',
-            borderRadius: 8,
+            gap: 6,
+            padding: '5px 8px',
+            borderRadius: 7,
             backgroundColor: palette.panel,
             border: `1px solid ${palette.border}`,
+            flexShrink: 0,
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-            <span style={{ fontSize: 12, fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-              <TrendingUp size={13} color="#38BDF8" />
-              Option Replay Simulator
-            </span>
             <span
-              data-testid="opt-sim-clock-badge"
+              data-testid="opt-sim-real-data-badge"
+              title="100% Real Broker Historical Candles — Zero synthetic Black-Scholes prices"
               style={{
-                padding: '2px 8px',
-                borderRadius: 999,
-                backgroundColor: 'rgba(56, 189, 248, 0.14)',
-                border: '1px solid rgba(56, 189, 248, 0.35)',
-                color: '#38BDF8',
-                fontSize: 11,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                padding: '2px 7px',
+                borderRadius: 5,
+                fontSize: 10.5,
                 fontWeight: 700,
-                fontVariantNumeric: 'tabular-nums',
+                backgroundColor: hasRealOptionData
+                  ? 'rgba(16, 185, 129, 0.14)'
+                  : 'rgba(245, 158, 11, 0.14)',
+                color: hasRealOptionData ? '#10B981' : '#F59E0B',
+                border: `1px solid ${hasRealOptionData ? 'rgba(16, 185, 129, 0.35)' : 'rgba(245, 158, 11, 0.35)'}`,
               }}
             >
-              {currentBar
-                ? `${fmtSimTimestamp(currentBar.openTimeMs, isNseMode)} · Spot ${currencySymbol}${currentBar.close.toLocaleString('en-US', { maximumFractionDigits: 2 })}`
-                : loading
-                  ? 'Loading historical bars...'
-                  : 'No candles'}
+              <span
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: '50%',
+                  backgroundColor: hasRealOptionData ? '#10B981' : '#F59E0B',
+                }}
+              />
+              {hasRealOptionData
+                ? `100% REAL DATA · ${clampedTimeline.loadedContracts}/${totalContractsTarget} Contracts`
+                : loadingOptionsProgress
+                  ? `Loading Real Contracts ${loadingOptionsProgress.done}/${loadingOptionsProgress.total}...`
+                  : 'REAL DATA ONLY (Spot Only)'}
             </span>
 
-            {/* Timeframe */}
-            <div style={{ display: 'inline-flex', gap: 2, padding: 2, borderRadius: 5, backgroundColor: palette.bg, border: `1px solid ${palette.border}` }}>
-              {(['5m', '15m'] as const).map((tf) => (
+            {currentBar && (
+              <span
+                style={{
+                  fontSize: 11,
+                  fontWeight: 700,
+                  padding: '2px 7px',
+                  borderRadius: 5,
+                  backgroundColor: 'rgba(56, 189, 248, 0.14)',
+                  color: '#38BDF8',
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                {fmtSimTimestamp(currentBar.openTimeMs, isNseMode)} · Spot {currencySymbol}
+                {currentBar.close.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+              </span>
+            )}
+
+            <div
+              style={{
+                display: 'inline-flex',
+                borderRadius: 5,
+                border: `1px solid ${palette.border}`,
+                overflow: 'hidden',
+              }}
+            >
+              {(['1m', '5m', '15m'] as const).map((tf) => (
                 <button
                   key={tf}
                   type="button"
+                  data-testid={`opt-sim-tf-${tf}`}
                   onClick={() => setTimeframe(tf)}
                   style={{
                     padding: '2px 7px',
-                    borderRadius: 4,
                     border: 'none',
-                    backgroundColor: timeframe === tf ? '#2563EB' : 'transparent',
-                    color: timeframe === tf ? '#FFFFFF' : palette.sub,
                     fontSize: 10.5,
-                    fontWeight: 600,
+                    fontWeight: 700,
                     cursor: 'pointer',
+                    backgroundColor: timeframe === tf ? '#2563EB' : 'transparent',
+                    color: timeframe === tf ? '#fff' : palette.sub,
                   }}
                 >
                   {tf}
@@ -584,65 +1364,71 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
               ))}
             </div>
 
-            {/* Start DTE & Base IV */}
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10.5, color: palette.sub }}>
-              DTE:
-              <select
-                value={initialDte}
-                onChange={(e) => setInitialDte(Number(e.target.value))}
-                style={{
-                  backgroundColor: palette.bg,
-                  color: palette.text,
-                  border: `1px solid ${palette.border}`,
-                  borderRadius: 4,
-                  padding: '2px 5px',
-                  fontSize: 10.5,
-                }}
-              >
-                {[1, 2, 3, 5, 7, 14].map((d) => (
-                  <option key={d} value={d}>{d}d</option>
-                ))}
-              </select>
-            </label>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10.5, color: palette.sub }}>
-              IV:
-              <input
-                type="number"
-                min={5}
-                max={120}
-                step={1}
-                value={baseAtmIv}
-                onChange={(e) => setBaseAtmIv(Math.max(5, Math.min(120, Number(e.target.value) || 15)))}
-                style={{
-                  width: 48,
-                  backgroundColor: palette.bg,
-                  color: palette.text,
-                  border: `1px solid ${palette.border}`,
-                  borderRadius: 4,
-                  padding: '2px 4px',
-                  fontSize: 10.5,
-                }}
-              />
-              %
-            </label>
+            <button
+              type="button"
+              data-testid="opt-sim-cut-mode"
+              disabled={candles.length === 0}
+              onClick={() => {
+                setIsPlaying(false);
+                setIsCutMode((v) => !v);
+              }}
+              title="Scissors Cut Mode: click any candle on the chart to start Bar Replay from that bar"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                padding: '3px 8px',
+                borderRadius: 5,
+                border: `1px solid ${isCutMode ? '#2962FF' : palette.border}`,
+                backgroundColor: isCutMode ? 'rgba(41, 98, 255, 0.22)' : palette.bg,
+                color: isCutMode ? '#60A5FA' : palette.text,
+                fontSize: 10.5,
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              <Scissors size={11} />
+              {isCutMode ? 'Click Candle...' : 'Cut Bar'}
+            </button>
           </div>
 
-          {/* Playback Controls */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              data-testid="opt-sim-step-back"
+              disabled={candles.length === 0 || cursorIdx <= 0}
+              onClick={() => stepBars(-1)}
+              title="Step Back 1 Bar"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                padding: '4px 6px',
+                borderRadius: 5,
+                border: `1px solid ${palette.border}`,
+                backgroundColor: palette.bg,
+                color: palette.text,
+                cursor: 'pointer',
+              }}
+            >
+              <SkipBack size={11} />
+            </button>
             <button
               type="button"
               data-testid="opt-sim-play-btn"
               disabled={candles.length === 0}
-              onClick={() => setIsPlaying((p) => !p)}
+              onClick={() => {
+                setIsCutMode(false);
+                setIsPlaying((p) => !p);
+              }}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 4,
                 padding: '4px 10px',
-                borderRadius: 6,
+                borderRadius: 5,
                 border: 'none',
-                backgroundColor: isPlaying ? '#F59E0B' : '#2563EB',
-                color: '#FFFFFF',
+                backgroundColor: isPlaying ? '#D97706' : '#2563EB',
+                color: '#fff',
                 fontSize: 11,
                 fontWeight: 700,
                 cursor: 'pointer',
@@ -660,8 +1446,8 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 3,
-                padding: '4px 8px',
-                borderRadius: 6,
+                padding: '4px 7px',
+                borderRadius: 5,
                 border: `1px solid ${palette.border}`,
                 backgroundColor: palette.bg,
                 color: palette.text,
@@ -681,8 +1467,8 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 3,
-                padding: '4px 8px',
-                borderRadius: 6,
+                padding: '4px 7px',
+                borderRadius: 5,
                 border: `1px solid ${palette.border}`,
                 backgroundColor: palette.bg,
                 color: palette.text,
@@ -699,8 +1485,8 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
               disabled={candles.length === 0}
               onClick={() => stepBars(Math.max(1, Math.round(60 / stepMin)))}
               style={{
-                padding: '4px 8px',
-                borderRadius: 6,
+                padding: '4px 7px',
+                borderRadius: 5,
                 border: `1px solid ${palette.border}`,
                 backgroundColor: palette.bg,
                 color: palette.text,
@@ -719,12 +1505,14 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
                 color: palette.text,
                 border: `1px solid ${palette.border}`,
                 borderRadius: 5,
-                padding: '3px 6px',
+                padding: '3px 5px',
                 fontSize: 10.5,
               }}
             >
               {[1, 2, 5, 10].map((s) => (
-                <option key={s} value={s}>{s}x</option>
+                <option key={s} value={s}>
+                  {s}x
+                </option>
               ))}
             </select>
             <button
@@ -736,8 +1524,8 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 3,
-                padding: '4px 8px',
-                borderRadius: 6,
+                padding: '4px 7px',
+                borderRadius: 5,
                 border: `1px solid ${palette.border}`,
                 backgroundColor: palette.bg,
                 color: palette.sub,
@@ -746,292 +1534,885 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
                 cursor: 'pointer',
               }}
             >
-              <RotateCcw size={11} /> Reset
+              <RotateCcw size={11} />
+            </button>
+
+            {onOpen3SplitBarReplay && (
+              <button
+                type="button"
+                data-testid="opt-sim-open-3split-replay"
+                onClick={handleOpen3SplitReplay}
+                disabled={realStrikeWindow.length === 0}
+                title="Open Spot + Selected CE + Selected PE in full 3-Split Main Chart with exact Bar Replay (Indicators, Drawings & Live Paper Trading)"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  padding: '4px 9px',
+                  borderRadius: 5,
+                  border: '1px solid rgba(16, 185, 129, 0.45)',
+                  backgroundColor: 'rgba(16, 185, 129, 0.14)',
+                  color: '#10B981',
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                <Scissors size={11} />
+                3-Split Bar Replay
+              </button>
+            )}
+
+            <button
+              type="button"
+              data-testid="opt-sim-toggle-chain"
+              onClick={() => setShowChain((v) => !v)}
+              title={showChain ? 'Hide Chain for 100% Full-Screen Chart' : 'Show Real Option Chain'}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                padding: '4px 8px',
+                borderRadius: 5,
+                border: `1px solid ${palette.border}`,
+                backgroundColor: showChain ? palette.bg : 'rgba(56, 189, 248, 0.16)',
+                color: showChain ? palette.text : '#38BDF8',
+                fontSize: 10.5,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              {showChain ? <PanelRightClose size={12} /> : <PanelRightOpen size={12} />}
+              {showChain ? 'Full Chart' : 'Show Chain'}
             </button>
           </div>
         </div>
 
-        {/* Timeline Scrubber */}
-        {candles.length > 1 && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '0 4px', fontSize: 10.5, color: palette.sub }}>
-            <span>{fmtSimTimestamp(candles[0].openTimeMs, isNseMode)}</span>
-            <input
-              type="range"
-              data-testid="opt-sim-scrubber"
-              min={0}
-              max={candles.length - 1}
-              value={cursorIdx}
-              onChange={(e) => {
-                setIsPlaying(false);
-                setCursorIdx(Number(e.target.value));
-              }}
-              style={{ flex: 1 }}
-            />
-            <span>{fmtSimTimestamp(candles[candles.length - 1].openTimeMs, isNseMode)}</span>
-            <span style={{ fontVariantNumeric: 'tabular-nums' }}>
-              Bar {cursorIdx + 1}/{candles.length}
+        {/* Row 2: Slim Combined Timeline Scrubber + Inline KPI Strip (saves +65px for Hero Chart!) */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 10,
+            padding: '4px 8px',
+            borderRadius: 6,
+            backgroundColor: palette.panel,
+            border: `1px solid ${palette.border}`,
+            fontSize: 10.5,
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: '1 1 320px', minWidth: 220, color: palette.sub }}>
+            {candles.length > 1 ? (
+              <>
+                <span style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+                  {fmtSimTimestamp(candles[0].openTimeMs, isNseMode)}
+                </span>
+                <input
+                  type="range"
+                  data-testid="opt-sim-scrubber"
+                  min={0}
+                  max={candles.length - 1}
+                  value={cursorIdx}
+                  onChange={(e) => {
+                    setIsPlaying(false);
+                    setIsCutMode(false);
+                    setCursorIdx(Number(e.target.value));
+                  }}
+                  style={{ flex: 1 }}
+                />
+                <span style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+                  {fmtSimTimestamp(candles[candles.length - 1].openTimeMs, isNseMode)}
+                </span>
+                <span style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums', color: palette.text, fontWeight: 600 }}>
+                  {cursorIdx + 1}/{candles.length}
+                </span>
+              </>
+            ) : (
+              <span>{loadingSpot ? 'Loading real historical candles...' : 'No real timeline candles'}</span>
+            )}
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 12,
+              flexWrap: 'wrap',
+              fontVariantNumeric: 'tabular-nums',
+            }}
+          >
+            <span>
+              <span style={{ color: palette.sub, marginRight: 4 }}>P&L:</span>
+              <strong
+                data-testid="opt-sim-total-pnl"
+                style={{ color: totalNetPnl >= 0 ? '#10B981' : '#F43F5E' }}
+              >
+                {fmtPnl(totalNetPnl, currencySymbol)}
+              </strong>
+            </span>
+            <span>
+              <span style={{ color: palette.sub, marginRight: 4 }}>MTM:</span>
+              <strong
+                data-testid="opt-sim-unrealized"
+                style={{ color: positionStats.unrealized >= 0 ? '#10B981' : '#F43F5E' }}
+              >
+                {fmtPnl(positionStats.unrealized, currencySymbol)}
+              </strong>
+            </span>
+            <span>
+              <span style={{ color: palette.sub, marginRight: 4 }}>Realized:</span>
+              <strong
+                data-testid="opt-sim-realized"
+                style={{ color: realizedPnl >= 0 ? '#10B981' : '#F43F5E' }}
+              >
+                {fmtPnl(realizedPnl, currencySymbol)}
+              </strong>
+            </span>
+            <span>
+              <span style={{ color: palette.sub, marginRight: 4 }}>Margin:</span>
+              <strong data-testid="opt-sim-margin" style={{ color: '#A78BFA' }}>
+                {currencySymbol}
+                {Math.round(marginEst.estimatedMargin).toLocaleString()}
+              </strong>
+            </span>
+            <span>
+              <span style={{ color: palette.sub, marginRight: 4 }}>Charges:</span>
+              <strong style={{ color: palette.sub }}>
+                {currencySymbol}
+                {chargesPaid.toFixed(0)}
+              </strong>
             </span>
           </div>
-        )}
+        </div>
 
-        {loadError && (
-          <div style={{ padding: 14, borderRadius: 8, backgroundColor: palette.panel, border: `1px solid ${palette.border}`, color: '#F59E0B', fontSize: 12 }}>
-            {loadError}
+        {(loadError || noticeText) && (
+          <div
+            style={{
+              padding: '5px 10px',
+              borderRadius: 6,
+              backgroundColor: 'rgba(245, 158, 11, 0.12)',
+              border: '1px solid rgba(245, 158, 11, 0.35)',
+              color: '#F59E0B',
+              fontSize: 11,
+              flexShrink: 0,
+            }}
+          >
+            {loadError || noticeText}
           </div>
         )}
 
-        {/* KPI Bar */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(125px, 1fr))', gap: 8 }}>
-          {[
-            { label: 'Net Sim P&L', val: fmtPnl(totalNetPnl, currencySymbol), color: totalNetPnl >= 0 ? '#10B981' : '#F43F5E', testId: 'opt-sim-total-pnl' },
-            { label: 'Unrealized MTM', val: fmtPnl(positionStats.unrealized, currencySymbol), color: positionStats.unrealized >= 0 ? '#10B981' : '#F43F5E', testId: 'opt-sim-unrealized' },
-            { label: 'Realized P&L', val: fmtPnl(realizedPnl, currencySymbol), color: realizedPnl >= 0 ? '#10B981' : '#F43F5E', testId: 'opt-sim-realized' },
-            { label: 'Peak / Max DD', val: `${fmtPnl(peakPnl, currencySymbol)} / -${currencySymbol}${Math.round(maxDrawdown).toLocaleString()}`, color: '#FBBF24', testId: 'opt-sim-dd' },
-            { label: 'Est. Margin', val: `${currencySymbol}${Math.round(marginEst.estimatedMargin).toLocaleString()}`, color: '#A78BFA', testId: 'opt-sim-margin' },
-            { label: 'Net Greeks', val: `Δ ${payoffSummary.netDelta.toFixed(1)} · Θ ${fmtPnl(payoffSummary.netThetaPerDay, currencySymbol)}/d`, color: '#38BDF8', testId: 'opt-sim-greeks' },
-          ].map((k) => (
-            <div key={k.label} style={{ padding: '6px 9px', borderRadius: 7, backgroundColor: palette.panel, border: `1px solid ${palette.border}` }}>
-              <div style={{ fontSize: 9.5, color: palette.sub, fontWeight: 700, textTransform: 'uppercase' }}>{k.label}</div>
-              <div data-testid={k.testId} style={{ fontSize: 12, fontWeight: 700, color: k.color, marginTop: 2, fontVariantNumeric: 'tabular-nums' }}>
-                {k.val}
+        {/* Row 3: HERO CHART (~70% Width × Full Height) + Compact Collapsible Right Real Chain (~340px) */}
+        <div
+          style={{
+            display: 'flex',
+            gap: 8,
+            flex: 1,
+            minHeight: 0,
+            overflow: 'hidden',
+          }}
+        >
+          {/* Left: BIG HERO INTERACTIVE CANDLESTICK CHART */}
+          <div
+            data-testid="opt-sim-hero-chart"
+            style={{
+              flex: 1,
+              minWidth: 0,
+              minHeight: 260,
+              display: 'flex',
+              flexDirection: 'column',
+              backgroundColor: palette.panel,
+              borderRadius: 8,
+              border: `1px solid ${isCutMode ? '#2962FF' : palette.border}`,
+              overflow: 'hidden',
+            }}
+          >
+            {/* Hero Chart Sub-Header: [Spot] [CE] [PE] Switcher + Live OHLC HUD + VWAP + Fit */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 6,
+                padding: '4px 8px',
+                borderBottom: `1px solid ${palette.border}`,
+                fontSize: 11,
+                flexShrink: 0,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  data-testid="opt-sim-focus-spot"
+                  onClick={() => setChartFocus('SPOT')}
+                  style={{
+                    padding: '2px 8px',
+                    borderRadius: 4,
+                    border: `1px solid ${chartFocus === 'SPOT' ? '#2563EB' : palette.border}`,
+                    backgroundColor: chartFocus === 'SPOT' ? 'rgba(37, 99, 235, 0.2)' : palette.bg,
+                    color: chartFocus === 'SPOT' ? '#60A5FA' : palette.sub,
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Spot ({spotTarget.symbol})
+                </button>
+                {selectedCeStrike !== null && (
+                  <button
+                    type="button"
+                    data-testid="opt-sim-focus-ce"
+                    onClick={() => setChartFocus('CE')}
+                    style={{
+                      padding: '2px 8px',
+                      borderRadius: 4,
+                      border: `1px solid ${chartFocus === 'CE' ? '#10B981' : palette.border}`,
+                      backgroundColor: chartFocus === 'CE' ? 'rgba(16, 185, 129, 0.18)' : palette.bg,
+                      color: chartFocus === 'CE' ? '#10B981' : palette.sub,
+                      fontSize: 10.5,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  >
+                    {selectedCeStrike} CE
+                    {activeCeQuote?.callLtp != null ? ` ${currencySymbol}${activeCeQuote.callLtp.toFixed(2)}` : ''}
+                  </button>
+                )}
+                {selectedPeStrike !== null && (
+                  <button
+                    type="button"
+                    data-testid="opt-sim-focus-pe"
+                    onClick={() => setChartFocus('PE')}
+                    style={{
+                      padding: '2px 8px',
+                      borderRadius: 4,
+                      border: `1px solid ${chartFocus === 'PE' ? '#F43F5E' : palette.border}`,
+                      backgroundColor: chartFocus === 'PE' ? 'rgba(244, 63, 94, 0.18)' : palette.bg,
+                      color: chartFocus === 'PE' ? '#FB7185' : palette.sub,
+                      fontSize: 10.5,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  >
+                    {selectedPeStrike} PE
+                    {activePeQuote?.putLtp != null ? ` ${currencySymbol}${activePeQuote.putLtp.toFixed(2)}` : ''}
+                  </button>
+                )}
+
+                {displayBar && (
+                  <span
+                    style={{
+                      marginLeft: 6,
+                      fontSize: 10.5,
+                      color: palette.sub,
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  >
+                    O <strong style={{ color: palette.text }}>{displayBar.open.toFixed(2)}</strong>{' '}
+                    H <strong style={{ color: '#10B981' }}>{displayBar.high.toFixed(2)}</strong>{' '}
+                    L <strong style={{ color: '#F43F5E' }}>{displayBar.low.toFixed(2)}</strong>{' '}
+                    C{' '}
+                    <strong
+                      style={{
+                        color: displayBar.close >= displayBar.open ? '#10B981' : '#F43F5E',
+                      }}
+                    >
+                      {displayBar.close.toFixed(2)}
+                    </strong>
+                  </span>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                <button
+                  type="button"
+                  onClick={() => setShowVwap((v) => !v)}
+                  style={{
+                    padding: '2px 6px',
+                    borderRadius: 4,
+                    border: `1px solid ${showVwap ? 'rgba(245, 158, 11, 0.5)' : palette.border}`,
+                    backgroundColor: showVwap ? 'rgba(245, 158, 11, 0.14)' : 'transparent',
+                    color: showVwap ? '#F59E0B' : palette.sub,
+                    fontSize: 10,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  VWAP
+                </button>
+                <button
+                  type="button"
+                  title="Reset Chart Zoom"
+                  onClick={() => chartApiRef.current?.timeScale().fitContent()}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 3,
+                    padding: '2px 6px',
+                    borderRadius: 4,
+                    border: `1px solid ${palette.border}`,
+                    backgroundColor: palette.bg,
+                    color: palette.sub,
+                    fontSize: 10,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Maximize2 size={10} /> Fit
+                </button>
               </div>
             </div>
-          ))}
-        </div>
 
-        {/* Main 2-Column Simulator Split */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(380px, 1.15fr) minmax(320px, 1fr)', gap: 10, flex: 1, minHeight: 0 }}>
-          {/* Left: Simulated Option Chain + Quick Strategy Presets */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, backgroundColor: palette.panel, borderRadius: 8, border: `1px solid ${palette.border}`, padding: 8, minHeight: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-              <strong style={{ fontSize: 11.5 }}>
-                Simulated Chain ({data?.underlying || underlying} · Lot {lotSize} · DTE {currentDteDays.toFixed(2)}d)
-              </strong>
+            {/* Interactive Canvas Area (Full Height!) */}
+            <div style={{ position: 'relative', flex: 1, minHeight: 220, width: '100%' }}>
+              <div
+                ref={chartContainerRef}
+                data-testid="opt-sim-chart-canvas-host"
+                style={{
+                  width: '100%',
+                  height: '100%',
+                  cursor: isCutMode ? 'crosshair' : 'default',
+                }}
+              />
+
+              {isCutMode && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: 8,
+                    left: '50%',
+                    transform: 'translateX(-50%)',
+                    padding: '4px 12px',
+                    borderRadius: 6,
+                    backgroundColor: 'rgba(41, 98, 255, 0.92)',
+                    color: '#FFFFFF',
+                    fontSize: 11,
+                    fontWeight: 700,
+                    pointerEvents: 'none',
+                    zIndex: 5,
+                    boxShadow: '0 4px 14px rgba(0,0,0,0.35)',
+                  }}
+                >
+                  ✂ Click any candle on the chart to cut & start Bar Replay from there
+                </div>
+              )}
+
+              {loadingSpot && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    backgroundColor: 'rgba(11, 14, 20, 0.65)',
+                    color: palette.sub,
+                    fontSize: 12,
+                    zIndex: 4,
+                  }}
+                >
+                  <Loader2 size={15} style={{ marginRight: 6, animation: 'spin 1s linear infinite' }} />
+                  Loading real broker candles...
+                </div>
+              )}
+
+              {!loadingSpot && activeHeroSeries.bars.length === 0 && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    color: palette.sub,
+                    fontSize: 12,
+                    padding: 16,
+                    textAlign: 'center',
+                    pointerEvents: 'none',
+                  }}
+                >
+                  {activeHeroSeries.emptyHint}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Right: Compact Collapsible Real Option Chain (~340px) */}
+          {showChain && (
+            <div
+              data-testid="opt-sim-real-chain-panel"
+              style={{
+                width: 345,
+                flexShrink: 0,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                backgroundColor: palette.panel,
+                borderRadius: 8,
+                border: `1px solid ${palette.border}`,
+                padding: 7,
+                minHeight: 0,
+                overflow: 'hidden',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+                <strong style={{ fontSize: 11 }}>
+                  Real Chain ({data?.underlying || underlying} · Lot {lotSize})
+                </strong>
+                {data?.selectedExpiry && (
+                  <span style={{ fontSize: 10, color: '#38BDF8', fontWeight: 700 }}>
+                    {data.selectedExpiry}
+                  </span>
+                )}
+              </div>
+
+              {/* Compact Strategy Presets */}
               <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                 {([
-                  ['SHORT_STRADDLE', 'Short Straddle'],
-                  ['SHORT_STRANGLE', 'Short Strangle'],
-                  ['IRON_CONDOR', 'Iron Condor'],
-                  ['LONG_STRADDLE', 'Long Straddle'],
+                  ['SHORT_STRADDLE', 'Straddle'],
+                  ['SHORT_STRANGLE', 'Strangle'],
+                  ['IRON_CONDOR', 'Condor'],
+                  ['LONG_STRADDLE', 'Long Str'],
                 ] as const).map(([tpl, lbl]) => (
                   <button
                     key={tpl}
                     type="button"
                     data-testid={`opt-sim-preset-${tpl.toLowerCase()}`}
-                    disabled={!simChain}
+                    disabled={!hasRealOptionData || !currentBar}
                     onClick={() => enterPresetStrategy(tpl)}
+                    title={
+                      hasRealOptionData
+                        ? `Enter ${lbl} using 100% real historical CE/PE bar prices`
+                        : 'Waiting for real broker historical option candles'
+                    }
                     style={{
-                      padding: '2px 7px',
+                      padding: '2px 6px',
                       borderRadius: 4,
                       border: `1px solid ${palette.border}`,
                       backgroundColor: palette.bg,
-                      color: '#38BDF8',
-                      fontSize: 10,
-                      fontWeight: 600,
-                      cursor: 'pointer',
+                      color: hasRealOptionData ? '#38BDF8' : palette.sub,
+                      fontSize: 9.5,
+                      fontWeight: 700,
+                      cursor: hasRealOptionData ? 'pointer' : 'not-allowed',
+                      opacity: hasRealOptionData ? 1 : 0.55,
                     }}
                   >
                     + {lbl}
                   </button>
                 ))}
               </div>
-            </div>
 
-            {loading ? (
-              <div style={{ padding: 28, textAlign: 'center', color: palette.sub, fontSize: 12 }}>
-                <Loader2 size={14} style={{ display: 'inline', marginRight: 6, animation: 'spin 1s linear infinite' }} />
-                Loading historical candles...
-              </div>
-            ) : simChain ? (
-              <div style={{ overflowY: 'auto', flex: 1 }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11, fontVariantNumeric: 'tabular-nums' }}>
-                  <thead>
-                    <tr style={{ color: palette.sub, fontSize: 9.5, textTransform: 'uppercase', borderBottom: `1px solid ${palette.border}` }}>
-                      <th style={{ padding: '4px', textAlign: 'left' }}>Δ</th>
-                      <th style={{ padding: '4px', textAlign: 'right' }}>IV</th>
-                      <th style={{ padding: '4px', textAlign: 'right' }}>Call LTP</th>
-                      <th style={{ padding: '4px', textAlign: 'center' }}>CE</th>
-                      <th style={{ padding: '4px', textAlign: 'center' }}>Strike</th>
-                      <th style={{ padding: '4px', textAlign: 'center' }}>PE</th>
-                      <th style={{ padding: '4px', textAlign: 'left' }}>Put LTP</th>
-                      <th style={{ padding: '4px', textAlign: 'left' }}>IV</th>
-                      <th style={{ padding: '4px', textAlign: 'right' }}>Δ</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {simChain.strikes.map((row) => (
-                      <tr
-                        key={row.strike}
-                        style={{
-                          borderBottom: `1px solid ${isDark ? 'rgba(255,255,255,0.04)' : '#F1F5F9'}`,
-                          backgroundColor: row.isAtm ? (isDark ? 'rgba(56, 189, 248, 0.12)' : '#EFF6FF') : 'transparent',
-                        }}
-                      >
-                        <td style={{ padding: '4px', color: palette.sub }}>{row.call.delta.toFixed(2)}</td>
-                        <td style={{ padding: '4px', textAlign: 'right', color: palette.sub }}>{row.call.iv.toFixed(1)}</td>
-                        <td style={{ padding: '4px', textAlign: 'right', fontWeight: 600, color: '#10B981' }}>
-                          {currencySymbol}{row.call.ltp.toFixed(2)}
-                        </td>
-                        <td style={{ padding: '3px', textAlign: 'center' }}>
-                          <div style={{ display: 'inline-flex', gap: 3 }}>
-                            <button
-                              type="button"
-                              data-testid={`opt-sim-buy-ce-${row.strike}`}
-                              onClick={() => enterVirtualLeg('BUY', 'CALL', row.strike, 1)}
-                              style={{ padding: '1px 5px', borderRadius: 3, border: 'none', backgroundColor: '#059669', color: '#fff', fontSize: 9.5, fontWeight: 700, cursor: 'pointer' }}
-                            >
-                              B
-                            </button>
-                            <button
-                              type="button"
-                              data-testid={`opt-sim-sell-ce-${row.strike}`}
-                              onClick={() => enterVirtualLeg('SELL', 'CALL', row.strike, 1)}
-                              style={{ padding: '1px 5px', borderRadius: 3, border: 'none', backgroundColor: '#E11D48', color: '#fff', fontSize: 9.5, fontWeight: 700, cursor: 'pointer' }}
-                            >
-                              S
-                            </button>
-                          </div>
-                        </td>
-                        <td style={{ padding: '4px', textAlign: 'center', fontWeight: 700, color: row.isAtm ? '#38BDF8' : palette.text }}>
-                          {row.strike.toLocaleString()}
-                        </td>
-                        <td style={{ padding: '3px', textAlign: 'center' }}>
-                          <div style={{ display: 'inline-flex', gap: 3 }}>
-                            <button
-                              type="button"
-                              data-testid={`opt-sim-buy-pe-${row.strike}`}
-                              onClick={() => enterVirtualLeg('BUY', 'PUT', row.strike, 1)}
-                              style={{ padding: '1px 5px', borderRadius: 3, border: 'none', backgroundColor: '#059669', color: '#fff', fontSize: 9.5, fontWeight: 700, cursor: 'pointer' }}
-                            >
-                              B
-                            </button>
-                            <button
-                              type="button"
-                              data-testid={`opt-sim-sell-pe-${row.strike}`}
-                              onClick={() => enterVirtualLeg('SELL', 'PUT', row.strike, 1)}
-                              style={{ padding: '1px 5px', borderRadius: 3, border: 'none', backgroundColor: '#E11D48', color: '#fff', fontSize: 9.5, fontWeight: 700, cursor: 'pointer' }}
-                            >
-                              S
-                            </button>
-                          </div>
-                        </td>
-                        <td style={{ padding: '4px', fontWeight: 600, color: '#F43F5E' }}>
-                          {currencySymbol}{row.put.ltp.toFixed(2)}
-                        </td>
-                        <td style={{ padding: '4px', color: palette.sub }}>{row.put.iv.toFixed(1)}</td>
-                        <td style={{ padding: '4px', textAlign: 'right', color: palette.sub }}>{row.put.delta.toFixed(2)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : null}
-          </div>
-
-          {/* Right: Live Spot Replay Mini-Chart + Open Virtual Positions + Trade Log */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0 }}>
-            {/* Spot Replay Chart */}
-            <div style={{ backgroundColor: palette.panel, borderRadius: 8, border: `1px solid ${palette.border}`, padding: 8, display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
-                <strong>{spotTarget.symbol} Spot Replay ({timeframe})</strong>
-                <span style={{ color: palette.sub, fontSize: 10.5 }}>
-                  Charges paid: {currencySymbol}{chargesPaid.toFixed(2)}
-                </span>
-              </div>
-              <div ref={chartBoxRef} style={{ width: '100%', height: 165 }}>
-                {spotSvgGeom ? (
-                  <svg
-                    data-testid="opt-sim-spot-svg"
-                    width={chartSize.w}
-                    height={chartSize.h}
-                    viewBox={`0 0 ${chartSize.w} ${chartSize.h}`}
-                    style={{ display: 'block', backgroundColor: palette.bg, borderRadius: 6 }}
-                  >
-                    {[0, 0.5, 1].map((f) => {
-                      const val = spotSvgGeom.lo + f * (spotSvgGeom.hi - spotSvgGeom.lo);
-                      const y = spotSvgGeom.yFor(val);
-                      return (
-                        <g key={f}>
-                          <line x1={spotSvgGeom.padL} x2={chartSize.w - spotSvgGeom.padR} y1={y} y2={y} stroke={palette.grid} strokeDasharray="3 3" />
-                          <text x={spotSvgGeom.padL - 5} y={y + 3} textAnchor="end" fontSize={9.5} fill={palette.sub}>
-                            {val.toFixed(val >= 1000 ? 0 : 1)}
-                          </text>
-                        </g>
-                      );
-                    })}
-                    {visibleSpotBars.map((b, i) => {
-                      const cx = spotSvgGeom.xFor(i);
-                      const isUp = b.close >= b.open;
-                      const col = isUp ? '#089981' : '#F23645';
-                      const yTop = spotSvgGeom.yFor(Math.max(b.open, b.close));
-                      const yBot = spotSvgGeom.yFor(Math.min(b.open, b.close));
-                      const bw = Math.max(2, Math.min(8, spotSvgGeom.slotW * 0.65));
-                      return (
-                        <g key={b.openTimeMs}>
-                          <line x1={cx} x2={cx} y1={spotSvgGeom.yFor(b.high)} y2={spotSvgGeom.yFor(b.low)} stroke={col} strokeWidth={1} />
-                          <rect x={cx - bw / 2} y={yTop} width={bw} height={Math.max(1.5, yBot - yTop)} fill={col} />
-                        </g>
-                      );
-                    })}
-                  </svg>
-                ) : null}
-              </div>
-            </div>
-
-            {/* Active Virtual Positions */}
-            <div style={{ backgroundColor: palette.panel, borderRadius: 8, border: `1px solid ${palette.border}`, padding: 8, flex: 1, minHeight: 130, display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <strong style={{ fontSize: 11.5 }}>Open Simulator Positions ({positions.length})</strong>
-                {positions.length > 0 && (
-                  <button
-                    type="button"
-                    data-testid="opt-sim-squareoff-all"
-                    onClick={squareOffAll}
+              {/* Tight 5-Column Real-Data Chain Table */}
+              <div style={{ overflowY: 'auto', flex: 1, minHeight: 0 }}>
+                {realChainRows.length === 0 ? (
+                  <div style={{ padding: 16, fontSize: 11, color: palette.sub, textAlign: 'center' }}>
+                    {loadingSpot
+                      ? 'Loading real chain...'
+                      : 'Open an active expiry Option Chain with connected broker to load real strikes.'}
+                  </div>
+                ) : (
+                  <table
                     style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 4,
-                      padding: '2px 8px',
-                      borderRadius: 4,
-                      border: '1px solid rgba(244, 63, 94, 0.45)',
-                      backgroundColor: 'rgba(244, 63, 94, 0.14)',
-                      color: '#FB7185',
-                      fontSize: 10,
-                      fontWeight: 700,
-                      cursor: 'pointer',
+                      width: '100%',
+                      borderCollapse: 'collapse',
+                      fontSize: 11,
+                      fontVariantNumeric: 'tabular-nums',
                     }}
                   >
-                    <Square size={9} /> Square Off All
-                  </button>
+                    <thead>
+                      <tr
+                        style={{
+                          color: palette.sub,
+                          fontSize: 9.5,
+                          textTransform: 'uppercase',
+                          borderBottom: `1px solid ${palette.border}`,
+                        }}
+                      >
+                        <th style={{ padding: '4px 3px', textAlign: 'right' }}>Call LTP</th>
+                        <th style={{ padding: '4px 2px', textAlign: 'center' }}>CE</th>
+                        <th style={{ padding: '4px 3px', textAlign: 'center' }}>Strike</th>
+                        <th style={{ padding: '4px 2px', textAlign: 'center' }}>PE</th>
+                        <th style={{ padding: '4px 3px', textAlign: 'left' }}>Put LTP</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {realChainRows.map((row) => {
+                        const hasCe = row.callLtp !== null;
+                        const hasPe = row.putLtp !== null;
+                        return (
+                          <tr
+                            key={row.strike}
+                            style={{
+                              borderBottom: `1px solid ${isDark ? 'rgba(255,255,255,0.04)' : '#F1F5F9'}`,
+                              backgroundColor: row.isAtm
+                                ? isDark
+                                  ? 'rgba(56, 189, 248, 0.13)'
+                                  : '#EFF6FF'
+                                : 'transparent',
+                            }}
+                          >
+                            <td style={{ padding: '4px 3px', textAlign: 'right' }}>
+                              <button
+                                type="button"
+                                disabled={!hasCe}
+                                title={
+                                  hasCe
+                                    ? `Click to view ${row.strike} CE real historical candlestick chart`
+                                    : 'No real broker historical data at this timestamp'
+                                }
+                                onClick={() => {
+                                  setSelectedCeStrike(row.strike);
+                                  setChartFocus('CE');
+                                }}
+                                style={{
+                                  background: 'none',
+                                  border: 'none',
+                                  padding: 0,
+                                  fontWeight: 700,
+                                  fontSize: 11,
+                                  color: hasCe ? '#10B981' : palette.sub,
+                                  cursor: hasCe ? 'pointer' : 'default',
+                                  textDecoration:
+                                    chartFocus === 'CE' && selectedCeStrike === row.strike
+                                      ? 'underline'
+                                      : 'none',
+                                }}
+                              >
+                                {hasCe ? `${currencySymbol}${row.callLtp!.toFixed(2)}` : '—'}
+                              </button>
+                            </td>
+                            <td style={{ padding: '3px 2px', textAlign: 'center' }}>
+                              <div style={{ display: 'inline-flex', gap: 2 }}>
+                                <button
+                                  type="button"
+                                  data-testid={`opt-sim-buy-ce-${row.strike}`}
+                                  disabled={!hasCe}
+                                  onClick={() => enterVirtualLeg('BUY', 'CALL', row.strike, 1)}
+                                  style={{
+                                    padding: '1px 5px',
+                                    borderRadius: 3,
+                                    border: 'none',
+                                    backgroundColor: hasCe ? '#059669' : '#334155',
+                                    color: '#fff',
+                                    fontSize: 9.5,
+                                    fontWeight: 700,
+                                    cursor: hasCe ? 'pointer' : 'not-allowed',
+                                    opacity: hasCe ? 1 : 0.4,
+                                  }}
+                                >
+                                  B
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid={`opt-sim-sell-ce-${row.strike}`}
+                                  disabled={!hasCe}
+                                  onClick={() => enterVirtualLeg('SELL', 'CALL', row.strike, 1)}
+                                  style={{
+                                    padding: '1px 5px',
+                                    borderRadius: 3,
+                                    border: 'none',
+                                    backgroundColor: hasCe ? '#E11D48' : '#334155',
+                                    color: '#fff',
+                                    fontSize: 9.5,
+                                    fontWeight: 700,
+                                    cursor: hasCe ? 'pointer' : 'not-allowed',
+                                    opacity: hasCe ? 1 : 0.4,
+                                  }}
+                                >
+                                  S
+                                </button>
+                              </div>
+                            </td>
+                            <td
+                              style={{
+                                padding: '4px 3px',
+                                textAlign: 'center',
+                                fontWeight: 700,
+                                color: row.isAtm ? '#38BDF8' : palette.text,
+                              }}
+                            >
+                              {row.strike.toLocaleString()}
+                            </td>
+                            <td style={{ padding: '3px 2px', textAlign: 'center' }}>
+                              <div style={{ display: 'inline-flex', gap: 2 }}>
+                                <button
+                                  type="button"
+                                  data-testid={`opt-sim-buy-pe-${row.strike}`}
+                                  disabled={!hasPe}
+                                  onClick={() => enterVirtualLeg('BUY', 'PUT', row.strike, 1)}
+                                  style={{
+                                    padding: '1px 5px',
+                                    borderRadius: 3,
+                                    border: 'none',
+                                    backgroundColor: hasPe ? '#059669' : '#334155',
+                                    color: '#fff',
+                                    fontSize: 9.5,
+                                    fontWeight: 700,
+                                    cursor: hasPe ? 'pointer' : 'not-allowed',
+                                    opacity: hasPe ? 1 : 0.4,
+                                  }}
+                                >
+                                  B
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid={`opt-sim-sell-pe-${row.strike}`}
+                                  disabled={!hasPe}
+                                  onClick={() => enterVirtualLeg('SELL', 'PUT', row.strike, 1)}
+                                  style={{
+                                    padding: '1px 5px',
+                                    borderRadius: 3,
+                                    border: 'none',
+                                    backgroundColor: hasPe ? '#E11D48' : '#334155',
+                                    color: '#fff',
+                                    fontSize: 9.5,
+                                    fontWeight: 700,
+                                    cursor: hasPe ? 'pointer' : 'not-allowed',
+                                    opacity: hasPe ? 1 : 0.4,
+                                  }}
+                                >
+                                  S
+                                </button>
+                              </div>
+                            </td>
+                            <td style={{ padding: '4px 3px', textAlign: 'left' }}>
+                              <button
+                                type="button"
+                                disabled={!hasPe}
+                                title={
+                                  hasPe
+                                    ? `Click to view ${row.strike} PE real historical candlestick chart`
+                                    : 'No real broker historical data at this timestamp'
+                                }
+                                onClick={() => {
+                                  setSelectedPeStrike(row.strike);
+                                  setChartFocus('PE');
+                                }}
+                                style={{
+                                  background: 'none',
+                                  border: 'none',
+                                  padding: 0,
+                                  fontWeight: 700,
+                                  fontSize: 11,
+                                  color: hasPe ? '#F43F5E' : palette.sub,
+                                  cursor: hasPe ? 'pointer' : 'default',
+                                  textDecoration:
+                                    chartFocus === 'PE' && selectedPeStrike === row.strike
+                                      ? 'underline'
+                                      : 'none',
+                                }}
+                              >
+                                {hasPe ? `${currencySymbol}${row.putLtp!.toFixed(2)}` : '—'}
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 )}
               </div>
 
-              {positionStats.enriched.length === 0 ? (
-                <div style={{ color: palette.sub, fontSize: 11, padding: 10 }}>
-                  Click <strong>B / S</strong> on any simulated strike or pick a Strategy Preset to practice adjustments bar-by-bar.
-                </div>
-              ) : (
-                <div style={{ overflowY: 'auto', flex: 1 }}>
-                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 10.5, fontVariantNumeric: 'tabular-nums' }}>
+              <div style={{ fontSize: 9.5, color: palette.sub, textAlign: 'center', borderTop: `1px solid ${palette.border}`, paddingTop: 4 }}>
+                Click any Call / Put LTP to open its full-size real candlestick chart
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Row 4: Collapsible Bottom Positions & Trade Log Bar (32px when empty → auto-expands on trade!) */}
+        <div
+          style={{
+            backgroundColor: palette.panel,
+            borderRadius: 7,
+            border: `1px solid ${palette.border}`,
+            flexShrink: 0,
+            overflow: 'hidden',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '5px 10px',
+              minHeight: 30,
+              fontSize: 11,
+              cursor: 'pointer',
+            }}
+            onClick={() => setPositionsDrawerOpen((v) => !v)}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <button
+                type="button"
+                data-testid="opt-sim-positions-toggle"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (positionsDrawerOpen && bottomTab !== 'positions') {
+                    setBottomTab('positions');
+                  } else {
+                    setBottomTab('positions');
+                    setPositionsDrawerOpen((v) => !v);
+                  }
+                }}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  background: 'none',
+                  border: 'none',
+                  color: palette.text,
+                  fontWeight: 700,
+                  fontSize: 11,
+                  cursor: 'pointer',
+                  padding: 0,
+                }}
+              >
+                {positionsDrawerOpen ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
+                Open Positions ({positions.length})
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setBottomTab('log');
+                  setPositionsDrawerOpen(true);
+                }}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: bottomTab === 'log' && positionsDrawerOpen ? '#38BDF8' : palette.sub,
+                  fontWeight: 600,
+                  fontSize: 10.5,
+                  cursor: 'pointer',
+                  padding: 0,
+                }}
+              >
+                Trade Log ({tradeLog.length})
+              </button>
+              <span
+                data-testid="opt-sim-dd"
+                style={{ fontSize: 10, color: palette.sub, fontVariantNumeric: 'tabular-nums' }}
+              >
+                Peak / DD: <strong style={{ color: '#FBBF24' }}>{fmtPnl(peakPnl, currencySymbol)}</strong> / -
+                {currencySymbol}
+                {Math.round(maxDrawdown).toLocaleString()}
+              </span>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              {positions.length === 0 && !positionsDrawerOpen && (
+                <span style={{ fontSize: 10, color: palette.sub }}>
+                  Click B / S on any real strike to trade
+                </span>
+              )}
+              {positions.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="opt-sim-squareoff-all"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    squareOffAll();
+                  }}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    padding: '2px 8px',
+                    borderRadius: 4,
+                    border: '1px solid rgba(244, 63, 94, 0.45)',
+                    backgroundColor: 'rgba(244, 63, 94, 0.14)',
+                    color: '#FB7185',
+                    fontSize: 10,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Square size={9} /> Square Off All
+                </button>
+              )}
+            </div>
+          </div>
+
+          {positionsDrawerOpen && (
+            <div
+              style={{
+                borderTop: `1px solid ${palette.border}`,
+                maxHeight: 148,
+                overflowY: 'auto',
+                padding: '4px 10px 6px',
+              }}
+            >
+              {bottomTab === 'positions' ? (
+                positionStats.enriched.length === 0 ? (
+                  <div style={{ color: palette.sub, fontSize: 11, padding: '8px 0' }}>
+                    No open replay positions. Click <strong>B / S</strong> on any real strike or choose a preset strategy.
+                  </div>
+                ) : (
+                  <table
+                    style={{
+                      width: '100%',
+                      borderCollapse: 'collapse',
+                      fontSize: 11,
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  >
                     <thead>
-                      <tr style={{ color: palette.sub, fontSize: 9.5, borderBottom: `1px solid ${palette.border}` }}>
+                      <tr
+                        style={{
+                          color: palette.sub,
+                          fontSize: 9.5,
+                          borderBottom: `1px solid ${palette.border}`,
+                        }}
+                      >
                         <th style={{ textAlign: 'left', padding: '3px' }}>Leg</th>
                         <th style={{ textAlign: 'right', padding: '3px' }}>Entry</th>
-                        <th style={{ textAlign: 'right', padding: '3px' }}>LTP</th>
+                        <th style={{ textAlign: 'right', padding: '3px' }}>Real LTP</th>
                         <th style={{ textAlign: 'right', padding: '3px' }}>MTM</th>
                         <th style={{ textAlign: 'right', padding: '3px' }}>Exit</th>
                       </tr>
                     </thead>
                     <tbody>
                       {positionStats.enriched.map((p) => (
-                        <tr key={p.id} data-testid={`opt-sim-pos-${p.strike}-${p.side.toLowerCase()}`} style={{ borderBottom: `1px solid ${isDark ? 'rgba(255,255,255,0.04)' : '#F1F5F9'}` }}>
+                        <tr
+                          key={p.id}
+                          data-testid={`opt-sim-pos-${p.strike}-${p.side.toLowerCase()}`}
+                          style={{
+                            borderBottom: `1px solid ${isDark ? 'rgba(255,255,255,0.04)' : '#F1F5F9'}`,
+                          }}
+                        >
                           <td style={{ padding: '4px 3px', fontWeight: 700 }}>
-                            <span style={{ color: p.action === 'BUY' ? '#10B981' : '#F43F5E', marginRight: 4 }}>{p.action}</span>
+                            <span
+                              style={{
+                                color: p.action === 'BUY' ? '#10B981' : '#F43F5E',
+                                marginRight: 5,
+                              }}
+                            >
+                              {p.action}
+                            </span>
                             {p.strike} {p.side === 'CALL' ? 'CE' : 'PE'} ×{p.lots}
                           </td>
-                          <td style={{ textAlign: 'right', padding: '4px 3px' }}>{currencySymbol}{p.entryPrice.toFixed(2)}</td>
-                          <td style={{ textAlign: 'right', padding: '4px 3px' }}>{currencySymbol}{p.currLtp.toFixed(2)}</td>
-                          <td style={{ textAlign: 'right', padding: '4px 3px', fontWeight: 700, color: p.mtm >= 0 ? '#10B981' : '#F43F5E' }}>
+                          <td style={{ textAlign: 'right', padding: '4px 3px' }}>
+                            {currencySymbol}
+                            {p.entryPrice.toFixed(2)}
+                          </td>
+                          <td style={{ textAlign: 'right', padding: '4px 3px' }}>
+                            {currencySymbol}
+                            {p.currLtp.toFixed(2)}
+                          </td>
+                          <td
+                            style={{
+                              textAlign: 'right',
+                              padding: '4px 3px',
+                              fontWeight: 700,
+                              color: p.mtm >= 0 ? '#10B981' : '#F43F5E',
+                            }}
+                          >
                             {fmtPnl(p.mtm, currencySymbol)}
                           </td>
                           <td style={{ textAlign: 'right', padding: '4px 3px' }}>
@@ -1040,7 +2421,7 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
                               data-testid={`opt-sim-exit-${p.strike}-${p.side.toLowerCase()}`}
                               onClick={() => exitVirtualPosition(p.id)}
                               style={{
-                                padding: '1px 6px',
+                                padding: '1px 7px',
                                 borderRadius: 3,
                                 border: `1px solid ${palette.border}`,
                                 backgroundColor: palette.bg,
@@ -1057,19 +2438,36 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
                       ))}
                     </tbody>
                   </table>
+                )
+              ) : tradeLog.length === 0 ? (
+                <div style={{ color: palette.sub, fontSize: 11, padding: '8px 0' }}>
+                  No replay trades logged yet.
                 </div>
-              )}
-
-              {/* Compact Trade Log */}
-              {tradeLog.length > 0 && (
-                <div style={{ borderTop: `1px solid ${palette.border}`, paddingTop: 5, maxHeight: 82, overflowY: 'auto', fontSize: 10, color: palette.sub }}>
-                  {tradeLog.slice(0, 8).map((lg) => (
-                    <div key={lg.id} style={{ display: 'flex', justifyContent: 'space-between', padding: '1px 0' }}>
+              ) : (
+                <div style={{ fontSize: 10.5, color: palette.sub }}>
+                  {tradeLog.slice(0, 15).map((lg) => (
+                    <div
+                      key={lg.id}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        padding: '2px 0',
+                        borderBottom: `1px solid ${isDark ? 'rgba(255,255,255,0.03)' : '#F1F5F9'}`,
+                      }}
+                    >
                       <span>
-                        {fmtSimTimestamp(lg.timeMs, isNseMode)} · <strong>{lg.kind}</strong> {lg.action} {lg.strike} {lg.side === 'CALL' ? 'CE' : 'PE'} @ {currencySymbol}{lg.price.toFixed(2)}
+                        {fmtSimTimestamp(lg.timeMs, isNseMode)} · <strong>{lg.kind}</strong>{' '}
+                        {lg.action} {lg.strike} {lg.side === 'CALL' ? 'CE' : 'PE'} @{' '}
+                        {currencySymbol}
+                        {lg.price.toFixed(2)}
                       </span>
                       {lg.pnl !== null && (
-                        <span style={{ fontWeight: 700, color: lg.pnl >= 0 ? '#10B981' : '#F43F5E' }}>
+                        <span
+                          style={{
+                            fontWeight: 700,
+                            color: lg.pnl >= 0 ? '#10B981' : '#F43F5E',
+                          }}
+                        >
                           {fmtPnl(lg.pnl, currencySymbol)}
                         </span>
                       )}
@@ -1078,7 +2476,7 @@ export const OptionReplaySimulatorView: React.FC<OptionReplaySimulatorViewProps>
                 </div>
               )}
             </div>
-          </div>
+          )}
         </div>
       </div>
     );

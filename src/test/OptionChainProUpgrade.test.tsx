@@ -35,6 +35,16 @@ import {
   loadInitialMultiChartLayoutFromUrl,
   parseExplicitMultiChartUrlParams,
 } from '../store/storageHelpers';
+import {
+  clampSpotBarsToRealOptionWindow,
+  lookupRealCandleAtOrBefore,
+} from '../components/options/OptionReplaySimulatorView';
+import {
+  clearReplaySymbolPrices,
+  getReplaySymbolCandle,
+  publishReplaySymbolCandle,
+} from '../utils/replaySymbolPriceBus';
+import { buildMultiChartBrowserTabUrl } from '../utils/webWorkspaceTab';
 import { sharedLicenseManager } from '../services/licenseManager';
 import { useAppStore } from '../store/useAppStore';
 import { backendClient } from '../services/backend-client';
@@ -946,16 +956,142 @@ describe('Option Chain Pro Analytics Upgrade', () => {
     fireEvent.click(screen.getByTestId('opt-toi-mode-window'));
     expect(screen.getByTestId('opt-window-oi-panel')).toBeDefined();
 
-    // 4. Historical Bar Replay Option Simulator
+    // 4. 100% Real-Data Hero-Chart Option Replay Simulator
     fireEvent.click(screen.getByTestId('opt-tab-simulator'));
     await waitFor(() => {
       expect(screen.getByTestId('option-replay-simulator-view')).toBeDefined();
-      expect(screen.getByTestId('opt-sim-preset-short_straddle')).toBeDefined();
+      expect(screen.getByTestId('opt-sim-hero-chart')).toBeDefined();
+      expect(screen.getByTestId('opt-sim-real-data-badge').textContent).toContain('100% REAL DATA');
+      expect((screen.getByTestId('opt-sim-preset-short_straddle') as HTMLButtonElement).disabled).toBe(false);
     });
+    // Full-Chart toggle collapses & restores right Chain drawer
+    expect(screen.getByTestId('opt-sim-real-chain-panel')).toBeDefined();
+    fireEvent.click(screen.getByTestId('opt-sim-toggle-chain'));
+    expect(screen.queryByTestId('opt-sim-real-chain-panel')).toBeNull();
+    fireEvent.click(screen.getByTestId('opt-sim-toggle-chain'));
+    expect(screen.getByTestId('opt-sim-real-chain-panel')).toBeDefined();
+
+    // Enter real-data Short Straddle, verify auto-expanded positions & step + square-off
     fireEvent.click(screen.getByTestId('opt-sim-preset-short_straddle'));
     await waitFor(() => expect(screen.getByTestId('opt-sim-squareoff-all')).toBeDefined());
     fireEvent.click(screen.getByTestId('opt-sim-step-bar'));
     fireEvent.click(screen.getByTestId('opt-sim-squareoff-all'));
     expect(screen.queryByTestId('opt-sim-squareoff-all')).toBeNull();
+  });
+
+  it('enforces 100% real-data replay window clamping, zero synthetic lookup before listing, real CE/PE replay MTM bus, and ?replay=1 3-Split launch URL', () => {
+    const baseMs = Date.UTC(2027, 0, 1, 3, 45, 0);
+    const makeBar = (i: number, close: number, instId = 'FYERS:INDEX:NIFTY50'): CanonicalCandle => ({
+      instrumentId: instId,
+      symbol: instId,
+      provider: 'FYERS',
+      productType: instId.includes('OPTIONS') ? 'OPTIONS' : 'INDEX',
+      timeframe: '5m',
+      openTimeMs: baseMs + i * 300_000,
+      open: close - 2,
+      high: close + 5,
+      low: close - 5,
+      close,
+      volume: 5000,
+      isComplete: true,
+      source: 'fyers_hist',
+      ingestedAt: new Date(baseMs + i * 300_000).toISOString(),
+    });
+
+    // Spot has bars 0..19, while real CE option contract only starts at bar 10..19
+    const spotBars = Array.from({ length: 20 }, (_, i) => makeBar(i, 25200 + i * 5));
+    const ceBars = Array.from({ length: 10 }, (_, j) =>
+      makeBar(10 + j, 100 + j * 4, 'FYERS:OPTIONS:NSE:NIFTY2710525300CE'),
+    );
+
+    // Before first real candle -> MUST return null (zero synthetic price fabrication!)
+    expect(lookupRealCandleAtOrBefore(ceBars, spotBars[4].openTimeMs)).toBeNull();
+    expect(lookupRealCandleAtOrBefore(ceBars, spotBars[12].openTimeMs)?.close).toBe(108);
+
+    // Clamping restricts replay timeline strictly to overlapping real option bars (10..19)
+    const map = new Map<string, CanonicalCandle[]>([['25300:CALL', ceBars]]);
+    const clamped = clampSpotBarsToRealOptionWindow(spotBars, map);
+    expect(clamped.loadedContracts).toBe(1);
+    expect(clamped.bars.length).toBe(10);
+    expect(clamped.bars[0].openTimeMs).toBe(ceBars[0].openTimeMs);
+
+    // 3-Split Bar Replay URL carries &replay=1 and parses autoStartReplay=true
+    const replayUrl = buildMultiChartBrowserTabUrl({
+      layout: '3l',
+      timeframe: '5m',
+      exchange: 'FYERS',
+      replay: true,
+      charts: [
+        { instrumentId: 'FYERS:INDEX:NIFTY50', symbol: 'NIFTY50' },
+        { instrumentId: 'FYERS:OPTIONS:NSE:NIFTY2710525300CE', symbol: 'NSE:NIFTY2710525300CE' },
+        { instrumentId: 'FYERS:OPTIONS:NSE:NIFTY2710525300PE', symbol: 'NSE:NIFTY2710525300PE' },
+      ],
+    });
+    expect(replayUrl).toContain('replay=1');
+    const prevPath = window.location.pathname + window.location.search;
+    window.history.replaceState({}, '', new URL(replayUrl).pathname + new URL(replayUrl).search);
+    const parsed = parseExplicitMultiChartUrlParams();
+    expect(parsed?.layout).toBe('3l');
+    expect(parsed?.autoStartReplay).toBe(true);
+    window.history.replaceState({}, '', prevPath);
+
+    // Real secondary CE replay candle bus overrides BS proxy in markToMarketReplayPositions
+    clearReplaySymbolPrices();
+    const realCeBar = { open: 140, high: 148, low: 138, close: 145.5, openTimeMs: spotBars[15].openTimeMs };
+    publishReplaySymbolCandle(
+      'FYERS:OPTIONS:NSE:NIFTY2710525300CE',
+      'NSE:NIFTY2710525300CE',
+      realCeBar,
+      spotBars[15].openTimeMs,
+    );
+    expect(getReplaySymbolCandle('OPTION:NSE:NIFTY2710525300CE')?.close).toBe(145.5);
+
+    act(() => {
+      useAppStore.setState({
+        selectedInstrumentId: 'FYERS:INDEX:NIFTY50',
+        selectedSymbol: 'NIFTY50',
+        candles: spotBars,
+        replayFullCandles: spotBars,
+        isReplayActive: true,
+        isReplaySelecting: false,
+        replayCutIndex: 14,
+        paperPositions: [
+          {
+            id: 'replay-ce-real-1',
+            instrumentId: 'FYERS:OPTIONS:NSE:NIFTY2710525300CE',
+            symbol: 'NSE:NIFTY2710525300CE',
+            side: 'BUY',
+            qty: 1,
+            entryPrice: 100,
+            entryTimeMs: spotBars[10].openTimeMs,
+            currentPrice: 100,
+            unrealizedPnl: 0,
+            unrealizedPnlPercent: 0,
+            multiplier: 75,
+            currency: 'INR',
+            isReplay: true,
+            optionDetails: {
+              strike: 25300,
+              optionType: 'CALL',
+              expiryMs: baseMs + 5 * 86_400_000,
+              iv: 13.5,
+              underlyingSymbol: 'NIFTY',
+              contractSymbol: 'NSE:NIFTY2710525300CE',
+            },
+          },
+        ],
+      });
+      // Advance replay cut on Spot chart — CE position MUST mark to real 145.5 (NOT synthetic BS!)
+      useAppStore.getState().setReplayCutIndex(15);
+    });
+    const posAfter = useAppStore.getState().paperPositions.find((p) => p.id === 'replay-ce-real-1');
+    expect(posAfter?.currentPrice).toBe(145.5);
+    expect(posAfter?.unrealizedPnl).toBeCloseTo((145.5 - 100) * 75, 1);
+
+    // Exit replay clears registry cleanly
+    act(() => {
+      useAppStore.getState().exitReplay();
+    });
+    expect(getReplaySymbolCandle('FYERS:OPTIONS:NSE:NIFTY2710525300CE')).toBeNull();
   });
 });

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Columns3, ExternalLink, Layers, LayoutGrid, Loader2, RefreshCw } from 'lucide-react';
+import { Columns3, ExternalLink, Layers, LayoutGrid, Loader2, RefreshCw, Scissors } from 'lucide-react';
 import { backendClient } from '../../services/backend-client';
 import { buildChartBrowserTabUrl, isWebBrowserRuntime } from '../../utils/webWorkspaceTab';
 import type { CanonicalCandle, OptionChainSnapshot, OptionStrikeRow, Timeframe } from '../../types/market';
@@ -31,6 +31,7 @@ export interface OptionScalperSplitViewProps {
   onOpenFullChartTab: (params: { instrumentId: string; symbol: string; timeframe: Timeframe }) => void;
   onOpen3MainTabs?: (targets: [ScalperChartLaunchTarget, ScalperChartLaunchTarget, ScalperChartLaunchTarget]) => { openedCount: number; blockedTargets?: ScalperChartLaunchTarget[] } | void;
   onOpen3SplitMainChart?: (targets: [ScalperChartLaunchTarget, ScalperChartLaunchTarget, ScalperChartLaunchTarget]) => void;
+  onOpen3SplitBarReplay?: (targets: [ScalperChartLaunchTarget, ScalperChartLaunchTarget, ScalperChartLaunchTarget]) => void;
   onQuickTrade: (
     side: 'BUY' | 'SELL',
     symbol: string,
@@ -440,6 +441,7 @@ export const OptionScalperSplitView: React.FC<OptionScalperSplitViewProps> = Rea
   onOpenFullChartTab,
   onOpen3MainTabs,
   onOpen3SplitMainChart,
+  onOpen3SplitBarReplay,
   onQuickTrade,
 }) => {
   const strikes = data?.strikes ?? [];
@@ -868,6 +870,36 @@ export const OptionScalperSplitView: React.FC<OptionScalperSplitViewProps> = Rea
             >
               <LayoutGrid size={12} />
               3-Split Main Chart
+            </button>
+          )}
+
+          {onOpen3SplitBarReplay && (
+            <button
+              type="button"
+              data-testid="opt-scalper-open-bar-replay"
+              title="Practice on 100% Real Broker Historical Candles: opens Spot + CE + PE in 3-Split Main Chart with Scissors Cut-Line Bar Replay active"
+              onClick={() => {
+                const targets = buildThreeTargets();
+                if (!targets) return;
+                setBlockedTabLinks([]);
+                onOpen3SplitBarReplay(targets);
+              }}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                padding: '4px 9px',
+                borderRadius: 6,
+                border: '1px solid rgba(16, 185, 129, 0.45)',
+                backgroundColor: 'rgba(16, 185, 129, 0.14)',
+                color: '#10B981',
+                fontSize: 11,
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              <Scissors size={12} />
+              Bar Replay (Real Data)
             </button>
           )}
 

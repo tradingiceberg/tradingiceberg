@@ -175,6 +175,7 @@ export function buildMultiChartBrowserTabUrl(params: {
   layout: '2h' | '2v' | '3l' | '3c' | '4x';
   timeframe?: string;
   exchange?: string;
+  replay?: boolean;
   charts: ReadonlyArray<{ instrumentId: string; symbol: string }>;
 }): string {
   const origin =
@@ -189,6 +190,7 @@ export function buildMultiChartBrowserTabUrl(params: {
   url.searchParams.set('layout', params.layout);
   if (params.timeframe) url.searchParams.set('timeframe', params.timeframe);
   if (params.exchange) url.searchParams.set('exchange', params.exchange);
+  if (params.replay) url.searchParams.set('replay', '1');
   params.charts.slice(0, 4).forEach((ch, idx) => {
     url.searchParams.set(`chart${idx + 1}`, `${ch.instrumentId}|${ch.symbol}`);
   });
@@ -199,6 +201,7 @@ export function openMultiChartInNewBrowserTab(params: {
   layout: '2h' | '2v' | '3l' | '3c' | '4x';
   timeframe?: string;
   exchange?: string;
+  replay?: boolean;
   charts: ReadonlyArray<{ instrumentId: string; symbol: string }>;
 }): boolean {
   if (typeof window === 'undefined') return false;

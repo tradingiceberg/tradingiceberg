@@ -672,7 +672,13 @@ export function doesPaperItemMatchTickTarget(
   }
   if (!targetKey) {
     const currentInst = selectedInstrumentId || selectedSymbol;
-    return itemInstrumentId === currentInst || itemSymbol === selectedSymbol;
+    if (itemInstrumentId === currentInst || itemSymbol === selectedSymbol) return true;
+    if (optionDetails) {
+      const itemUnd = normalizeOptionUnderlyingKey(optionDetails.underlyingSymbol || itemSymbol || itemInstrumentId);
+      const tickUnd = normalizeOptionUnderlyingKey(selectedSymbol || selectedInstrumentId);
+      return Boolean(itemUnd && tickUnd && itemUnd === tickUnd);
+    }
+    return false;
   }
   if (itemInstrumentId === targetKey || itemSymbol === targetKey) return true;
   if (optionDetails) {

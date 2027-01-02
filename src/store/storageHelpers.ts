@@ -189,6 +189,7 @@ const VALID_URL_MULTI_LAYOUTS = new Set<MultiChartLayoutMode>(['2h', '2v', '3l',
 export function parseExplicitMultiChartUrlParams(): {
   layout: MultiChartLayoutMode;
   tabs: ChartTabItem[];
+  autoStartReplay: boolean;
 } | null {
   try {
     if (typeof window === 'undefined' || !window.location?.search) return null;
@@ -202,6 +203,8 @@ export function parseExplicitMultiChartUrlParams(): {
     const layout: MultiChartLayoutMode = VALID_URL_MULTI_LAYOUTS.has(rawLayout) ? rawLayout : '3l';
     const tf = (sp.get('timeframe') || '1m') as Timeframe;
     const fallbackExch = (sp.get('exchange') || '').trim();
+    const replayFlag = (sp.get('replay') || '').trim().toLowerCase();
+    const autoStartReplay = replayFlag === '1' || replayFlag === 'true';
     const now = Date.now();
     const tabs: ChartTabItem[] = rawSlots.map((slot, idx) => {
       const pipeIdx = slot.indexOf('|');
@@ -224,7 +227,7 @@ export function parseExplicitMultiChartUrlParams(): {
         tabType: 'chart',
       };
     });
-    return { layout, tabs };
+    return { layout, tabs, autoStartReplay };
   } catch {
     return null;
   }

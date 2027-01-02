@@ -12,6 +12,7 @@ import {
   isCandleMatchingChart,
   resolveActiveInstrument,
 } from '../../utils/live-price';
+import { getReplaySymbolCandle } from '../../utils/replaySymbolPriceBus';
 import {
   getPaperAccountCurrency,
   getPaperAccountDefaultBalance,
@@ -1277,6 +1278,14 @@ export const createPaperTradingSlice = (set: StoreSet): PaperTradingSlice => ({
         let evalHigh = highPrice;
         let evalLow = lowPrice;
         if (order.optionDetails && !isDirectOptionTick) {
+          if (
+            isReplay &&
+            getReplaySymbolCandle(order.instrumentId, order.symbol, order.optionDetails.contractSymbol)
+          ) {
+            // Secondary option replay chart publishes 100% real historical CE/PE candles directly —
+            // never evaluate limit/stop fills using synthetic Black-Scholes spot approximations.
+            continue;
+          }
           const optAtClose = evaluateAnchoredOptionPrice(
             order.optionDetails,
             closePrice,
@@ -1566,6 +1575,10 @@ export const createPaperTradingSlice = (set: StoreSet): PaperTradingSlice => ({
 
         // Check Options Theta Decay & Dynamic Pricing
         if (pos.optionDetails) {
+          const realReplayOptCandle =
+            isReplay && !isDirectOptionTick
+              ? getReplaySymbolCandle(pos.instrumentId, pos.symbol, pos.optionDetails.contractSymbol)
+              : null;
           let currentOptPrice: number;
           let optLowPrice: number;
           let optHighPrice: number;
@@ -1574,10 +1587,10 @@ export const createPaperTradingSlice = (set: StoreSet): PaperTradingSlice => ({
           let nextOptDetails = pos.optionDetails;
           let optionFeeSpot: number | undefined;
 
-          if (isDirectOptionTick) {
-            currentOptPrice = closePrice;
-            optLowPrice = lowPrice;
-            optHighPrice = highPrice;
+          if (isDirectOptionTick || (realReplayOptCandle && realReplayOptCandle.close > 0)) {
+            currentOptPrice = realReplayOptCandle ? realReplayOptCandle.close : closePrice;
+            optLowPrice = realReplayOptCandle ? realReplayOptCandle.low : lowPrice;
+            optHighPrice = realReplayOptCandle ? realReplayOptCandle.high : highPrice;
             const liveUndSpot = isReplay
               ? undefined
               : resolveUnderlyingSpotFromSnapshots(
