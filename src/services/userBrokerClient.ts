@@ -228,6 +228,25 @@ function cleanBase(workerUrl: string): string {
   return workerUrl.trim().replace(/\/+$/, '');
 }
 
+export function buildCloudBrokerCallbackUrl(workerUrl: string, brokerId: IndianBrokerId): string {
+  return `${cleanBase(workerUrl)}/api/brokers/oauth-callback?broker=${encodeURIComponent(brokerId)}`;
+}
+
+export function getIndianBrokerCodeParamName(brokerId: IndianBrokerId): string {
+  switch (brokerId) {
+    case 'fyers':
+      return 'auth_code';
+    case 'zerodha':
+      return 'request_token';
+    case 'fivepaisa':
+      return 'RequestToken';
+    case 'upstox':
+      return 'code';
+    default:
+      return 'auth_code';
+  }
+}
+
 export function getLegalUrls(workerUrl: string): {
   privacyUrl: string;
   termsUrl: string;
@@ -265,7 +284,7 @@ export async function fetchUserBrokerConnections(
 export async function requestBrokerDirectLoginUrl(
   workerUrl: string,
   authToken: string,
-  params: { brokerId: IndianBrokerId; apiKey?: string; appId?: string },
+  params: { brokerId: IndianBrokerId; apiKey?: string; appId?: string; redirectUri?: string },
   fetchFn: typeof fetch = fetch,
 ): Promise<{ ok: boolean; loginUrl?: string; redirectUri?: string; requiresAppKey?: boolean; error?: string }> {
   try {
@@ -296,6 +315,7 @@ export async function connectUserBrokerAccount(
     brokerId: IndianBrokerId;
     mode: 'oauth' | 'manual';
     authCodeOrUrl?: string;
+    redirectUri?: string;
     credentials: Record<string, string>;
     connectionPurpose?: 'data' | 'trading' | 'both';
   },

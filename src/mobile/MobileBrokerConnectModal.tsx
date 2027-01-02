@@ -1,8 +1,10 @@
 import React, { memo, useEffect, useRef, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Copy,
   ExternalLink,
   Eye,
   EyeOff,
@@ -16,8 +18,10 @@ import {
 } from 'lucide-react';
 import {
   INDIAN_BROKERS_LIST,
+  buildCloudBrokerCallbackUrl,
   connectUserBrokerAccount,
   disconnectUserBrokerAccount,
+  getIndianBrokerCodeParamName,
   requestBrokerDirectLoginUrl,
   setPrimaryBrokerAccount,
   type IndianBrokerId,
@@ -75,6 +79,9 @@ export const MobileBrokerConnectModal: React.FC<{
   const [fields, setFields] = useState<Record<string, string>>({});
   const [revealedFields, setRevealedFields] = useState<Record<string, boolean>>({});
   const [authCodeOrUrl, setAuthCodeOrUrl] = useState('');
+  const [customRedirectUri, setCustomRedirectUri] = useState('');
+  const [customRedirectOpen, setCustomRedirectOpen] = useState(false);
+  const [callbackCopied, setCallbackCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const activeBrokerReqRef = useRef<string | null>(null);
@@ -101,8 +108,41 @@ export const MobileBrokerConnectModal: React.FC<{
     setFields({});
     setRevealedFields({});
     setAuthCodeOrUrl('');
+    setCustomRedirectUri('');
+    setCustomRedirectOpen(false);
+    setCallbackCopied(false);
     setFeedback(null);
   }, [open, broker]);
+
+  // Listen for OAuth callback postMessage on Mobile Web (strictly validated against Worker origin)
+  useEffect(() => {
+    if (!open || !broker?.supportsCodeExchange) return;
+    const onMsg = (ev: MessageEvent) => {
+      let expectedOrigin = '';
+      try {
+        expectedOrigin = new URL(workerUrl).origin;
+      } catch {
+        expectedOrigin = '';
+      }
+      if (!expectedOrigin || ev.origin !== expectedOrigin) return;
+      const data = ev.data as { type?: string; brokerId?: string; code?: string } | null;
+      if (
+        data &&
+        data.type === 'insiderview:broker-oauth-code' &&
+        data.brokerId === broker.id &&
+        typeof data.code === 'string' &&
+        data.code.trim()
+      ) {
+        setAuthCodeOrUrl(data.code.trim());
+        setFeedback({
+          ok: true,
+          text: `${broker.name} authorization code received automatically! Tap Verify & Connect ${broker.name}.`,
+        });
+      }
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, [open, broker?.id, broker?.name, broker?.supportsCodeExchange, workerUrl]);
 
   if (!open || !broker) return null;
 
@@ -138,6 +178,7 @@ export const MobileBrokerConnectModal: React.FC<{
         brokerId: broker.id,
         apiKey: fields.apiKey || fields.appKey,
         appId: fields.appId,
+        ...(customRedirectUri.trim() ? { redirectUri: customRedirectUri.trim() } : {}),
       });
       if (activeBrokerReqRef.current !== reqBrokerId) return;
       if (!res.ok || !res.loginUrl) {
@@ -146,11 +187,12 @@ export const MobileBrokerConnectModal: React.FC<{
       }
       await openNativeExternalBrowser(res.loginUrl);
       if (activeBrokerReqRef.current !== reqBrokerId) return;
+      const codeParam = getIndianBrokerCodeParamName(broker.id);
       setFeedback({
         ok: true,
         text: res.requiresAppKey
           ? `Opened ${broker.name} Developer Portal. Copy your API Key / Token and paste below.`
-          : `Opened ${broker.name} official login. After approval, paste the redirected URL or code below.`,
+          : `Opened ${broker.name} login. After approval, paste the ${codeParam} or full URL (?${codeParam}=...) below.`,
       });
     } finally {
       if (activeBrokerReqRef.current === reqBrokerId) setBusy(false);
@@ -218,10 +260,34 @@ export const MobileBrokerConnectModal: React.FC<{
         setFeedback({ ok: false, text: 'Cloud session expired. Please sign in again.' });
         return;
       }
+      const trimmedCodeInput = authCodeOrUrl.trim();
+      if (connectMode === 'oauth' && broker.supportsCodeExchange && /^https?:\/\//i.test(trimmedCodeInput)) {
+        const codeParam = getIndianBrokerCodeParamName(broker.id);
+        let hasParam = false;
+        try {
+          const u = new URL(trimmedCodeInput);
+          const candidates = [codeParam, 'auth_code', 'request_token', 'RequestToken', 'code', 'access_token'];
+          hasParam = candidates.some((k) => Boolean(u.searchParams.get(k)?.trim()));
+          if (!hasParam && u.hash.length > 1) {
+            const hp = new URLSearchParams(u.hash.replace(/^#\/?/, '').replace(/^\?/, ''));
+            hasParam = candidates.some((k) => Boolean(hp.get(k)?.trim()));
+          }
+        } catch {
+          hasParam = false;
+        }
+        if (!hasParam) {
+          setFeedback({
+            ok: false,
+            text: `That URL does not contain "${codeParam}" yet. First tap "${broker.directLoginButtonLabel}", sign in, then paste the ${codeParam} or full redirected URL (?${codeParam}=...).`,
+          });
+          return;
+        }
+      }
       const res = await connectUserBrokerAccount(workerUrl, freshToken, {
         brokerId: broker.id,
         mode: connectMode,
-        authCodeOrUrl: authCodeOrUrl.trim() || undefined,
+        authCodeOrUrl: trimmedCodeInput || undefined,
+        ...(customRedirectUri.trim() ? { redirectUri: customRedirectUri.trim() } : {}),
         credentials: fields,
       });
       if (activeBrokerReqRef.current !== reqBrokerId) return;
@@ -646,6 +712,118 @@ export const MobileBrokerConnectModal: React.FC<{
           {broker.oauthHint}
         </div>
 
+        {/* Step 1: Copyable TradingIceberg Callback URL for OAuth Brokers */}
+        {connectMode === 'oauth' && broker.supportsCodeExchange && (() => {
+          const defaultCb = buildCloudBrokerCallbackUrl(workerUrl, broker.id);
+          return (
+            <div
+              data-testid="mobile-broker-callback-url-box"
+              style={{
+                borderRadius: 9,
+                border: `1px solid ${P.border}`,
+                backgroundColor: P.inputBg,
+                padding: '7px 9px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 5,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                <span style={{ fontSize: 10.5, fontWeight: 800, color: P.textStrong }}>
+                  Step 1 · Redirect URL (set in {broker.name} App)
+                </span>
+                <button
+                  type="button"
+                  data-testid="mobile-broker-copy-callback-btn"
+                  onClick={() => {
+                    try {
+                      void navigator.clipboard?.writeText(defaultCb);
+                    } catch {
+                      // Non-fatal
+                    }
+                    setCallbackCopied(true);
+                    window.setTimeout(() => setCallbackCopied(false), 2000);
+                  }}
+                  style={{
+                    border: `1px solid ${P.borderStrong}`,
+                    backgroundColor: P.surface,
+                    color: callbackCopied ? P.green : P.textStrong,
+                    borderRadius: 6,
+                    padding: '2px 7px',
+                    fontSize: 10,
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                  }}
+                >
+                  {callbackCopied ? <Check size={10} /> : <Copy size={10} />}
+                  <span>{callbackCopied ? 'Copied' : 'Copy'}</span>
+                </button>
+              </div>
+              <code
+                style={{
+                  fontSize: 10,
+                  color: '#38BDF8',
+                  wordBreak: 'break-all',
+                  backgroundColor: P.surface,
+                  padding: '4px 6px',
+                  borderRadius: 6,
+                  border: `1px solid ${P.border}`,
+                }}
+              >
+                {defaultCb}
+              </code>
+              {broker.id === 'fyers' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <button
+                    type="button"
+                    data-testid="mobile-broker-custom-redirect-toggle"
+                    onClick={() => setCustomRedirectOpen((v) => !v)}
+                    style={{
+                      alignSelf: 'flex-start',
+                      border: 'none',
+                      background: 'transparent',
+                      padding: 0,
+                      color: P.muted,
+                      fontSize: 10,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      textDecoration: 'underline',
+                    }}
+                  >
+                    {customRedirectOpen
+                      ? 'Hide custom FYERS Redirect URL'
+                      : 'Already using https://fyers.in/ as Redirect URL?'}
+                  </button>
+                  {customRedirectOpen && (
+                    <input
+                      type="text"
+                      data-testid="mobile-broker-custom-redirect-input"
+                      value={customRedirectUri}
+                      onChange={(e) => setCustomRedirectUri(e.target.value)}
+                      placeholder="e.g. https://fyers.in/ or https://trade.fyers.in/..."
+                      autoComplete="off"
+                      style={{
+                        width: '100%',
+                        boxSizing: 'border-box',
+                        padding: '6px 8px',
+                        borderRadius: 7,
+                        border: `1px solid ${P.borderStrong}`,
+                        backgroundColor: P.surface,
+                        color: P.textStrong,
+                        fontSize: 11,
+                        outline: 'none',
+                      }}
+                    />
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
         {/* Official Broker Portal / Direct Login Launcher */}
         <button
           type="button"
@@ -746,32 +924,35 @@ export const MobileBrokerConnectModal: React.FC<{
             );
           })}
 
-          {connectMode === 'oauth' && broker.supportsCodeExchange && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-              <label style={{ fontSize: 10.5, fontWeight: 700, color: P.muted }}>
-                Paste Redirect URL or Authorization Code
-              </label>
-              <input
-                type="text"
-                data-testid="mobile-broker-oauth-code-input"
-                value={authCodeOrUrl}
-                onChange={(e) => setAuthCodeOrUrl(e.target.value)}
-                placeholder="Paste full callback URL or auth_code / request_token"
-                autoComplete="off"
-                style={{
-                  width: '100%',
-                  boxSizing: 'border-box',
-                  padding: '8px 10px',
-                  borderRadius: 8,
-                  border: `1px solid ${P.borderStrong}`,
-                  backgroundColor: P.inputBg,
-                  color: P.textStrong,
-                  fontSize: 12,
-                  outline: 'none',
-                }}
-              />
-            </div>
-          )}
+          {connectMode === 'oauth' && broker.supportsCodeExchange && (() => {
+            const codeParam = getIndianBrokerCodeParamName(broker.id);
+            return (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                <label style={{ fontSize: 10.5, fontWeight: 700, color: P.muted }}>
+                  Auth Code (or Redirected URL with ?{codeParam}=...)
+                </label>
+                <input
+                  type="text"
+                  data-testid="mobile-broker-oauth-code-input"
+                  value={authCodeOrUrl}
+                  onChange={(e) => setAuthCodeOrUrl(e.target.value)}
+                  placeholder={`Paste ${codeParam} or full URL containing ?${codeParam}=...`}
+                  autoComplete="off"
+                  style={{
+                    width: '100%',
+                    boxSizing: 'border-box',
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    border: `1px solid ${P.borderStrong}`,
+                    backgroundColor: P.inputBg,
+                    color: P.textStrong,
+                    fontSize: 12,
+                    outline: 'none',
+                  }}
+                />
+              </div>
+            );
+          })()}
 
           {feedback && (
             <div

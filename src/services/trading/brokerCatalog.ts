@@ -92,7 +92,8 @@ export const UNIFIED_BROKER_CATALOG: readonly UnifiedBrokerCatalogItem[] = [
     whereToFindKeySteps: [
       'Open the FYERS API Dashboard (myapi.fyers.in/dashboard) and sign in with your FYERS ID.',
       'Create or open an app to copy your App ID (ending in -100) and Secret Key.',
-      'Set Redirect URI to http://127.0.0.1:41937/callback/fyers on Desktop (or use Cloud OAuth on Web/Mobile) and click Connect.',
+      'Set your FYERS App Redirect URL to https://api.tradingiceberg.com/api/brokers/oauth-callback?broker=fyers (or http://127.0.0.1:41937/callback/fyers on Desktop). If your app already uses https://fyers.in/, enter it in Custom App Redirect URL.',
+      'Click Direct Login with FYERS, sign in, and paste the auth_code or full redirected URL (?auth_code=...).',
     ],
     termsAndFees: {
       brokerageSummary: '₹0 Equity Delivery · Flat ₹20/order Intraday & F&O (per FYERS tariff).',

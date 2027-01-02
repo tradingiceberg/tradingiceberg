@@ -3,9 +3,11 @@ import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   ArrowLeft,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Copy,
   ExternalLink,
   Eye,
   EyeOff,
@@ -40,12 +42,14 @@ import { sharedCloudSyncClient, DEFAULT_CLOUD_SYNC_URL } from '../../services/cl
 import { connectCoinDcxLiveApi } from '../../services/coindcxLiveClient';
 import {
   INDIAN_BROKERS_LIST,
+  buildCloudBrokerCallbackUrl,
   cancelIndianBrokerOrder,
   connectUserBrokerAccount,
   disconnectUserBrokerAccount,
   fetchIndianBrokerOrders,
   fetchIndianBrokerPositions,
   fetchUserBrokerConnections,
+  getIndianBrokerCodeParamName,
   placeIndianBrokerOrder,
   requestBrokerDirectLoginUrl,
   setPrimaryBrokerAccount,
@@ -138,6 +142,9 @@ export const TradingBrokerLoginModal: React.FC = () => {
     // Synchronously wipe transient secret inputs from React memory before closing
     setCloudFields({});
     setCloudAuthCodeOrUrl('');
+    setCloudCustomRedirectUri('');
+    setCloudCustomRedirectOpen(false);
+    setCloudRedirectCopied(false);
     setDeltaKey('');
     setDeltaSecret('');
     setCtraderAuthCode('');
@@ -278,6 +285,9 @@ export const TradingBrokerLoginModal: React.FC = () => {
   const [cloudConnectMode, setCloudConnectMode] = useState<'oauth' | 'manual'>('oauth');
   const [cloudFields, setCloudFields] = useState<Record<string, string>>({});
   const [cloudAuthCodeOrUrl, setCloudAuthCodeOrUrl] = useState('');
+  const [cloudCustomRedirectUri, setCloudCustomRedirectUri] = useState('');
+  const [cloudCustomRedirectOpen, setCloudCustomRedirectOpen] = useState(false);
+  const [cloudRedirectCopied, setCloudRedirectCopied] = useState(false);
 
   // SOON broker request tracking
   const [requestedBrokers, setRequestedBrokers] = useState<string[]>(() => loadRequestedBrokers());
@@ -357,6 +367,9 @@ export const TradingBrokerLoginModal: React.FC = () => {
     setRevealedFields({});
     setCloudFields({});
     setCloudAuthCodeOrUrl('');
+    setCloudCustomRedirectUri('');
+    setCloudCustomRedirectOpen(false);
+    setCloudRedirectCopied(false);
     setIndOrderSymbol((selectedSymbol || 'RELIANCE').replace(/^.*:/, ''));
     setIndOrderQty('1');
     setIndOrderPrice('');
@@ -520,6 +533,37 @@ export const TradingBrokerLoginModal: React.FC = () => {
     };
   }, [broker?.id, liveBrokerId, indianMeta?.id]);
 
+  // Listen for Indian Cloud Broker OAuth callback postMessage — strictly validated against Worker origin!
+  useEffect(() => {
+    if (!useCloudIndianFlow || !indianMeta?.supportsCodeExchange) return;
+    const onMsg = (ev: MessageEvent) => {
+      const cs = sharedCloudSyncClient.getState();
+      let expectedOrigin = '';
+      try {
+        expectedOrigin = new URL(cs.serverUrl || DEFAULT_CLOUD_SYNC_URL).origin;
+      } catch {
+        expectedOrigin = '';
+      }
+      if (!expectedOrigin || ev.origin !== expectedOrigin) return;
+      const data = ev.data as { type?: string; brokerId?: string; code?: string } | null;
+      if (
+        data &&
+        data.type === 'insiderview:broker-oauth-code' &&
+        data.brokerId === indianMeta.id &&
+        typeof data.code === 'string' &&
+        data.code.trim()
+      ) {
+        setCloudAuthCodeOrUrl(data.code.trim());
+        setStatusMsg({
+          ok: true,
+          text: `${indianMeta.name} authorization code received automatically! Click "Connect ${indianMeta.name}" to finish.`,
+        });
+      }
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, [useCloudIndianFlow, indianMeta?.id, indianMeta?.name, indianMeta?.supportsCodeExchange]);
+
   // Listen for Spotware cTrader OAuth callback postMessage — strictly validated against Worker origin!
   useEffect(() => {
     if (broker?.id !== 'ctrader') return;
@@ -576,6 +620,16 @@ export const TradingBrokerLoginModal: React.FC = () => {
   const openPortalSafe = (url: string) => {
     try {
       window.open(url, '_blank', 'noopener,noreferrer');
+    } catch {
+      // Non-fatal in test envs
+    }
+  };
+
+  // Preserves window.opener for verified OAuth callback pages so postMessage auto-fills the code
+  const openOAuthPopup = (url: string) => {
+    try {
+      const win = window.open(url, '_blank', 'width=560,height=720');
+      if (!win) window.open(url, '_blank');
     } catch {
       // Non-fatal in test envs
     }
@@ -872,17 +926,19 @@ export const TradingBrokerLoginModal: React.FC = () => {
         brokerId: indianMeta.id,
         apiKey: cloudFields.apiKey || cloudFields.appKey,
         appId: cloudFields.appId,
+        ...(cloudCustomRedirectUri.trim() ? { redirectUri: cloudCustomRedirectUri.trim() } : {}),
       });
       if (!res.ok || !res.loginUrl) {
         setStatusMsg({ ok: false, text: res.error || `Unable to open ${indianMeta.name} login.` });
         return;
       }
-      openPortalSafe(res.loginUrl);
+      openOAuthPopup(res.loginUrl);
+      const codeParam = getIndianBrokerCodeParamName(indianMeta.id);
       setStatusMsg({
         ok: true,
         text: res.requiresAppKey
           ? `Opened ${indianMeta.name} Developer Portal. Copy your API Key / Token and paste below.`
-          : `Opened ${indianMeta.name} login. After approval, paste the redirected URL or auth code below.`,
+          : `Opened ${indianMeta.name} login. After approval, the ${codeParam} auto-fills (or paste the redirected URL with ?${codeParam}=... below).`,
       });
     } finally {
       setOauthBusy(false);
@@ -898,13 +954,37 @@ export const TradingBrokerLoginModal: React.FC = () => {
       setStatusMsg({ ok: false, text: 'Sign in to TradingIceberg Cloud Sync first to store encrypted broker keys.' });
       return;
     }
+    const trimmedCodeInput = cloudAuthCodeOrUrl.trim();
+    if (cloudConnectMode === 'oauth' && indianMeta.supportsCodeExchange && /^https?:\/\//i.test(trimmedCodeInput)) {
+      const codeParam = getIndianBrokerCodeParamName(indianMeta.id);
+      let hasParam = false;
+      try {
+        const u = new URL(trimmedCodeInput);
+        const candidates = [codeParam, 'auth_code', 'request_token', 'RequestToken', 'code', 'access_token'];
+        hasParam = candidates.some((k) => Boolean(u.searchParams.get(k)?.trim()));
+        if (!hasParam && u.hash.length > 1) {
+          const hp = new URLSearchParams(u.hash.replace(/^#\/?/, '').replace(/^\?/, ''));
+          hasParam = candidates.some((k) => Boolean(hp.get(k)?.trim()));
+        }
+      } catch {
+        hasParam = false;
+      }
+      if (!hasParam) {
+        setStatusMsg({
+          ok: false,
+          text: `That URL does not contain "${codeParam}" yet. First click "${indianMeta.directLoginButtonLabel}", finish login, then paste the ${codeParam} or full redirected URL (containing ?${codeParam}=...).`,
+        });
+        return;
+      }
+    }
     setBusy(true);
     setStatusMsg(null);
     try {
       const res = await connectUserBrokerAccount(cs.serverUrl || DEFAULT_CLOUD_SYNC_URL, token, {
         brokerId: indianMeta.id,
         mode: cloudConnectMode,
-        authCodeOrUrl: cloudAuthCodeOrUrl.trim() || undefined,
+        authCodeOrUrl: trimmedCodeInput || undefined,
+        ...(cloudCustomRedirectUri.trim() ? { redirectUri: cloudCustomRedirectUri.trim() } : {}),
         credentials: cloudFields,
         connectionPurpose,
       });
@@ -1299,7 +1379,7 @@ export const TradingBrokerLoginModal: React.FC = () => {
         setStatusMsg({ ok: false, text: res.error || 'Could not generate cTrader OAuth URL.' });
         return;
       }
-      openPortalSafe(res.loginUrl);
+      openOAuthPopup(res.loginUrl);
       setStatusMsg({
         ok: true,
         text: 'cTrader ID sign-in opened. Approve access, then copy & paste the authorization code (or redirect URL) below.',
@@ -3660,43 +3740,148 @@ export const TradingBrokerLoginModal: React.FC = () => {
                     );
                   })}
 
-                  {cloudConnectMode === 'oauth' && indianMeta.supportsCodeExchange && (
-                    <>
-                      <button
-                        type="button"
-                        disabled={oauthBusy || busy}
-                        onClick={() => void handleCloudOpenDirectLogin()}
-                        style={{
-                          padding: '8px 12px',
-                          borderRadius: 8,
-                          border: `1px solid ${broker.accentColor}88`,
-                          background: `${broker.accentColor}1C`,
-                          color: palette.text,
-                          fontSize: 12,
-                          fontWeight: 700,
-                          cursor: oauthBusy ? 'wait' : 'pointer',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          gap: 6,
-                        }}
-                      >
-                        <ExternalLink size={13} />
-                        <span>{indianMeta.directLoginButtonLabel}</span>
-                      </button>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                        <label style={{ fontSize: 12, fontWeight: 600 }}>Redirect URL or Auth Code</label>
-                        <input
-                          type="text"
-                          value={cloudAuthCodeOrUrl}
-                          onChange={(e) => setCloudAuthCodeOrUrl(e.target.value)}
-                          placeholder="Paste full callback URL or auth_code / request_token"
-                          autoComplete="off"
-                          style={inputStyle}
-                        />
-                      </div>
-                    </>
-                  )}
+                  {cloudConnectMode === 'oauth' && indianMeta.supportsCodeExchange && (() => {
+                    const cloudServerBase = sharedCloudSyncClient.getState().serverUrl || DEFAULT_CLOUD_SYNC_URL;
+                    const defaultCallbackUrl = buildCloudBrokerCallbackUrl(cloudServerBase, indianMeta.id);
+                    const codeParam = getIndianBrokerCodeParamName(indianMeta.id);
+                    return (
+                      <>
+                        {/* Step 1: Show exact Redirect URL to configure in Broker App Dashboard */}
+                        <div
+                          data-testid="desktop-cloud-callback-url-box"
+                          style={{
+                            borderRadius: 8,
+                            border: `1px solid ${palette.border}`,
+                            background: palette.surface,
+                            padding: '8px 10px',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 5,
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                            <span style={{ fontSize: 11, fontWeight: 700, color: palette.text }}>
+                              Step 1 · Redirect URL (set in {indianMeta.name} App)
+                            </span>
+                            <button
+                              type="button"
+                              data-testid="desktop-cloud-copy-callback-btn"
+                              onClick={() => {
+                                try {
+                                  void navigator.clipboard?.writeText(defaultCallbackUrl);
+                                } catch {
+                                  // Ignore clipboard errors in headless tests
+                                }
+                                setCloudRedirectCopied(true);
+                                window.setTimeout(() => setCloudRedirectCopied(false), 2000);
+                              }}
+                              style={{
+                                border: `1px solid ${palette.border}`,
+                                background: palette.pillBg,
+                                color: cloudRedirectCopied ? '#10B981' : palette.text,
+                                borderRadius: 6,
+                                padding: '2px 8px',
+                                fontSize: 10.5,
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 4,
+                              }}
+                            >
+                              {cloudRedirectCopied ? <Check size={11} /> : <Copy size={11} />}
+                              <span>{cloudRedirectCopied ? 'Copied' : 'Copy'}</span>
+                            </button>
+                          </div>
+                          <code
+                            style={{
+                              fontSize: 10.5,
+                              color: '#38BDF8',
+                              wordBreak: 'break-all',
+                              background: palette.inputBg,
+                              borderRadius: 6,
+                              padding: '5px 7px',
+                              border: `1px solid ${palette.border}`,
+                            }}
+                          >
+                            {defaultCallbackUrl}
+                          </code>
+                          {indianMeta.id === 'fyers' && (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                              <button
+                                type="button"
+                                data-testid="desktop-cloud-custom-redirect-toggle"
+                                onClick={() => setCloudCustomRedirectOpen((v) => !v)}
+                                style={{
+                                  alignSelf: 'flex-start',
+                                  border: 'none',
+                                  background: 'transparent',
+                                  padding: 0,
+                                  color: palette.subText,
+                                  fontSize: 10.5,
+                                  fontWeight: 600,
+                                  cursor: 'pointer',
+                                  textDecoration: 'underline',
+                                }}
+                              >
+                                {cloudCustomRedirectOpen
+                                  ? 'Hide custom FYERS Redirect URL'
+                                  : 'Already using https://fyers.in/ as Redirect URL?'}
+                              </button>
+                              {cloudCustomRedirectOpen && (
+                                <input
+                                  type="text"
+                                  data-testid="desktop-cloud-custom-redirect-input"
+                                  value={cloudCustomRedirectUri}
+                                  onChange={(e) => setCloudCustomRedirectUri(e.target.value)}
+                                  placeholder="e.g. https://fyers.in/ or https://trade.fyers.in/api-login/redirect-uri/index.html"
+                                  autoComplete="off"
+                                  style={{ ...inputStyle, fontSize: 11.5, padding: '7px 9px' }}
+                                />
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={oauthBusy || busy}
+                          onClick={() => void handleCloudOpenDirectLogin()}
+                          style={{
+                            padding: '8px 12px',
+                            borderRadius: 8,
+                            border: `1px solid ${broker.accentColor}88`,
+                            background: `${broker.accentColor}1C`,
+                            color: palette.text,
+                            fontSize: 12,
+                            fontWeight: 700,
+                            cursor: oauthBusy ? 'wait' : 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: 6,
+                          }}
+                        >
+                          <ExternalLink size={13} />
+                          <span>Step 2 · {indianMeta.directLoginButtonLabel}</span>
+                        </button>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                          <label style={{ fontSize: 12, fontWeight: 600 }}>
+                            Step 3 · Auth Code (or Redirected URL with ?{codeParam}=...)
+                          </label>
+                          <input
+                            type="text"
+                            data-testid="desktop-cloud-oauth-code-input"
+                            value={cloudAuthCodeOrUrl}
+                            onChange={(e) => setCloudAuthCodeOrUrl(e.target.value)}
+                            placeholder={`Auto-fills after login, or paste ${codeParam} / full ?${codeParam}=... URL`}
+                            autoComplete="off"
+                            style={inputStyle}
+                          />
+                        </div>
+                      </>
+                    );
+                  })()}
 
                   {/* Vela "Where do I find my key?" Collapsible Row */}
                   <div

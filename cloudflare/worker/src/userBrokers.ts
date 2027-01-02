@@ -528,15 +528,33 @@ export function maskBrokerLabel(raw: string): string {
 export function extractAuthCodeFromInput(rawInput: string, paramNames: string[]): string {
   const trimmed = String(rawInput || '').trim();
   if (!trimmed) return '';
-  if (trimmed.includes('://') || trimmed.includes('?') || trimmed.includes('=')) {
+  const looksLikeFullUrl = /^https?:\/\//i.test(trimmed);
+  if (looksLikeFullUrl || trimmed.includes('://') || trimmed.includes('?') || trimmed.includes('=')) {
     try {
       const normalized = trimmed.startsWith('http') ? trimmed : `https://callback.local/?${trimmed.replace(/^\?/, '')}`;
       const u = new URL(normalized);
+      if (u.searchParams.get('s') === 'error') {
+        return '';
+      }
+      const isFyersStatusCode = (name: string, val: string) =>
+        name === 'code' && (/^-?\d{2,4}$/.test(val) || val === '200') && u.searchParams.has('s');
       for (const name of paramNames) {
-        const v = u.searchParams.get(name);
-        if (v && v.trim()) return v.trim();
+        const v = u.searchParams.get(name)?.trim() || '';
+        if (v && !isFyersStatusCode(name, v)) return v;
+      }
+      if (u.hash && u.hash.length > 1) {
+        const hashParams = new URLSearchParams(u.hash.replace(/^#\/?/, '').replace(/^\?/, ''));
+        for (const name of paramNames) {
+          const v = hashParams.get(name)?.trim() || '';
+          if (v && !isFyersStatusCode(name, v)) return v;
+        }
+      }
+      // Never treat a bare URL without any auth_code/request_token query param (e.g. "https://fyers.in/") as an auth code.
+      if (looksLikeFullUrl || trimmed.includes('://')) {
+        return '';
       }
     } catch {
+      if (looksLikeFullUrl) return '';
       // Fall through to raw token
     }
   }
@@ -546,7 +564,7 @@ export function extractAuthCodeFromInput(rawInput: string, paramNames: string[])
 /**
  * Generates the official direct broker login / OAuth authorization URL for public users.
  */
-function isAllowedBrokerRedirectUri(candidate: string, workerOrigin: string): boolean {
+function isAllowedBrokerRedirectUri(candidate: string, workerOrigin: string, brokerId?: IndianBrokerId): boolean {
   try {
     const parsed = new URL(candidate);
     if (parsed.username || parsed.password) return false;
@@ -571,6 +589,14 @@ function isAllowedBrokerRedirectUri(candidate: string, workerOrigin: string): bo
     ) {
       return true;
     }
+    // Allow official FYERS-owned redirect domains when users already configured https://fyers.in/ or trade.fyers.in in myapi.fyers.in
+    if (
+      brokerId === 'fyers' &&
+      parsed.protocol === 'https:' &&
+      (host === 'fyers.in' || host === 'www.fyers.in' || host === 'trade.fyers.in')
+    ) {
+      return true;
+    }
     return false;
   } catch {
     return false;
@@ -588,10 +614,13 @@ export function buildBrokerDirectLoginUrl(
   const cleanOrigin = workerOrigin.replace(/\/+$/, '');
   const defaultRedirect = `${cleanOrigin}/api/brokers/oauth-callback?broker=${brokerId}`;
   const candidateRedirect = (params.redirectUri || '').trim();
-  if (candidateRedirect && !isAllowedBrokerRedirectUri(candidateRedirect, cleanOrigin)) {
+  if (candidateRedirect && !isAllowedBrokerRedirectUri(candidateRedirect, cleanOrigin, brokerId)) {
     return {
       ok: false,
-      error: 'Invalid redirectUri: must target the TradingIceberg callback origin or local 127.0.0.1 loopback.',
+      error:
+        brokerId === 'fyers'
+          ? 'Invalid redirectUri: use the TradingIceberg callback URL, local 127.0.0.1 loopback, or official https://fyers.in/ / https://trade.fyers.in/ redirect.'
+          : 'Invalid redirectUri: must target the TradingIceberg callback origin or local 127.0.0.1 loopback.',
     };
   }
   const redirectUri = candidateRedirect || defaultRedirect;
@@ -642,6 +671,8 @@ export function buildBrokerDirectLoginUrl(
 export function renderBrokerOAuthCallbackHtml(
   brokerIdRaw: string,
   searchParams: URLSearchParams,
+  webAppOrigin?: string,
+  allowedOriginsCsv?: string,
 ): string {
   const desc = getIndianBrokerDescriptor(brokerIdRaw);
   const escapeHtml = (str: string) =>
@@ -651,16 +682,61 @@ export function renderBrokerOAuthCallbackHtml(
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
+  const normalizedBrokerId = desc?.id || brokerIdRaw.replace(/[^a-z0-9_-]/gi, '').toLowerCase().slice(0, 32);
   const rawName = desc?.name || brokerIdRaw.replace(/[^A-Za-z0-9 _-]/g, '').slice(0, 32).toUpperCase() || 'Broker';
   const brokerName = escapeHtml(rawName);
-  const code =
+  const rawCode = (
     searchParams.get('auth_code') ||
     searchParams.get('request_token') ||
     searchParams.get('RequestToken') ||
     searchParams.get('code') ||
     searchParams.get('access_token') ||
-    '';
-  const safeCode = escapeHtml(code.replace(/[<>&"']/g, ''));
+    ''
+  ).trim();
+  const rawError = (
+    searchParams.get('error') ||
+    searchParams.get('error_description') ||
+    (searchParams.get('s') === 'error' ? searchParams.get('message') || 'Authorization failed' : '')
+  ).trim();
+  const safeCode = escapeHtml(rawCode.replace(/[<>&"']/g, ''));
+  const safeError = escapeHtml(rawError.slice(0, 180));
+
+  const originSet = new Set<string>([
+    'https://tradingiceberg-web.tradingiceberg.workers.dev',
+    'https://tradingiceberg.com',
+    'https://www.tradingiceberg.com',
+    'https://app.tradingiceberg.com',
+    'https://tradingiceberg.in',
+    'https://app.tradingiceberg.in',
+    'https://tradingiceberg-web.pages.dev',
+    'https://tradingiceberg.pages.dev',
+    'https://insiderview-web.pages.dev',
+    'https://insiderview.pages.dev',
+    'https://app.insiderview.in',
+    'https://insiderview.in',
+  ]);
+  if (webAppOrigin && /^https:\/\/[a-z0-9.-]+$/i.test(webAppOrigin.trim())) {
+    originSet.add(webAppOrigin.trim());
+  }
+  if (allowedOriginsCsv) {
+    for (const part of allowedOriginsCsv.split(',')) {
+      const candidate = part.trim();
+      if (!candidate || candidate.includes('*')) continue;
+      try {
+        const u = new URL(candidate);
+        if (
+          u.protocol === 'https:' ||
+          (u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost'))
+        ) {
+          originSet.add(u.origin);
+        }
+      } catch {
+        // Ignore non-origin entries
+      }
+    }
+  }
+  const allowedTargets = Array.from(originSet);
+
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -669,18 +745,46 @@ export function renderBrokerOAuthCallbackHtml(
   <title>${brokerName} Login Complete — TradingIceberg</title>
   <style>
     body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:#0B0F19; color:#F8FAFC; display:grid; place-items:center; min-height:100vh; padding:20px; }
-    .box { max-width:420px; width:100%; background:#111827; border:1px solid #334155; border-radius:14px; padding:20px; text-align:center; }
+    .box { max-width:440px; width:100%; background:#111827; border:1px solid #334155; border-radius:14px; padding:22px; text-align:center; }
+    .badge { display:inline-block; padding:3px 10px; border-radius:99px; font-size:11px; font-weight:800; background:rgba(41,98,255,0.18); color:#60A5FA; margin-bottom:10px; }
     .code { word-break:break-all; background:#0F172A; border:1px solid #1E293B; border-radius:9px; padding:10px; font-family:monospace; font-size:12px; color:#38BDF8; margin:12px 0; }
+    .err { background:rgba(239,68,68,0.14); border:1px solid rgba(239,68,68,0.4); border-radius:9px; padding:10px; font-size:12.5px; color:#FCA5A5; margin:12px 0; }
+    .hint { font-size:12px; color:#34D399; margin:0 0 10px; font-weight:600; display:none; }
     button { width:100%; padding:11px; border-radius:9px; border:none; background:#2962FF; color:#FFF; font-weight:800; font-size:14px; cursor:pointer; }
   </style>
 </head>
 <body>
   <div class="box">
-    <h2 style="margin:0 0 8px;">${brokerName} Authorized</h2>
-    <p style="font-size:13px;color:#94A3B8;margin:0 0 10px;">
-      ${safeCode ? 'Copy this authorization code and paste it in TradingIceberg Mobile -> Connect Broker:' : 'Authorization complete. Return to TradingIceberg Mobile to finish connecting.'}
-    </p>
-    ${safeCode ? `<div id="codeVal" class="code">${safeCode}</div><button onclick="navigator.clipboard.writeText(document.getElementById('codeVal').textContent);this.textContent='Copied! Return to TradingIceberg App';">Copy Authorization Code</button>` : ''}
+    <div class="badge">${brokerName} OAuth</div>
+    <h2 style="margin:0 0 8px;">${safeError ? `${brokerName} Authorization Failed` : `${brokerName} Authorized`}</h2>
+    ${
+      safeError
+        ? `<div class="err">${safeError}</div><p style="font-size:12.5px;color:#94A3B8;margin:0;">Return to TradingIceberg and retry login.</p>`
+        : safeCode
+          ? `<p id="autoHint" class="hint">Sent automatically to TradingIceberg! You can close this window.</p>
+             <p style="font-size:13px;color:#94A3B8;margin:0 0 10px;">Copy this authorization code and paste it in TradingIceberg -> Connect ${brokerName} (or return to the app if auto-filled):</p>
+             <div id="codeVal" class="code">${safeCode}</div>
+             <button onclick="navigator.clipboard.writeText(document.getElementById('codeVal').textContent);this.textContent='Copied! Return to TradingIceberg';">Copy Authorization Code</button>
+             <script>
+               try {
+                 if (window.opener && !window.opener.closed) {
+                   var targets = ${JSON.stringify(allowedTargets)};
+                   var sent = false;
+                   for (var i = 0; i < targets.length; i++) {
+                     try {
+                       window.opener.postMessage({ type: 'insiderview:broker-oauth-code', brokerId: ${JSON.stringify(normalizedBrokerId)}, code: ${JSON.stringify(rawCode)} }, targets[i]);
+                       sent = true;
+                     } catch (e) {}
+                   }
+                   if (sent) {
+                     var h = document.getElementById('autoHint');
+                     if (h) h.style.display = 'block';
+                   }
+                 }
+               } catch (e) {}
+             </script>`
+          : `<p style="font-size:13px;color:#94A3B8;margin:0;">Authorization complete. Return to TradingIceberg to finish connecting.</p>`
+    }
   </div>
 </body>
 </html>`;
@@ -785,7 +889,7 @@ export async function connectUserBroker(
   const clean = (k: string) => String(creds[k] || '').trim();
   const defaultRedirect = `${workerOrigin.replace(/\/+$/, '')}/api/brokers/oauth-callback?broker=${brokerId}`;
   const candidateRedirect = (input.redirectUri || '').trim();
-  if (candidateRedirect && !isAllowedBrokerRedirectUri(candidateRedirect, workerOrigin)) {
+  if (candidateRedirect && !isAllowedBrokerRedirectUri(candidateRedirect, workerOrigin, brokerId)) {
     return { status: 400, body: { ok: false, error: 'Invalid redirectUri for broker OAuth exchange.' } };
   }
   const redirectUri = candidateRedirect || defaultRedirect;
@@ -795,7 +899,8 @@ export async function connectUserBroker(
   let verified = false;
   let verifyMessage = `${desc.name} credentials encrypted & saved.`;
 
-  const authCode = extractAuthCodeFromInput(input.authCodeOrUrl || '', [
+  const rawAuthCodeOrUrl = String(input.authCodeOrUrl || '').trim();
+  const authCode = extractAuthCodeFromInput(rawAuthCodeOrUrl, [
     desc.codeParamName,
     'auth_code',
     'request_token',
@@ -803,6 +908,15 @@ export async function connectUserBroker(
     'code',
     'access_token',
   ]);
+  if (mode === 'oauth' && rawAuthCodeOrUrl && !authCode && /^https?:\/\//i.test(rawAuthCodeOrUrl)) {
+    return {
+      status: 400,
+      body: {
+        ok: false,
+        error: `The URL you pasted does not contain a "${desc.codeParamName}" yet. First click "Direct Login with ${desc.name}", complete login, then paste the ${desc.codeParamName} or full redirected URL (with ?${desc.codeParamName}=...).`,
+      },
+    };
+  }
 
   try {
     if (brokerId === 'zerodha') {

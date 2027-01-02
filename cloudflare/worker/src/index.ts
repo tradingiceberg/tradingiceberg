@@ -3015,7 +3015,9 @@ export async function handleWorkerRequest(
   }
   if (pathname === '/api/brokers/oauth-callback' && request.method === 'GET') {
     const brokerParam = url.searchParams.get('broker') || '';
-    return new Response(renderBrokerOAuthCallbackHtml(brokerParam, url.searchParams), {
+    return new Response(
+      renderBrokerOAuthCallbackHtml(brokerParam, url.searchParams, env.WEB_APP_ORIGIN, env.ALLOWED_ORIGINS),
+      {
       status: 200,
       headers: {
         'Content-Type': 'text/html; charset=utf-8',

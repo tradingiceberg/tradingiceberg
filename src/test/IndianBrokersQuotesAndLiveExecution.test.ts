@@ -4,8 +4,10 @@ import { signJwt } from '../../cloudflare/worker/src/auth';
 import {
   buildBrokerDirectLoginUrl,
   connectUserBroker,
+  extractAuthCodeFromInput,
   fetchPersonalBrokerNseBulkQuotes,
   fetchPersonalBrokerNseQuote,
+  renderBrokerOAuthCallbackHtml,
 } from '../../cloudflare/worker/src/userBrokers';
 import type { D1DatabaseLike, WorkerEnv } from '../../cloudflare/worker/src/types';
 import {
@@ -421,5 +423,60 @@ describe('Bucket 2: All 8 Indian Brokers Verification/Quotes + Dhan/Zerodha/Upst
       workerFetchBridge,
     );
     expect(invalidRes.ok).toBe(false);
+  });
+
+  it('guards bare FYERS URLs, extracts auth_code over status code=200, allows official fyers.in redirect, and auto-posts OAuth code', async () => {
+    const { db } = createBrokerMockDb();
+    const env: WorkerEnv = { DB: db, JWT_SECRET: 'fyers-oauth-test-secret' };
+
+    // 1. Bare redirect URL without ?auth_code= must NEVER be sent to FYERS as an auth code
+    expect(extractAuthCodeFromInput('https://fyers.in/', ['auth_code', 'code'])).toBe('');
+    expect(extractAuthCodeFromInput('https://fyers.in/?s=error&code=-50&message=fail', ['auth_code', 'code'])).toBe('');
+    expect(extractAuthCodeFromInput('https://fyers.in/?s=ok&code=200&auth_code=FY_LIVE_JWT_777&state=abc', ['auth_code', 'code'])).toBe('FY_LIVE_JWT_777');
+
+    const spyFetch = vi.fn(async () => new Response('{}', { status: 200 }));
+    const bareUrlRes = await connectUserBroker(
+      env,
+      'u_fyers_1',
+      {
+        brokerId: 'fyers',
+        mode: 'oauth',
+        authCodeOrUrl: 'https://fyers.in/',
+        credentials: { appId: '8TOH1MC18U-100', secretKey: 'sec_123' },
+      },
+      'https://api.tradingiceberg.com',
+      spyFetch,
+    );
+    expect(bareUrlRes.status).toBe(400);
+    expect(bareUrlRes.body.ok).toBe(false);
+    expect(String(bareUrlRes.body.error || '')).toContain('auth_code');
+    expect(spyFetch).not.toHaveBeenCalled();
+
+    // 2. Official fyers.in redirectUri is allowed for FYERS, while arbitrary attacker domain stays blocked
+    const fyersCustomOk = buildBrokerDirectLoginUrl(
+      'fyers',
+      { appId: '8TOH1MC18U-100', redirectUri: 'https://fyers.in/' },
+      'https://api.tradingiceberg.com',
+    );
+    expect(fyersCustomOk.ok).toBe(true);
+    expect(fyersCustomOk.loginUrl).toContain('redirect_uri=https%3A%2F%2Ffyers.in%2F');
+
+    const fyersEvilBlocked = buildBrokerDirectLoginUrl(
+      'fyers',
+      { appId: '8TOH1MC18U-100', redirectUri: 'https://evil.attacker.tld/steal' },
+      'https://api.tradingiceberg.com',
+    );
+    expect(fyersEvilBlocked.ok).toBe(false);
+
+    // 3. Callback HTML renders auto-capture postMessage script with non-wildcard origin list & FYERS auth_code
+    const cbHtml = renderBrokerOAuthCallbackHtml(
+      'fyers',
+      new URLSearchParams('s=ok&code=200&auth_code=FY_CB_CODE_888'),
+      'https://app.tradingiceberg.com',
+    );
+    expect(cbHtml).toContain('FY_CB_CODE_888');
+    expect(cbHtml).toContain('insiderview:broker-oauth-code');
+    expect(cbHtml).toContain('https://app.tradingiceberg.com');
+    expect(cbHtml).not.toContain("postMessage({ type: 'insiderview:broker-oauth-code', brokerId: \"fyers\", code: \"FY_CB_CODE_888\" }, '*')");
   });
 });
