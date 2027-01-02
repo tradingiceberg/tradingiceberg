@@ -29,6 +29,7 @@ import { isSameInstrumentId } from './cloudSyncClient';
 import type { HardwareProfileBudgets } from '../utils/frameRateLimiter';
 import {
   isExnessDirectCandleSource,
+  isMt5CandleSource,
   isQuoteOrLiveCandleSource,
   makeLiveRollupCandleSource,
   mergeCandlePreservingRange,
@@ -344,7 +345,9 @@ export class HistoricalDataManager {
       if (!candidate || candidate.candles.length === 0) return false;
       const isExnessDirectSeries =
         isExnessDirectCandleSource(candidate.candles[candidate.candles.length - 1]?.source) ||
-        isExnessDirectCandleSource(candidate.candles[0]?.source);
+        isExnessDirectCandleSource(candidate.candles[0]?.source) ||
+        isMt5CandleSource(candidate.candles[candidate.candles.length - 1]?.source) ||
+        isMt5CandleSource(candidate.candles[0]?.source);
       const isContinuous =
         isExnessDirectSeries ||
         isCandleSeriesContinuous(
@@ -360,6 +363,7 @@ export class HistoricalDataManager {
       const latestCandleMs = candidate.candles[candidate.candles.length - 1].openTimeMs;
       const isForex =
         instrumentIdOrSymbol.toUpperCase().startsWith('EXNESS') ||
+        instrumentIdOrSymbol.toUpperCase().startsWith('MT5:') ||
         instrumentIdOrSymbol.toUpperCase().includes('FOREX');
       const isClosedForex =
         isForex && isForexMarketClosedAt(nowMs, latestCandleMs, instrumentIdOrSymbol);
@@ -1357,7 +1361,10 @@ export class HistoricalDataManager {
       };
       // If a low-priority idle prewarm received a severely stale Forex series (e.g. skipped under 429),
       // do not pollute the active RAM seriesMap with stale candles.
-      const respIsForex = identity.startsWith('EXNESS') || identity.includes('FOREX');
+      const respIsForex =
+        identity.startsWith('EXNESS') ||
+        identity.startsWith('MT5:') ||
+        identity.includes('FOREX');
       const respTailMs = sorted.length > 0 ? sorted[sorted.length - 1].openTimeMs : 0;
       const skipStalePrewarmCache =
         params.priority === 'low' &&

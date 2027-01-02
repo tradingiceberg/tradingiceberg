@@ -36,6 +36,14 @@ export function isExnessDirectCandleSource(source?: string | null): boolean {
 }
 
 /**
+ * Identifies any candle originating from MetaTrader 5 EA Bridge (Local or Cloud Relay).
+ */
+export function isMt5CandleSource(source?: string | null): boolean {
+  const lower = (source || '').trim().toLowerCase();
+  return lower === 'mt5_local' || lower === 'mt5_cloud' || lower === 'mt5_cloud_bridge' || lower.startsWith('mt5_');
+}
+
+/**
  * Tags a quote-synthesized / live-rolled candle so `mergeCandlePreservingRange` always lets
  * authoritative broker REST candles heal its Open, High, Low, Close, and real Volume cleanly.
  */

@@ -42,7 +42,7 @@ export interface Mt5EaGeneratorOptions {
   magicNumber?: number;
 }
 
-export const MT5_EA_VERSION = '1.1.1';
+export const MT5_EA_VERSION = '1.2.0';
 export const MT5_EA_FILENAME = 'TradingIceberg_MT5_Bridge.mq5';
 export const MT5_DEFAULT_LOCAL_PORT = 41939;
 export const MT5_DEFAULT_LOCAL_URL = `http://127.0.0.1:${MT5_DEFAULT_LOCAL_PORT}`;
@@ -90,7 +90,7 @@ export function generateMt5BridgeEaSource(options: Mt5EaGeneratorOptions = {}): 
   );
   const pollMs = Math.max(
     250,
-    Math.min(10_000, Math.round(options.pollIntervalMs ?? (mode === 'cloud' ? 1500 : 400))),
+    Math.min(10_000, Math.round(options.pollIntervalMs ?? (mode === 'cloud' ? 600 : 350))),
   );
   const maxLot = Math.max(
     0.01,
@@ -149,6 +149,7 @@ ulong    g_lastTickPushMs  = 0;
 ulong    g_lastSuccessMs   = 0;
 int      g_heartbeatCount  = 0;
 int      g_commandsRun     = 0;
+int      g_ackChainDepth   = 0;
 long     g_serverOffsetSec = 0;
 
 //+------------------------------------------------------------------+
@@ -911,7 +912,19 @@ void SendCommandAck(string commandId, bool ok, long retcode, string message, str
    payload += "}";
 
    string resp = "";
-   HttpPostJson("/ea/ack", payload, resp, 4000);
+   if(HttpPostJson("/ea/ack", payload, resp, 4000) && g_ackChainDepth < 4)
+   {
+      // Pipelined drain: immediately execute queued commands returned in /ea/ack with 0ms timer wait
+      string chained[];
+      int nextCount = JsonExtractArrayObjects(resp, "commands", chained);
+      if(nextCount > 0)
+      {
+         g_ackChainDepth++;
+         for(int i = 0; i < nextCount; i++)
+            ExecuteBridgeCommand(chained[i]);
+         g_ackChainDepth--;
+      }
+   }
 }
 
 //+------------------------------------------------------------------+
@@ -953,9 +966,9 @@ void ExecuteBridgeCommand(string cmdJson)
       string sym = JsonExtractString(cmdJson, "symbol");
       string tfStr = JsonExtractString(cmdJson, "timeframe");
       if(StringLen(tfStr) == 0) tfStr = "15m";
-      int limit = (int)JsonExtractLong(cmdJson, "limit", 300);
+      int limit = (int)JsonExtractLong(cmdJson, "limit", 400);
       if(limit < 10) limit = 10;
-      if(limit > 1000) limit = 1000;
+      if(limit > 2000) limit = 2000;
       long endTimeUtcMs = JsonExtractLong(cmdJson, "endTimeMs", 0);
 
       AddWatchSymbolUnique(sym);
@@ -988,12 +1001,15 @@ void ExecuteBridgeCommand(string cmdJson)
       }
 
       int digits = (int)SymbolInfoInteger(brokerSym, SYMBOL_DIGITS);
+      // Chunked O(N) JSON builder avoids O(N^2) string reallocation on 1000-2000 bar histories
       string bars = "[";
+      string chunk = "";
+      int chunkCount = 0;
       for(int i = 0; i < copied; i++)
       {
-         if(i > 0) bars += ",";
+         if(i > 0) chunk += ",";
          long openUtcMs = ServerSecToUtcMs((long)rates[i].time);
-         bars += "["
+         chunk += "["
             + IntegerToString(openUtcMs) + ","
             + FormatNum(rates[i].open, digits) + ","
             + FormatNum(rates[i].high, digits) + ","
@@ -1001,7 +1017,15 @@ void ExecuteBridgeCommand(string cmdJson)
             + FormatNum(rates[i].close, digits) + ","
             + IntegerToString((long)rates[i].tick_volume)
             + "]";
+         chunkCount++;
+         if(chunkCount >= 40)
+         {
+            bars += chunk;
+            chunk = "";
+            chunkCount = 0;
+         }
       }
+      if(chunkCount > 0) bars += chunk;
       bars += "]";
 
       string extra = "\\"symbol\\":\\"" + JsonEscape(StripKnownSymbolSuffix(brokerSym)) + "\\","
@@ -1301,7 +1325,7 @@ void OnTimer()
 void OnTick()
 {
    // Fast sub-second tick push in Local Bridge mode only; Cloud Relay uses steady timer cadence to avoid rate limits
-   if(InpPollIntervalMs >= 900) return;
+   if(InpPollIntervalMs >= 500) return;
    ulong nowMs = GetTickCount64();
    ulong minTickGapMs = (ulong)MathMax(250, InpPollIntervalMs / 2);
    if(!g_inSync && nowMs - g_lastTickPushMs >= minTickGapMs)

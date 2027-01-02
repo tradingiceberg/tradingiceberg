@@ -302,7 +302,9 @@ describe('MetaTrader 5 (MT5) Zero-DLL EA + Local HTTP Bridge + Cloud Relay', () 
     expect(src).toContain('g_symCacheKey');
     expect(src).toContain('endTimeUtcMs');
     expect(src).toContain('JsonHasKey(cmdJson, "stopLoss")');
-    expect(src).toContain('if(InpPollIntervalMs >= 900) return;');
+    expect(src).toContain('if(InpPollIntervalMs >= 500) return;');
+    expect(src).toContain('g_ackChainDepth');
+    expect(src).toContain('if(limit > 2000) limit = 2000;');
     // Strictly zero DLL imports and zero MQL5-invalid `const string &` input params
     expect(src).not.toMatch(/#import\s+["'][^"']+\.dll["']/i);
     expect(src).not.toMatch(/const\s+string\s*&/);

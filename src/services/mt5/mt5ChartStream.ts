@@ -20,6 +20,7 @@ import {
 } from '../../utils/local-candle-resampler';
 import { tickAggregator } from '../../chart-engine/tick-aggregator';
 import { DEFAULT_CLOUD_SYNC_URL, sharedCloudSyncClient } from '../cloudSyncClient';
+import { sharedCloudBrokerSyncManager } from '../trading/cloudBrokerSyncManager';
 import { liveMarketBus } from '../live-market-bus';
 import {
   brokerPurposeAllowsData,
@@ -44,9 +45,9 @@ const MT5_NATIVE_CHART_TFS = new Set<string>([
 const MT5_FOREX_METALS_INDICES_REGEX =
   /^(XAUUSD|XAGUSD|USOIL|UKOIL|WTI|BRENT|EURUSD|GBPUSD|USDJPY|AUDUSD|USDCAD|USDCHF|NZDUSD|EURGBP|EURJPY|GBPJPY|AUDJPY|EURAUD|GBPAUD|EURCAD|GBPCAD|AUDCAD|NZDCAD|CADJPY|CHFJPY|NZDJPY|EURCHF|GBPCHF|AUDCHF|CADCHF|NZDCHF|EURNZD|GBPNZD|AUDNZD|US30|NAS100|SPX500|US500|USTEC|GER40|DE40|UK100|JP225|DXY)$/;
 
-const STATUS_CACHE_TTL_MS = 12_000;
+const STATUS_CACHE_TTL_MS = 60_000;
 const LOCAL_POLL_INTERVAL_MS = 500;
-const CLOUD_POLL_INTERVAL_MS = 1_400;
+const CLOUD_POLL_INTERVAL_MS = 1_200;
 const MAX_BACKOFF_INTERVAL_MS = 10_000;
 const WEEKEND_SLEEP_INTERVAL_MS = 60_000;
 
@@ -203,6 +204,32 @@ export async function resolveActiveMt5ChartFeed(opts?: {
     return null;
   }
 
+  // Zero-network short-circuit & fast-path using Cloud Broker Sync snapshot
+  if (!opts?.forceRefresh && !opts?.fetchFn) {
+    const cloudSnap = sharedCloudBrokerSyncManager.getSnapshot();
+    const mt5Snap = cloudSnap?.mt5;
+    if (mt5Snap && !mt5Snap.connected) {
+      cachedResolution = { fetchedAtMs: nowMs, key: cacheKey, feed: null };
+      return null;
+    }
+    if (
+      mt5Snap &&
+      mt5Snap.connected &&
+      mt5Snap.eaOnline &&
+      brokerPurposeAllowsData(mt5Snap.connectionPurpose || 'both')
+    ) {
+      const feed: ActiveMt5FeedConfig = {
+        mode: 'cloud',
+        workerUrl,
+        token,
+        serverName: mt5Snap.account?.server || 'MT5 Cloud',
+        status: mt5Snap,
+      };
+      cachedResolution = { fetchedAtMs: nowMs, key: cacheKey, feed };
+      return feed;
+    }
+  }
+
   const cloudStatus = await fetchMt5CloudStatus(workerUrl, token, opts?.fetchFn ?? fetch);
   if (
     cloudStatus &&
@@ -232,6 +259,7 @@ export async function tryFetchMt5CandlesForChart(params: {
   limit?: number;
   endTimeMs?: number;
   provider?: string;
+  signal?: AbortSignal;
   fetchFn?: typeof fetch;
 }): Promise<{
   candles: CanonicalCandle[];
@@ -258,7 +286,7 @@ export async function tryFetchMt5CandlesForChart(params: {
       ? await fetchLocalMt5Candles({
           symbol: params.symbol,
           timeframe: params.timeframe,
-          limit: params.limit ?? 350,
+          limit: params.limit ?? 500,
           ...(params.endTimeMs ? { endTimeMs: params.endTimeMs } : {}),
         })
       : await fetchMt5CloudCandles(
@@ -267,8 +295,9 @@ export async function tryFetchMt5CandlesForChart(params: {
           {
             symbol: params.symbol,
             timeframe: params.timeframe,
-            limit: params.limit ?? 350,
+            limit: params.limit ?? 500,
             ...(params.endTimeMs ? { endTimeMs: params.endTimeMs } : {}),
+            ...(params.signal ? { signal: params.signal } : {}),
           },
           params.fetchFn ?? fetch,
         );
@@ -349,6 +378,19 @@ export class Mt5ChartStreamManager {
 
   public getActiveKeys(): string[] {
     return Array.from(this.activeStreams.keys());
+  }
+
+  public seedCurrentCandle(
+    instrumentId: string,
+    timeframe: Timeframe,
+    candle: CanonicalCandle | null | undefined,
+  ): void {
+    if (!candle) return;
+    const entry = this.activeStreams.get(makeStreamKey(instrumentId, timeframe));
+    if (!entry) return;
+    if (!entry.currentCandle || candle.openTimeMs >= entry.currentCandle.openTimeMs) {
+      entry.currentCandle = { ...candle };
+    }
   }
 
   public isStreaming(instrumentId: string, timeframe?: string): boolean {

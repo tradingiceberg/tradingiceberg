@@ -29,9 +29,14 @@ import {
 import type { InstrumentTickerSnapshot, OptionPositionMeta } from '../types/market';
 import {
   isExnessDirectCandleSource,
+  isMt5CandleSource,
   isQuoteOrLiveCandleSource,
   mergeCandlePreservingRange,
 } from '../utils/candle-merge';
+import {
+  getCandidateFinerSourceTimeframes,
+  resampleCanonicalCandlesLocally,
+} from '../utils/local-candle-resampler';
 import { DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_MODELS } from '../utils/geminiPolicy';
 import { sharedCloudSyncClient } from './cloudSyncClient';
 import {
@@ -41,6 +46,7 @@ import {
 } from './ctrader/ctraderChartStream';
 import {
   isMt5EligibleInstrument,
+  resolveActiveMt5ChartFeed,
   sharedMt5ChartStream,
   tryFetchMt5CandlesForChart,
 } from './mt5/mt5ChartStream';
@@ -1266,37 +1272,256 @@ export class BackendCommunicationClient {
     }
 
     // Personal MetaTrader 5 (MT5) EA Historical Candles (Local Bridge or Cloud Relay, when in Data/Both mode)
+    // Client-first speed: session-scoped IndexedDB warm hit (<5ms) + tiny delta top-up + gap-aware pan-left + local base-TF resample
     if (isMt5EligibleInstrument(identityKey, params.symbol)) {
       try {
+        const requestedMt5Limit = params.limit ?? 500;
+        const isSecondsSeries = isSecondsTimeframe(params.timeframe);
+        const canUseBrowserIdb = typeof indexedDB !== 'undefined' && !isSecondsSeries;
+        const cacheUserAtStart = getWebHistoryCacheUserId();
+
+        const activeMt5Feed = canUseBrowserIdb
+          ? await resolveActiveMt5ChartFeed().catch(() => null)
+          : null;
+
+        // 1. Instant session-scoped IndexedDB warm-cache hit + tiny delta top-up
+        if (!isRangeQuery && !params.bypassCache && canUseBrowserIdb && activeMt5Feed) {
+          const { candles: cachedIdb, meta: cachedMeta } = await loadCachedWebSeriesWithMeta(
+            identityKey,
+            params.timeframe,
+          ).catch(() => ({ candles: [] as CanonicalCandle[], meta: null }));
+          const isValidMt5Idb =
+            cachedIdb.length >= 20 &&
+            (isMt5CandleSource(cachedIdb[cachedIdb.length - 1]?.source) ||
+              isMt5CandleSource(cachedIdb[0]?.source));
+          const hasEnoughCachedBars =
+            cachedIdb.length >= Math.min(requestedMt5Limit, 150) ||
+            Boolean(cachedMeta?.exhaustedBefore);
+
+          if (isValidMt5Idb && hasEnoughCachedBars) {
+            const nowMs = Date.now();
+            const tfMs = Math.max(1_000, (getNominalTimeframeDurationSec(params.timeframe) ?? 60) * 1000);
+            const lastCachedMs = cachedIdb[cachedIdb.length - 1].openTimeMs;
+            const gapMs = Math.max(0, nowMs - lastCachedMs);
+            const cacheAgeMs =
+              cachedMeta?.updatedAtMs && cachedMeta.updatedAtMs > 0
+                ? Math.max(0, nowMs - cachedMeta.updatedAtMs)
+                : Number.POSITIVE_INFINITY;
+            const marketClosedNow = isForexMarketClosedAt(nowMs, lastCachedMs, identityKey);
+            const maxWarmAgeMs = Math.min(25_000, Math.max(5_000, Math.floor(tfMs * 0.5)));
+
+            if (cacheAgeMs <= maxWarmAgeMs || (marketClosedNow && cacheAgeMs <= 6 * 3_600_000)) {
+              const idbResp = {
+                instrumentId: identityKey,
+                symbol: params.symbol.toUpperCase(),
+                timeframe: params.timeframe,
+                count: cachedIdb.length,
+                candles: cachedIdb,
+                gaps: [] as DataGap[],
+                hasMoreBefore: !cachedMeta?.exhaustedBefore,
+              };
+              sharedMt5ChartStream.seedCurrentCandle(
+                identityKey,
+                params.timeframe,
+                cachedIdb[cachedIdb.length - 1],
+              );
+              this.seriesCache.set(key, {
+                candles: idbResp.candles,
+                gaps: idbResp.gaps,
+                hasMoreBefore: idbResp.hasMoreBefore,
+                requestedLimit: Math.max(requestedMt5Limit, cachedIdb.length),
+                cachedAtMs: nowMs,
+              });
+              return idbResp;
+            }
+
+            // Recent gap (<= 120 bars): fetch ONLY the tiny delta from MT5 EA and merge into full cached history
+            if (gapMs <= tfMs * 120) {
+              const deltaLimit = Math.max(15, Math.min(200, Math.ceil(gapMs / tfMs) + 6));
+              const deltaHistory = await tryFetchMt5CandlesForChart({
+                instrumentId: identityKey,
+                symbol: params.symbol,
+                timeframe: params.timeframe,
+                limit: deltaLimit,
+                signal: params.signal,
+              });
+              if (deltaHistory && deltaHistory.candles.length > 0) {
+                const { merged } = mergeAndDedupeCandles(cachedIdb, deltaHistory.candles, 5_000, {
+                  timeframe: params.timeframe,
+                  instrumentId: identityKey,
+                });
+                void mergeAndSaveCachedWebCandles(identityKey, params.timeframe, merged, {
+                  expectedUserId: cacheUserAtStart,
+                }).catch(() => {});
+                sharedMt5ChartStream.seedCurrentCandle(
+                  identityKey,
+                  params.timeframe,
+                  merged[merged.length - 1],
+                );
+                const mergedResp = {
+                  instrumentId: identityKey,
+                  symbol: params.symbol.toUpperCase(),
+                  timeframe: params.timeframe,
+                  count: merged.length,
+                  candles: merged,
+                  gaps: [] as DataGap[],
+                  hasMoreBefore: !cachedMeta?.exhaustedBefore,
+                };
+                this.seriesCache.set(key, {
+                  candles: mergedResp.candles,
+                  gaps: mergedResp.gaps,
+                  hasMoreBefore: mergedResp.hasMoreBefore,
+                  requestedLimit: Math.max(requestedMt5Limit, merged.length),
+                  cachedAtMs: Date.now(),
+                });
+                return mergedResp;
+              }
+            }
+          } else if (params.fast) {
+            // 1b. Fast-path local base-series resample from any warm finer MT5 TF in IndexedDB (<15ms, 0 network!)
+            const finerTfs = getCandidateFinerSourceTimeframes(params.timeframe);
+            for (const srcTf of finerTfs) {
+              const { candles: baseCandles, meta: baseMeta } = await loadCachedWebSeriesWithMeta(
+                identityKey,
+                srcTf,
+              ).catch(() => ({ candles: [] as CanonicalCandle[], meta: null }));
+              if (
+                baseCandles.length >= 60 &&
+                (isMt5CandleSource(baseCandles[baseCandles.length - 1]?.source) ||
+                  isMt5CandleSource(baseCandles[0]?.source))
+              ) {
+                const baseAgeMs =
+                  baseMeta?.updatedAtMs && baseMeta.updatedAtMs > 0
+                    ? Math.max(0, Date.now() - baseMeta.updatedAtMs)
+                    : Number.POSITIVE_INFINITY;
+                if (baseAgeMs <= 120_000) {
+                  const resampled = resampleCanonicalCandlesLocally(
+                    baseCandles,
+                    params.timeframe,
+                    identityKey,
+                  );
+                  if (resampled.length >= 20) {
+                    return {
+                      instrumentId: identityKey,
+                      symbol: params.symbol.toUpperCase(),
+                      timeframe: params.timeframe,
+                      count: resampled.length,
+                      candles: resampled,
+                      gaps: [] as DataGap[],
+                      hasMoreBefore: true,
+                    };
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        let effectiveMt5EndMs = params.endTimeMs;
+        let effectiveMt5FetchLimit = requestedMt5Limit;
+        let panLeftMt5Prefix: CanonicalCandle[] = [];
+
+        // 2. Gap-Aware Pan-Left Check: serve older cached pages from IndexedDB before hitting MT5 EA
+        if (
+          isRangeQuery &&
+          typeof params.endTimeMs === 'number' &&
+          params.endTimeMs > 0 &&
+          canUseBrowserIdb &&
+          activeMt5Feed
+        ) {
+          const { candles: cachedIdb, meta: cachedMeta } = await loadCachedWebSeriesWithMeta(
+            identityKey,
+            params.timeframe,
+          ).catch(() => ({ candles: [] as CanonicalCandle[], meta: null }));
+          const plan = planPanLeftFetchFromCache(
+            cachedIdb,
+            cachedMeta,
+            Math.floor(params.endTimeMs),
+            params.timeframe,
+            requestedMt5Limit,
+          );
+          if (plan.action === 'exhausted') {
+            return {
+              instrumentId: identityKey,
+              symbol: params.symbol.toUpperCase(),
+              timeframe: params.timeframe,
+              count: 0,
+              candles: [],
+              gaps: [] as DataGap[],
+              hasMoreBefore: false,
+            };
+          }
+          if (plan.action === 'cache_hit') {
+            return {
+              instrumentId: identityKey,
+              symbol: params.symbol.toUpperCase(),
+              timeframe: params.timeframe,
+              count: plan.page.length,
+              candles: plan.page,
+              gaps: [] as DataGap[],
+              hasMoreBefore: plan.hasMoreBefore,
+            };
+          }
+          effectiveMt5EndMs = plan.fetchEndMs;
+          effectiveMt5FetchLimit = plan.fetchLimit;
+          panLeftMt5Prefix = plan.cachedPrefix;
+        }
+
         const mt5History = await tryFetchMt5CandlesForChart({
           instrumentId: identityKey,
           symbol: params.symbol,
           timeframe: params.timeframe,
-          limit: params.limit ?? 350,
-          endTimeMs: params.endTimeMs,
+          limit: effectiveMt5FetchLimit,
+          endTimeMs: effectiveMt5EndMs,
+          signal: params.signal,
         });
-        if (mt5History && mt5History.candles.length > 0) {
+        const combinedMt5Candles =
+          mt5History && (mt5History.candles.length > 0 || panLeftMt5Prefix.length > 0)
+            ? mergeAndDedupeCandles(mt5History.candles, panLeftMt5Prefix, 5_000, {
+                timeframe: params.timeframe,
+                instrumentId: identityKey,
+              }).merged
+            : [];
+        if (mt5History && combinedMt5Candles.length > 0) {
+          const mt5HasMoreBefore = mt5History.candles.length >= Math.min(20, effectiveMt5FetchLimit);
           const mt5Resp = {
             instrumentId: identityKey,
             symbol: params.symbol.toUpperCase(),
             timeframe: params.timeframe,
-            count: mt5History.candles.length,
-            candles: mt5History.candles,
+            count: combinedMt5Candles.length,
+            candles: combinedMt5Candles,
             gaps: [] as DataGap[],
-            hasMoreBefore: mt5History.candles.length >= Math.min(20, params.limit ?? 350),
+            hasMoreBefore: mt5HasMoreBefore,
           };
           if (!isRangeQuery && !params.bypassCache) {
+            sharedMt5ChartStream.seedCurrentCandle(
+              identityKey,
+              params.timeframe,
+              mt5Resp.candles[mt5Resp.candles.length - 1],
+            );
             this.seriesCache.set(key, {
               candles: mt5Resp.candles,
               gaps: mt5Resp.gaps,
               hasMoreBefore: mt5Resp.hasMoreBefore,
-              requestedLimit: params.limit ?? 350,
+              requestedLimit: requestedMt5Limit,
               cachedAtMs: Date.now(),
             });
           }
+          if (canUseBrowserIdb) {
+            void mergeAndSaveCachedWebCandles(identityKey, params.timeframe, mt5Resp.candles, {
+              ...(isRangeQuery && !mt5HasMoreBefore ? { exhaustedBefore: true } : {}),
+              expectedUserId: cacheUserAtStart,
+            }).catch(() => {});
+          }
           return mt5Resp;
         }
-      } catch {
+        if (mt5History && isRangeQuery && mt5History.candles.length === 0 && canUseBrowserIdb) {
+          void markWebSeriesExhaustedBefore(identityKey, params.timeframe, params.endTimeMs);
+        }
+      } catch (err) {
+        if (params.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          throw err;
+        }
         // Silent zero-downtime fallback to cTrader or default Exness/Dukascopy chart feed
       }
     }

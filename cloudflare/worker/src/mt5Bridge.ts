@@ -735,26 +735,7 @@ export async function handleMt5EaHeartbeat(
     .bind(userId)
     .all<Pick<Mt5CommandRow, 'id' | 'action' | 'payload_json'>>();
 
-  const pendingRows = pendingRes.results ?? [];
-  const commands: Record<string, unknown>[] = [];
-  for (const row of pendingRows) {
-    // Atomic CAS claim (`AND status = 'pending'`) prevents two overlapping heartbeats from double-dispatching an order!
-    const claimRes = (await env.DB.prepare(
-      `UPDATE mt5_bridge_commands SET status = 'dispatched', updated_at_ms = ? WHERE id = ? AND user_id = ? AND status = 'pending'`,
-    )
-      .bind(nowMs, row.id, userId)
-      .run()) as { meta?: { changes?: number } } | undefined;
-    const changes = claimRes?.meta?.changes;
-    if (typeof changes === 'number' && changes === 0) {
-      continue;
-    }
-    const parsedPayload = safeJsonParse<Record<string, unknown>>(row.payload_json, {});
-    commands.push({
-      id: row.id,
-      action: row.action,
-      ...parsedPayload,
-    });
-  }
+  const commands = await claimPendingMt5Commands(env.DB, userId, pendingRes.results ?? [], nowMs);
 
   const watchSymbols = safeJsonParse<string[]>(state.watch_symbols_json, [
     'XAUUSD',
@@ -773,6 +754,35 @@ export async function handleMt5EaHeartbeat(
       commands,
     },
   };
+}
+
+async function claimPendingMt5Commands(
+  db: D1DatabaseLike,
+  userId: string,
+  pendingRows: Array<Pick<Mt5CommandRow, 'id' | 'action' | 'payload_json'>>,
+  nowMs: number,
+): Promise<Record<string, unknown>[]> {
+  const commands: Record<string, unknown>[] = [];
+  for (const row of pendingRows) {
+    // Atomic CAS claim (`AND status = 'pending'`) prevents two overlapping heartbeats/acks from double-dispatching!
+    const claimRes = (await db
+      .prepare(
+        `UPDATE mt5_bridge_commands SET status = 'dispatched', updated_at_ms = ? WHERE id = ? AND user_id = ? AND status = 'pending'`,
+      )
+      .bind(nowMs, row.id, userId)
+      .run()) as { meta?: { changes?: number } } | undefined;
+    const changes = claimRes?.meta?.changes;
+    if (typeof changes === 'number' && changes === 0) {
+      continue;
+    }
+    const parsedPayload = safeJsonParse<Record<string, unknown>>(row.payload_json, {});
+    commands.push({
+      id: row.id,
+      action: row.action,
+      ...parsedPayload,
+    });
+  }
+  return commands;
 }
 
 export async function handleMt5EaAck(
@@ -828,7 +838,31 @@ export async function handleMt5EaAck(
     }
   }
 
-  return { status: 200, body: { ok: true, commandId, status: nextStatus } };
+  // Pipelined command draining: if another command is already queued (e.g. rapid TF switch / pan-left),
+  // return it directly in the ack response so the EA runs it in 0ms without waiting for the next timer tick!
+  const nextPendingRes = await env.DB.prepare(
+    `SELECT id, action, payload_json
+     FROM mt5_bridge_commands
+     WHERE user_id = ? AND status = 'pending'
+     ORDER BY created_at_ms ASC
+     LIMIT 4`,
+  )
+    .bind(authed.userId)
+    .all<Pick<Mt5CommandRow, 'id' | 'action' | 'payload_json'>>();
+  const nextCommands =
+    nextPendingRes.results && nextPendingRes.results.length > 0
+      ? await claimPendingMt5Commands(env.DB, authed.userId, nextPendingRes.results, nowMs)
+      : [];
+
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      commandId,
+      status: nextStatus,
+      ...(nextCommands.length > 0 ? { commands: nextCommands } : {}),
+    },
+  };
 }
 
 export async function fetchMt5CloudSnapshot(
@@ -931,17 +965,24 @@ export async function dispatchMt5CloudCommand(
     | 'GET_CANDLES'
     | 'GET_QUOTE',
   payload: Record<string, unknown>,
-  opts?: { waitTimeoutMs?: number; pollStepMs?: number },
+  opts?: {
+    waitTimeoutMs?: number;
+    pollStepMs?: number;
+    preloadedState?: Pick<Mt5StateRow, 'connection_purpose' | 'last_heartbeat_ms'> | null;
+  },
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   if (!env.DB) {
     return { status: 500, body: { ok: false, error: 'Database unavailable.' } };
   }
-  await ensureMt5BridgeSchema(env.DB);
-  const state = await env.DB.prepare(
-    `SELECT * FROM mt5_bridge_state WHERE user_id = ? LIMIT 1`,
-  )
-    .bind(userId)
-    .first<Mt5StateRow>();
+  let state = opts?.preloadedState ?? null;
+  if (!state) {
+    await ensureMt5BridgeSchema(env.DB);
+    state = await env.DB.prepare(
+      `SELECT connection_purpose, last_heartbeat_ms FROM mt5_bridge_state WHERE user_id = ? LIMIT 1`,
+    )
+      .bind(userId)
+      .first<Pick<Mt5StateRow, 'connection_purpose' | 'last_heartbeat_ms'>>();
+  }
 
   if (!state) {
     return { status: 404, body: { ok: false, error: 'MT5 Cloud Relay is not configured.' } };
@@ -974,6 +1015,16 @@ export async function dispatchMt5CloudCommand(
 
   const cmdId = generateCommandId();
   const nowMs = Date.now();
+  // Supersede stale unclaimed GET_CANDLES commands so rapid symbol/TF switches never backlog the EA
+  if (action === 'GET_CANDLES') {
+    await env.DB.prepare(
+      `DELETE FROM mt5_bridge_commands
+       WHERE user_id = ? AND action = 'GET_CANDLES' AND status = 'pending' AND created_at_ms < ?`,
+    )
+      .bind(userId, nowMs - 1_200)
+      .run()
+      .catch(() => {});
+  }
   await env.DB.prepare(
     `INSERT INTO mt5_bridge_commands (id, user_id, action, payload_json, status, created_at_ms, updated_at_ms)
      VALUES (?, ?, ?, ?, 'pending', ?, ?)`,
@@ -982,11 +1033,13 @@ export async function dispatchMt5CloudCommand(
     .run();
 
   const waitTimeoutMs = Math.max(500, Math.min(15_000, opts?.waitTimeoutMs ?? 8_500));
-  const initialPollMs = Math.max(50, Math.min(500, opts?.pollStepMs ?? 160));
+  const initialPollMs = Math.max(50, Math.min(500, opts?.pollStepMs ?? (action === 'GET_CANDLES' ? 75 : 140)));
+  const maxStepMs = action === 'GET_CANDLES' ? 200 : 400;
+  const maxAttempts = action === 'GET_CANDLES' ? 36 : 24;
   const deadline = Date.now() + waitTimeoutMs;
   let attempts = 0;
 
-  while (Date.now() < deadline && attempts < 24) {
+  while (Date.now() < deadline && attempts < maxAttempts) {
     attempts += 1;
     const cmdRow = await env.DB.prepare(
       `SELECT status, result_json FROM mt5_bridge_commands WHERE id = ? AND user_id = ? LIMIT 1`,
@@ -1015,8 +1068,8 @@ export async function dispatchMt5CloudCommand(
         },
       };
     }
-    // Adaptive backoff stays well under Cloudflare Workers subrequest limits while keeping fast responses snappy
-    const stepMs = Math.min(450, Math.round(initialPollMs * (1 + attempts * 0.15)));
+    // Adaptive backoff stays well under Cloudflare Workers subrequest limits while keeping GET_CANDLES snappy
+    const stepMs = Math.min(maxStepMs, Math.round(initialPollMs * (1 + attempts * 0.12)));
     await new Promise((r) => setTimeout(r, stepMs));
   }
 
@@ -1113,10 +1166,32 @@ export async function fetchMt5CloudQuote(
   };
 }
 
+// Ephemeral in-flight promise coalescing ONLY (strictly zero server-side market-data persistence!)
+const inFlightMt5CandleCommands = new Map<
+  string,
+  Promise<{
+    status: number;
+    body: {
+      ok: boolean;
+      symbol?: string;
+      digits?: number;
+      candles: Mt5CloudCandle[];
+      source?: string;
+      error?: string;
+    };
+  }>
+>();
+
 export async function fetchMt5CloudCandles(
   env: WorkerEnv,
   userId: string,
-  params: { symbol: string; timeframe?: string; limit?: number; endTimeMs?: number },
+  params: {
+    symbol: string;
+    timeframe?: string;
+    limit?: number;
+    endTimeMs?: number;
+    preloadedState?: Pick<Mt5StateRow, 'connection_purpose' | 'last_heartbeat_ms'> | null;
+  },
 ): Promise<{
   status: number;
   body: {
@@ -1130,7 +1205,7 @@ export async function fetchMt5CloudCandles(
 }> {
   const cleanSym = normalizeSymbolKey(params.symbol);
   const tf = String(params.timeframe || '15m').trim() || '15m';
-  const limit = Math.max(10, Math.min(1000, Math.round(Number(params.limit) || 300)));
+  const limit = Math.max(10, Math.min(2000, Math.round(Number(params.limit) || 400)));
   const safeEndMs =
     typeof params.endTimeMs === 'number' && Number.isFinite(params.endTimeMs) && params.endTimeMs > 0
       ? Math.floor(params.endTimeMs)
@@ -1139,55 +1214,72 @@ export async function fetchMt5CloudCandles(
     return { status: 400, body: { ok: false, candles: [], error: 'Symbol is required.' } };
   }
 
-  const res = await dispatchMt5CloudCommand(
-    env,
-    userId,
-    'GET_CANDLES',
-    { symbol: cleanSym, timeframe: tf, limit, ...(safeEndMs ? { endTimeMs: safeEndMs } : {}) },
-    { waitTimeoutMs: 7500 },
-  );
-  if (res.status !== 200 || !res.body.ok) {
-    return {
-      status: res.status,
-      body: { ok: false, candles: [], error: String(res.body.error || 'MT5 candle fetch failed.') },
-    };
+  const dedupKey = `${userId}::${cleanSym}::${tf}::${limit}::${safeEndMs ?? 0}`;
+  const existing = inFlightMt5CandleCommands.get(dedupKey);
+  if (existing) {
+    return existing;
   }
 
-  const rawBars = Array.isArray(res.body.candles) ? res.body.candles : [];
-  const candles: Mt5CloudCandle[] = [];
-  for (let i = 0; i < rawBars.length; i += 1) {
-    const row = rawBars[i];
-    if (Array.isArray(row) && row.length >= 5) {
-      const openTimeMs = parseFinite(row[0], 0);
-      const open = parseFinite(row[1], 0);
-      const high = parseFinite(row[2], 0);
-      const low = parseFinite(row[3], 0);
-      const close = parseFinite(row[4], 0);
-      const volume = parseFinite(row[5], 0);
-      if (openTimeMs > 0 && close > 0) {
-        candles.push({
-          openTimeMs,
-          open,
-          high,
-          low,
-          close,
-          volume,
-          isComplete: safeEndMs ? true : i < rawBars.length - 1,
-        });
+  const run = (async () => {
+    const res = await dispatchMt5CloudCommand(
+      env,
+      userId,
+      'GET_CANDLES',
+      { symbol: cleanSym, timeframe: tf, limit, ...(safeEndMs ? { endTimeMs: safeEndMs } : {}) },
+      { waitTimeoutMs: 7500, pollStepMs: 75, preloadedState: params.preloadedState },
+    );
+    if (res.status !== 200 || !res.body.ok) {
+      return {
+        status: res.status,
+        body: { ok: false, candles: [], error: String(res.body.error || 'MT5 candle fetch failed.') },
+      };
+    }
+
+    const rawBars = Array.isArray(res.body.candles) ? res.body.candles : [];
+    const candles: Mt5CloudCandle[] = [];
+    for (let i = 0; i < rawBars.length; i += 1) {
+      const row = rawBars[i];
+      if (Array.isArray(row) && row.length >= 5) {
+        const openTimeMs = parseFinite(row[0], 0);
+        const open = parseFinite(row[1], 0);
+        const high = parseFinite(row[2], 0);
+        const low = parseFinite(row[3], 0);
+        const close = parseFinite(row[4], 0);
+        const volume = parseFinite(row[5], 0);
+        if (openTimeMs > 0 && close > 0) {
+          candles.push({
+            openTimeMs,
+            open,
+            high,
+            low,
+            close,
+            volume,
+            isComplete: safeEndMs ? true : i < rawBars.length - 1,
+          });
+        }
       }
     }
+    candles.sort((a, b) => a.openTimeMs - b.openTimeMs);
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        symbol: String(res.body.symbol || cleanSym),
+        digits: Math.max(0, Math.min(8, Math.round(parseFinite(res.body.digits, 5)))),
+        candles,
+        source: 'mt5_cloud_bridge',
+      },
+    };
+  })();
+
+  inFlightMt5CandleCommands.set(dedupKey, run);
+  try {
+    return await run;
+  } finally {
+    if (inFlightMt5CandleCommands.get(dedupKey) === run) {
+      inFlightMt5CandleCommands.delete(dedupKey);
+    }
   }
-  candles.sort((a, b) => a.openTimeMs - b.openTimeMs);
-  return {
-    status: 200,
-    body: {
-      ok: true,
-      symbol: String(res.body.symbol || cleanSym),
-      digits: Math.max(0, Math.min(8, Math.round(parseFinite(res.body.digits, 5)))),
-      candles,
-      source: 'mt5_cloud_bridge',
-    },
-  };
 }
 
 /**
@@ -1210,7 +1302,7 @@ export async function fetchPersonalMt5CandlesIfEnabled(
   if (normalizeMt5Purpose(state.connection_purpose) === 'trading') return null;
   if (!isEaOnlineTimestamp(state.last_heartbeat_ms)) return null;
 
-  const res = await fetchMt5CloudCandles(env, userId, params);
+  const res = await fetchMt5CloudCandles(env, userId, { ...params, preloadedState: state });
   if (res.status !== 200 || !res.body.ok || res.body.candles.length === 0) return null;
   return {
     symbol: res.body.symbol || normalizeSymbolKey(params.symbol),

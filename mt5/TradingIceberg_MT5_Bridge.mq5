@@ -5,7 +5,7 @@
 //+------------------------------------------------------------------+
 #property copyright "TradingIceberg Terminal"
 #property link      "https://tradingiceberg.com"
-#property version   "1.1.1"
+#property version   "1.2.0"
 #property description "Zero-DLL MetaTrader 5 Bridge EA for TradingIceberg Desktop, Web & Mobile."
 #property description "Streams UTC-aligned quotes, OHLC candles, account equity, positions, and executes orders."
 #property strict
@@ -19,7 +19,7 @@ input bool   InpAllowLiveOrders = true; // Allow Live Order Execution (false = D
 input double InpMaxLotSize      = 5.00; // Safety Cap: Maximum Lots Per Order
 input int    InpDeviationPoints = 30; // Max Slippage Deviation (points)
 input ulong  InpMagicNumber     = 20260501; // TradingIceberg Order Magic Number
-input int    InpPollIntervalMs  = 400; // Heartbeat & Command Poll Interval (ms)
+input int    InpPollIntervalMs  = 350; // Heartbeat & Command Poll Interval (ms)
 input string InpSymbolSuffix    = ""; // Optional Broker Suffix (e.g. m, c, .pro)
 input string InpWatchSymbols    = "XAUUSD,EURUSD,GBPUSD,USDJPY,USOIL,US30,NAS100"; // Default Symbols to Stream
 input bool   InpShowChartHud    = true; // Show Live Connection HUD on Chart
@@ -40,6 +40,7 @@ ulong    g_lastTickPushMs  = 0;
 ulong    g_lastSuccessMs   = 0;
 int      g_heartbeatCount  = 0;
 int      g_commandsRun     = 0;
+int      g_ackChainDepth   = 0;
 long     g_serverOffsetSec = 0;
 
 //+------------------------------------------------------------------+
@@ -719,7 +720,7 @@ string BuildHeartbeatPayload()
 
    long sentAtMs = (long)TimeGMT() * 1000;
    return "{"
-      + "\"eaVersion\":\"1.1.1\","
+      + "\"eaVersion\":\"1.2.0\","
       + "\"sentAtMs\":" + IntegerToString(sentAtMs) + ","
       + "\"serverOffsetSec\":" + IntegerToString(g_serverOffsetSec) + ","
       + "\"account\":" + accJson + ","
@@ -744,7 +745,7 @@ bool HttpPostJson(string endpointPath, string bodyJson, string &responseText, in
    string url = g_bridgeBase + endpointPath;
    string headers = "Content-Type: application/json\r\n"
                   + "Accept: application/json\r\n"
-                  + "X-Insiderview-EA-Version: 1.1.1\r\n";
+                  + "X-Insiderview-EA-Version: 1.2.0\r\n";
    string cleanTok = TrimStr(InpBridgeToken);
    if(StringLen(cleanTok) > 0)
       headers += "Authorization: Bearer " + cleanTok + "\r\n";
@@ -802,7 +803,19 @@ void SendCommandAck(string commandId, bool ok, long retcode, string message, str
    payload += "}";
 
    string resp = "";
-   HttpPostJson("/ea/ack", payload, resp, 4000);
+   if(HttpPostJson("/ea/ack", payload, resp, 4000) && g_ackChainDepth < 4)
+   {
+      // Pipelined drain: immediately execute queued commands returned in /ea/ack with 0ms timer wait
+      string chained[];
+      int nextCount = JsonExtractArrayObjects(resp, "commands", chained);
+      if(nextCount > 0)
+      {
+         g_ackChainDepth++;
+         for(int i = 0; i < nextCount; i++)
+            ExecuteBridgeCommand(chained[i]);
+         g_ackChainDepth--;
+      }
+   }
 }
 
 //+------------------------------------------------------------------+
@@ -844,9 +857,9 @@ void ExecuteBridgeCommand(string cmdJson)
       string sym = JsonExtractString(cmdJson, "symbol");
       string tfStr = JsonExtractString(cmdJson, "timeframe");
       if(StringLen(tfStr) == 0) tfStr = "15m";
-      int limit = (int)JsonExtractLong(cmdJson, "limit", 300);
+      int limit = (int)JsonExtractLong(cmdJson, "limit", 400);
       if(limit < 10) limit = 10;
-      if(limit > 1000) limit = 1000;
+      if(limit > 2000) limit = 2000;
       long endTimeUtcMs = JsonExtractLong(cmdJson, "endTimeMs", 0);
 
       AddWatchSymbolUnique(sym);
@@ -879,12 +892,15 @@ void ExecuteBridgeCommand(string cmdJson)
       }
 
       int digits = (int)SymbolInfoInteger(brokerSym, SYMBOL_DIGITS);
+      // Chunked O(N) JSON builder avoids O(N^2) string reallocation on 1000-2000 bar histories
       string bars = "[";
+      string chunk = "";
+      int chunkCount = 0;
       for(int i = 0; i < copied; i++)
       {
-         if(i > 0) bars += ",";
+         if(i > 0) chunk += ",";
          long openUtcMs = ServerSecToUtcMs((long)rates[i].time);
-         bars += "["
+         chunk += "["
             + IntegerToString(openUtcMs) + ","
             + FormatNum(rates[i].open, digits) + ","
             + FormatNum(rates[i].high, digits) + ","
@@ -892,7 +908,15 @@ void ExecuteBridgeCommand(string cmdJson)
             + FormatNum(rates[i].close, digits) + ","
             + IntegerToString((long)rates[i].tick_volume)
             + "]";
+         chunkCount++;
+         if(chunkCount >= 40)
+         {
+            bars += chunk;
+            chunk = "";
+            chunkCount = 0;
+         }
       }
+      if(chunkCount > 0) bars += chunk;
       bars += "]";
 
       string extra = "\"symbol\":\"" + JsonEscape(StripKnownSymbolSuffix(brokerSym)) + "\","
@@ -1107,7 +1131,7 @@ void RenderChartHud()
    if(!InpShowChartHud) return;
    string modeLabel = InpAllowLiveOrders ? "DATA + LIVE TRADING" : "DATA FEED ONLY";
    string stateLabel = g_isConnected ? "ONLINE" : "OFFLINE";
-   string text = "=== TRADINGICEBERG MT5 BRIDGE EA v1.1.1 ===\n"
+   string text = "=== TRADINGICEBERG MT5 BRIDGE EA v1.2.0 ===\n"
                + "Status:   " + stateLabel + " (" + g_lastStatusMsg + ")\n"
                + "Bridge:   " + g_bridgeBase + "\n"
                + "Mode:     " + modeLabel + " | MaxLot: " + DoubleToString(InpMaxLotSize, 2) + "\n"
@@ -1172,7 +1196,7 @@ int OnInit()
 
    int intervalMs = MathMax(250, MathMin(10000, InpPollIntervalMs));
    EventSetMillisecondTimer(intervalMs);
-   Print("TradingIceberg MT5 Bridge EA v1.1.1 started -> ", g_bridgeBase);
+   Print("TradingIceberg MT5 Bridge EA v1.2.0 started -> ", g_bridgeBase);
    SyncWithBridge();
    return(INIT_SUCCEEDED);
 }
@@ -1192,7 +1216,7 @@ void OnTimer()
 void OnTick()
 {
    // Fast sub-second tick push in Local Bridge mode only; Cloud Relay uses steady timer cadence to avoid rate limits
-   if(InpPollIntervalMs >= 900) return;
+   if(InpPollIntervalMs >= 500) return;
    ulong nowMs = GetTickCount64();
    ulong minTickGapMs = (ulong)MathMax(250, InpPollIntervalMs / 2);
    if(!g_inSync && nowMs - g_lastTickPushMs >= minTickGapMs)

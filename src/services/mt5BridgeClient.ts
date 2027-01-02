@@ -559,14 +559,14 @@ export async function fetchMt5CloudQuote(
 export async function fetchMt5CloudCandles(
   workerUrl: string,
   authToken: string,
-  params: { symbol: string; timeframe?: string; limit?: number; endTimeMs?: number },
+  params: { symbol: string; timeframe?: string; limit?: number; endTimeMs?: number; signal?: AbortSignal },
   fetchFn: typeof fetch = fetch,
 ): Promise<{ ok: boolean; symbol?: string; digits?: number; candles: Mt5CandleItem[]; error?: string }> {
   try {
     const qs = new URLSearchParams({
       symbol: params.symbol,
       timeframe: params.timeframe || '15m',
-      limit: String(params.limit ?? 300),
+      limit: String(params.limit ?? 400),
     });
     if (typeof params.endTimeMs === 'number' && Number.isFinite(params.endTimeMs) && params.endTimeMs > 0) {
       qs.set('endTimeMs', String(Math.floor(params.endTimeMs)));
@@ -574,6 +574,7 @@ export async function fetchMt5CloudCandles(
     const r = await fetchFn(`${cleanBase(workerUrl)}/api/mt5/candles?${qs.toString()}`, {
       method: 'GET',
       headers: { Authorization: `Bearer ${authToken}`, Accept: 'application/json' },
+      ...(params.signal ? { signal: params.signal } : {}),
     });
     const j = (await r.json().catch(() => ({}))) as {
       ok?: boolean;
